@@ -203,6 +203,35 @@ fn alpine_erosion_strength() {
     }
 }
 
+/// How much the Erosion node's Duration changes Mesas and an Alpine Range
+/// left uneroded, measured as the Alpine Range's Erosion is (mean slope,
+/// drainage density, the depth the rivers cut). MASSIF_EROSION=<"name":
+/// value, …> sets more of its settings, MASSIF_EROSION_TYPE its type
+/// (erosion.stream@5).
+#[test]
+#[ignore]
+fn erosion_node_strength() {
+    let e = Engine::new(Settings::default());
+    let extra = std::env::var("MASSIF_EROSION").map(|s| format!(", {s}")).unwrap_or_default();
+    let kind = std::env::var("MASSIF_EROSION_TYPE").unwrap_or_else(|_| "erosion.stream@5".into());
+    for (name, base) in [("Mesas", r#"{ "type": "plateau.mesa@2", "params": { "height": 95 } }"#), ("Alpine Range", r#"{ "type": "massif:alpine-range@6", "params": { "erosion": 0 } }"#)] {
+        let mut first: Option<Vec<f32>> = None;
+        for duration in [0.0, 1.0, 2.0, 3.0, 4.0, 8.0] {
+            let g = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{ "a": {base}, "e": {{ "type": "{kind}", "inputs": {{ "height": "a.height" }}, "params": {{ "duration": {duration}{extra} }} }}, "out": {{ "type": "output.map", "inputs": {{ "height": "e.height" }} }} }} }}"#)).unwrap();
+            let (c, _) = compile(&g, Space::new(4096), 512);
+            let t = Instant::now();
+            let grid = e.whole(&c, c.output("height").unwrap(), 3, &never).unwrap();
+            let n = grid.rect.w as usize;
+            let data: Vec<f32> = (0..N * N).map(|k| grid.data[(k / N) * n + k % N]).collect();
+            let m = measure(&Relief { w: N, h: N, spacing: 8.0, data: data.clone() });
+            let cut: Vec<f32> = first.as_ref().map_or(vec![0.0], |f| f.iter().zip(&data).map(|(a, b)| (a - b).max(0.0)).collect());
+            let mean = cut.iter().sum::<f32>() / cut.len() as f32;
+            eprintln!("{name}, Duration {duration}: slope {:.1}°, drainage {:.2}, cut {mean:.1} blocks (95 %: {:.1}), {:.1} s", m.slope_mean, m.drainage_density, percentile(&cut, 0.95), t.elapsed().as_secs_f64());
+            first.get_or_insert(data);
+        }
+    }
+}
+
 /// The feet of Mesas' walls and the floors of a Canyon network, measured:
 /// how far the ground rises again past a wall's foot (a lip), and the
 /// steepest step between two samples of a canyon's floor (a seam where a

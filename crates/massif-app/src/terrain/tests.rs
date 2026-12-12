@@ -2876,6 +2876,21 @@ fn units_and_volcano_4_seen() {
     render_3d(&dir, "volcano-4-high", &engine, one("mountain.volcano@4", r#""height": 900"#), |p| p.view3d.camera = crate::terrain_view::OrbitCamera { yaw: 0.6, pitch: 0.3, distance: 1.1, target: [0.0, 0.0, 0.0] });
 }
 
+/// An Alpine Range left uneroded, under the Erosion node at its defaults:
+/// version 4 and version 5 (MASSIF_SNAPSHOT_DIR).
+#[test]
+fn erosion_5_seen() {
+    let (Some(dir), Some(gpu)) = (snapshot_dir(), Gpu::headless()) else { return };
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    for kind in ["erosion.stream@4", "erosion.stream@5"] {
+        let g = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{
+            "a": {{ "type": "massif:alpine-range@6", "params": {{ "erosion": 0 }} }},
+            "e": {{ "type": "{kind}", "inputs": {{ "height": "a.height" }} }},
+            "out": {{ "type": "output.map", "inputs": {{ "height": "e.height" }} }} }} }}"#)).unwrap();
+        render_3d(&dir, &format!("erosion-{}", kind.rsplit('@').next().unwrap_or("")), &engine, g, |p| p.view3d.camera = crate::terrain_view::OrbitCamera { yaw: 0.6, pitch: 0.42, distance: 0.7, target: [0.0, 0.0, 0.0] });
+    }
+}
+
 /// The last batch of 1.5.2 as it shows (MASSIF_SNAPSHOT_DIR,
 /// MASSIF_FIX_TAG naming them, MASSIF_FIX_V the versions after: "@2" for
 /// Mesas, "@3" for Canyon, "@6" for Alpine Range): mesas under a SatMap
