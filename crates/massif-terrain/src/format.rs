@@ -196,6 +196,7 @@ pub fn schema() -> Value {
         "component".into(),
         json!({ "type": "object", "additionalProperties": false, "required": ["label", "nodes"], "description": "A composite node: a graph of its own that runs as one node. Inside, in.<name> names its input <name>.", "properties": {
             "version": { "type": "integer", "minimum": 1 }, "label": { "type": "string" }, "category": { "type": "string" }, "summary": { "type": "string" },
+            "source": { "type": "string", "description": "A copy of a Workshop composite: workshop:<package id>/<name>@<its version there>, so that it follows the package's later versions." },
             "inputs": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["name", "type"], "properties": { "name": { "type": "string" }, "label": { "type": "string" }, "type": { "enum": PortKind::ALL.iter().map(|k| k.id()).collect::<Vec<_>>() }, "optional": { "type": "boolean" }, "help": { "type": "string" } } } },
             "outputs": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["name", "from"], "properties": { "name": { "type": "string" }, "label": { "type": "string" }, "from": { "$ref": "#/$defs/source" } } } },
             "exposed": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["name", "targets"], "properties": {

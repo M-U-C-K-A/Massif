@@ -47,17 +47,31 @@ pub struct Space {
     /// the map's side over the terrain's when Apply stretches it over the
     /// map. Heights are kept.
     pub scale: f64,
+    /// Where the graph's heights stand in the world: the world's height of
+    /// the graph's `h` is `ground.0 + h · ground.1`, as its Map Output says
+    /// (see [`crate::compile::ground_range`]); (0, 1) a unit a block.
+    pub ground: (f32, f32),
 }
 
 impl Space {
     /// Whether there is a sea: not for a graph without one (see
     /// [`crate::model::Terrain::sea`]).
+    /// The world's height of the graph's height `h`.
+    pub fn world_y(&self, h: f32) -> f32 {
+        self.ground.0 + h * self.ground.1
+    }
+
+    /// The graph's height of the world's height `y`.
+    pub fn graph_y(&self, y: f32) -> f32 {
+        (y - self.ground.0) / self.ground.1
+    }
+
     pub fn has_sea(&self) -> bool {
         self.sea_level > crate::model::NO_SEA
     }
 
     pub fn new(size: u32) -> Self {
-        Self { x0: 0, z0: 0, size: size.max(1), seed: 0, sea_level: 62.0, scale: 1.0 }
+        Self { x0: 0, z0: 0, size: size.max(1), seed: 0, sea_level: 62.0, scale: 1.0, ground: (0.0, 1.0) }
     }
 
     /// The block of the map at `(u, v)` blocks of the terrain from its

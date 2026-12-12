@@ -589,7 +589,17 @@ pub fn outputs_in_metered(engine: &Engine, c: &Compiled, lod: i8, window: Rect, 
         names.push("terrain".to_owned());
         srcs.push(src);
     }
-    let made: std::collections::HashMap<&str, Grid> = names.iter().map(String::as_str).zip(engine.regions_metered(c, &srcs, lod, whole, cancel, meter)?).collect();
+    let mut made: std::collections::HashMap<&str, Grid> = names.iter().map(String::as_str).zip(engine.regions_metered(c, &srcs, lod, whole, cancel, meter)?).collect();
+    // The graph's heights where the Map Output's ground range puts them in
+    // the world.
+    let (y0, gain) = c.space.ground;
+    if (y0, gain) != (0.0, 1.0) {
+        for (name, g) in made.iter_mut() {
+            if *name == "height" || *name == "water" || name.ends_with(".top") || name.ends_with(".bottom") {
+                g.data.iter_mut().for_each(|v| *v = y0 + *v * gain);
+            }
+        }
+    }
     let grid = |name: &str| -> Result<Option<Grid>, EvalError> { Ok(made.get(name).cloned()) };
     let mut out = Outputs::default();
     let heights = grid("height")?;

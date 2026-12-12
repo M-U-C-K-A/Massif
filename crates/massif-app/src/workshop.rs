@@ -381,6 +381,36 @@ pub fn composites() -> Vec<InstalledComposite> {
     snapshot().composites
 }
 
+/// Brings the graph's copies of Workshop composites up to the versions
+/// `installed`, as its nodes are when it is opened: a copy whose package
+/// now has a later version of it becomes that version (its nodes at their
+/// latest), under its name in the graph. A copy taken before copies said
+/// where they came from is known by its label, its nodes and its settings.
+/// How many changed.
+pub fn follow_packages(graph: &mut massif_terrain::model::Graph, installed: &[InstalledComposite]) -> usize {
+    let mut changed = 0;
+    for comp in graph.components.values_mut() {
+        let (from, had) = match comp.source.rsplit_once('@') {
+            Some((key, v)) => (installed.iter().find(|c| c.key == key), v.parse::<u16>().unwrap_or(1)),
+            None if comp.source.is_empty() => {
+                let names = |c: &massif_terrain::model::Component| (c.nodes.keys().cloned().collect::<Vec<_>>(), c.exposed.iter().map(|e| e.name.clone()).collect::<Vec<_>>());
+                (installed.iter().find(|c| c.component.label == comp.label && names(&c.component) == names(comp)), 1)
+            }
+            None => (None, 1),
+        };
+        let Some(from) = from.filter(|c| c.component.version > had) else { continue };
+        let mut new = from.component.clone();
+        new.source = format!("{}@{}", from.key, from.component.version);
+        new.version = comp.version;
+        for n in new.nodes.values_mut() {
+            massif_terrain::update::node(n);
+        }
+        *comp = new;
+        changed += 1;
+    }
+    changed
+}
+
 /// The SatMap palettes of the node graphs installed.
 pub fn palettes() -> Vec<InstalledPalette> {
     snapshot().palettes

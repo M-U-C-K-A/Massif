@@ -574,7 +574,7 @@ Outputs:
 }
 ```
 
-### Volcano — `mountain.volcano@2`
+### Volcano — `mountain.volcano@3`
 
 Volcanoes placed by hand, worn as real ones are: ravines and gullies down their flanks, lava flows standing over them, a crater with a broken rim, smaller cones on their sides. Place each volcano on the viewer with its height and radius; with none placed, one stands in the middle of the terrain. The kind sets its profile. Crater is the crater's width as a share of the radius, Crater depth how far below the rim its floor lies; Breach how deeply its rim is broken on one side. Gullies is how deeply ravines cut the flanks and Gully count how many run down each volcano; Lava flows how many young flows stand over them; Cones the smaller vents on the flanks; Erosion wears the flanks further. Size scales every radius; Lake fills the crater with water, its surface out of Water. It looks worn with no Erosion node after it. On an island, take the Max with the sea floor.
 
@@ -589,16 +589,16 @@ Outputs:
 | `volcanoes` | points | none | up to 16; each `x`, `z`, `height`, `radius` | The volcanoes, placed on the viewer, each with its height and radius. |
 | `kind` | choice | `strato` | `strato`, `shield`, `cinder`, `collapsed` | The kind of volcano: its profile and its crater. `strato`: Steep and concave, a small crater at the top, ravines down its flanks: Fuji, Mayon, Etna. `shield`: Broad and gentle, its top a wide dome with a pit, lava flows down its sides: Mauna Loa. `cinder`: A small, straight-sided cone with a deep crater. `collapsed`: A caldera worn by time: an irregular, notched rim, steep walls down to a flat floor, deep gullies between sharp ridges outside. |
 | `base` | number | 70 | -2048 to 4096 blocks | The height of the ground around it, in blocks (0 to add it to another relief). Usually -64 to 320. |
-| `size` | number | 1 | 0.05 to 4 | How large every volcano is drawn: its radius times this. Usually 0.1 to 1.5. |
+| `size` | number | 0.8 | 0.05 to 4 | How much of the terrain the volcano covers when none is placed: at 1 its foot, or a collapsed caldera's rim, spans the whole terrain. Placed volcanoes: their radius times this. Usually 0.1 to 1.5. |
 | `crater` | number | 0.1 | 0 to 0.6 | How wide the crater is, as a share of the radius. |
 | `crater_depth` | number | 30 | 0 to 1024 blocks | How far below the rim the crater's floor lies, in blocks. Usually 0 to 200. |
-| `breach` | number | 0.5 | 0 to 1 | How deeply the crater's rim is broken on one side, a ravine running down from the gap. |
+| `breach` | number | 0 | 0 to 1 | How deeply the crater's rim is broken on one side, a ravine running down from the gap. |
 | `gullies` | number | 0.6 | 0 to 1 | How deeply ravines and gullies cut the flanks. |
 | `gully_count` | integer | 18 | 3 to 96 | How many ravines run down each volcano; finer gullies branch between them. |
-| `flows` | integer | 3 | 0 to 16 | How many young lava flows stand over the flanks of each volcano. |
+| `flows` | integer | 0 | 0 to 16 | How many young lava flows stand over the flanks of each volcano. |
 | `erosion` | number | 0 | 0 to 1 | How worn the flanks are: deeper gullies and sharper ridges between them. |
 | `lake` | number | 0 | 0 to 1024 blocks | How deep the water stands over the crater's floor, in blocks (0: dry); its surface comes out of Water, for the Map's Water. Usually 0 to 120. |
-| `cones` | integer | 4 | 0 to 16 | How many smaller cones stand on each volcano's flanks. |
+| `cones` | integer | 0 | 0 to 16 | How many smaller cones stand on each volcano's flanks. |
 | `roughness` | number | 0.4 | 0 to 1 | How much small relief it carries. |
 | `seed` | seed | — | 0 to 4294967295 | Another seed gives another variation of the same settings. Left out, it comes from the node's name. |
 
@@ -606,7 +606,7 @@ Outputs:
 {
   "nodes": {
     "out": { "type": "output.map", "inputs": { "height": "volcano" } },
-    "volcano": { "type": "mountain.volcano@2", "params": { "volcanoes": [{ "x": 0.35, "z": 0.4 }, { "x": 0.65, "z": 0.6 }] } }
+    "volcano": { "type": "mountain.volcano@3", "params": { "volcanoes": [{ "x": 0.35, "z": 0.4 }, { "x": 0.65, "z": 0.6 }] } }
   }
 }
 ```
@@ -3793,6 +3793,9 @@ Inputs:
 | `active` | boolean | true |  | Whether the map takes this output, when the graph has several. |
 | `albedo_palette` | choice | `natural` | `natural`, `rock`, `desert`, `snowy`, `every` | The blocks Albedo and the levels' colours turn into. `natural`: Soils, stone, sand, snow: the blocks of a natural landscape. `rock`: Stones only. `desert`: Sands, sandstones, terracottas. `snowy`: Snow, ice, pale stone. `every`: Every full block of the game. |
 | `paint_biomes` | boolean | false |  | Paints the ground to suit the biomes: sand in the deserts, snow in the tundra. |
+| `heights` | choice | `proportions` | `proportions`, `range` | How the graph's heights stand in the world. Its heights are shares of the terrain's height range, its lengths of its side, so that it keeps its look whatever the map's size. `proportions`: The terrain's heights shrunk about the sea level as much as its width when Apply lays it over a smaller map, so that its slopes stay as steep and what stood over the sea still does; never stretched taller than its own (a world stops at 320). `range`: The terrain's height range from Ground from to Ground to, whatever the map's size (graphs made before 1.5.2: 0 to 320, a unit a block). |
+| `y_min` | number | 0 | -64 to 320 blocks | With World range: the world height the bottom of the terrain's height range (0 %) stands at. In blocks. |
+| `y_max` | number | 320 | -64 to 320 blocks | With World range: the world height the top of the terrain's height range (100 %) stands at; lower it for a gentler relief. In blocks. |
 
 ```json
 {

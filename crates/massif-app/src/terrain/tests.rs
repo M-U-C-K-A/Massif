@@ -1141,7 +1141,7 @@ fn apply_goes_window_by_window_without_seams() {
         for bx in [-2, -1, 0, 1] {
             let written = massif_core::ops::height_at(doc.dimension(), 0, bx, bz, massif_core::ops::Surface::Top).unwrap();
             let (u, v) = c.space.terrain(bx as f64 + 0.5, bz as f64 + 0.5);
-            let at = whole.at((u / step - 0.5).round() as i32, (v / step - 0.5).round() as i32);
+            let at = c.space.world_y(whole.at((u / step - 0.5).round() as i32, (v / step - 0.5).round() as i32));
             worst = worst.max((written - at).abs());
         }
     }
@@ -1511,6 +1511,29 @@ fn a_seed_setting_is_a_number_with_a_dice() {
     }
 }
 
+/// The graph's lengths read as shares of the terrain's side and its
+/// heights as shares of its height range, never blocks; the Map Output's
+/// ground range and the world's things stay in blocks (MASSIF_SNAPSHOT_DIR
+/// renders an Alpine Range's settings and the Map Output's).
+#[test]
+fn graph_lengths_and_heights_read_as_shares() {
+    use massif_terrain::registry::Unit;
+    use super::props::share;
+    assert_eq!(share("mountain.single@2", "scale", Unit::Blocks, 4096.0).map(|k| 2600.0 * k), Some(2600.0 * 100.0 / 4096.0));
+    assert_eq!(share("massif:alpine-range@5", "height", Unit::Blocks, 4096.0).map(|k| 160.0 * k), Some(50.0));
+    assert_eq!(share("output.map", "y_max", Unit::Blocks, 4096.0), None);
+    assert_eq!(share("volume.tube", "radius", Unit::Blocks, 4096.0), None);
+    assert_eq!(share("mountain.single@2", "roughness", Unit::Ratio, 4096.0), None);
+    let (Some(dir), Some(gpu)) = (snapshot_dir(), Gpu::headless()) else { return };
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    let graph = Graph::from_json(r#"{ "nodes": { "r": { "type": "massif:alpine-range@5" }, "out": { "type": "output.map", "inputs": { "height": "r.height" } } } }"#).unwrap();
+    for sel in ["r", "out"] {
+        render_editor(&dir, &format!("props-shares-{sel}"), egui::Theme::Dark, 2.0, engine.clone(), graph.clone(), |p| {
+            p.selected = vec![sel.to_owned()];
+        });
+    }
+}
+
 /// A folded group of the Map Output keeps its connected inputs in sight,
 /// under its header, so the wires reaching them still end on a socket; the
 /// rest stay hidden until it opens (MASSIF_SNAPSHOT_DIR renders it).
@@ -1641,7 +1664,7 @@ fn apply_over_the_map_keeps_its_ground() {
     let engine = Arc::new(Engine::new(Default::default()));
     let graph = Graph::from_json(r#"{ "nodes": {
         "hill": { "type": "pattern.constant", "params": { "value": 120 } },
-        "out": { "type": "output.map", "inputs": { "height": "hill" } } } }"#).unwrap();
+        "out": { "type": "output.map", "inputs": { "height": "hill" }, "params": { "heights": "range" } } } }"#).unwrap();
     let env: Arc<dyn massif_terrain::kernel::Env> = Arc::new(massif_terrain::world::MapEnv::new(&doc.world, 0, 1, "."));
     let ground = |doc: &crate::doc::Document| doc.dimension().ground().view(massif_core::TilePos::containing(10, 10)).unwrap().top.get(massif_core::coords::local_index(10, 10));
     let (before, levels) = (ground(&doc), doc.dimension().levels.len());
@@ -2709,6 +2732,147 @@ fn a_graph_without_a_sea_shows_none() {
     }
 }
 
+/// The user's graph: their copy of the Workshop's Caldera 1.0.12 (taken
+/// before copies said where they came from) at Size 1, alone on the Map
+/// Output, no Albedo, no sea.
+fn users_caldera() -> Graph {
+    let mut graph = Graph::from_json(r#"{ "terrain": { "sea": false }, "nodes": {
+        "caldera": { "type": "project:caldera", "params": { "size": 1 } },
+        "out": { "type": "output.map", "inputs": { "height": "caldera.height" } } },
+      "ui": { "caldera": { "pos": [0, 40] }, "out": { "pos": [300, 40] } } }"#).unwrap();
+    let mut copy: massif_terrain::model::Component = serde_json::from_str(include_str!("../../tests/data/caldera-1.0.12.json")).unwrap();
+    for n in copy.nodes.values_mut() {
+        massif_terrain::update::node(n);
+    }
+    graph.components.insert("project:caldera".into(), copy);
+    graph
+}
+
+/// Caldera 1.1.0 as the Workshop installs it.
+fn caldera_installed() -> crate::workshop::InstalledComposite {
+    let component = serde_json::from_str(include_str!("../../tests/data/caldera-1.1.0.json")).unwrap();
+    crate::workshop::InstalledComposite { key: "workshop:massif.caldera/caldera".into(), package: "Caldera".into(), package_id: "massif.caldera".into(), component, picture: None }
+}
+
+/// The share of the terrain's middle row the caldera's floor and walls
+/// span: between the highest ground left and right of the middle.
+fn rim_span(graph: &Graph) -> f64 {
+    let row = middle_row(&Engine::new(Default::default()), graph, 1024);
+    let half = row.len() / 2;
+    let top = |r: std::ops::Range<usize>| r.max_by(|&a, &b| row[a].total_cmp(&row[b])).unwrap();
+    let (left, right) = (top(0..half), top(half..row.len()));
+    (right - left) as f64 / row.len() as f64
+}
+
+/// The user's Caldera at Size 1 spans the whole terrain once their copy
+/// follows the package's Caldera 1.1.0, as a graph opened does (with
+/// Undo, as its nodes are); a copy already there is left alone. Applied with nothing on
+/// Albedo, Terrain or Biome, the map keeps its own blocks and biomes: only
+/// its ground moves.
+#[test]
+fn the_users_caldera_spans_the_terrain() {
+    let mut graph = users_caldera();
+    let before = rim_span(&graph);
+    assert_eq!(crate::workshop::follow_packages(&mut graph, &[caldera_installed()]), 1);
+    let comp = &graph.components["project:caldera"];
+    assert_eq!((comp.source.as_str(), comp.version), ("workshop:massif.caldera/caldera@2", 1));
+    assert_eq!(crate::workshop::follow_packages(&mut graph, &[caldera_installed()]), 0, "once");
+    let after = rim_span(&graph);
+    eprintln!("the rim spans {:.0} % of the terrain at Size 1, {:.0} % before", after * 100.0, before * 100.0);
+    assert!(before < 0.5 && after > 0.8, "{before} then {after}");
+
+    // Applied: the blocks and biomes of the map as they were.
+    let world = massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 4, tiles_z: 4, landform: massif_core::generate::Landform::Hills, ..Default::default() });
+    let mut doc = crate::doc::Document::new(world, None, 1);
+    let was = all_tiles(&mut doc);
+    apply_to(&mut doc, &graph, None);
+    let now = all_tiles(&mut doc);
+    let (mut columns, mut moved) = (0, 0);
+    for ((p, a), (_, b)) in was[0].iter().zip(&now[0]) {
+        let (Some(a), Some(b)) = (a, b) else { continue };
+        let (a, b) = (massif_core::tile::Tile::decode(a).unwrap(), massif_core::tile::Tile::decode(b).unwrap());
+        for i in 0..massif_core::TILE_AREA {
+            assert!(a.terrain.get(i) == b.terrain.get(i) && a.biome.get(i) == b.biome.get(i), "column {i} of {p:?} painted");
+            columns += 1;
+            moved += (a.top.get(i) != b.top.get(i)) as usize;
+        }
+    }
+    eprintln!("{moved} of {columns} columns moved, none painted");
+    assert!(moved > columns / 2, "the ground is the graph's");
+}
+
+/// The user's two graphs in 3D (MASSIF_SNAPSHOT_DIR renders them):
+/// their Caldera 1.0.12 copy at Size 1, then following Caldera 1.1.0, no
+/// Albedo, so the clay; a Volcano 3 through a Volcanic SatMap, with the
+/// flows, smaller cones and breach it first had, then as it is.
+#[test]
+fn the_users_graphs_seen_in_3d() {
+    let (Some(dir), Some(gpu)) = (snapshot_dir(), Gpu::headless()) else { return };
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    let mut followed = users_caldera();
+    crate::workshop::follow_packages(&mut followed, &[caldera_installed()]);
+    let volcano = |extra: &str| Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{
+        "v": {{ "type": "mountain.volcano@3", "params": {{ "kind": "strato"{extra} }} }},
+        "sat": {{ "type": "color.satmap", "params": {{ "palette": "volcanic" }}, "inputs": {{ "height": "v.height" }} }},
+        "out": {{ "type": "output.map", "inputs": {{ "height": "v.height", "albedo": "sat" }} }} }},
+      "ui": {{ "v": {{ "pos": [0, 40] }}, "sat": {{ "pos": [220, 40] }}, "out": {{ "pos": [440, 40] }} }} }}"#)).unwrap();
+    let graphs = [("caldera-before", users_caldera()), ("caldera-after", followed), ("volcano-before", volcano(r#", "flows": 3, "cones": 4, "breach": 0.5"#)), ("volcano-after", volcano(""))];
+    for (name, graph) in graphs {
+        let mut panel = super::TerrainPanel::with_graph(engine.clone(), graph);
+        panel.look.three_d = true;
+        let theme = egui::Theme::Dark;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_pixels_per_point(1.0).with_accessibility_check(false).wgpu().build_eframe(move |_| PanelApp { panel, theme });
+        h.run_steps(3);
+        let t0 = std::time::Instant::now();
+        loop {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if (h.state().panel.previews_idle() && h.state().panel.viewer3d.as_ref().is_some_and(|v| v.sharp) && t0.elapsed().as_millis() > 300) || t0.elapsed().as_secs() > 120 {
+                break;
+            }
+        }
+        h.run_steps(5);
+        h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+    }
+}
+
+/// A terrain of 4,096 blocks applied to a map of 1,024: World range (the
+/// heights in blocks, as before) stands its range four times steeper than
+/// at its own scale, Keep proportions (a new graph's) a quarter as high
+/// over the sea and as steep as at its own scale. Measured on the map: the
+/// highest column and the share of columns steeper than 45° (MASSIF_SNAPSHOT_DIR saves
+/// both height maps, 1,024² f32).
+#[test]
+fn applied_heights_keep_their_proportions() {
+    let mut stats = Vec::new();
+    let mut sea = 0.0;
+    for heights in ["range", "proportions"] {
+        let world = massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 8, tiles_z: 8, landform: massif_core::generate::Landform::Flat, ..Default::default() });
+        let mut doc = crate::doc::Document::new(world, None, 1);
+        sea = doc.world.meta.sea_level as f32;
+        let graph = Graph::from_json(&format!(r#"{{ "nodes": {{ "r": {{ "type": "mountain.range", "params": {{ "base": 0 }} }}, "out": {{ "type": "output.map", "inputs": {{ "height": "r.height" }}, "params": {{ "heights": "{heights}" }} }} }} }}"#)).unwrap();
+        apply_to(&mut doc, &graph, None);
+        let map = massif_terrain::world::map_rect(doc.dimension());
+        let (w, d) = ((map.x1 - map.x0) as usize, (map.z1 - map.z0) as usize);
+        let h: Vec<f32> = (map.z0..map.z1).flat_map(|z| (map.x0..map.x1).map(move |x| (x, z))).map(|(x, z)| ground_at(&doc, x, z)).collect();
+        let steep = (1..d - 1).flat_map(|z| (1..w - 1).map(move |x| (x, z))).filter(|&(x, z)| {
+            let (sx, sz) = ((h[z * w + x + 1] - h[z * w + x - 1]) / 2.0, (h[(z + 1) * w + x] - h[(z - 1) * w + x]) / 2.0);
+            (sx * sx + sz * sz).sqrt() > 1.0
+        });
+        let share = steep.count() as f64 / ((w - 2) * (d - 2)) as f64;
+        let top = h.iter().copied().fold(f32::MIN, f32::max);
+        eprintln!("{heights}: {w}x{d}, top {top:.0}, steeper than 45°: {:.1} %", share * 100.0);
+        if let Some(dir) = snapshot_dir() {
+            let bytes: Vec<u8> = h.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(dir.join(format!("applied-{heights}-{w}x{d}.f32")), bytes).unwrap();
+        }
+        stats.push((top, share));
+    }
+    let ((top_range, steep_range), (top_kept, steep_kept)) = (stats[0], stats[1]);
+    assert!(top_kept - sea < (top_range - sea) * 0.4, "a quarter as high over the sea: {top_kept} against {top_range}");
+    assert!(steep_kept < steep_range * 0.25, "far fewer steep columns: {steep_kept} against {steep_range}");
+}
+
 /// How many of the map's columns stand under water.
 fn wet_columns(doc: &crate::doc::Document) -> usize {
     let ground = doc.dimension().ground();
@@ -2745,7 +2909,7 @@ fn mountain_with_caves() -> Graph {
             "m": { "type": "massif:mountain", "params": { "height": 200 } },
             "worn": { "type": "erosion.thermal", "inputs": { "height": "m.height" } },
             "system": { "type": "massif:cave-system", "inputs": { "height": "worn" } },
-            "out": { "type": "output.map", "inputs": { "height": "worn", "mask.snow": "m.snow", "caves": "system.caves" } }
+            "out": { "type": "output.map", "inputs": { "height": "worn", "mask.snow": "m.snow", "caves": "system.caves" }, "params": { "heights": "range" } }
         } }"#,
     )
     .unwrap()
@@ -2899,7 +3063,7 @@ fn the_map_node_reads_the_area_as_it_was() {
             "map": { "type": "input.map" },
             "up": { "type": "pattern.constant", "params": { "value": 30 } },
             "sum": { "type": "combine.blend", "inputs": { "a": "map.height", "b": "up", "mask": "map.area" }, "params": { "mode": "add" } },
-            "out": { "type": "output.map", "inputs": { "height": "sum" } }
+            "out": { "type": "output.map", "inputs": { "height": "sum" }, "params": { "heights": "range" } }
         } }"#,
     )
     .unwrap();
@@ -4903,7 +5067,9 @@ fn same_on_any_map(kinds: &[&str]) {
     let engine = Engine::new(Default::default());
     let mut wrong = Vec::new();
     for &kind in kinds {
-        let mut graph = Graph::from_json(&format!(r#"{{ "nodes": {{ "f": {{ "type": "{kind}" }}, "out": {{ "type": "output.map", "inputs": {{ "height": "f" }} }} }} }}"#)).unwrap();
+        // Heights in blocks on every map: the shares across it are what
+        // is compared.
+        let mut graph = Graph::from_json(&format!(r#"{{ "nodes": {{ "f": {{ "type": "{kind}" }}, "out": {{ "type": "output.map", "inputs": {{ "height": "f" }}, "params": {{ "heights": "range" }} }} }} }}"#)).unwrap();
         massif_terrain::update::all(&mut graph);
         // Each map's row at the same 256 places of the terrain.
         let rows: Vec<Vec<f32>> = [2048, 6400, 10_000].iter().map(|&b| {

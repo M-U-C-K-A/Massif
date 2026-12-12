@@ -705,8 +705,13 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
     let surface = match (look, kind) {
         (_, PortKind::Color | PortKind::Terrain | PortKind::Biome | PortKind::Vector) => Surface::Colour,
         (Some(l), _) => l.surface,
+        // The Map Output's thumbnail is the map as it comes out: its
+        // colours, even with the thumbnails in clay.
+        (None, _) if whole_map && colors.is_some() => Surface::Colour,
         (None, _) => thumb_surface,
     };
+    // No colour wired, none shown: the clay, not tints nobody asked for.
+    let surface = if colors.is_none() { Surface::Clay } else { surface };
     let relief = Relief { heights: &heights, colors: colors.as_ref(), sea };
     let overlay = match cut {
         Some(m) => {

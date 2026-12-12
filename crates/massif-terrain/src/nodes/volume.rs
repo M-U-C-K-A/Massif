@@ -76,7 +76,7 @@ fn from_height(ctx: &Ctx, origin: [i32; 3], rasters: &[Option<&Grid>], _: &[Opti
     for k in 0..BRICK {
         for i in 0..BRICK {
             // Sample (x, z) of level 0 is the block from the terrain's corner.
-            let h = column(ctx, rasters[0], x0 + i, z0 + k, ctx.space.sea_level);
+            let h = ctx.space.world_y(column(ctx, rasters[0], x0 + i, z0 + k, ctx.space.sea_level));
             for j in 0..BRICK {
                 // The block's middle against the ground's height.
                 b.data[((j * BRICK + k) * BRICK + i) as usize] = (y0 + j) as f32 + 0.5 - h;
@@ -552,7 +552,7 @@ fn limit(ctx: &Ctx, _: [i32; 3], rasters: &[Option<&Grid>], volumes: &[Option<&B
         let m = column(ctx, rasters[1], x, z, 1.0);
         room = room.max((0.5 - m) * 2.0 * (fade + 1.0));
         if under {
-            room = room.max(fy - (column(ctx, rasters[2], x, z, 0.0) - cover));
+            room = room.max(fy - (ctx.space.world_y(column(ctx, rasters[2], x, z, 0.0)) - cover));
         }
         // Intersect, rounded over the fade.
         -smin(-d, -(room + fade), fade)

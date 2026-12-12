@@ -717,6 +717,7 @@ impl TerrainPanel {
         self.space.size = graph.terrain.size;
         self.space.seed = graph.terrain.seed;
         self.space.sea_level = graph.terrain.sea_in(self.world_sea);
+        massif_terrain::compile::settle_ground(&graph, &mut self.space, self.world_sea);
         self.layout = Layout::of(&graph);
         self.graph = graph;
         self.updated = None;
@@ -765,7 +766,8 @@ impl TerrainPanel {
     }
 
     /// Brings every node of the graph just opened up to the latest version
-    /// of its type, inside its composites too, unless its author kept their
+    /// of its type, inside its composites too, and its copies of Workshop
+    /// composites up to their package's, unless its author kept their
     /// versions: what the map makes changes, and is written back as an edit
     /// is. The canvas says how many, with Undo.
     pub fn update_opened(&mut self) {
@@ -773,7 +775,7 @@ impl TerrainPanel {
             return;
         }
         let before = self.graph.clone();
-        let n = massif_terrain::update::all(&mut self.graph);
+        let n = massif_terrain::update::all(&mut self.graph) + crate::workshop::follow_packages(&mut self.graph, &crate::workshop::composites());
         if n > 0 {
             self.updated = Some((n, before));
             self.revision += 1;
@@ -864,6 +866,7 @@ impl TerrainPanel {
         space.seed = terrain.seed;
         self.world_sea = space.sea_level;
         space.sea_level = terrain.sea_in(space.sea_level);
+        massif_terrain::compile::settle_ground(self.root_graph(), &mut space, self.world_sea);
         self.space = space;
         let dim = doc.dimension();
         self.map_side = dim.bounds().map(|_| {
@@ -1501,6 +1504,11 @@ impl TerrainPanel {
         self.outer.first().map_or(&self.graph.terrain, |o| &o.graph.terrain)
     }
 
+    /// The document's own graph (outside every composite).
+    pub fn root_graph(&self) -> &Graph {
+        self.outer.first().map_or(&self.graph, |o| &o.graph)
+    }
+
     /// The document's own nodes (outside every composite).
     pub fn root_nodes(&self) -> &BTreeMap<String, Node> {
         self.outer.first().map_or(&self.graph.nodes, |o| &o.graph.nodes)
@@ -1949,6 +1957,7 @@ impl TerrainPanel {
         let stem = stem.trim_matches('_').replace("__", "_");
         let stem = if stem.is_empty() { "composite".to_owned() } else { stem };
         let mut component = c.component.clone();
+        component.source = format!("{}@{}", c.key, c.component.version);
         component.version = 1;
         // Its nodes at the latest versions, as a graph opened.
         for n in component.nodes.values_mut() {

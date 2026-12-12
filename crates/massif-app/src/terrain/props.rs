@@ -1101,7 +1101,8 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
                 let mut x = *x;
                 let decimals = if unit == Unit::Blocks || unit == Unit::Degrees || soft[1] - soft[0] >= 200.0 { 0 } else if soft[1] - soft[0] >= 10.0 { 1 } else { 2 };
                 let range = slider_range(q.name, unit, soft, p.space.size as f64);
-                let r = ui.add(widgets::Field::new(&mut x, range).suffix(unit.suffix()).max_decimals(decimals).clamping(egui::SliderClamping::Never).width(width));
+                let per = share(&p.graph.nodes[id].kind, q.name, unit, p.space.size as f64);
+                let r = unit_field(ui, &mut x, range, unit, per, decimals, width);
                 if r.changed() {
                     set(p, id, q, &Value::Num(x.clamp(min, typed_max(q.name, unit, max))));
                 }
@@ -1508,6 +1509,41 @@ pub fn gradient_editor(ui: &mut Ui, id: &str, stops: &mut Vec<(f64, [f32; 3])>) 
 
 /// Points placed on the terrain, as a table: position in blocks and each
 /// value, a point added or removed.
+/// How many percent one of a setting's stored units shows as: the graph's
+/// lengths are shares of the terrain's side, its heights of its height
+/// range (which the Map Output puts in the world), never blocks; `None`
+/// for what stays in the world's blocks: the Map Output's, volumes',
+/// forests', structures' and villages' (map blocks), caves'.
+pub(crate) fn share(kind: &str, name: &str, unit: Unit, size: f64) -> Option<f64> {
+    use massif_terrain::registry::Family;
+    if unit != Unit::Blocks {
+        return None;
+    }
+    let family = massif_terrain::registry::spec(kind).map(|s| s.family);
+    if matches!(family, Some(Family::Output | Family::Volume | Family::Geometry)) || kind.contains("village") || kind.contains("cave") {
+        return None;
+    }
+    Some(if massif_terrain::registry::is_span(name, unit) { 100.0 / size.max(1.0) } else { 100.0 / massif_terrain::compile::HEIGHT_RANGE as f64 })
+}
+
+/// A field for a number of `unit`, in percent when [`share`] gives `per`.
+fn unit_field(ui: &mut Ui, x: &mut f64, range: std::ops::RangeInclusive<f64>, unit: Unit, per: Option<f64>, decimals: usize, width: f32) -> egui::Response {
+    let Some(k) = per else {
+        return ui.add(widgets::Field::new(x, range).suffix(unit.suffix()).max_decimals(decimals).clamping(egui::SliderClamping::Never).width(width));
+    };
+    let mut y = *x * k;
+    let (lo, hi) = (*range.start() * k, *range.end() * k);
+    // A height's slider goes past the top of the range (up to twice it):
+    // the Map Output lays the range in the world.
+    let vertical = (k - 100.0 / massif_terrain::compile::HEIGHT_RANGE as f64).abs() < 1e-12;
+    let hi = if vertical && lo >= 0.0 { hi.max(200.0) } else { hi };
+    let r = ui.add(widgets::Field::new(&mut y, lo..=hi).suffix(" %").max_decimals(if hi - lo >= 20.0 { 1 } else { 2 }).clamping(egui::SliderClamping::Never).width(width));
+    if r.changed() {
+        *x = y / k;
+    }
+    r
+}
+
 pub(super) fn points_table(ui: &mut Ui, id: &str, fields: &'static [massif_terrain::registry::Field], pts: &mut Vec<Point>, max: usize, size: f64) -> bool {
     let pal = Palette::of(ui);
     let mut changed = false;
@@ -1536,7 +1572,8 @@ pub(super) fn points_table(ui: &mut Ui, id: &str, fields: &'static [massif_terra
                 let label = super::text::name(f.label);
                 widgets::row(ui, label, |ui| {
                     let mut v = pt.values[j];
-                    if ui.add(widgets::Field::new(&mut v, f.min..=f.max).suffix(f.unit.suffix()).width(150.0)).changed() {
+                    let per = share("", f.name, f.unit, size);
+                    if unit_field(ui, &mut v, f.min..=f.max, f.unit, per, 2, 150.0).changed() {
                         pt.values[j] = v;
                         changed = true;
                     }

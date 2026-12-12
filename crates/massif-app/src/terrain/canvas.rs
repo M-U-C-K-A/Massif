@@ -2208,7 +2208,10 @@ pub fn node_title(p: &TerrainPanel, id: &str, shape: &NodeShape) -> String {
     }
     let mut title = shape.label.clone();
     if let Some(spec) = shape.spec() {
-        let choice = spec.params.iter().find(|q| matches!(q.kind, ParamKind::Choice { .. }) && q.section == registry::Section::Main);
+        // The Map Output's blocks for its colours, said only with colours
+        // wired.
+        let unused = |q: &registry::ParamSpec| q.name == "albedo_palette" && !node.inputs.contains_key("albedo");
+        let choice = spec.params.iter().find(|q| matches!(q.kind, ParamKind::Choice { .. }) && q.section == registry::Section::Main && !unused(q));
         if let Some(q) = choice
             && let ParamKind::Choice { options, default } = q.kind
         {

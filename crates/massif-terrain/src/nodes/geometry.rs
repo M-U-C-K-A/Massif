@@ -59,7 +59,7 @@ fn scatter(ctx: &Ctx, rasters: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Sy
             if u(3) as f32 >= sample(rasters[0], bx, bz, 1.0) {
                 continue;
             }
-            let y = sample(rasters[1], bx, bz, ctx.space.sea_level);
+            let y = ctx.space.world_y(sample(rasters[1], bx, bz, ctx.space.sea_level));
             let (wx, wz) = ctx.space.world(bx, bz);
             let pos = [wx, y as f64, wz];
             items.push(Point { pos, turn: (u(4) * 360.0) as f32, scale: 1.0, id: ((j as u64) << 32) | i as u64, kind: String::new(), attrs: Attrs::new() });

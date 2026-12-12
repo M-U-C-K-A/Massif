@@ -683,7 +683,10 @@ value (an Eroded Massif 2 updated keeps its size of 1,800), and a node whose new
 version no longer has a setting it sets or an input it is given (renamed,
 or gone) keeps its version, which still works. The canvas then says how many
 nodes were updated, as the relief (and the blocks, and the export) may
-differ. **Undo** there puts back the versions the nodes had and keeps them
+differ. A copy of a Workshop composite follows its package the same way:
+when the package brings a new version of it (Caldera 1.1.0's Size, where 1
+spans the terrain), the graph's copy becomes that version, its settings
+kept, and is counted with the nodes. **Undo** there puts back the versions the nodes had and keeps them
 whenever the graph is opened again; **Update to the latest version**, in a
 node's menu (right click), still updates one of them.
 
@@ -992,8 +995,9 @@ The viewer shows the node viewed, or the active Map Output, lit as a
 render: a sun from the north-west, soft shadows, light from the sky in
 the hollows. **2D** shows it from above; **3D** from a camera turning
 around it. **Clay** shows the shape alone, in neutral grey, as Gaea does;
-**Colours** shows the ground's colours (the Albedo reaching it, or tints
-by height when there is none). In 3D, **Sides** walls the relief down
+**Colours** shows the ground's colours, the Albedo reaching it: with
+none wired, the clay too, as Apply then lays no blocks of its own and the
+map keeps its terrains and biomes. In 3D, **Sides** walls the relief down
 to its base, as a block; released, the surface shows alone, as a sheet.
 These choices of how to look (2D or 3D, Clay, Sides, the relief, the
 mask, contours, the background, the resolution, the sun, the clouds, the
@@ -1057,12 +1061,25 @@ another side stops it too.
   cannot give it for this graph, and its tooltip says why. **The terrain
   is the graph's, not the map's.** Its **Terrain size** is its own scale,
   4,096 blocks unless set (a power of two, from 512), what every length in
-  the graph is measured against; the map never changes it. **Apply**
-  stretches the terrain over the map, heights kept: the same graph over a
-  map of 2,048, 6,400 or 12,000 blocks gives the same relief, a volcano of
-  Size 0.71 spanning the same share of each, with more or less detail a
-  block (a terrain of 4,096 blocks over a map of 6,400 is stretched ×1.56,
-  made at a sample about every block). The map's **Apply** menu (the arrow
+  the graph is measured against; the map never changes it. In Node
+  Properties the graph's lengths read as shares of the terrain's side and
+  its heights as shares of its height range, in percent, never blocks: a
+  Mountain 64 % wide covers 64 % of the terrain on any map, a Volcano of
+  Size 1 the whole of it. **Apply** stretches the terrain over the map:
+  the same graph over a map of 2,048, 6,400 or 12,000 blocks gives the
+  same relief, a volcano spanning the same share of each, with more or less
+  detail a block (a terrain of 4,096 blocks over a map of 6,400 is
+  stretched ×1.56, made at a sample about every block). The Map Output's
+  **Heights** say where its heights stand in the world: **Keep
+  proportions** (a new graph's) shrinks them about the world's sea level as
+  much as the terrain when the map is smaller, so that its slopes stay as
+  steep and what stood over the sea still does (a quarter as high over the
+  sea on a map of 1,024 blocks for a terrain of 4,096), and never
+  stretches them taller on a larger map; **World range** lays the terrain's height
+  range from **Ground from Y** to **Ground to Y** whatever the map's size.
+  Graphs made before 1.5.2 keep World range from 0 to 320, a unit a block,
+  and apply as they did. The world's things stay in blocks: the sea level,
+  the Map Output's range, volumes, caves, forests and villages. The map's **Apply** menu (the arrow
   beside it) says how much, and its **Terrain** row lays it **At its
   scale** instead: a block of the terrain a block of the map, its square
   around the map's middle. Forests keep their spacing and villages their

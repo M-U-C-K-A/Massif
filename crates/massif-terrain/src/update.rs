@@ -52,6 +52,11 @@ pub fn update_of(node: &Node) -> Option<String> {
             return None;
         }
     }
+    // A Volcano with none placed stands one its version sizes from the
+    // terrain: 3 sizes it otherwise, so such a node keeps its version.
+    if node.kind == "mountain.volcano@2" && kind == "mountain.volcano@3" && node.params.get("volcanoes").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()) {
+        return None;
+    }
     // A choice the new version no longer offers (a Volcano's Caldera)
     // would not read either.
     if registry::spec(&kind).is_some_and(|spec| !accepts(spec, node)) {

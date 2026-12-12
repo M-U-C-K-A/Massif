@@ -71,3 +71,35 @@ fn a_graph_builds_into_a_world() {
     let rock = world.registry.terrain_by_name("Rock").unwrap().0 as f32;
     assert!(terrains.contains(&rock) && terrains.iter().any(|t| *t != rock));
 }
+
+/// The Map Output keeps a graph's proportions: laid over a map smaller
+/// than the terrain, its heights shrink about the sea level as its width
+/// does (a quarter on a map of 1,024 blocks for a terrain of 4,096), never
+/// stretched taller on a larger map; World range lays the range from Ground from to Ground to;
+/// a graph saved before (version 5) keeps a unit a block.
+#[test]
+fn heights_keep_their_proportions_on_any_map() {
+    use massif_terrain::kernel::NoEnv;
+    use massif_terrain::space::Space;
+    let top = |json: &str, map: f64| -> f32 {
+        let g = Graph::from_json(json).unwrap();
+        let mut space = Space::new(4096);
+        space.scale = map / 4096.0;
+        let (c, _) = compile_in(&g, space, 256, Arc::new(NoEnv));
+        let e = Engine::new(Default::default());
+        let (_, out) = outputs(&e, &c, c.space.lod_for(256), &never).unwrap();
+        out.heights.unwrap().data.iter().copied().fold(f32::MIN, f32::max)
+    };
+    let graph = |version: &str, out: &str| format!(r#"{{ {version} "nodes": {{ "m": {{ "type": "mountain.single", "params": {{ "height": 200, "base": 0 }} }}, "out": {{ "type": "output.map", "inputs": {{ "height": "m.height" }}{out} }} }} }}"#);
+    let new = graph("", "");
+    let (small, own, large) = (top(&new, 1024.0), top(&new, 4096.0), top(&new, 6400.0));
+    assert!(own > 150.0, "the summit at its own scale: {own}");
+    // Space::new's sea level, 62, the heights shrink about.
+    assert!(((small - 62.0) / (own - 62.0) - 0.25).abs() < 0.02, "a quarter as high over the sea on 1,024 blocks: {small} against {own}");
+    assert_eq!(large, own, "never taller on a larger map");
+    let old = graph(r#""version": 5,"#, "");
+    assert_eq!(top(&old, 1024.0), own, "a graph saved before keeps its heights");
+    let range = graph("", r#", "params": { "heights": "range", "y_min": 40, "y_max": 200 }"#);
+    let want = 40.0 + own * (160.0 / 320.0);
+    assert!((top(&range, 1024.0) - want).abs() < 0.5, "World range: {} against {want}", top(&range, 1024.0));
+}

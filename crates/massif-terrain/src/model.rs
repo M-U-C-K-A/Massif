@@ -38,7 +38,7 @@ pub const FORMAT: &str = "massif.terrain-graph";
 /// without choices grow as their species says, at the game's sizes in a new
 /// map; those of before are written `oak@grand`. 5: a new Forest grows
 /// on soil only; those of before grow on any ground (`grows_on: "any"`).
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 fn format_name() -> String {
     FORMAT.to_owned()
@@ -261,6 +261,11 @@ pub struct Component {
     /// graphs using it still load and work.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// A copy of a Workshop composite: where it came from,
+    /// `workshop:<package id>/<name>@<its version there>`, so that it
+    /// follows the package's later versions; empty for the graph's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<PortDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -279,7 +284,7 @@ pub struct Component {
 
 impl Default for Component {
     fn default() -> Self {
-        Self { version: 1, label: String::new(), category: String::new(), summary: String::new(), hidden: false, inputs: Vec::new(), outputs: Vec::new(), exposed: Vec::new(), nodes: BTreeMap::new(), ui: BTreeMap::new(), frames: BTreeMap::new() }
+        Self { version: 1, label: String::new(), category: String::new(), summary: String::new(), hidden: false, source: String::new(), inputs: Vec::new(), outputs: Vec::new(), exposed: Vec::new(), nodes: BTreeMap::new(), ui: BTreeMap::new(), frames: BTreeMap::new() }
     }
 }
 
@@ -495,6 +500,14 @@ impl Graph {
         }
         if self.version >= VERSION {
             return;
+        }
+        if self.version < 6 {
+            // Heights were blocks of the world: the Map Output keeps them so.
+            for n in self.nodes.values_mut().chain(self.components.values_mut().flat_map(|c| c.nodes.values_mut())) {
+                if n.kind == "output.map" && !n.params.contains_key("heights") {
+                    n.params.insert("heights".to_owned(), serde_json::Value::from("range"));
+                }
+            }
         }
         if self.version < 4 {
             grand_forests(&mut self.nodes);

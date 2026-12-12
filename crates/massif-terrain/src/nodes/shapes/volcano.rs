@@ -241,6 +241,48 @@ impl Cone {
     }
 }
 
+/// Version 3: Size says how much of the terrain a volcano covers when
+/// none is placed: at 1 its foot, or a collapsed caldera's rim, spans the
+/// whole terrain; 0.8 by default. Its flanks are plain cone, ravines and
+/// gullies unless asked: no lava flows, smaller cones or breach by default.
+/// Placed volcanoes are 2's.
+pub static VOLCANO_3: NodeSpec = NodeSpec {
+    version: 3,
+    params: &[
+        ParamSpec::points("volcanoes", "Volcanoes", FIELDS, 16, "The volcanoes, placed on the viewer, each with its height and radius."),
+        ParamSpec::choice("kind", "Kind", KINDS, "strato", "The kind of volcano: its profile and its crater."),
+        ParamSpec::float("base", "Base", Unit::Blocks, 70.0, -2048.0, 4096.0, "The height of the ground around it, in blocks (0 to add it to another relief).").soft(-64.0, 320.0),
+        ParamSpec::float("size", "Size", Unit::Ratio, 0.8, 0.05, 4.0, "How much of the terrain the volcano covers when none is placed: at 1 its foot, or a collapsed caldera's rim, spans the whole terrain. Placed volcanoes: their radius times this.").soft(0.1, 1.5),
+        ParamSpec::float("crater", "Crater", Unit::Ratio, 0.1, 0.0, 0.6, "How wide the crater is, as a share of the radius.").section(Section::Shape),
+        ParamSpec::float("crater_depth", "Crater depth", Unit::Blocks, 30.0, 0.0, 1024.0, "How far below the rim the crater's floor lies, in blocks.").soft(0.0, 200.0).section(Section::Shape),
+        ParamSpec::float("breach", "Breach", Unit::Ratio, 0.0, 0.0, 1.0, "How deeply the crater's rim is broken on one side, a ravine running down from the gap.").section(Section::Shape),
+        ParamSpec::float("gullies", "Gullies", Unit::Ratio, 0.6, 0.0, 1.0, "How deeply ravines and gullies cut the flanks.").section(Section::Shape),
+        ParamSpec::int("gully_count", "Gully count", 18, 3, 96, "How many ravines run down each volcano; finer gullies branch between them.").section(Section::Shape),
+        ParamSpec::int("flows", "Lava flows", 0, 0, 16, "How many young lava flows stand over the flanks of each volcano.").section(Section::Shape),
+        ParamSpec::float("erosion", "Erosion", Unit::Ratio, 0.0, 0.0, 1.0, "How worn the flanks are: deeper gullies and sharper ridges between them.").section(Section::Shape),
+        ParamSpec::float("lake", "Lake", Unit::Blocks, 0.0, 0.0, 1024.0, "How deep the water stands over the crater's floor, in blocks (0: dry); its surface comes out of Water, for the Map's Water.").soft(0.0, 120.0).section(Section::Shape),
+        ParamSpec::int("cones", "Cones", 0, 0, 16, "How many smaller cones stand on each volcano's flanks.").section(Section::Shape),
+        ParamSpec::float("roughness", "Roughness", Unit::Ratio, 0.4, 0.0, 1.0, "How much small relief it carries.").section(Section::Detail),
+        ParamSpec::seed(),
+    ],
+    kernel: Kernel::Point { cpu: volcano3_cpu, gpu: None },
+    ..VOLCANO_2
+};
+
+fn volcano3_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+    let p = ctx.params;
+    if !p.points("volcanoes").is_empty() {
+        return volcano2_cpu(ctx, inputs, out);
+    }
+    // One volcano in the middle, its radius at Size 1 half the terrain's
+    // side, a collapsed caldera's (whose rim is 0.3 of its radius at
+    // least) its rim's.
+    let crater = if p.choice("kind") == "collapsed" { (p.f("crater") as f64).max(0.3) } else { 1.0 };
+    let one = vec![Point { x: 0.5, z: 0.5, values: vec![180.0, ctx.space.size as f64 * 0.5 / crater] }];
+    let params = p.with_points("volcanoes", one);
+    volcano2_cpu(&Ctx { params: &params, ..*ctx }, inputs, out)
+}
+
 fn volcano2_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let p = ctx.params;
     if p.choice("kind") == "collapsed" {

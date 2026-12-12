@@ -186,6 +186,43 @@ impl Compiled {
     }
 }
 
+/// Where the graph's heights stand in the world, as its active Map Output
+/// says, for a terrain stretched `scale` times over the map of sea level
+/// `sea`: the world's height of the graph's `h` is `y0 + h · gain` (see
+/// [`Space::ground`]). Keep proportions (a new graph's): shrunk about the
+/// sea level as much as the terrain is, never stretched taller, so that
+/// what stood over the sea still does; World range: the graph's
+/// [`HEIGHT_RANGE`] from Ground from to Ground to (a graph of before, 0 to
+/// 320: a unit a block).
+pub fn ground_range(graph: &Graph, scale: f64, sea: f32) -> (f32, f32) {
+    let out = graph.nodes.values().filter(|n| n.kind == "output.map").find(|n| n.params.get("active").and_then(|v| v.as_bool()) != Some(false));
+    let get = |name: &str, default: f64| out.and_then(|n| n.params.get(name)).and_then(|v| v.as_f64()).unwrap_or(default) as f32;
+    if out.and_then(|n| n.params.get("heights")).and_then(|v| v.as_str()) == Some("range") {
+        let lo = get("y_min", 0.0);
+        let gain = (get("y_max", HEIGHT_RANGE as f64) - lo) / HEIGHT_RANGE;
+        (lo, if gain.abs() < 1e-3 { 1e-3 } else { gain })
+    } else {
+        let gain = scale.min(1.0) as f32;
+        (sea * (1.0 - gain), gain)
+    }
+}
+
+/// The graph's ground range into `space` (see [`ground_range`]), its sea,
+/// a height of the world, brought into the graph's heights.
+/// `world_sea` is the world's sea level, which Keep proportions shrinks the
+/// heights about, the graph's sea or not.
+pub fn settle_ground(graph: &Graph, space: &mut Space, world_sea: f32) {
+    space.ground = ground_range(graph, space.scale, world_sea);
+    if space.has_sea() {
+        space.sea_level = space.graph_y(space.sea_level).max(crate::model::NO_SEA + 1.0);
+    }
+}
+
+/// The span of the graph's heights, 0 to 100 % of the terrain's height,
+/// in the graph's own units: what the Map Output's ground range spreads
+/// over the world.
+pub const HEIGHT_RANGE: f32 = 320.0;
+
 /// An input as written: the node and output it comes from, and what goes
 /// between.
 #[derive(Debug, Clone)]
@@ -232,7 +269,9 @@ pub fn compile_in(graph: &Graph, mut space: Space, sim_res: u32, env: Arc<dyn En
         space.size = own;
     }
     space.seed = graph.terrain.seed;
+    let world_sea = space.sea_level;
     space.sea_level = graph.terrain.sea_in(space.sea_level);
+    settle_ground(graph, &mut space, world_sea);
 
     // Each node's type, settings and inputs.
     struct Pending {
@@ -519,6 +558,10 @@ impl Builder {
         }
         h.write_u32(self.space.size);
         h.write_u32(self.space.sea_level.to_bits());
+        if self.space.ground != (0.0, 1.0) {
+            h.write_u32(self.space.ground.0.to_bits());
+            h.write_u32(self.space.ground.1.to_bits());
+        }
         if matches!(spec.kernel, Kernel::Global { .. } | Kernel::Stats { .. } | Kernel::Geometry { .. }) {
             h.write_u32(self.sim_res);
         }

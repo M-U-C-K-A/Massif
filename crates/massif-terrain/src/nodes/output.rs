@@ -22,6 +22,12 @@ const PALETTES: &[Choice] = &[
     Choice { value: "every", label: "Every block", help: "Every full block of the game." },
 ];
 
+/// How the Map Output lays the graph's heights in the world.
+const HEIGHTS: &[Choice] = &[
+    Choice { value: "proportions", label: "Keep proportions", help: "The terrain's heights shrunk about the sea level as much as its width when Apply lays it over a smaller map, so that its slopes stay as steep and what stood over the sea still does; never stretched taller than its own (a world stops at 320)." },
+    Choice { value: "range", label: "World range", help: "The terrain's height range from Ground from to Ground to, whatever the map's size (graphs made before 1.5.2: 0 to 320, a unit a block)." },
+];
+
 pub static MAP: NodeSpec = NodeSpec {
     id: "output.map",
     label: "Map output",
@@ -72,6 +78,9 @@ pub static MAP: NodeSpec = NodeSpec {
         ParamSpec::flag("active", "Active", true, "Whether the map takes this output, when the graph has several."),
         ParamSpec::choice("albedo_palette", "Albedo blocks", PALETTES, "natural", "The blocks Albedo and the levels' colours turn into."),
         ParamSpec::flag("paint_biomes", "Paint biomes", false, "Paints the ground to suit the biomes: sand in the deserts, snow in the tundra."),
+        ParamSpec::choice("heights", "Heights", HEIGHTS, "proportions", "How the graph's heights stand in the world. Its heights are shares of the terrain's height range, its lengths of its side, so that it keeps its look whatever the map's size."),
+        ParamSpec::float("y_min", "Ground from Y", crate::registry::Unit::Blocks, 0.0, -64.0, 320.0, "With World range: the world height the bottom of the terrain's height range (0 %) stands at.").soft(-64.0, 320.0),
+        ParamSpec::float("y_max", "Ground to Y", crate::registry::Unit::Blocks, 320.0, -64.0, 320.0, "With World range: the world height the top of the terrain's height range (100 %) stands at; lower it for a gentler relief.").soft(-64.0, 320.0),
     ],
     kernel: Kernel::Output,
     ..NodeSpec::BASE
