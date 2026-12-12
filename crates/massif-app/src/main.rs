@@ -84,6 +84,8 @@ mod snowfall_ui;
 mod populate_ui;
 mod species_ui;
 mod grow_trees;
+mod tree_atlas;
+mod tree_view;
 mod reticle;
 mod run_script;
 mod road_draft;

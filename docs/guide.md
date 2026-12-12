@@ -1619,13 +1619,15 @@ of the map's own) and change what makes it:
 | Scale | **Game**: the game's sizes, an oak 5 to 8 blocks tall on a trunk of one with its leaves within reach, a spruce 7 to 11, the giants as the game's dark oak and mega spruce on trunks of two by two. **Grand**: trees two to four times as tall, as every tree of Massif was before 1.5.1. Switching a built-in species takes its settings at the other sizes |
 | Blocks | **Survival**: only logs and leaves, the blocks a tree of the game has. **Detailed**: thin branches of fences and walls, trunks that flare at their foot with stairs and slabs |
 | Block set | **Minecraft**, the game's blocks, or **Conquest Reforged** (Experimental): the mod's logs, log branches of every thickness, bark, leaves and needle plates, by the part of the tree they make; its Wood and Leaves lists are the mod's. A map of them is for the mod |
-| Engine | **Rules**, the trees Massif has always grown. **Growth** (Experimental) grows them limb by limb towards the light, as a real tree fills its crown: a conifer's needles in pads and sprays, a broadleaf's leaves in clumps at its twigs' ends with the sky between them |
+| Engine | **Rules**, the trees Massif has always grown. **Growth** (Experimental) grows them limb by limb towards the light, as a real tree fills its crown: a conifer's needles in pads and sprays, a broadleaf's leaves in clumps at its twigs' ends with the sky between them. With Conquest Reforged and a wood that has the mod's diagonal branches (oak, orange pine, beech, birch, acacia), it lays the tree as the mod's builders do: see below |
 | Form | **Alive**, or **Dead** (broken high up, a few bare limbs left), **Fallen** (lying along the ground, its root plate raised) or **Stump** (cut a block or a few above the ground) |
 | Height, Trunk width | The tree's size, up to 128 blocks tall and 9 across; each seed varies it a little |
 | Limbs | How many limbs leave the trunk, in a spiral (in whorls for a cone) |
 | Droop, Reach for the sun | How much branches bend down under their weight, and turn up to the light |
 | Crown | Cone, Round, Umbrella (flat clumps), Weeping (curtains of leaves), Palm (fronds) |
 | Clump size, Fullness | The clumps of leaves at the ends of the twigs; 0 % for a bare tree |
+| Leaf colour | Yellower or greener: patches of the leaves laid in a yellower or a darker kind, more of them the further from its own (the game's birch or dark oak leaves; the mod's autumn or dark beech, aspen, willow, larch… leaves) |
+| Snow | Layers of snow on the tops of the leaves and limbs open to the sky, on more of them and deeper as it rises |
 | Wood, Leaves | The blocks |
 | More settings | The trunk's flare, how far up it goes, where the limbs start, branch levels (1 to 4), their angle, length and how crooked they grow |
 
@@ -1641,10 +1643,29 @@ off. A bare id grows as the species says. A graph made before 1.5.1 has its
 Forests' built-in species written so (`oak@grand`), so that it grows the
 trees it grew.
 
-The settings stand in two columns beside a large picture of the tree of
-the **Seed**, drawn with its blocks' own textures (the game's, or Conquest
-Reforged's for that block set), and the next four seeds' under it: a click
-takes one.
+**Growth with Conquest Reforged** lays a tree as the mod's builders lay
+theirs by hand, piece by piece. The trunk stands on one block, three
+quarters of a block across, in the mod's pillars and quarter logs, the
+quarter's corner following the trunk as it leans; a trunk thicker than a
+block stands in four quarters round a corner. Each block a limb crosses
+takes the diagonal branch whose shape runs most as the limb does there,
+each piece starting where the last ends, and the limb ends in a spray of
+twigs. No piece floats: every one hangs from the trunk. The leaves lie
+against the wood, never two face to face, in clumps with notches between
+them, the crown starting about a quarter of the way up and the main limbs
+showing where they leave the trunk; a pine's needles (Orange pine with
+Pine needles) lie in pads, clumps with rims and short twigs under them and
+needles standing up at their edges. A tree takes about the blocks a
+hand-built one of its height does: an oak 17 high about two hundred.
+
+The settings stand in two columns beside the tree of the **Seed** in 3D:
+a drag turns it, the wheel zooms, a double click brings it back. Above it,
+**Procedural** shows the tree as it grows before it is laid in blocks, its
+limbs as tapered tubes and its leaves as soft clumps; **Minecraft** and
+**Conquest** show its blocks of that set, each a box of its own textures,
+whatever the species' Block set (they follow it when it changes). What lies
+under the foot shows as patches of the ground, as in the game. The next
+four seeds' trees are under it: a click takes one.
 
 **Save species** keeps the settings as that species in the map, and every
 tree of the map grown from it grows again as it now says — the Forest

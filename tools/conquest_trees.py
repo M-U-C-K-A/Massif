@@ -80,6 +80,30 @@ for l, (plate, top) in PLATES.items():
         v["needle_top"] = f"{top}[layers=8,toggle=1]"
         v["needle_top_b"] = f"{top}[layers=8,toggle=2]"
 
+# A species' Leaf colour mixes in its leaves' yellower kind (below 0) or
+# darker one (above 0), where the mod has them.
+TONES = {
+    "conquest:beech_tree_leaves": ("conquest:faded_autumnal_beech_tree_leaves", "conquest:dark_beech_tree_leaves"),
+    "conquest:dark_beech_tree_leaves": ("conquest:beech_tree_leaves", None),
+    "conquest:aspen_leaves": ("conquest:autumnal_aspen_leaves", None),
+    "conquest:weeping_willow_leaves": ("conquest:yellow_autumnal_weeping_willow_leaves", None),
+    "conquest:horse_chestnut_leaves": ("conquest:autumnal_horse_chestnut_leaves", None),
+    "conquest:larch_needles": ("conquest:yellow_autumnal_larch_needles", None),
+    "conquest:light_spruce_needles": (None, "conquest:dark_spruce_needles"),
+    "conquest:dark_spruce_needles": ("conquest:light_spruce_needles", None),
+    "conquest:light_cypress_leaves": (None, "conquest:cypress_leaves"),
+    "conquest:cypress_leaves": ("conquest:light_cypress_leaves", None),
+    "oak": ("minecraft:birch_leaves", "minecraft:dark_oak_leaves"),
+    "dark_oak": ("minecraft:oak_leaves", None),
+    "birch": (None, "minecraft:oak_leaves"),
+}
+for l, (warm, dark) in TONES.items():
+    v = leaves.setdefault(l, {})
+    for k, b in [("warm_leaves", warm), ("dark_leaves", dark)]:
+        if b:
+            assert b.startswith("minecraft:") or has(b), b
+            v[k] = b
+
 THICK = ["5", "1", "4", "2", "3"]  # The pillars' and stumps' layers, 2 to 12 pixels wide.
 SIDES = ["east", "north", "south", "up", "west"]
 def r(block, shape="Plain", mossy=None):
@@ -108,6 +132,7 @@ roles = {
     "GroundLight": r("minecraft:coarse_dirt"),
     "Vine": r("minecraft:vine", "Vine"),
     "Moss": r("minecraft:moss_carpet"),
+    "Snow": r("minecraft:snow", "Layers"),
 }
 wood_table = {w: wood_vars(w) for w in woods}
 # Scots pine: orange above, grey and furrowed below.
@@ -143,6 +168,63 @@ out = {
     "props": props,
     "facing_in": FACING_IN,
 }
+# Pieces laid by their shape (tools/conquest_tubes.json, from the mod's
+# models): for each wood the mod has every one of them for, its trunk then
+# stands in quarter logs and pillars and its limbs in diagonal branches.
+shapes = json.load(open(__file__.rsplit("/", 1)[0] + "/conquest_tubes.json"))
+families = sorted({e["family"] for k in shapes for e in shapes[k]})
+
+
+def piece(e):
+    names = rows["conquest:" + e["family"].replace("{w}", "oak")]
+    values = {"waterlogged": "false", "extension_toggle": "false", "down": "false", **e["state"]}
+    return "conquest:" + e["family"].replace("{w}", "{tube_wood}") + "[" + ",".join(f"{n}={values[n]}" for n in sorted(names)) + "]"
+
+
+def mossy(e):
+    return piece(e).replace("conquest:", "conquest:{tube_moss}", 1)
+
+
+for w in woods:
+    if all(has("conquest:" + f.replace("{w}", w)) for f in families):
+        wood_table.setdefault(w, {})["tube_wood"] = w
+        if has(f"conquest:mossy_{w}_log_vertical_quarter") and has(f"conquest:mossy_{w}_log_stump"):
+            wood_table[w]["tube_moss"] = "mossy_"
+out["tubes"] = {
+    "pieces": [{"block": piece(e), "a": e["a"], "b": e["b"], "r": e["r"]} for e in shapes["pieces"]],
+    "tips": [{"block": piece(e), "reach": e["reach"]} for e in shapes["tips"]],
+    "pillars": [{"block": piece(e), "half": e["half"]} for e in shapes["pillars"]],
+    "quarters": [{"block": piece(e), "corner": e["corner"], "half": e["half"], "mossy": mossy(e)} for e in shapes["quarters"]],
+    "feet": [{"block": piece(e), "half": e["half"], "mossy": mossy(e)} for e in shapes["feet"]],
+}
+# Needles laid as a builder of the mod lays a pine's: in pads of clumps,
+# with rims, needles standing up and twigs hanging under them, facing out.
+FACINGS = {"north": [0, -1], "south": [0, 1], "west": [-1, 0], "east": [1, 0]}
+
+
+def state(name, **values):
+    names = rows[name]
+    values = {"waterlogged": "false", **{k: str(v) for k, v in values.items()}}
+    return name + "[" + ",".join(f"{n}={values[n]}" for n in sorted(names)) + "]"
+
+
+def faced(name, toggles, **values):
+    return [{"block": state(name, facing=f, toggle=t, **values), "out": o} for f, o in FACINGS.items() for t in toggles]
+
+
+def needles(kind):
+    return {
+        "leaves": f"conquest:{kind}_needles",
+        "pad": [state(f"conquest:{kind}_needles_clump", layers=8, toggle=t) for t in (1, 2, 3)],
+        "top": [state(f"conquest:{kind}_needles_top", layers=8, toggle=t) for t in (1, 2, 3)],
+        "rim": faced(f"conquest:{kind}_needles_edge", (1, 2)),
+        "up": faced(f"conquest:upward_{kind}_needles", (1, 2)),
+        "under": faced("conquest:short_orange_pine_underbranches", (1, 2, 3, 4), position=1),
+    }
+
+
+out["tubes"]["needles"] = [needles("pine")] if has("conquest:pine_needles_clump") else []
+out["vars"].update({"tube_wood": "", "tube_moss": ""})
 # Woods the mod does not name: its own blocks by the same names.
 out["vars"].update({k: v.replace("conquest:ash_", "conquest:{wood}_").replace("conquest:mossy_ash_", "conquest:mossy_{wood}_") for k, v in wood_vars("ash").items()})
 json.dump(out, sys.stdout, indent=1, sort_keys=True)

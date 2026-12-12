@@ -44,6 +44,30 @@ const COLUMN: f32 = 330.0;
 /// A tree's picture, and its size in pixels.
 type Picture = (TextureHandle, [usize; 2]);
 
+/// What the picture shows: the tree as it grows, before it is laid in
+/// blocks, or its blocks of the game or of Conquest Reforged, whatever the
+/// species' block set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shown {
+    #[default]
+    Procedural,
+    Minecraft,
+    Conquest,
+}
+
+/// The tree in 3D and the next seeds': as models, or (blocks) as pictures.
+struct Previews {
+    key: String,
+    main: std::sync::Arc<crate::tree_view::Model>,
+    next: Vec<Next>,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum Next {
+    Model(crate::tree_view::Model),
+    Picture(Picture),
+}
+
 /// The dialog of Grow trees.
 pub struct GrowForm {
     /// The species edited, by its id (see `massif_core::species`).
@@ -61,9 +85,12 @@ pub struct GrowForm {
     /// How many variants to add.
     pub count: usize,
     more: bool,
-    /// The pictures of the tree of this seed and of the next ones, and the
-    /// settings they were grown with.
-    pictures: Option<(String, Vec<Picture>)>,
+    /// What the picture shows, and how it is turned.
+    pub shown: Shown,
+    view: crate::tree_view::View,
+    /// The tree of this seed and the next ones', and what they were grown
+    /// of.
+    previews: Option<Previews>,
 }
 
 /// What the dialog wants done.
@@ -80,7 +107,7 @@ pub enum Choice {
 impl GrowForm {
     pub fn new() -> Self {
         let oak = massif_core::species::find(&[], "oak").expect("a built-in species");
-        let mut form = Self { species: String::new(), name: String::new(), params: oak_params(), base: oak_params(), new_name: String::new(), said: None, count: 6, more: false, pictures: None };
+        let mut form = Self { species: String::new(), name: String::new(), params: oak_params(), base: oak_params(), new_name: String::new(), said: None, count: 6, more: false, shown: Shown::Procedural, view: crate::tree_view::View::default(), previews: None };
         form.pick(&oak);
         form
     }
@@ -227,6 +254,10 @@ impl GrowForm {
                 let conquest = p.block_set.is_some();
                 if let Some(k) = crate::widgets::button_group(ui, "grow set", &["Minecraft", "Conquest Reforged"], &[!conquest, conquest]) {
                     p.block_set = (k == 1).then(|| Box::new(conquest_set().clone()));
+                    // (The blocks shown follow.)
+                    if self.shown != Shown::Procedural {
+                        self.shown = if k == 1 { Shown::Conquest } else { Shown::Minecraft };
+                    }
                     // (A wood or leaves the other set does not have: oak's.)
                     let (woods, leaves) = offered(p.block_set.as_deref());
                     if !woods.contains(&p.wood) {
@@ -312,6 +343,22 @@ impl GrowForm {
             row(ui, tr!("Fullness"), |ui| {
                 ui.add(percent(&mut p.leaf_density)).on_hover_text(tr!("0% for a bare tree"));
             });
+            row(ui, tr!("Leaf colour"), |ui| {
+                let field = Field::new(&mut p.foliage, -1.0..=1.0).custom_parser(crate::widgets::parse_percent).custom_formatter(|v, _| {
+                    let n = (v.abs() * 100.0).round() as i64;
+                    if n == 0 {
+                        tr!("Its own").to_string()
+                    } else if v < 0.0 {
+                        tr!("{n}% yellower", n).to_string()
+                    } else {
+                        tr!("{n}% greener", n).to_string()
+                    }
+                });
+                ui.add(field).on_hover_text(tr!("Some of the leaves of a yellower or a darker kind, in patches: the game's birch or dark oak leaves, the mod's autumn or dark ones"));
+            });
+            row(ui, tr!("Snow"), |ui| {
+                ui.add(percent(&mut p.snow)).on_hover_text(tr!("Layers of snow on the tops of the leaves and limbs"));
+            });
         });
         head(ui, tr!("Blocks"));
         let (woods, leaves) = offered(p.block_set.as_deref());
@@ -380,59 +427,104 @@ impl GrowForm {
         }
     }
 
-    /// The tree of this seed, and the next seeds' smaller under it: grown
-    /// again when the settings change. Picking one takes its seed.
+    /// The settings of the tree shown: the blocks of the set picked above
+    /// the picture.
+    fn shown_params(&self, seed: u64) -> TreeParams {
+        let mut q = self.params.clone();
+        q.seed = seed;
+        match self.shown {
+            Shown::Procedural => {}
+            Shown::Minecraft => q.block_set = None,
+            Shown::Conquest => q.block_set = Some(Box::new(conquest_set().clone())),
+        }
+        q
+    }
+
+    /// The tree of this seed in 3D (a drag turns it, the wheel zooms), and
+    /// the next seeds' smaller under it: grown again when the settings
+    /// change. Picking one takes its seed.
     fn preview(&mut self, ui: &mut Ui, height: f32, catalogue: Option<&massif_assets::Catalogue>) {
         let pal = Palette::of(ui);
-        let key = format!("{:?} {}", self.params, catalogue.is_some());
-        if self.pictures.as_ref().is_none_or(|(k, _)| *k != key) {
-            let pictures = (0..1 + NEXT)
+        let width = ui.available_width().max(300.0);
+        ui.horizontal(|ui| {
+            let names = [tr!("Procedural"), "Minecraft", "Conquest"];
+            let all = [Shown::Procedural, Shown::Minecraft, Shown::Conquest];
+            if let Some(k) = crate::widgets::button_group(ui, "grow shown", &names, &all.map(|s| s == self.shown)) {
+                self.shown = all[k];
+            }
+        });
+        ui.add_space(6.0);
+        let key = format!("{:?} {:?} {}", self.params, self.shown, catalogue.is_some());
+        if self.previews.as_ref().is_none_or(|p| p.key != key) {
+            let ctx = ui.ctx().clone();
+            let model = |q: &TreeParams| match self.shown {
+                Shown::Procedural => crate::tree_view::plant(&ctx, &massif_core::treegen::plant(q), q.foliage, q.snow),
+                _ => crate::tree_view::blocks(&ctx, &grow(q, "preview"), catalogue),
+            };
+            let main = std::sync::Arc::new(model(&self.shown_params(self.params.seed)));
+            let next = (1..1 + NEXT)
                 .map(|k| {
-                    let mut q = self.params.clone();
-                    q.seed = q.seed.wrapping_add(k as u64);
-                    let tree = grow(&q, "preview");
-                    // With the blocks' textures: a block as wide as fits
-                    // the picture (the next seeds' smaller).
-                    let image = match catalogue {
-                        Some(cat) => {
+                    let q = self.shown_params(self.params.seed.wrapping_add(k as u64));
+                    match (self.shown, catalogue) {
+                        // (The next seeds' blocks as pictures: one texture each.)
+                        (Shown::Minecraft | Shown::Conquest, Some(cat)) => {
+                            let tree = grow(&q, "preview");
                             let across = (tree.size[0] + tree.size[2]) as usize;
-                            let s = if k == 0 { (2400 / across.max(1)).clamp(4, 32) } else { (800 / across.max(1)).clamp(4, 16) };
-                            crate::panels::object_picture_textured(&tree, cat, s)
+                            let image = crate::panels::object_picture_textured(&tree, cat, (800 / across.max(1)).clamp(4, 16));
+                            let size = image.size;
+                            Next::Picture((ctx.load_texture(format!("grown tree {k}"), image, TextureOptions::LINEAR), size))
                         }
-                        None => crate::panels::object_picture(&tree),
-                    };
-                    let size = image.size;
-                    let filter = if catalogue.is_some() { TextureOptions::LINEAR } else { TextureOptions::NEAREST };
-                    (ui.ctx().load_texture(format!("grown tree {k}"), image, filter), size)
+                        _ => Next::Model(model(&q)),
+                    }
                 })
                 .collect();
-            self.pictures = Some((key, pictures));
+            self.previews = Some(Previews { key, main, next });
         }
-        let Some((_, pictures)) = &self.pictures else { return };
-        let width = ui.available_width().max(300.0);
-        // (A picture of textures as large as it fits, one of colours in
-        // whole pixels where they fit.)
-        let smooth = catalogue.is_some();
-        let draw = |ui: &Ui, rect: egui::Rect, (texture, [w, h]): &Picture, hovered: bool| {
-            ui.painter().rect_filled(rect, theme::TILE_RADIUS, if hovered { pal.accent_soft } else { pal.header });
-            let fit = ((rect.width() - 12.0) / *w as f32).min((rect.height() - 12.0) / *h as f32);
-            let scale = if fit >= 1.0 && !smooth { fit.floor() } else { fit };
-            let at = egui::Rect::from_center_size(rect.center(), vec2(*w as f32, *h as f32) * scale);
-            ui.painter().image(texture.id(), at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-        };
+        let Some(previews) = &self.previews else { return };
+        let ground = pal.border;
         let side = (width - 4.0 * (NEXT as f32 - 1.0)) / NEXT as f32;
-        let note = if self.params.block_set.is_some() { 24.0 } else { 0.0 };
-        let (rect, _) = ui.allocate_exact_size(vec2(width, (height - side * 1.2 - 4.0 - note).max(240.0)), egui::Sense::hover());
-        draw(ui, rect, &pictures[0], false);
+        let note = 22.0;
+        let (rect, response) = ui.allocate_exact_size(vec2(width, (height - side * 1.2 - 10.0 - note - 34.0 - 40.0).max(240.0)), egui::Sense::click_and_drag());
+        ui.painter().rect_filled(rect, theme::TILE_RADIUS, pal.header);
+        if response.dragged() {
+            self.view = self.view.dragged(response.drag_delta());
+        }
+        if response.hovered() {
+            let scroll = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+            if scroll != 0.0 {
+                self.view = self.view.scrolled(scroll);
+            }
+            ui.ctx().set_cursor_icon(if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        }
+        if response.double_clicked() {
+            self.view = crate::tree_view::View::default();
+        }
+        previews.main.paint(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect.shrink(10.0), self.view, ground);
+        ui.add_space(8.0);
+        ui.label(RichText::new(tr!("Other seeds: click one to take it")).size(11.5).color(pal.weak).medium());
         ui.add_space(4.0);
         let mut picked = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (k, picture) in pictures.iter().enumerate().skip(1) {
+            for (k, next) in previews.next.iter().enumerate() {
                 let (rect, response) = ui.allocate_exact_size(vec2(side, side * 1.2), egui::Sense::click());
-                draw(ui, rect, picture, response.hovered());
-                let seed = self.params.seed.wrapping_add(k as u64);
-                if response.on_hover_text(tr!("Seed {seed}: click to take it", seed)).clicked() {
+                let seed = self.params.seed.wrapping_add(k as u64 + 1);
+                ui.painter().rect_filled(rect, theme::TILE_RADIUS, if response.hovered() { pal.accent_soft } else { pal.header });
+                if response.hovered() {
+                    ui.painter().rect_stroke(rect, theme::TILE_RADIUS, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui.painter().text(rect.left_bottom() + vec2(8.0, -6.0), egui::Align2::LEFT_BOTTOM, tr!("Seed {seed}", seed), egui::FontId::proportional(11.0), if response.hovered() { pal.text } else { pal.weak });
+                let rect = egui::Rect::from_min_max(rect.min, rect.max - vec2(0.0, 16.0));
+                match next {
+                    Next::Model(m) => m.paint(&ui.painter().with_clip_rect(rect), rect.shrink(6.0), crate::tree_view::View::default(), egui::Color32::TRANSPARENT),
+                    Next::Picture((texture, [w, h])) => {
+                        let fit = ((rect.width() - 12.0) / *w as f32).min((rect.height() - 12.0) / *h as f32);
+                        let at = egui::Rect::from_center_size(rect.center(), vec2(*w as f32, *h as f32) * fit);
+                        ui.painter().image(texture.id(), at, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    }
+                }
+                if response.clicked() {
                     picked = Some(seed);
                 }
             }
@@ -440,10 +532,12 @@ impl GrowForm {
         if let Some(seed) = picked {
             self.params.seed = seed;
         }
-        if self.params.block_set.is_some() {
-            ui.add_space(4.0);
-            ui.label(RichText::new(tr!("Each block as a cube of its textures: the Render side shows the mod's own models, its needles and branches.")).size(11.0).color(pal.weak));
-        }
+        ui.add_space(4.0);
+        let note = match self.shown {
+            Shown::Procedural => tr!("The tree as it grows, before it is laid in blocks. Drag to turn it, scroll to zoom."),
+            _ => tr!("Each block as a box of its textures: the Render side shows the mod's own models. Drag to turn it, scroll to zoom."),
+        };
+        ui.label(RichText::new(note).size(11.0).color(pal.weak));
     }
 }
 

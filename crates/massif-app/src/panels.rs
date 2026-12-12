@@ -1417,10 +1417,14 @@ pub fn object_picture_textured(def: &massif_core::objects::ObjectDef, cat: &mass
             }
         })
         .collect();
-    let (iw, ih) = ((w + l) * s / 2 + s / 2, (w + l) * s / 4 + h * s / 2 + s / 2);
+    // What lies under the foot is in the ground: only the top of its
+    // highest layer shows.
+    let foot = (def.anchor[1] as usize).min(h);
+    let base = foot.saturating_sub(1);
+    let (iw, ih) = ((w + l) * s / 2 + s / 2, (w + l) * s / 4 + (h - base) * s / 2 + s / 2);
     let mut rgba = vec![0u8; iw * ih * 4];
     for d in 0..w + l {
-        for y in 0..h {
+        for y in base..h {
             for x in d.saturating_sub(l - 1)..=d.min(w - 1) {
                 let z = d - x;
                 let k = def.at(x, y, z) as usize;
@@ -1433,11 +1437,16 @@ pub fn object_picture_textured(def: &massif_core::objects::ObjectDef, cat: &mass
                     continue;
                 }
                 let Some((sprite, size, at)) = sprites.get(k) else { continue };
+                let under = y < foot;
                 let (ox, oy) = ((x + l - 1 - z) * s / 2 + at, (x + z) * s / 4 + (h - 1 - y) * s / 2 + at);
                 for sy in 0..*size {
                     for sx in 0..*size {
                         let i = (sy * size + sx) * 4;
                         if sprite[i + 3] < 128 {
+                            continue;
+                        }
+                        // (Its top face only: above the sides' upper edges.)
+                        if under && 4 * sy >= *size + 2 * sx.min(*size - sx) {
                             continue;
                         }
                         let (px, py) = (ox + sx, oy + sy);

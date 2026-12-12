@@ -131,10 +131,19 @@ fn conquest_growth_and_forms_are_choices_of_the_species() {
         Some(Dialog::GrowTrees(f)) => f.params.clone(),
         _ => panic!("the dialog is open"),
     };
-    if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
-        let _ = std::fs::create_dir_all(&dir);
-        h.render().expect("rendered").save(dir.join(format!("grow-trees-minecraft@{}x.png", ppp()))).unwrap();
-    }
+    let shot = |h: &mut egui_kittest::Harness<'_, crate::app::MassifApp>, name: &str| {
+        if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
+            let _ = std::fs::create_dir_all(&dir);
+            h.render().expect("rendered").save(dir.join(format!("grow-trees-{name}@{}x.png", ppp()))).unwrap();
+        }
+    };
+    let shown = |h: &egui_kittest::Harness<'_, crate::app::MassifApp>| match &h.state().dialog {
+        Some(Dialog::GrowTrees(f)) => f.shown,
+        _ => panic!("the dialog is open"),
+    };
+    // The tree as it grows first.
+    assert_eq!(shown(&h), crate::grow_trees::Shown::Procedural);
+    shot(&mut h, "procedural");
     h.get_by_label("Grand").click();
     h.run_steps(4);
     h.get_by_label("Conquest Reforged").click();
@@ -148,18 +157,26 @@ fn conquest_growth_and_forms_are_choices_of_the_species() {
         f.params.leaves = "conquest:beech_tree_leaves".into();
     }
     h.run_steps(20);
-    if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
-        let _ = std::fs::create_dir_all(&dir);
-        h.render().expect("rendered").save(dir.join(format!("grow-trees-conquest@{}x.png", ppp()))).unwrap();
-    }
+    shot(&mut h, "procedural-grand");
+    // Its blocks, the mod's then the game's: the setting stays.
+    h.get_by_label("Conquest").click();
+    h.run_steps(20);
+    assert_eq!(shown(&h), crate::grow_trees::Shown::Conquest);
+    shot(&mut h, "conquest");
+    h.get_all_by_label("Minecraft").last().expect("the picture's Minecraft").click();
+    h.run_steps(20);
+    assert_eq!(shown(&h), crate::grow_trees::Shown::Minecraft);
+    assert!(params(&h).block_set.is_some(), "the picture's blocks leave the species' set alone");
+    shot(&mut h, "minecraft");
+    h.get_by_label("Conquest").click();
     h.get_by_label("Dead").click();
     h.run_steps(20);
     assert_eq!(params(&h).form, Form::Dead);
-    if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
-        h.render().expect("rendered").save(dir.join(format!("grow-trees-conquest-dead@{}x.png", ppp()))).unwrap();
-    }
-    h.get_by_label("Minecraft").click();
+    shot(&mut h, "conquest-dead");
+    // The game's set: the blocks shown follow.
+    h.get_all_by_label("Minecraft").next().expect("the set's Minecraft").click();
     h.run_steps(4);
+    assert_eq!(shown(&h), crate::grow_trees::Shown::Minecraft);
     let p = params(&h);
     assert!(p.block_set.is_none() && p.leaves == "oak", "back to the game's blocks and leaves");
 }

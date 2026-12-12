@@ -65,10 +65,13 @@ pub enum Role {
     Petals,
     /// Moss over old wood near the ground.
     Moss,
+    /// Snow lying on the tops of the leaves and limbs: layers, by a cell's
+    /// count.
+    Snow,
 }
 
 impl Role {
-    pub const ALL: [Role; 21] = [
+    pub const ALL: [Role; 22] = [
         Role::Trunk,
         Role::TrunkThin,
         Role::Bark,
@@ -90,6 +93,7 @@ impl Role {
         Role::Litter,
         Role::Petals,
         Role::Moss,
+        Role::Snow,
     ];
 
     /// The role whose block it takes in a set that gives it none.
@@ -103,7 +107,7 @@ impl Role {
             Role::LeavesEdge | Role::Needles | Role::Top => Some(Role::Leaves),
             Role::GroundLight => Some(Role::Ground),
             Role::Petals => Some(Role::Litter),
-            Role::Trunk | Role::Leaves | Role::Ground | Role::Vine | Role::Litter | Role::Moss => None,
+            Role::Trunk | Role::Leaves | Role::Ground | Role::Vine | Role::Litter | Role::Moss | Role::Snow => None,
         }
     }
 
@@ -155,6 +159,8 @@ pub enum Shape {
     Thickness { prop: String, values: Vec<String> },
     /// `facing` away from the trunk.
     Facing,
+    /// Layers of snow: `layers`, a cell's count (1 to 8).
+    Layers,
 }
 
 /// A role's block in a set.
@@ -230,6 +236,96 @@ pub struct BlockSet {
     /// spruce leaf branches, beside its pine needle edges).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub facing_in: Vec<String>,
+    /// Pieces of wood laid by their shape rather than by role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tubes: Option<Tubes>,
+}
+
+/// Pieces of wood a set lays by their shape, not by role: a mod's diagonal
+/// branches, quarter logs and pillars. A grown tree's trunk then stands in
+/// one block, or in four quarters round a corner, as thin as a hand-built
+/// tree's, and each block a limb crosses takes the piece whose tube runs
+/// most as the limb does there. Blocks are templates as the roles' are; a
+/// wood for which `{tube_wood}` comes out empty has none, and its trees are
+/// laid by role.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Tubes {
+    /// Pieces of limb through a block.
+    pub pieces: Vec<Piece>,
+    /// The ends of limbs: sprays of twigs.
+    pub tips: Vec<Tip>,
+    /// Columns standing in a block's middle, the thinnest first.
+    pub pillars: Vec<Column>,
+    /// Columns standing in a block's corner: four round a corner make a
+    /// trunk.
+    pub quarters: Vec<Quarter>,
+    /// The trunk's foot, the thinnest first.
+    pub feet: Vec<Column>,
+    /// Needles laid in pads rather than as leaves, by the leaves they go
+    /// with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needles: Vec<Needles>,
+}
+
+/// Needles laid as a builder of the mod lays a pine's: pads of clumps, with
+/// rims, needles standing up at their edges and twigs hanging under them,
+/// each facing out from the trunk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Needles {
+    /// The leaves they stand for.
+    pub leaves: String,
+    pub pad: Vec<String>,
+    /// Over the tree's top.
+    pub top: Vec<String>,
+    pub rim: Vec<Faced>,
+    pub up: Vec<Faced>,
+    pub under: Vec<Faced>,
+}
+
+/// A block facing `out` (x, y).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Faced {
+    pub block: String,
+    pub out: [i8; 2],
+}
+
+/// A piece of limb: the tube it draws through its block, from `a` to `b`
+/// (x east, y south, z up, 0 to 1 across the block), and its radius.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Piece {
+    pub block: String,
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub r: f32,
+}
+
+/// A spray of twigs at a limb's end, and the way it reaches (x, y) from
+/// its block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tip {
+    pub block: String,
+    pub reach: [f32; 2],
+}
+
+/// A standing column: half its width, and its block where moss has grown
+/// over it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    pub block: String,
+    pub half: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mossy: Option<String>,
+}
+
+/// A column in the corner (x, y: −1 or 1) of its block, as wide as half
+/// the trunk four of them make.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quarter {
+    pub block: String,
+    pub corner: [i8; 2],
+    pub half: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mossy: Option<String>,
 }
 
 /// What a role's block is told of where it lies.
@@ -249,11 +345,13 @@ pub struct Cell {
     pub thickness: f32,
     /// Whether moss grows over it.
     pub mossy: bool,
+    /// Leaves of the set's warmer kind (below 0) or darker (above 0).
+    pub tone: i8,
 }
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { axis: 2, distance: 1, facing: (0, -1), count: 1, thickness: 1.0, mossy: false }
+        Cell { axis: 2, distance: 1, facing: (0, -1), count: 1, thickness: 1.0, mossy: false, tone: 0 }
     }
 }
 
@@ -318,7 +416,21 @@ impl BlockSet {
             }
             None
         });
-        Resolved { roles, props: self.props.clone(), facing_in: self.facing_in.clone() }
+        // (A set without them, or a leaves without them: none.)
+        let tone = |name: &str| lookup(name).map(|t| fill(&t)).filter(|b| !b.is_empty());
+        // (A wood without the pieces: none.)
+        let tubes = self.tubes.as_ref().filter(|_| !fill("{tube_wood}").is_empty()).map(|t| {
+            let opt = |m: &Option<String>| m.as_deref().map(fill).filter(|m| !m.is_empty());
+            Tubes {
+                pieces: t.pieces.iter().map(|x| Piece { block: fill(&x.block), ..x.clone() }).collect(),
+                tips: t.tips.iter().map(|x| Tip { block: fill(&x.block), ..x.clone() }).collect(),
+                pillars: t.pillars.iter().map(|x| Column { block: fill(&x.block), half: x.half, mossy: opt(&x.mossy) }).collect(),
+                quarters: t.quarters.iter().map(|x| Quarter { block: fill(&x.block), corner: x.corner, half: x.half, mossy: opt(&x.mossy) }).collect(),
+                feet: t.feet.iter().map(|x| Column { block: fill(&x.block), half: x.half, mossy: opt(&x.mossy) }).collect(),
+                needles: t.needles.clone(),
+            }
+        });
+        Resolved { roles, tones: [tone("warm_leaves"), tone("dark_leaves")], props: self.props.clone(), facing_in: self.facing_in.clone(), tubes }
     }
 }
 
@@ -356,14 +468,24 @@ struct Filled {
 /// A block set's blocks for one species.
 #[derive(Debug, Clone)]
 pub struct Resolved {
-    roles: [Option<Filled>; 21],
+    roles: [Option<Filled>; 22],
+    /// The leaves' warmer (yellower) and darker kinds, by the set's
+    /// `warm_leaves` and `dark_leaves`: a species' Leaf colour mixes them in.
+    tones: [Option<String>; 2],
     props: BTreeMap<String, Vec<String>>,
     facing_in: Vec<String>,
+    tubes: Option<Tubes>,
 }
 
 impl Resolved {
     fn get(&self, role: Role) -> Option<&Filled> {
         self.roles[role as usize].as_ref()
+    }
+
+    /// The pieces laid by their shape, filled in, where the set and this
+    /// wood have them.
+    pub fn tubes(&self) -> Option<&Tubes> {
+        self.tubes.as_ref()
     }
 
     /// The patches of another block among `role`'s: (block, above, scale,
@@ -387,9 +509,18 @@ impl Resolved {
 
     fn shaped(&self, role: Role, cell: Cell, beside: &dyn Fn(usize) -> Option<Role>, patch: bool) -> Option<String> {
         let f = self.get(role)?;
-        let block = match (&f.mix, &f.mossy) {
-            (_, Some(m)) if cell.mossy => m.as_str(),
-            (Some((m, ..)), _) if patch => m.as_str(),
+        // Leaves of a warmer or darker kind, where the role lays the
+        // leaves themselves (not a mod's needle plates).
+        let toned = match cell.tone.signum() {
+            -1 => self.tones[0].as_deref(),
+            1 => self.tones[1].as_deref(),
+            _ => None,
+        }
+        .filter(|_| role.leaves() && self.get(Role::Leaves).is_some_and(|l| l.block == f.block));
+        let block = match (toned, &f.mix, &f.mossy) {
+            (Some(t), ..) => t,
+            (_, _, Some(m)) if cell.mossy => m.as_str(),
+            (_, Some((m, ..)), _) if patch => m.as_str(),
             _ => f.block.as_str(),
         };
         let b = |v: bool| if v { "true" } else { "false" };
@@ -398,7 +529,7 @@ impl Resolved {
             Shape::Axis => format!("{block}[axis={}]", ["x", "z", "y"][cell.axis as usize % 3]),
             Shape::Leaves => format!("{block}[distance={},persistent=true,waterlogged=false]", cell.distance.clamp(1, 7)),
             Shape::Fence => {
-                let joins = |s: usize| beside(s).is_some_and(|r| !matches!(r, Role::Flare | Role::FlareSlab | Role::BranchThin | Role::Vine | Role::Litter | Role::Petals | Role::Moss));
+                let joins = |s: usize| beside(s).is_some_and(|r| !matches!(r, Role::Flare | Role::FlareSlab | Role::BranchThin | Role::Vine | Role::Litter | Role::Petals | Role::Moss | Role::Snow));
                 format!("{block}[east={},north={},south={},waterlogged=false,west={}]", b(joins(0)), b(joins(3)), b(joins(2)), b(joins(1)))
             }
             Shape::Wall => {
@@ -431,6 +562,7 @@ impl Resolved {
                 let k = (cell.thickness.clamp(0.0, 1.0) * last as f32).round() as usize;
                 format!("{block}[{prop}={},waterlogged=false]", values[k.min(last)])
             }
+            Shape::Layers => format!("{block}[layers={}]", cell.count.clamp(1, 8)),
             Shape::Facing => {
                 let id = block.split('[').next().unwrap_or(block);
                 let (dx, dy) = if self.facing_in.iter().any(|b| b == id) { (-cell.facing.0, -cell.facing.1) } else { cell.facing };
@@ -462,7 +594,7 @@ fn merged(state: String) -> String {
 fn vanilla_set(survival: bool) -> BlockSet {
     let s = |t: &str| t.to_owned();
     let role = |block: &str, shape: Shape| RoleBlock { block: s(block), shape, mix: None, mossy: None };
-    let vars: BTreeMap<String, String> = [("log", "{wood}_log"), ("bark", "{wood}_wood"), ("trim", "{wood}"), ("wall", "mud_brick"), ("leaves_block", "minecraft:{leaves}_leaves"), ("mix", "")].into_iter().map(|(k, v)| (s(k), s(v))).collect();
+    let vars: BTreeMap<String, String> = [("log", "{wood}_log"), ("bark", "{wood}_wood"), ("trim", "{wood}"), ("wall", "mud_brick"), ("leaves_block", "minecraft:{leaves}_leaves"), ("mix", ""), ("warm_leaves", "minecraft:birch_leaves"), ("dark_leaves", "minecraft:dark_oak_leaves")].into_iter().map(|(k, v)| (s(k), s(v))).collect();
     let mut woods: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut set = |wood: &str, k: &str, v: &str| {
         woods.entry(s(wood)).or_default().insert(s(k), s(v));
@@ -488,6 +620,15 @@ fn vanilla_set(survival: bool) -> BlockSet {
     for (l, m) in [("oak", "dark_oak"), ("dark_oak", "oak"), ("azalea", "flowering_azalea")] {
         leaves.entry(s(l)).or_default().insert(s("mix"), format!("minecraft:{m}_leaves"));
     }
+    // A Leaf colour yellower mixes in birch leaves (the game's lighter,
+    // yellower green), greener dark oak leaves; where those are the tree's
+    // own, oak's; a fixed colour of its own (spruce, cherry, azalea, pale
+    // oak) has neither.
+    for (l, warm, dark) in [("birch", "", "minecraft:oak_leaves"), ("dark_oak", "minecraft:oak_leaves", ""), ("spruce", "", ""), ("cherry", "", ""), ("azalea", "", ""), ("flowering_azalea", "", ""), ("pale_oak", "", "")] {
+        let e = leaves.entry(s(l)).or_default();
+        e.insert(s("warm_leaves"), s(warm));
+        e.insert(s("dark_leaves"), s(dark));
+    }
     let bark = || role("minecraft:{bark}[axis=y]", Shape::Plain);
     let mut roles = BTreeMap::new();
     roles.insert(Role::Trunk, role("minecraft:{log}", Shape::Axis));
@@ -509,8 +650,9 @@ fn vanilla_set(survival: bool) -> BlockSet {
     roles.insert(Role::Vine, role("minecraft:vine", Shape::Vine));
     roles.insert(Role::Litter, role("minecraft:leaf_litter", Shape::Litter { amount: s("segment_amount") }));
     roles.insert(Role::Petals, role("minecraft:pink_petals", Shape::Litter { amount: s("flower_amount") }));
+    roles.insert(Role::Snow, role("minecraft:snow", Shape::Layers));
     let (id, name) = if survival { ("vanilla_survival", "Vanilla · Survival") } else { ("vanilla_detailed", "Vanilla · Detailed") };
-    BlockSet { id: s(id), name: s(name), experimental: false, requires: Vec::new(), fine: !survival, vars, woods, leaves, roles, props: BTreeMap::new(), facing_in: Vec::new() }
+    BlockSet { id: s(id), name: s(name), experimental: false, requires: Vec::new(), fine: !survival, vars, woods, leaves, roles, props: BTreeMap::new(), facing_in: Vec::new(), tubes: None }
 }
 
 #[cfg(test)]

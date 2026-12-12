@@ -3989,7 +3989,6 @@
  "Each level": "Chaque niveau",
  "Each level of branches as long as this share of the one it grows from": "Chaque niveau de branches aussi long que cette part de celui dont il part",
  "Crooked": "Tortueux",
- "Seed {seed}: click to take it": "Graine {seed} : un clic pour la prendre",
  "Oak": "Chêne",
  "Spruce": "Épicéa",
  "Birch": "Bouleau",
@@ -4464,5 +4463,15 @@
   "Fallen": "Tombé",
   "Stump": "Souche",
   "Growth grows the limbs branch by branch towards the light; Conquest Reforged lays the mod's logs, branches, bark and needle plates, for maps played with the mod.": "Croissance fait pousser les branches une à une vers la lumière ; Conquest Reforged pose les bûches, branches, écorces et plaques d'aiguilles du mod, pour les cartes jouées avec le mod.",
-  "Each block as a cube of its textures: the Render side shows the mod's own models, its needles and branches.": "Chaque bloc en cube de ses textures : le côté Rendu montre les modèles du mod, ses aiguilles et ses branches."
+  "Each block as a box of its textures: the Render side shows the mod's own models. Drag to turn it, scroll to zoom.": "Chaque bloc en boîte de ses textures : le côté Rendu montre les modèles du mod. Glissez pour le tourner, molette pour zoomer.",
+  "The tree as it grows, before it is laid in blocks. Drag to turn it, scroll to zoom.": "L'arbre tel qu'il pousse, avant d'être posé en blocs. Glissez pour le tourner, molette pour zoomer.",
+  "Procedural": "Procédural",
+  "Leaf colour": "Couleur des feuilles",
+  "Its own": "La sienne",
+  "{n}% yellower": "{n} % plus jaune",
+  "{n}% greener": "{n} % plus vert",
+  "Some of the leaves of a yellower or a darker kind, in patches: the game's birch or dark oak leaves, the mod's autumn or dark ones": "Une partie des feuilles d'une sorte plus jaune ou plus sombre, par taches : feuilles de bouleau ou de chêne noir du jeu, feuilles d'automne ou sombres du mod",
+  "Layers of snow on the tops of the leaves and limbs": "Des couches de neige sur le dessus des feuilles et des branches",
+  "Other seeds: click one to take it": "Autres graines : cliquez pour en prendre une",
+  "Seed {seed}": "Graine {seed}"
 }

@@ -9972,6 +9972,264 @@ mod gradient_shots {
         }
     }
 
+    /// Hand-built Conquest Reforged trees beside the generator's of the
+    /// same species and height (MASSIF_SNAPSHOT_DIR; MASSIF_QF_DIR, a folder
+    /// of hand-built trees' schematics by species, kept out of the
+    /// repository; Minecraft and MASSIF_CONQUEST_JAR): the same light and
+    /// view, the hand-built on the left, `qf-<name>.png`.
+    #[test]
+    fn hand_built_trees_beside_grown_ones_renders() {
+        let (Some(dir), Some(qf)) = (std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from), std::env::var_os("MASSIF_QF_DIR").map(std::path::PathBuf::from)) else {
+            return;
+        };
+        let Some((_, Some(cat))) = shots::catalogues() else {
+            eprintln!("needs Minecraft and MASSIF_CONQUEST_JAR: skipping");
+            return;
+        };
+        let cat = std::sync::Arc::new(cat);
+        crate::blocks::note_catalogue(Some(&cat));
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipping");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        use massif_core::treegen::{Engine, TreeParams, TreePreset, TreeScale};
+        use massif_render::map_source::{Extent, MapBuilder, target_for, tiles_by_distance};
+        use massif_render::{Camera as Eye, Light, Materials, Renderer};
+        let set = crate::grow_trees::conquest_set();
+        let take: usize = std::env::var("MASSIF_QF_TAKE").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        let samples: u32 = std::env::var("MASSIF_QF_SAMPLES").ok().and_then(|s| s.parse().ok()).unwrap_or(96);
+        let materials = std::sync::Arc::new(Materials::new(Some(cat.clone()), device.limits().max_texture_array_layers as usize));
+        let target = target_for(Some(cat.version.as_str()));
+        let only = std::env::var("MASSIF_QF_ONLY").unwrap_or_default();
+        for (folder, prefix, preset) in [("English Oak", "english_oak_green_xl", TreePreset::Oak), ("European Beech", "european_beech_green_xl", TreePreset::Beech), ("Scottish Pine", "scottish_pine_green_xl", TreePreset::Pine), ("Norway Spruce", "norway_spruce_dark_xl", TreePreset::Spruce), ("English Oak", "english_oak_green_l", TreePreset::Oak)] {
+            if !prefix.contains(only.as_str()) {
+                continue;
+            }
+            let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(qf.join(folder)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(prefix))).collect();
+            files.sort();
+            for (k, file) in files.iter().take(take).enumerate() {
+                let Ok(read) = massif_objects::read(file) else { continue };
+                let mut hand = read.object;
+                let [sx, sy, sz] = hand.size.map(usize::from);
+                let at = |x: usize, y: usize, z: usize| hand.blocks[(y * sz + z) * sx + x];
+                let top = (0..sy).rev().find(|&y| (0..sx).any(|x| (0..sz).any(|z| at(x, y, z) != 0))).unwrap_or(0);
+                let foot: Vec<(usize, usize)> = (0..sx).flat_map(|x| (0..sz).map(move |z| (x, z))).filter(|&(x, z)| at(x, 0, z) != 0).collect();
+                let n = foot.len().max(1);
+                let (fx, fz) = (foot.iter().map(|p| p.0).sum::<usize>() / n, foot.iter().map(|p| p.1).sum::<usize>() / n);
+                // (Its lowest layer in the ground, as its maker says.)
+                hand.anchor = [fx as u16, 1, fz as u16];
+                let tall = top as f32;
+                // (The mod's own wood and leaves of each species.)
+                let (wood, leaves) = match preset {
+                    TreePreset::Beech => ("beech", "conquest:beech_tree_leaves"),
+                    TreePreset::Pine => ("orange_pine", "conquest:pine_needles"),
+                    TreePreset::Spruce => ("norway_spruce", "conquest:dark_spruce_needles"),
+                    _ => ("oak", "oak"),
+                };
+                let p = TreeParams { engine: Engine::Growth, block_set: Some(Box::new(set.clone())), height: tall.max(6.0), seed: k as u64 + 1, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
+                let mut ours = massif_core::treegen::grow(&p, "ours");
+                // (Experiments: every leaf at distance 7; no sprays of twigs.)
+                if std::env::var_os("MASSIF_QF_D7").is_some() {
+                    for s in &mut ours.palette {
+                        for d in 1..7 {
+                            *s = s.replace(&format!("distance={d},"), "distance=7,");
+                        }
+                    }
+                }
+                if std::env::var_os("MASSIF_QF_NOTIPS").is_some()
+                    && let Some(i) = ours.palette.iter().position(|s| s == "minecraft:air")
+                {
+                    let tips: Vec<u16> = ours.palette.iter().enumerate().filter(|(_, s)| s.contains("_branch_tip")).map(|(k, _)| k as u16).collect();
+                    for b in &mut ours.blocks {
+                        if tips.contains(b) {
+                            *b = i as u16;
+                        }
+                    }
+                }
+                let count = |o: &massif_core::objects::ObjectDef| o.blocks.iter().filter(|&&b| b != 0).count();
+                let counts = (count(&hand), count(&ours));
+                let mut kinds: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+                for &i in ours.blocks.iter().filter(|&&b| b != 0) {
+                    *kinds.entry(ours.palette[i as usize].split('[').next().unwrap_or("").to_owned()).or_default() += 1;
+                }
+                eprintln!("ours: {kinds:?}");
+                let span = |o: &massif_core::objects::ObjectDef| {
+                    let [w, h, l] = o.size;
+                    let (mut x0, mut x1, mut z0, mut z1, mut y0) = (u16::MAX, 0, u16::MAX, 0, u16::MAX);
+                    for y in 0..h {
+                        for z in 0..l {
+                            for x in 0..w {
+                                let i = x as usize + z as usize * w as usize + y as usize * (w as usize * l as usize);
+                                if o.blocks[i] != 0 && o.palette[o.blocks[i] as usize].contains("leaves") {
+                                    (x0, x1, z0, z1, y0) = (x0.min(x), x1.max(x), z0.min(z), z1.max(z), y0.min(y));
+                                }
+                            }
+                        }
+                    }
+                    format!("crown {}x{} from y {}", x1.saturating_sub(x0) + 1, z1.saturating_sub(z0) + 1, y0)
+                };
+                eprintln!("crowns: hand {} / ours {}", span(&hand), span(&ours));
+                eprintln!("leaves: {:?}", ours.palette.iter().filter(|s| s.contains("leaves")).collect::<Vec<_>>());
+                let reach = ours.reach().max(hand.reach()) as f32;
+                let mut world = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Flat, seed: 3, ..GenParams::default() });
+                let reg = &mut world.registry;
+                let first = reg.objects.len() as u32;
+                reg.objects.push(hand);
+                reg.objects.push(ours);
+                let layer = massif_core::objects::ObjectLayerDef::new("Beside", &[first, first + 1], reg);
+                let layer = reg.add_object_layer(layer);
+                // (MASSIF_QF_SWAP: ours on the left, to tell the camera's part.)
+                // Far enough apart that each tree's view, as wide as the tree
+                // and centred on it, leaves the other out.
+                let fov = 40f32.to_radians();
+                let wide = (fov / 2.0).tan() * 1.6;
+                let distance = ((tall + 2.0) * 0.62 / (fov / 2.0).tan()).max((reach * 2.0 + 3.0) / wide);
+                let apart = (distance * wide / 2.0 + reach + 2.0).ceil() as i32 * if std::env::var_os("MASSIF_QF_SWAP").is_some() { -1 } else { 1 };
+                let (cx, cz) = (64, 64);
+                world.dims[0].forest = std::sync::Arc::new(massif_core::forest::Forest::new([massif_core::forest::Tree { x: cx - apart, z: cz, object: first, layer, turn: 0, mirror: false }, massif_core::forest::Tree { x: cx + apart, z: cz, object: first + 1, layer, turn: 0, mirror: false }]));
+                let ground = ops::height_at(&world.dims[0], 0, cx, cz, Surface::Top).unwrap_or(70.0) as f64;
+                let extent = Extent::of_map(&world, 0, &target).unwrap();
+                let tiles = tiles_by_distance(&world, 0, cx as f64, cz as f64);
+                let mut builder = MapBuilder::start(world, 0, target.clone(), materials.clone(), tiles);
+                let built = builder.wait_all();
+                let mut r = Renderer::new(&device, &queue, extent);
+                r.sea_level = 0.0;
+                r.sync_materials(&materials);
+                for b in built {
+                    assert!(r.put(b.chunks));
+                }
+                let mut light = Light { haze: 1.2, ..Light::default() };
+                light.set_time(15.5, 172.0, 45.0, 0.0);
+                let (w, h) = (1600, 1000);
+                r.resize(w, h);
+                let distance = distance as f64;
+                // Each tree from straight in front, one after the other, side
+                // by side at one scale: off the middle of the view, the
+                // planes of the mod's leaves seen edge on draw light streaks.
+                let mut halves = Vec::new();
+                for x in [cx - apart, cx + apart] {
+                    let camera = Eye::orbit([x as f64 + 0.5, ground + 1.0 + tall as f64 * 0.5, cz as f64 + 0.5], 0.0, -0.06, distance, fov);
+                    r.restart();
+                    while r.samples < samples {
+                        let cmd = r.render(&camera, &light, false).unwrap();
+                        queue.submit([cmd]);
+                        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    }
+                    let (iw, _, rgba) = r.read_image().unwrap();
+                    let rgba = if massif_render::oidn::available() {
+                        let mut s = r.read_samples().unwrap();
+                        massif_render::oidn::denoise(&mut s.color, Some(&s.albedo), Some(&s.normal), s.width as usize, s.height as usize).unwrap();
+                        s.tone.map(&s.color)
+                    } else {
+                        rgba
+                    };
+                    halves.push((iw, rgba));
+                }
+                let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let (iw, ih) = (halves[0].0, h);
+                let mut rgba = Vec::with_capacity((iw * ih * 4) as usize);
+                for y in 0..ih as usize {
+                    for (hw, half) in &halves {
+                        let row = &half[y * *hw as usize * 4..(y + 1) * *hw as usize * 4];
+                        rgba.extend_from_slice(&row[(*hw as usize / 4) * 4..(*hw as usize * 3 / 4) * 4]);
+                    }
+                }
+                let tag = std::env::var("MASSIF_QF_TAG").unwrap_or_default();
+                image::save_buffer(dir.join(format!("qf-{name}{tag}.png")), &rgba, iw, ih, image::ColorType::Rgba8).unwrap();
+                eprintln!("{name}: {top} high, {} blocks; ours {} blocks", counts.0, counts.1);
+            }
+        }
+    }
+
+    /// The shapes of Conquest Reforged's tree blocks (MASSIF_SNAPSHOT_DIR,
+    /// MASSIF_CR_SHAPES, Minecraft and MASSIF_CONQUEST_JAR): for each state
+    /// of each family of an oak's, beech's, pine's and spruce's logs and
+    /// branches, its model's box and the line it runs along (its two ends,
+    /// in the block, by its points' principal axis) and how thick it is
+    /// about that line, written to `cr-shapes.tsv`.
+    #[test]
+    fn conquest_tree_block_shapes() {
+        let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from).filter(|_| std::env::var_os("MASSIF_CR_SHAPES").is_some()) else {
+            return;
+        };
+        let Some((_, Some(cat))) = shots::catalogues() else {
+            eprintln!("needs Minecraft and MASSIF_CONQUEST_JAR: skipping");
+            return;
+        };
+        let lib = massif_render::models::Library::of(&cat);
+        let mut out = String::from("block\tstate\tpoints\tlo\thi\tfrom\tto\tradius\n");
+        let woods = ["oak", "beech", "orange_pine", "pine", "norway_spruce"];
+        let families = ["diagonal_{w}_branch_22", "diagonal_{w}_branch_22_corner", "diagonal_{w}_branch_45", "diagonal_{w}_branch_45_corner", "diagonal_{w}_branch_45_connector", "diagonal_{w}_branch_67", "diagonal_{w}_branch_67_corner", "thin_diagonal_{w}_branch_45", "thin_diagonal_{w}_branch_45_corner", "thin_diagonal_{w}_branch_67", "thin_diagonal_{w}_branch_67_corner", "thin_diagonal_{w}_branch_75", "thin_diagonal_{w}_branch_75_corner", "thin_diagonal_{w}_branch_78", "thin_diagonal_{w}_branch_78_corner", "thin_diagonal_{w}_branch_81", "thin_diagonal_{w}_branch_81_corner", "thick_diagonal_{w}_branch_22", "thick_diagonal_{w}_branch_22_corner", "thick_diagonal_{w}_branch_45", "thick_diagonal_{w}_branch_45_corner", "thick_diagonal_{w}_branch_45_connector", "thick_diagonal_{w}_branch_67", "thick_diagonal_{w}_branch_67_corner", "{w}_branch_tip", "{w}_branch_tip_2", "{w}_branch_tip_45", "{w}_branch_tip_2_45", "{w}_branch_flat", "{w}_log_pillar", "{w}_log_vertical_quarter", "{w}_log_vertical_slab", "{w}_log_stump", "{w}_log_vertical_quarter_stump", "{w}_branch"];
+        let facings = ["north", "east", "south", "west"];
+        for w in woods {
+            for f in families {
+                let id = format!("conquest:{}", f.replace("{w}", w));
+                let mut found = 0;
+                // (A property a block has not gives the same shape again.)
+                let mut shapes = std::collections::HashSet::new();
+                for facing in facings {
+                    for toggle in 1..=6 {
+                        for down in ["false", "true"] {
+                            for ty in ["bottom", "top"] {
+                                for layer in 1..=5 {
+                                    let (t, l) = (toggle.to_string(), layer.to_string());
+                                    let props = [("facing", facing), ("toggle", t.as_str()), ("down", down), ("type", ty), ("layer", l.as_str()), ("waterlogged", "false")];
+                                    let quads = lib.quads(&id, &props);
+                                    if quads.is_empty() {
+                                        continue;
+                                    }
+                                    let pts: Vec<[f32; 3]> = quads.iter().flat_map(|q| q.corners()).collect();
+                                    let n = pts.len() as f32;
+                                    let c = pts.iter().fold([0.0f32; 3], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n, s[2] + p[2] / n]);
+                                    let mut cov = [[0.0f32; 3]; 3];
+                                    for p in &pts {
+                                        let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+                                        for i in 0..3 {
+                                            for j in 0..3 {
+                                                cov[i][j] += d[i] * d[j] / n;
+                                            }
+                                        }
+                                    }
+                                    // The principal axis, by powers of the covariance.
+                                    let mut ax = [0.577f32, 0.577, 0.577];
+                                    for _ in 0..40 {
+                                        let v = [0, 1, 2].map(|i| cov[i][0] * ax[0] + cov[i][1] * ax[1] + cov[i][2] * ax[2]);
+                                        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+                                        ax = v.map(|x| x / l);
+                                    }
+                                    let proj: Vec<f32> = pts.iter().map(|p| (p[0] - c[0]) * ax[0] + (p[1] - c[1]) * ax[1] + (p[2] - c[2]) * ax[2]).collect();
+                                    let (lo_t, hi_t) = proj.iter().fold((f32::MAX, f32::MIN), |(a, b), &t| (a.min(t), b.max(t)));
+                                    let r = (pts.iter().zip(&proj).map(|(p, t)| {
+                                        let d = [p[0] - c[0] - ax[0] * t, p[1] - c[1] - ax[1] * t, p[2] - c[2] - ax[2] * t];
+                                        d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+                                    }).sum::<f32>() / n).sqrt();
+                                    let lo = pts.iter().fold([f32::MAX; 3], |m, p| [m[0].min(p[0]), m[1].min(p[1]), m[2].min(p[2])]);
+                                    let hi = pts.iter().fold([f32::MIN; 3], |m, p| [m[0].max(p[0]), m[1].max(p[1]), m[2].max(p[2])]);
+                                    let v3 = |v: [f32; 3]| format!("{:.2},{:.2},{:.2}", v[0], v[1], v[2]);
+                                    let end = |t: f32| [c[0] + ax[0] * t, c[1] + ax[1] * t, c[2] + ax[2] * t];
+                                    let shape = format!("{}\t{}\t{}\t{}\t{}\t{r:.3}", pts.len(), v3(lo), v3(hi), v3(end(lo_t)), v3(end(hi_t)));
+                                    if !shapes.insert(shape.clone()) {
+                                        continue;
+                                    }
+                                    out.push_str(&format!("{id}\tfacing={facing},toggle={toggle},down={down},type={ty},layer={layer}\t{shape}\n"));
+                                    found += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if found > 0 {
+                    eprintln!("{id}: {found} states");
+                }
+            }
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cr-shapes.tsv"), out).unwrap();
+    }
+
     /// Every species a Forest can grow (MASSIF_SNAPSHOT_DIR,
     /// MASSIF_TREE_GALLERY and Minecraft), one picture each on flat grass:
     /// the generator's at Game and at Grand scale, the tree pack's as the

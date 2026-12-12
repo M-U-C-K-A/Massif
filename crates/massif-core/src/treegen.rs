@@ -16,6 +16,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::PI;
 
 mod growth;
+mod plant;
+mod tubes;
+pub use plant::{Card, Joint, Leaf, Plant, plant};
 
 /// What the generator's trees say they were read from.
 pub const SOURCE: &str = "Massif tree generator";
@@ -124,6 +127,16 @@ pub struct TreeParams {
     /// towards the light (see [`Engine`]).
     #[serde(default, skip_serializing_if = "Engine::is_rules")]
     pub engine: Engine,
+    /// The leaves' colour, -1 to 1: below 0 yellower (some of them of the
+    /// block set's warmer kind, a birch's in the game), above 0 greener
+    /// (of its darker kind, dark oak's); in patches, more of them the
+    /// further from 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub foliage: f32,
+    /// Snow on it, 0 to 1: layers of snow on the tops of its leaves and
+    /// limbs open to the sky, more of them and deeper as it rises.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub snow: f32,
     pub seed: u64,
 }
 
@@ -227,9 +240,9 @@ impl TreeParams {
     }
 
     /// `q`'s shape with this one's look: its wood, leaves, blocks, form,
-    /// wind, rims, moss, engine and seed.
+    /// wind, rims, moss, engine, leaf colour, snow and seed.
     pub fn look_on(&self, q: TreeParams) -> TreeParams {
-        TreeParams { wood: self.wood.clone(), leaves: self.leaves.clone(), survival: self.survival, block_set: self.block_set.clone(), form: self.form, lean: self.lean, edge: self.edge, moss: self.moss, engine: self.engine, seed: self.seed, ..q }
+        TreeParams { wood: self.wood.clone(), leaves: self.leaves.clone(), survival: self.survival, block_set: self.block_set.clone(), form: self.form, lean: self.lean, edge: self.edge, moss: self.moss, engine: self.engine, foliage: self.foliage, snow: self.snow, seed: self.seed, ..q }
     }
 }
 
@@ -358,6 +371,8 @@ impl TreePreset {
             edge: 0.0,
             moss: 0.0,
             engine: Engine::Rules,
+            foliage: 0.0,
+            snow: 0.0,
             seed: 1,
         };
         if scale == TreeScale::Game {
@@ -808,6 +823,8 @@ enum B {
     /// Fallen leaves (0) or petals (1): how many of them, 1 to 4, and
     /// which way they face, 0 to 3.
     Litter(u8, u8, u8),
+    /// Snow lying on what is under it: how many layers, 1 to 8.
+    Snow(u8),
 }
 
 impl B {
@@ -839,6 +856,24 @@ impl B {
             B::Litter(0, ..) => Role::Litter,
             B::Litter(..) => Role::Petals,
             B::Moss => Role::Moss,
+            B::Snow(_) => Role::Snow,
+        }
+    }
+}
+
+/// Snow on the tops open to the sky of the leaves and the whole blocks of
+/// wood (a fence's or a wall's top holds none): on more of them the more
+/// snow, and the higher up the deeper, 1 to 3 layers.
+fn lay_snow(v: &mut Voxels, p: &TreeParams) {
+    let tall = v.m.keys().map(|&(_, _, z)| z + 1).max().unwrap_or(1).max(1) as f32;
+    let mut tops: Vec<(i32, i32, i32)> = v.m.iter().filter(|((x, y, z), b)| matches!(b, B::Leaves | B::Log(_) | B::Bark | B::Branch) && *z >= 1 && !v.m.contains_key(&(*x, *y, z + 1))).map(|(k, _)| *k).collect();
+    tops.sort_unstable();
+    for (x, y, z) in tops {
+        let h = hash3(x, y, z, p.seed ^ 0x5_0A0);
+        if h < p.snow * 1.2 {
+            let up = z as f32 / tall;
+            let layers = 1 + (p.snow * (1.0 + up) * hash3(x, y, z, p.seed ^ 0x5_0A1) * 1.6) as u8;
+            v.m.insert((x, y, z + 1), B::Snow(layers.min(3)));
         }
     }
 }
@@ -940,8 +975,6 @@ fn axis(d: V) -> u8 {
 
 /// Grow a tree. The same settings and seed give the same tree.
 pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
-    let mut rng = Rng(p.seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x5EED);
-    let height = (p.height * (0.88 + rng.f() * 0.24)).max(4.0);
     let fine = p.fine();
     // A tree of another form grows bare, then withers.
     let bare;
@@ -951,10 +984,17 @@ pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
         bare = TreeParams { leaf_density: 0.0, ..p.clone() };
         &bare
     };
-    // (A palm grows by the rules either way: a trunk and its fronds.)
-    let growth = p.engine == Engine::Growth && p.crown != Crown::Palm;
-    let mut sk = if growth { growth::grow(p, fine, rng, height) } else { Grower { p, fine, branches: 0, rng, sk: Skeleton::default(), height }.grow() };
-    let top = wither(&mut sk, p, height, growth);
+    // A grown tree standing, in a set with pieces laid by their shape: as a
+    // builder of the mod lays one, its crown starting low on the trunk and
+    // taller than wide.
+    if p.engine == Engine::Growth && p.crown != Crown::Palm && p.form.is_alive() {
+        let set = p.blocks().resolve(&p.wood, &p.leaves);
+        if let Some(t) = set.tubes() {
+            let (sk, height, _, _) = skeleton(&TreeParams { start: p.start * 0.75, length: p.length * 0.8, ..p.clone() });
+            return tubes::lay(&sk, p, height, &set, t, name);
+        }
+    }
+    let (sk, height, top, growth) = skeleton(p);
     let fallen = p.form == Form::Fallen;
     let mut v = Voxels { m: HashMap::new(), over: HashMap::new(), edge: HashSet::new(), mossy: HashSet::new(), face: HashMap::new() };
 
@@ -997,6 +1037,10 @@ pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
                     let px = m * 32.0;
                     B::Pillar([2.0f32, 4.0, 6.0, 8.0, 12.0].iter().enumerate().min_by(|a, b| (a.1 - px).abs().total_cmp(&(b.1 - px).abs())).map_or(0, |(k, _)| k as u8))
                 }
+                // (The game's Survival has no thin wood: a twig a block of
+                // bark each would lay the crown's lattice as walls of wood;
+                // leaves it is.)
+                m if m < 0.3 && !fine => B::Leaves,
                 m if m < 0.18 => B::Fence,
                 m if m < 0.3 => B::Wall,
                 _ => B::Branch,
@@ -1473,6 +1517,9 @@ pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
     if p.moss > 0.0 {
         grow_moss(&mut v, p, fallen);
     }
+    if p.snow > 0.0 {
+        lay_snow(&mut v, p);
+    }
 
     build(&v, &dist, p, name)
 }
@@ -1656,11 +1703,21 @@ fn build(v: &Voxels, dist: &HashMap<(i32, i32, i32), u8>, p: &TreeParams, name: 
     let centre = if (p.trunk.round() as i32).max(1) % 2 == 0 { 0.0 } else { 0.5 };
     // (How tall it stands, for a role's lower part.)
     let tall = v.m.keys().map(|&(_, _, z)| z + 1).max().unwrap_or(1).max(1) as f32;
+    // (A grown tree's trunk shows its bark where it steps in, not the
+    // rings of a log's top, which read as pale stone at its foot.)
+    let growth = p.engine == Engine::Growth && p.crown != Crown::Palm;
     let state = |k: (i32, i32, i32), b: B| -> Option<String> {
         let (x, y, z) = k;
+        // (A log's top, or a lying log's either end, open to the air.)
+        let open_end = |b: B| {
+            let B::Log(a) = b else { return false };
+            let d = [(a == 0) as i32, (a == 1) as i32, (a == 2) as i32];
+            !v.get(x + d[0], y + d[1], z + d[2]).is_some_and(B::solid) || (a != 2 && !v.get(x - d[0], y - d[1], z - d[2]).is_some_and(B::solid))
+        };
         let role = match v.over.get(&k) {
             Some(&o) if (o.leaves() && b == B::Leaves) || (o == Role::Stump && b.solid()) => o,
             _ if b == B::Leaves && v.edge.contains(&k) => Role::LeavesEdge,
+            _ if growth && open_end(b) => Role::Bark,
             _ => b.role(),
         };
         // Which way out from the trunk.
@@ -1676,8 +1733,13 @@ fn build(v: &Voxels, dist: &HashMap<(i32, i32, i32), u8>, p: &TreeParams, name: 
             B::Vine(face) => Cell { count: face, ..Cell::default() },
             // (Facing north, east, south, west.)
             B::Litter(_, n, f) => Cell { count: n, facing: [(0, -1), (1, 0), (0, 1), (-1, 0)][f as usize % 4], ..Cell::default() },
+            B::Snow(n) => Cell { count: n, ..Cell::default() },
             _ => Cell::default(),
         };
+        // Patches of the set's yellower or darker leaves.
+        if p.foliage != 0.0 && role.leaves() && vnoise(x as f32 * 0.3, y as f32 * 0.3, z as f32 * 0.3, p.seed ^ 0x70E) < p.foliage.abs() * 0.9 {
+            cell.tone = p.foliage.signum() as i8;
+        }
         if matches!(role, Role::Needles | Role::LeavesEdge) {
             cell.facing = v.face.get(&k).copied().unwrap_or_else(out);
         }
@@ -1721,6 +1783,20 @@ fn build(v: &Voxels, dist: &HashMap<(i32, i32, i32), u8>, p: &TreeParams, name: 
     def
 }
 
+/// The skeleton `p` grows (bare already when not alive), withered to its
+/// form: it, its height, where a dead tree is broken and whether the Growth
+/// engine grew it.
+fn skeleton(p: &TreeParams) -> (Skeleton, f32, Option<f32>, bool) {
+    let mut rng = Rng(p.seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x5EED);
+    let height = (p.height * (0.88 + rng.f() * 0.24)).max(4.0);
+    let fine = p.fine();
+    // (A palm grows by the rules either way: a trunk and its fronds.)
+    let growth = p.engine == Engine::Growth && p.crown != Crown::Palm;
+    let mut sk = if growth { growth::grow(p, fine, rng, height) } else { Grower { p, fine, branches: 0, rng, sk: Skeleton::default(), height }.grow() };
+    let top = wither(&mut sk, p, height, growth);
+    (sk, height, top, growth)
+}
+
 /// `n` trees of the same settings, each of its own seed: `seed`, `seed + 1`…
 pub fn variants(p: &TreeParams, name: &str, n: usize) -> Vec<ObjectDef> {
     (0..n)
@@ -1755,6 +1831,32 @@ mod tests {
     /// The height of a tree over its foot, and the width of its crown.
     fn measure(def: &ObjectDef) -> (usize, usize) {
         (def.size[1] as usize - def.anchor[1] as usize, def.size[0].max(def.size[2]) as usize)
+    }
+
+    #[test]
+    fn leaf_colour_and_snow_lay_their_blocks() {
+        let blocks_of = |p: &TreeParams| -> Vec<String> { blocks(&grow(p, "t")).into_iter().map(|(_, b)| b.split('[').next().unwrap_or(b).to_owned()).collect() };
+        let count = |all: &[String], id: &str| all.iter().filter(|b| *b == id).count();
+        let oak = TreePreset::Oak.params();
+        let plain = blocks_of(&oak);
+        assert_eq!(count(&plain, "minecraft:birch_leaves") + count(&plain, "minecraft:snow"), 0, "none at their defaults");
+        let warm = blocks_of(&TreeParams { foliage: -1.0, ..oak.clone() });
+        let (birch, own) = (count(&warm, "minecraft:birch_leaves"), count(&warm, "minecraft:oak_leaves"));
+        assert!(birch * 2 > own, "yellower: most of the leaves birch's ({birch} to {own})");
+        let dark = blocks_of(&TreeParams { foliage: 0.5, ..oak.clone() });
+        assert!(count(&dark, "minecraft:dark_oak_leaves") > count(&plain, "minecraft:dark_oak_leaves"), "greener: more dark oak leaves");
+        let snowy = grow(&TreeParams { snow: 0.8, ..oak.clone() }, "t");
+        let snow: Vec<_> = blocks(&snowy).into_iter().filter(|(_, b)| b.starts_with("minecraft:snow[")).collect();
+        assert!(snow.len() > 20, "snow on the crown ({})", snow.len());
+        let [w, _, l] = snowy.size.map(|s| s as usize);
+        for ((x, y, z), b) in &snow {
+            let under = snowy.palette[snowy.at(*x, *y - 1, *z) as usize].as_str();
+            assert!(under.contains("leaves") || under.contains("_log") || under.contains("_wood"), "{b} lies on {under}");
+            assert!(*x < w && *z < l);
+        }
+        // Spruce's leaves have a colour of their own: no other kind.
+        let spruce = blocks_of(&TreeParams { foliage: -1.0, ..TreePreset::Spruce.params() });
+        assert_eq!(count(&spruce, "minecraft:birch_leaves"), 0);
     }
 
     #[test]
@@ -2044,7 +2146,7 @@ mod tests {
     fn new_settings_are_left_out_of_old_files() {
         let p = TreePreset::Oak.params_at(TreeScale::Game);
         let json = serde_json::to_value(&p).unwrap();
-        for k in ["form", "lean", "edge", "moss", "block_set", "engine"] {
+        for k in ["form", "lean", "edge", "moss", "block_set", "engine", "foliage", "snow"] {
             assert!(json.get(k).is_none(), "{k}");
         }
         let mut q = p.clone();
