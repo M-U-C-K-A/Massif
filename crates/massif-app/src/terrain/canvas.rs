@@ -1761,7 +1761,7 @@ fn draw_node(p: &TerrainPanel, ui: &mut Ui, painter: &Painter, n: &Placed, pal: 
                         && let Some(kind) = pic.kind
                     {
                         let range = match kind {
-                            PortKind::Height => format!("{:.0}–{:.0} b", pic.range.0, pic.range.1),
+                            PortKind::Height => super::props::height_range(pic.range, p.space.size),
                             PortKind::Mask => format!("{:.2}–{:.2}", pic.range.0, pic.range.1),
                             _ => String::new(),
                         };

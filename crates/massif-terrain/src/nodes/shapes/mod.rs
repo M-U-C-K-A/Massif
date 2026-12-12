@@ -29,6 +29,7 @@ pub static NODES: &[&NodeSpec] = &[
     &mountains::RANGE,
     &mountains::PEAKS_2,
     &mountains::PEAKS,
+    &volcano::VOLCANO_4,
     &volcano::VOLCANO_3,
     &volcano::VOLCANO_2,
     &landforms::VOLCANO,

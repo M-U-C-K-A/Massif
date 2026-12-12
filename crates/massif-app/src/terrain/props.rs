@@ -1510,14 +1510,26 @@ pub fn gradient_editor(ui: &mut Ui, id: &str, stops: &mut Vec<(f64, [f32; 3])>) 
     changed
 }
 
-/// Points placed on the terrain, as a table: position in blocks and each
-/// value, a point added or removed.
-/// How many percent one of a setting's stored units shows as: the graph's
-/// lengths are shares of the terrain's side, its heights of its height
-/// range (which the Map Output puts in the world), never blocks; `None`
-/// for what stays in the world's blocks: the Map Output's, volumes',
-/// forests', structures' and villages' (map blocks), caves'.
-pub(crate) fn share(kind: &str, name: &str, unit: Unit, size: f64) -> Option<f64> {
+/// Points placed on the terrain, as a table: position in the graph's
+/// units (0 to 10 across) and each value, a point added or removed.
+/// The terrain's side in the graph's own unit: a terrain is a cube of 10
+/// a side, its heights in the same unit as its lengths.
+pub(crate) const SIDE: f64 = 10.0;
+
+/// A height range of the graph's, in its own unit (see [`SIDE`]).
+pub(crate) fn height_range(range: (f32, f32), size: u32) -> String {
+    let k = SIDE / size.max(1) as f64;
+    let (lo, hi) = (range.0 as f64 * k, range.1 as f64 * k);
+    let d = if hi - lo >= 2.0 { 1 } else if hi - lo >= 0.2 { 2 } else { 3 };
+    format!("{lo:.d$} – {hi:.d$}")
+}
+
+/// How many of the graph's units (a tenth of the terrain's side, on
+/// every axis: see [`SIDE`]) one of a setting's stored units shows as, and
+/// whether it is a height; never blocks. `None` for what stays in the
+/// world's blocks: the Map Output's, volumes', forests', structures' and
+/// villages' (map blocks), caves'.
+pub(crate) fn share(kind: &str, name: &str, unit: Unit, size: f64) -> Option<(f64, bool)> {
     use massif_terrain::registry::Family;
     if unit != Unit::Blocks {
         return None;
@@ -1526,21 +1538,22 @@ pub(crate) fn share(kind: &str, name: &str, unit: Unit, size: f64) -> Option<f64
     if matches!(family, Some(Family::Output | Family::Volume | Family::Geometry)) || kind.contains("village") || kind.contains("cave") {
         return None;
     }
-    Some(if massif_terrain::registry::is_span(name, unit) { 100.0 / size.max(1.0) } else { 100.0 / massif_terrain::compile::HEIGHT_RANGE as f64 })
+    Some((SIDE / size.max(1.0), !massif_terrain::registry::is_span(name, unit)))
 }
 
-/// A field for a number of `unit`, in percent when [`share`] gives `per`.
-fn unit_field(ui: &mut Ui, x: &mut f64, range: std::ops::RangeInclusive<f64>, unit: Unit, per: Option<f64>, decimals: usize, width: f32) -> egui::Response {
-    let Some(k) = per else {
+/// A field for a number of `unit`, in the graph's units when [`share`]
+/// gives `per`.
+fn unit_field(ui: &mut Ui, x: &mut f64, range: std::ops::RangeInclusive<f64>, unit: Unit, per: Option<(f64, bool)>, decimals: usize, width: f32) -> egui::Response {
+    let Some((k, vertical)) = per else {
         return ui.add(widgets::Field::new(x, range).suffix(unit.suffix()).max_decimals(decimals).clamping(egui::SliderClamping::Never).width(width));
     };
     let mut y = *x * k;
     let (lo, hi) = (*range.start() * k, *range.end() * k);
     // A height's slider goes past the top of the range (up to twice it):
     // the Map Output lays the range in the world.
-    let vertical = (k - 100.0 / massif_terrain::compile::HEIGHT_RANGE as f64).abs() < 1e-12;
-    let hi = if vertical && lo >= 0.0 { hi.max(200.0) } else { hi };
-    let r = ui.add(widgets::Field::new(&mut y, lo..=hi).suffix(" %").max_decimals(if hi - lo >= 20.0 { 1 } else { 2 }).clamping(egui::SliderClamping::Never).width(width));
+    let hi = if vertical && lo >= 0.0 { hi.max(2.0 * massif_terrain::compile::HEIGHT_RANGE as f64 * k) } else { hi };
+    let d = if hi - lo >= 20.0 { 1 } else if hi - lo >= 2.0 { 2 } else { 3 };
+    let r = ui.add(widgets::Field::new(&mut y, lo..=hi).max_decimals(d).clamping(egui::SliderClamping::Never).width(width));
     if r.changed() {
         *x = y / k;
     }
@@ -1558,12 +1571,12 @@ pub(super) fn points_table(ui: &mut Ui, id: &str, fields: &'static [massif_terra
                 // Its number in a column of its own, so that the fields of
                 // every point line up.
                 ui.add_sized(vec2(14.0, 20.0), egui::Label::new(egui::RichText::new(format!("{}", k + 1)).size(11.0).color(pal.weak)));
-                let mut x = pt.x * size;
-                let mut z = pt.z * size;
-                changed |= ui.add(widgets::Field::new(&mut x, 0.0..=size).text("x").max_decimals(0).width(92.0)).changed();
-                changed |= ui.add(widgets::Field::new(&mut z, 0.0..=size).text("z").max_decimals(0).width(92.0)).changed();
-                pt.x = x / size;
-                pt.z = z / size;
+                let mut x = pt.x * SIDE;
+                let mut z = pt.z * SIDE;
+                changed |= ui.add(widgets::Field::new(&mut x, 0.0..=SIDE).text("x").max_decimals(2).width(92.0)).changed();
+                changed |= ui.add(widgets::Field::new(&mut z, 0.0..=SIDE).text("z").max_decimals(2).width(92.0)).changed();
+                pt.x = x / SIDE;
+                pt.z = z / SIDE;
                 if widgets::remove_button(ui, t!("Remove the point")).clicked() {
                     remove = Some(k);
                 }

@@ -189,6 +189,39 @@ thread_local! {
     static INSTALLED: std::cell::RefCell<Option<Snapshot>> = const { std::cell::RefCell::new(None) };
 }
 
+// How many times what is installed was read: a graph open follows its
+// packages again when it changes.
+#[cfg(not(test))]
+static REVISION: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static REVISION: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Changes each time what is installed is read again (a package installed,
+/// updated or removed).
+pub fn revision() -> u32 {
+    #[cfg(not(test))]
+    return REVISION.load(Ordering::Relaxed);
+    #[cfg(test)]
+    REVISION.with(|r| r.get())
+}
+
+fn bump_revision() {
+    #[cfg(not(test))]
+    REVISION.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    REVISION.with(|r| r.set(r.get() + 1));
+}
+
+/// The composites installed, as a test wants them.
+#[cfg(test)]
+pub fn set_composites(composites: Vec<InstalledComposite>) {
+    INSTALLED.with(|i| *i.borrow_mut() = Some(Snapshot { composites, ..Snapshot::default() }));
+    bump_revision();
+}
+
 fn snapshot() -> Snapshot {
     #[cfg(not(test))]
     let s = INSTALLED.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -326,6 +359,7 @@ pub fn refresh_installed(store: &Store) {
     }
     #[cfg(test)]
     INSTALLED.with(|i| *i.borrow_mut() = Some(snap));
+    bump_revision();
 }
 
 /// An extension installed, for Settings ▸ Extensions and the export.
@@ -568,6 +602,9 @@ pub struct Workshop {
     /// Why the index could not be read now (the cached one shown).
     offline: Option<String>,
     refreshing: Option<Receiver<Result<Index, String>>>,
+    /// When the index was last asked for, so that a check that fails is not
+    /// tried again at once.
+    asked_at: Option<std::time::Instant>,
     job: Option<Job>,
     pictures: HashMap<String, Picture>,
     readmes: HashMap<String, Readme>,
@@ -597,10 +634,11 @@ pub struct Workshop {
 
 impl Workshop {
     /// The Workshop of this installation, its index read in the background
-    /// when it is older than a day.
+    /// when it is older than an hour, so that the header's dot tells of an
+    /// update published since.
     pub fn start(&mut self, ctx: &egui::Context, setting: &str) {
         self.open_at(root(), setting);
-        if self.read_at.is_none_or(|t| massif_packages::now_secs().saturating_sub(t) > 24 * 60 * 60) {
+        if self.read_at.is_none_or(|t| massif_packages::now_secs().saturating_sub(t) > FRESH) {
             self.refresh(ctx);
         }
     }
@@ -644,6 +682,7 @@ impl Workshop {
         if self.refreshing.is_some() {
             return;
         }
+        self.asked_at = Some(std::time::Instant::now());
         let (tx, rx) = channel();
         let (location, ctx) = (self.location.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -654,8 +693,17 @@ impl Workshop {
         self.refreshing = Some(rx);
     }
 
-    /// Take what the threads brought. Call every frame.
+    /// Take what the threads brought. Call every frame. While Massif stays
+    /// open, the index is read again every few hours, for the header's dot.
     pub fn poll(&mut self, ctx: &egui::Context) {
+        // Never from the tests, which read their own indexes.
+        #[cfg(not(test))]
+        let stale = self.read_at.is_some_and(|t| massif_packages::now_secs().saturating_sub(t) > 6 * 60 * 60);
+        #[cfg(test)]
+        let stale = false;
+        if stale && self.root.is_some() && self.asked_at.is_none_or(|t| t.elapsed().as_secs() > FRESH) {
+            self.refresh(ctx);
+        }
         if let Some(rx) = &self.refreshing {
             match rx.try_recv() {
                 Ok(Ok(index)) => {

@@ -1511,16 +1511,17 @@ fn a_seed_setting_is_a_number_with_a_dice() {
     }
 }
 
-/// The graph's lengths read as shares of the terrain's side and its
-/// heights as shares of its height range, never blocks; the Map Output's
-/// ground range and the world's things stay in blocks (MASSIF_SNAPSHOT_DIR
+/// The graph's lengths and heights read in its own unit, a tenth of the
+/// terrain's side on every axis, never blocks; the Map Output's ground
+/// range and the world's things stay in blocks (MASSIF_SNAPSHOT_DIR
 /// renders an Alpine Range's settings and the Map Output's).
 #[test]
 fn graph_lengths_and_heights_read_as_shares() {
     use massif_terrain::registry::Unit;
     use super::props::share;
-    assert_eq!(share("mountain.single@2", "scale", Unit::Blocks, 4096.0).map(|k| 2600.0 * k), Some(2600.0 * 100.0 / 4096.0));
-    assert_eq!(share("massif:alpine-range@5", "height", Unit::Blocks, 4096.0).map(|k| 160.0 * k), Some(50.0));
+    assert_eq!(share("mountain.single@2", "scale", Unit::Blocks, 4096.0).map(|(k, up)| (2600.0 * k, up)), Some((2600.0 * 10.0 / 4096.0, false)));
+    assert_eq!(share("massif:alpine-range@5", "height", Unit::Blocks, 4096.0).map(|(k, up)| (409.6 * k, up)), Some((1.0, true)));
+    assert_eq!(share("land.dunes@2", "wavelength", Unit::Blocks, 4096.0).map(|(k, _)| (140.0 * k * 100.0).round() / 100.0), Some(0.34));
     assert_eq!(share("output.map", "y_max", Unit::Blocks, 4096.0), None);
     assert_eq!(share("volume.tube", "radius", Unit::Blocks, 4096.0), None);
     assert_eq!(share("mountain.single@2", "roughness", Unit::Ratio, 4096.0), None);
@@ -2799,6 +2800,100 @@ fn the_users_caldera_spans_the_terrain() {
     }
     eprintln!("{moved} of {columns} columns moved, none painted");
     assert!(moved > columns / 2, "the ground is the graph's");
+}
+
+/// A package updated in the Workshop while the graph is open: the copy
+/// follows it there and then, once, with the update offered to undo.
+#[test]
+fn a_package_updated_while_open_is_followed() {
+    crate::workshop::set_composites(Vec::new());
+    let mut p = super::TerrainPanel::with_graph(Arc::new(Engine::new(Default::default())), users_caldera());
+    p.update_opened();
+    assert!(p.updated.is_none());
+    assert!(p.graph.components["project:caldera"].source.is_empty());
+    crate::workshop::set_composites(vec![caldera_installed()]);
+    p.follow_workshop();
+    assert_eq!(p.graph.components["project:caldera"].source, "workshop:massif.caldera/caldera@2");
+    assert_eq!(p.updated.as_ref().map(|u| u.0), Some(1));
+    p.updated = None;
+    p.follow_workshop();
+    assert!(p.updated.is_none(), "once");
+    assert!(rim_span(&p.graph) > 0.8);
+}
+
+/// The user's world, opened fresh with Caldera 1.1.0 installed
+/// (MASSIF_CALDERA_WORLD names a copy of it): their project copy of the
+/// Caldera follows it, and a Caldera at their settings (Size 1, Seed 11,
+/// Depth 200, Erosion 2.5, Rills 1.8) spans the terrain; in 3D with
+/// MASSIF_SNAPSHOT_DIR.
+#[test]
+fn the_users_world_follows_caldera() {
+    let Ok(path) = std::env::var("MASSIF_CALDERA_WORLD") else { return };
+    let world = massif_format::load(std::path::Path::new(&path)).unwrap();
+    let mut doc = crate::doc::Document::new(world, None, 1);
+    crate::workshop::set_composites(vec![caldera_installed()]);
+    let engine = match (snapshot_dir(), Gpu::headless()) {
+        (Some(_), Some(gpu)) => Arc::new(Engine::with_gpu(gpu, Default::default())),
+        _ => Arc::new(Engine::new(Default::default())),
+    };
+    let mut p = super::TerrainPanel::with_graph(engine.clone(), Graph::default());
+    p.sync(&mut doc);
+    let comp = &p.graph.components["project:caldera"];
+    assert_eq!((comp.source.as_str(), comp.version), ("workshop:massif.caldera/caldera@2", 1));
+    let mut graph = p.graph.clone();
+    graph.nodes.clear();
+    graph.ui.clear();
+    let theirs = Graph::from_json(r#"{ "nodes": {
+        "caldera": { "type": "project:caldera", "params": { "size": 1, "seed": 11, "depth": 200, "erosion": 2.5, "gullies": 1.8 } },
+        "out": { "type": "output.map", "inputs": { "height": "caldera.height" } } },
+      "ui": { "caldera": { "pos": [0, 40] }, "out": { "pos": [300, 40] } } }"#).unwrap();
+    graph.nodes = theirs.nodes;
+    graph.ui = theirs.ui;
+    let span = rim_span(&graph);
+    eprintln!("their Caldera at Size 1 spans {:.0} % of the terrain", span * 100.0);
+    assert!(span > 0.8, "{span}");
+    if let Some(dir) = snapshot_dir() {
+        render_3d(&dir, "caldera-their-world", &engine, graph, |_| {});
+    }
+}
+
+/// The second batch of 1.5.2 as it shows (MASSIF_SNAPSHOT_DIR): a
+/// Dunes' and a Volcano 4's properties in the graph's units, and a
+/// Volcano 4 raised high in 3D.
+#[test]
+fn units_and_volcano_4_seen() {
+    let (Some(dir), Some(gpu)) = (snapshot_dir(), Gpu::headless()) else { return };
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    let one = |kind: &str, params: &str| Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{
+        "n": {{ "type": "{kind}", "params": {{ {params} }} }},
+        "out": {{ "type": "output.map", "inputs": {{ "height": "n.height" }} }} }},
+      "ui": {{ "n": {{ "pos": [0, 40] }}, "out": {{ "pos": [260, 40] }} }} }}"#)).unwrap();
+    for (name, graph) in [("units-dunes", one("land.dunes", "")), ("units-volcano", one("mountain.volcano@4", r#""height": 900"#))] {
+        render_editor(&dir, name, egui::Theme::Dark, 2.0, engine.clone(), graph, |p| {
+            p.selected = vec!["n".to_owned()];
+        });
+    }
+    render_3d(&dir, "volcano-4-high", &engine, one("mountain.volcano@4", r#""height": 900"#), |p| p.view3d.camera = crate::terrain_view::OrbitCamera { yaw: 0.6, pitch: 0.3, distance: 1.1, target: [0.0, 0.0, 0.0] });
+}
+
+/// Volcano 4: Height raises the summit as asked; no collapsed caldera.
+#[test]
+fn volcano_4_rises_as_high_as_asked() {
+    let engine = Engine::new(Default::default());
+    let top = |height: f64| {
+        let g = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{
+            "v": {{ "type": "mountain.volcano@4", "params": {{ "height": {height}, "base": 0 }} }},
+            "out": {{ "type": "output.map", "inputs": {{ "height": "v.height" }} }} }} }}"#)).unwrap();
+        assert_eq!(massif_terrain::registry::latest("mountain.volcano").map(|s| s.version), Some(4));
+        // The summit over the foot, in the map's blocks.
+        let row = middle_row(&engine, &g, 512);
+        row.iter().fold(f32::MIN, |a, &b| a.max(b)) - row.iter().fold(f32::MAX, |a, &b| a.min(b))
+    };
+    let (low, high) = (top(180.0), top(900.0));
+    eprintln!("the summit stands {low} over the foot at Height 180, {high} at 900");
+    assert!(high > low * 3.0, "{low} then {high}");
+    let kinds = massif_terrain::registry::latest("mountain.volcano").unwrap().params.iter().find(|q| q.name == "kind").map(|q| format!("{:?}", q.kind)).unwrap();
+    assert!(!kinds.contains("collapsed"), "{kinds}");
 }
 
 /// The user's two graphs in 3D (MASSIF_SNAPSHOT_DIR renders them):

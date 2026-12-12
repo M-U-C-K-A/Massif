@@ -475,6 +475,9 @@ pub struct TerrainPanel {
     /// Nodes brought up to their latest version when the graph was opened:
     /// how many, and the graph as it was, to put back.
     pub updated: Option<(usize, Graph)>,
+    /// The Workshop's packages as the graph last followed them
+    /// ([`crate::workshop::revision`]).
+    packages_seen: u32,
     /// The Script pane beside the graph (MassifScript).
     pub script: super::script::ScriptPane,
     /// Drawn as separate panels of the app's layout (`Part`), each in an
@@ -662,6 +665,7 @@ impl TerrainPanel {
             map_revision: 0,
             notes: Vec::new(),
             updated: None,
+            packages_seen: 0,
             script: Default::default(),
         }
     }
@@ -771,11 +775,33 @@ impl TerrainPanel {
     /// versions: what the map makes changes, and is written back as an edit
     /// is. The canvas says how many, with Undo.
     pub fn update_opened(&mut self) {
+        self.packages_seen = crate::workshop::revision();
         if self.layout.keep_versions {
             return;
         }
         let before = self.graph.clone();
         let n = massif_terrain::update::all(&mut self.graph) + crate::workshop::follow_packages(&mut self.graph, &crate::workshop::composites());
+        if n > 0 {
+            self.updated = Some((n, before));
+            self.revision += 1;
+            self.dirty = true;
+        }
+    }
+
+    /// A package installed or updated in the Workshop while the graph is
+    /// open: its copies follow it there and then, as they would on opening
+    /// the graph, and are undone the same way.
+    pub fn follow_workshop(&mut self) {
+        let now = crate::workshop::revision();
+        if now == self.packages_seen {
+            return;
+        }
+        self.packages_seen = now;
+        if self.layout.keep_versions {
+            return;
+        }
+        let before = self.graph.clone();
+        let n = crate::workshop::follow_packages(&mut self.graph, &crate::workshop::composites());
         if n > 0 {
             self.updated = Some((n, before));
             self.revision += 1;
@@ -859,6 +885,7 @@ impl TerrainPanel {
             self.doc_seen = doc.revision;
             self.update_opened();
         }
+        self.follow_workshop();
         // The square of the world, as Live and Apply take it, with the
         // graph's own settings over the world's (as compiling does).
         let terrain = self.root_terrain().clone();

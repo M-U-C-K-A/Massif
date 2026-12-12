@@ -252,6 +252,11 @@ gullies between them, young lava flows standing over them (**Lava
 flows**), a crater whose rim is broken on one side (**Breach**) and
 parasitic cones; with none placed, one fills the middle of the terrain.
 Maps made before keep version 3 of Alpine Range and version 1 of Volcano.
+Version 4 of the Volcano makes a stratovolcano, a shield or a cinder cone
+(the Caldera composite makes calderas): with none placed, its foot is as
+wide as **Size** says (at 1 it spans the terrain) and its summit as high as
+**Height** says over **Ground level**, the plain it stands on. Graphs set to
+a collapsed caldera keep the version they have.
 
 ### SatMap
 
@@ -1062,10 +1067,13 @@ another side stops it too.
   is the graph's, not the map's.** Its **Terrain size** is its own scale,
   4,096 blocks unless set (a power of two, from 512), what every length in
   the graph is measured against; the map never changes it. In Node
-  Properties the graph's lengths read as shares of the terrain's side and
-  its heights as shares of its height range, in percent, never blocks: a
-  Mountain 64 % wide covers 64 % of the terrain on any map, a Volcano of
-  Size 1 the whole of it. **Apply** stretches the terrain over the map:
+  Properties, on the node's picture and in the viewer's legend, the
+  graph's lengths and heights read in its own unit, never blocks: **the
+  terrain is 10 wide, and a height of 1 is a tenth of its side**, the same
+  unit on every axis (a terrain is a cube of 10 a side). Dunes 0.34 apart
+  stand 0.34 apart on any map, a Mountain 6.4 wide covers 64 % of the
+  terrain, and points placed on it read from 0 to 10 across. True ratios
+  stay ratios: a Volcano or Caldera of Size 1 spans the whole terrain. **Apply** stretches the terrain over the map:
   the same graph over a map of 2,048, 6,400 or 12,000 blocks gives the
   same relief, a volcano spanning the same share of each, with more or less
   detail a block (a terrain of 4,096 blocks over a map of 6,400 is

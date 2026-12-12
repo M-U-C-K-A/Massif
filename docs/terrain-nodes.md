@@ -574,9 +574,9 @@ Outputs:
 }
 ```
 
-### Volcano — `mountain.volcano@3`
+### Volcano — `mountain.volcano@4`
 
-Volcanoes placed by hand, worn as real ones are: ravines and gullies down their flanks, lava flows standing over them, a crater with a broken rim, smaller cones on their sides. Place each volcano on the viewer with its height and radius; with none placed, one stands in the middle of the terrain. The kind sets its profile. Crater is the crater's width as a share of the radius, Crater depth how far below the rim its floor lies; Breach how deeply its rim is broken on one side. Gullies is how deeply ravines cut the flanks and Gully count how many run down each volcano; Lava flows how many young flows stand over them; Cones the smaller vents on the flanks; Erosion wears the flanks further. Size scales every radius; Lake fills the crater with water, its surface out of Water. It looks worn with no Erosion node after it. On an island, take the Max with the sea floor.
+Volcanoes placed by hand, worn as real ones are: ravines and gullies down their flanks, lava flows standing over them, a crater with a broken rim, smaller cones on their sides. With none placed, one volcano stands in the middle of the terrain: Size sets how wide its foot is (at 1 it spans the terrain) and Height how high its summit rises over Ground level, the plain around it. Place volcanoes on the viewer for more, each with its own height and radius, Size scaling their radii. The kind sets its profile. Crater is the crater's width as a share of the radius, Crater depth how far below the rim its floor lies; Breach how deeply its rim is broken on one side. Gullies is how deeply ravines cut the flanks and Gully count how many run down each volcano; Lava flows how many young flows stand over them; Cones the smaller vents on the flanks; Erosion wears the flanks further. Lake fills the crater with water, its surface out of Water. On an island, take the Max with the sea floor.
 
 Outputs:
 
@@ -587,17 +587,18 @@ Outputs:
 | Setting | Kind | Default | Range | What it does |
 |---|---|---|---|---|
 | `volcanoes` | points | none | up to 16; each `x`, `z`, `height`, `radius` | The volcanoes, placed on the viewer, each with its height and radius. |
-| `kind` | choice | `strato` | `strato`, `shield`, `cinder`, `collapsed` | The kind of volcano: its profile and its crater. `strato`: Steep and concave, a small crater at the top, ravines down its flanks: Fuji, Mayon, Etna. `shield`: Broad and gentle, its top a wide dome with a pit, lava flows down its sides: Mauna Loa. `cinder`: A small, straight-sided cone with a deep crater. `collapsed`: A caldera worn by time: an irregular, notched rim, steep walls down to a flat floor, deep gullies between sharp ridges outside. |
-| `base` | number | 70 | -2048 to 4096 blocks | The height of the ground around it, in blocks (0 to add it to another relief). Usually -64 to 320. |
-| `size` | number | 0.8 | 0.05 to 4 | How much of the terrain the volcano covers when none is placed: at 1 its foot, or a collapsed caldera's rim, spans the whole terrain. Placed volcanoes: their radius times this. Usually 0.1 to 1.5. |
+| `kind` | choice | `strato` | `strato`, `shield`, `cinder` | The kind of volcano: its profile and its crater. `strato`: Steep and concave, a small crater at the top, ravines down its flanks: Fuji, Mayon, Etna. `shield`: Broad and gentle, its top a wide dome with a pit, lava flows down its sides: Mauna Loa. `cinder`: A small, straight-sided cone with a deep crater. |
+| `size` | number | 0.8 | 0.05 to 4 | How wide the volcano's foot is when none is placed: at 1 it spans the whole terrain. Placed volcanoes: their radius times this. Usually 0.1 to 1.5. |
+| `height` | number | 180 | 0 to 4096 blocks | How high the summit rises over the ground around it when none is placed. In blocks. Usually 0 to 1024. |
+| `base` | number | 70 | -2048 to 4096 blocks | The height of the plain the volcano stands on: it raises or lowers the whole volcano (0 to add it to another relief). In blocks. Usually -64 to 320. |
 | `crater` | number | 0.1 | 0 to 0.6 | How wide the crater is, as a share of the radius. |
-| `crater_depth` | number | 30 | 0 to 1024 blocks | How far below the rim the crater's floor lies, in blocks. Usually 0 to 200. |
+| `crater_depth` | number | 30 | 0 to 1024 blocks | How far below the rim the crater's floor lies. In blocks. Usually 0 to 200. |
 | `breach` | number | 0 | 0 to 1 | How deeply the crater's rim is broken on one side, a ravine running down from the gap. |
 | `gullies` | number | 0.6 | 0 to 1 | How deeply ravines and gullies cut the flanks. |
 | `gully_count` | integer | 18 | 3 to 96 | How many ravines run down each volcano; finer gullies branch between them. |
 | `flows` | integer | 0 | 0 to 16 | How many young lava flows stand over the flanks of each volcano. |
 | `erosion` | number | 0 | 0 to 1 | How worn the flanks are: deeper gullies and sharper ridges between them. |
-| `lake` | number | 0 | 0 to 1024 blocks | How deep the water stands over the crater's floor, in blocks (0: dry); its surface comes out of Water, for the Map's Water. Usually 0 to 120. |
+| `lake` | number | 0 | 0 to 1024 blocks | How deep the water stands over the crater's floor (0: dry); its surface comes out of Water, for the Map's Water. In blocks. Usually 0 to 120. |
 | `cones` | integer | 0 | 0 to 16 | How many smaller cones stand on each volcano's flanks. |
 | `roughness` | number | 0.4 | 0 to 1 | How much small relief it carries. |
 | `seed` | seed | — | 0 to 4294967295 | Another seed gives another variation of the same settings. Left out, it comes from the node's name. |
@@ -606,7 +607,7 @@ Outputs:
 {
   "nodes": {
     "out": { "type": "output.map", "inputs": { "height": "volcano" } },
-    "volcano": { "type": "mountain.volcano@3", "params": { "volcanoes": [{ "x": 0.35, "z": 0.4 }, { "x": 0.65, "z": 0.6 }] } }
+    "volcano": { "type": "mountain.volcano@4", "params": { "volcanoes": [{ "x": 0.35, "z": 0.4 }, { "x": 0.65, "z": 0.6 }] } }
   }
 }
 ```

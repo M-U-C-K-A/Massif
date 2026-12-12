@@ -136,7 +136,7 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
                 egui::Image::new((tex.id(), shown.size())).uv(uv).corner_radius(theme::nested(theme::card_radius(ui.ctx()), INSET)).paint_at(ui, shown);
             }
             // Over the bar at the picture's foot, as in 3D.
-            let r = legend(ui, &painter, Rect::from_min_max(pic.min, pos2(pic.max.x, pic.max.y - 44.0)), picture, &pal);
+            let r = legend(ui, &painter, Rect::from_min_max(pic.min, pos2(pic.max.x, pic.max.y - 44.0)), picture, p.space.size);
             if let (Some(r), Some(_)) = (r, p.computing(ui.ctx())) {
                 computing_chip(ui, &painter, r.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 1.0);
             }
@@ -354,7 +354,7 @@ fn three_d(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
     // What the view turned is the viewer's.
     p.look.sun = [p.view3d.render.sun_azimuth, p.view3d.render.sun_elevation.clamp(4.0, 85.0)];
     if let Some(picture) = &p.viewer3d {
-        let r = legend(ui, &painter, Rect::from_min_max(pic.min, pos2(pic.max.x, pic.max.y - 44.0)), picture, pal);
+        let r = legend(ui, &painter, Rect::from_min_max(pic.min, pos2(pic.max.x, pic.max.y - 44.0)), picture, p.space.size);
         if let (Some(r), Some(_)) = (r, p.computing(ui.ctx())) {
             computing_chip(ui, &painter, r.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 1.0);
         }
@@ -457,10 +457,10 @@ pub fn computing_chip(ui: &Ui, painter: &egui::Painter, at: Pos2, align: Align2,
     r
 }
 
-fn legend(_ui: &Ui, painter: &egui::Painter, pic: Rect, picture: &super::eval::Picture, _pal: &Palette) -> Option<Rect> {
+fn legend(_ui: &Ui, painter: &egui::Painter, pic: Rect, picture: &super::eval::Picture, side: u32) -> Option<Rect> {
     let kind = picture.kind?;
     let range = match kind {
-        PortKind::Height => format!("{} · {:.0} – {:.0} b", sockets::kind_label(kind), picture.range.0, picture.range.1),
+        PortKind::Height => format!("{} · {}", sockets::kind_label(kind), super::props::height_range(picture.range, side)),
         PortKind::Mask => format!("{} · {:.2} – {:.2}", sockets::kind_label(kind), picture.range.0, picture.range.1),
         _ => sockets::kind_label(kind).to_owned(),
     };
