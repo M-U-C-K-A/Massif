@@ -252,6 +252,14 @@ gullies between them, young lava flows standing over them (**Lava
 flows**), a crater whose rim is broken on one side (**Breach**) and
 parasitic cones; with none placed, one fills the middle of the terrain.
 Maps made before keep version 3 of Alpine Range and version 1 of Volcano.
+Version 6 of the Alpine Range erodes plainly: at its default Erosion of 2
+its rivers cut about 9 blocks deep on average and 34 in the deepest valleys
+of a terrain of 4,096 blocks (version 5 cut 1 and 6), its softer rock
+giving way faster and the sediment carried out of its valleys. Version 2
+of **Mesas and buttes** lets the scree at a wall's foot rise to the wall
+and stay there, where version 1 left a lip along every foot, and version 3
+of the **Canyon** joins a network's side canyons to the main ones without a
+step through their walls.
 Version 4 of the Volcano makes a stratovolcano, a shield or a cinder cone
 (the Caldera composite makes calderas): with none placed, its foot is as
 wide as **Size** says (at 1 it spans the terrain) and its summit as high as

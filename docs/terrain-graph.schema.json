@@ -17802,6 +17802,21 @@
           "if": {
             "properties": {
               "type": {
+                "const": "plateau.mesa@2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/plateau.mesa@2"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "plateau.mesa"
               }
             },
@@ -17811,6 +17826,21 @@
           },
           "then": {
             "$ref": "#/$defs/plateau.mesa"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "valley.canyon@3"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/valley.canyon@3"
           }
         },
         {
@@ -19643,7 +19673,9 @@
                 "mountain.volcano@3",
                 "mountain.volcano@2",
                 "mountain.volcano",
+                "plateau.mesa@2",
                 "plateau.mesa",
+                "valley.canyon@3",
                 "valley.canyon@2",
                 "valley.canyon",
                 "valley.glacial",
@@ -21117,6 +21149,183 @@
         },
         "type": {
           "const": "plateau.mesa"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Mesas and buttes",
+      "type": "object"
+    },
+    "plateau.mesa@2": {
+      "additionalProperties": false,
+      "description": "Flat-topped tablelands cut by cliffs: mesas, buttes standing alone, stepped walls of rock layers, talus at their feet. Coverage is the share of the ground left high, Scale the size of the mesas: small ones stand alone as buttes. Cliff is how sheer their walls are, Layers how many steps the rock beds make in them, Talus how far the scree spreads at their feet. Dissection cuts canyons into the tablelands. Connect a mask to Area to say where they rise.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "@height": {
+              "$ref": "#/$defs/source",
+              "description": "A field driving “Height”: each place takes the value it has there."
+            },
+            "area": {
+              "$ref": "#/$defs/source",
+              "description": "Where the tablelands rise, from 0 to 1 (Coverage spreads them when unconnected). (mask)",
+              "title": "Area"
+            }
+          },
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "default": 70.0,
+              "description": "The height of the ground around it, in blocks (0 to add it to another relief). Usually -64 to 320.",
+              "maximum": 4096.0,
+              "minimum": -2048.0,
+              "title": "Base",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "cliff": {
+              "default": 0.85,
+              "description": "How sheer the walls are.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Cliff",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "coverage": {
+              "default": 0.45,
+              "description": "The share of the ground left high.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Coverage",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "dissection": {
+              "default": 0.35,
+              "description": "How much canyons cut into the tablelands.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Dissection",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "height": {
+              "default": 60.0,
+              "description": "How high the tops stand over Base. In blocks. Usually 0 to 164. A field connected to the input `@height` drives it place by place.",
+              "maximum": 2048.0,
+              "minimum": 0.0,
+              "title": "Height",
+              "type": "number",
+              "x-drivable": true,
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                164.0
+              ],
+              "x-unit": "blocks"
+            },
+            "layers": {
+              "default": 3,
+              "description": "How many steps the rock beds make in the walls.",
+              "maximum": 16,
+              "minimum": 0,
+              "title": "Layers",
+              "type": "integer",
+              "x-section": "shape"
+            },
+            "roughness": {
+              "default": 0.4,
+              "description": "How much small relief it carries.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Roughness",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "scale": {
+              "default": 900.0,
+              "description": "The size of the mesas. In blocks. Usually 100 to 4000.",
+              "maximum": 32000.0,
+              "minimum": 32.0,
+              "title": "Scale",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                100.0,
+                4000.0
+              ],
+              "x-unit": "blocks"
+            },
+            "seed": {
+              "description": "Another seed gives another variation of the same settings. Left out, it comes from the node's name.",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "title": "Seed",
+              "type": "integer",
+              "x-section": "detail"
+            },
+            "talus": {
+              "default": 0.5,
+              "description": "How far scree spreads at the feet of the walls, easing down into the ground.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Talus",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "plateau.mesa@2"
         }
       },
       "required": [
@@ -22946,6 +23155,282 @@
         },
         "type": {
           "const": "valley.canyon@2"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Canyon",
+      "type": "object"
+    },
+    "valley.canyon@3": {
+      "additionalProperties": false,
+      "description": "A canyon cut into the relief: along a line drawn on the terrain, or a network of them winding across it, with a flat floor and stepped walls. Draw the Path on the viewer for one canyon (each point can make it deeper or wider there). Left empty, Layout makes a network of canyons, Scale apart, winding across the terrain with side canyons (Branches), or one canyon whose course the seed sets. Width is the canyon's width at the rim, Floor the share of it that is flat bottom, Steps how many ledges the rock beds make in its walls. Feed it a plateau (a Mesas node, a Constant) through Height.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "@depth": {
+              "$ref": "#/$defs/source",
+              "description": "A field driving “Depth”: each place takes the value it has there."
+            },
+            "height": {
+              "$ref": "#/$defs/source",
+              "description": "The relief to cut into (a ground at Base when unconnected). (height)",
+              "title": "Height"
+            }
+          },
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "default": 140.0,
+              "description": "The height of the ground cut into when Height is unconnected, in blocks. Usually -64 to 320.",
+              "maximum": 4096.0,
+              "minimum": -2048.0,
+              "title": "Base",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "branches": {
+              "default": 0.4,
+              "description": "How many side canyons a network has.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Branches",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "depth": {
+              "default": 55.0,
+              "description": "How deep the canyon is, in blocks. Usually 0 to 200. A field connected to the input `@depth` drives it place by place.",
+              "maximum": 2048.0,
+              "minimum": 0.0,
+              "title": "Depth",
+              "type": "number",
+              "x-drivable": true,
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                200.0
+              ],
+              "x-unit": "blocks"
+            },
+            "floor": {
+              "default": 0.22,
+              "description": "The share of the width that is flat floor.",
+              "maximum": 0.95,
+              "minimum": 0.0,
+              "title": "Floor",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                0.95
+              ],
+              "x-unit": "ratio"
+            },
+            "layout": {
+              "default": "network",
+              "description": "With no Path drawn: a network of canyons, or one whose course the seed sets.",
+              "enum": [
+                "network",
+                "course"
+              ],
+              "title": "Layout",
+              "x-options": [
+                {
+                  "help": "Canyons winding across the whole terrain, Scale apart, with side canyons.",
+                  "label": "Network",
+                  "value": "network"
+                },
+                {
+                  "help": "One canyon winding across the terrain, its course and the sides it runs between set by the seed.",
+                  "label": "One course",
+                  "value": "course"
+                }
+              ],
+              "x-section": "main"
+            },
+            "meander": {
+              "default": 0.4,
+              "description": "How much the canyon winds.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Meander",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "path": {
+              "default": [],
+              "description": "The canyon's course, drawn on the viewer; when not drawn, as Layout says.",
+              "items": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "depth": {
+                        "default": 1.0,
+                        "description": "How deep it is here, as a share of Depth.",
+                        "maximum": 3.0,
+                        "minimum": 0.0,
+                        "title": "Depth",
+                        "type": "number"
+                      },
+                      "width": {
+                        "default": 1.0,
+                        "description": "How wide it is here, as a share of Width.",
+                        "maximum": 3.0,
+                        "minimum": 0.1,
+                        "title": "Width",
+                        "type": "number"
+                      },
+                      "x": {
+                        "description": "West to east, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      "z": {
+                        "description": "North to south, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "z"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "maxItems": 4,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "description": "West to east, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      {
+                        "description": "North to south, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      {
+                        "default": 1.0,
+                        "description": "How deep it is here, as a share of Depth.",
+                        "maximum": 3.0,
+                        "minimum": 0.0,
+                        "title": "Depth",
+                        "type": "number"
+                      },
+                      {
+                        "default": 1.0,
+                        "description": "How wide it is here, as a share of Width.",
+                        "maximum": 3.0,
+                        "minimum": 0.1,
+                        "title": "Width",
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  }
+                ]
+              },
+              "title": "Path",
+              "type": "array",
+              "x-closed": false,
+              "x-section": "main"
+            },
+            "scale": {
+              "default": 1600.0,
+              "description": "How far apart the canyons of a network are, in blocks. Usually 200 to 8000.",
+              "maximum": 32000.0,
+              "minimum": 64.0,
+              "title": "Scale",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                200.0,
+                8000.0
+              ],
+              "x-unit": "blocks"
+            },
+            "seed": {
+              "description": "Another seed gives another variation of the same settings. Left out, it comes from the node's name.",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "title": "Seed",
+              "type": "integer",
+              "x-section": "detail"
+            },
+            "steps": {
+              "default": 3,
+              "description": "How many ledges the walls make.",
+              "maximum": 16,
+              "minimum": 0,
+              "title": "Steps",
+              "type": "integer",
+              "x-section": "shape"
+            },
+            "tilt": {
+              "default": 0.0,
+              "description": "How much higher the ground stands at the end of the canyon's course than at its start, in blocks: negative for a river running towards the end. With no course, nothing. Usually -200 to 200.",
+              "maximum": 2048.0,
+              "minimum": -2048.0,
+              "title": "Tilt",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                -200.0,
+                200.0
+              ],
+              "x-unit": "blocks"
+            },
+            "width": {
+              "default": 260.0,
+              "description": "How wide the canyon is at its rim, in blocks. Usually 10 to 2000.",
+              "maximum": 16000.0,
+              "minimum": 4.0,
+              "title": "Width",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                10.0,
+                2000.0
+              ],
+              "x-unit": "blocks"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "valley.canyon@3"
         }
       },
       "required": [

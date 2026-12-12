@@ -342,18 +342,23 @@ fn height_lerp(x: f32, z: f32) -> f32 {
 /// sample apart): the mesh may be coarser than the samples, the light
 /// never is.
 fn sample_normal(uv: vec2<f32>) -> vec3<f32> {
+    return sample_normal_over(uv, 1.0);
+}
+
+/// The slope at `uv` over `r` samples each way.
+fn sample_normal_over(uv: vec2<f32>, r: f32) -> vec3<f32> {
     let n = u.grid.x;
-    let spacing = u.grid.y / n;
+    let spacing = u.grid.y / n * r;
     let x = uv.x * n - 0.5;
     let z = uv.y * n - 0.5;
-    let a = height_lerp(x - 1.0, z - 1.0);
-    let b = height_lerp(x, z - 1.0);
-    let c = height_lerp(x + 1.0, z - 1.0);
-    let d = height_lerp(x - 1.0, z);
-    let f = height_lerp(x + 1.0, z);
-    let g = height_lerp(x - 1.0, z + 1.0);
-    let h = height_lerp(x, z + 1.0);
-    let k = height_lerp(x + 1.0, z + 1.0);
+    let a = height_lerp(x - r, z - r);
+    let b = height_lerp(x, z - r);
+    let c = height_lerp(x + r, z - r);
+    let d = height_lerp(x - r, z);
+    let f = height_lerp(x + r, z);
+    let g = height_lerp(x - r, z + r);
+    let h = height_lerp(x, z + r);
+    let k = height_lerp(x + r, z + r);
     let dx = ((c + 2.0 * f + k) - (a + 2.0 * d + g)) / (8.0 * spacing);
     let dz = ((g + 2.0 * h + k) - (a + 2.0 * b + c)) / (8.0 * spacing);
     return normalize(vec3<f32>(-dx, 1.0, -dz));
@@ -746,7 +751,10 @@ fn surface(base: vec3<f32>, wide: vec3<f32>, world: vec3<f32>, smooth_n: vec3<f3
     // The graph's own colour, a little greyed: a SatMap's brown or red
     // rock stays brown or red.
     let stone = mix(vec3<f32>(dot(wide, lum)), wide, 0.85) * 0.9;
-    let rock_albedo = stone * (0.62 + 0.66 * big.x) * mix(1.0, 0.84 + 0.32 * grain.x, fine) * (0.82 + 0.36 * bed.x);
+    // The beds only in the light (their relief, above): never painted in
+    // dark bands that would read as the shadows of ledges that are not
+    // there.
+    let rock_albedo = stone * (0.62 + 0.66 * big.x) * mix(1.0, 0.84 + 0.32 * grain.x, fine);
 
     // Ground: the graph's colours, mottled; a forest where they are dark
     // green, its crowns standing out.
@@ -1024,7 +1032,16 @@ fn fs_main(in: In) -> @location(0) vec4<f32> {
         base = mix(vec3<f32>(0.10, 0.08, 0.065), base * 0.55, depth);
         c = lighting(base, normalize(in.normal), cloud_shadow(in.world), 0.8);
     } else {
-        let fine = sample_normal(in.uv);
+        var fine = sample_normal(in.uv);
+        // Samples finer than the mesh's vertices (4K and up): where a
+        // sample's slope disagrees with the mesh's around it, at a cliff's
+        // lip or foot, the mesh's, so that a flat sample is not lit on a
+        // drawn wall, in ticks along every ledge.
+        let step = (u.grid.x - 1.0) / max(u.sea.w - 1.0, 1.0);
+        if (step > 1.01) {
+            let mesh = sample_normal_over(in.uv, step);
+            fine = normalize(mix(fine, mesh, smoothstep(0.95, 0.7, dot(fine, mesh))));
+        }
         let s = surface(base, wide_color(colors, in.uv), in.world, fine, footprint);
         let spacing = u.grid.y / u.grid.x;
         let geo = fine;
@@ -2076,6 +2093,13 @@ impl TerrainView {
 
     pub fn has_data(&self) -> bool {
         self.data.is_some()
+    }
+
+    /// Whether a relief is still on its way to the graphics card, the one
+    /// before drawn meanwhile.
+    #[cfg(test)]
+    pub fn uploading(&self) -> bool {
+        self.data.as_ref().is_some_and(|d| self.uploaded != Some(Arc::as_ptr(d) as usize))
     }
 
     /// The relief shown, for the tests.

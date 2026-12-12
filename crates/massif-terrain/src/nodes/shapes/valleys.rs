@@ -145,7 +145,21 @@ pub(crate) fn seeded_course(seed: u32) -> Vec<Point> {
         .collect()
 }
 
+/// Version 3: where a side canyon of a network meets the main one, each
+/// cuts as deep as it does there, the deeper winning, where version 2 took
+/// all of one or the other and left a step through the wall along the
+/// line where they met.
+pub static CANYON_3: NodeSpec = NodeSpec { version: 3, kernel: Kernel::Point { cpu: canyon3_cpu, gpu: None }, ..CANYON_2 };
+
+fn canyon3_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+    canyon_of(ctx, inputs, out, true)
+}
+
 fn canyon_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+    canyon_of(ctx, inputs, out, false)
+}
+
+fn canyon_of(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>], joined: bool) {
     let p = ctx.params;
     let seed = ctx.seed;
     let base = p.f("base");
@@ -192,18 +206,31 @@ fn canyon_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
             // shallower.
             let main = (network.zero_distance(wx, wz) as f64 / (width * 0.5)) as f32;
             let branch = if branches > 0.0 { (side.zero_distance(wx, wz) as f64 / (width * 0.35 * branches as f64)) as f32 } else { f32::MAX };
+            if joined {
+                // Each its own cut, the deeper winning.
+                let (a, b) = (carve_at(main, floor, steps), carve_at(branch, floor, steps));
+                out[0][k] = ground - ctx.num_at("depth", k) * a.max(0.6 * b);
+                out[1][k] = a.max(b);
+                continue;
+            }
             if main <= branch { (main, 1.0, 1.0) } else { (branch, 0.6, 0.7) }
         };
         let _ = wide;
-        let carve = if u < floor {
-            1.0
-        } else if u < 1.0 {
-            1.0 - stepped((u - floor) / (1.0 - floor), steps)
-        } else {
-            0.0
-        };
+        let carve = carve_at(u, floor, steps);
         out[0][k] = ground - ctx.num_at("depth", k) * deep * carve;
         out[1][k] = carve;
+    }
+}
+
+/// How deep a canyon cuts `u` half-widths from its axis, as a share of its
+/// depth: all of it over the floor, its walls stepped.
+fn carve_at(u: f32, floor: f32, steps: f32) -> f32 {
+    if u < floor {
+        1.0
+    } else if u < 1.0 {
+        1.0 - stepped((u - floor) / (1.0 - floor), steps)
+    } else {
+        0.0
     }
 }
 

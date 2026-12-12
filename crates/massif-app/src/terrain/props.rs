@@ -1549,9 +1549,11 @@ fn unit_field(ui: &mut Ui, x: &mut f64, range: std::ops::RangeInclusive<f64>, un
     };
     let mut y = *x * k;
     let (lo, hi) = (*range.start() * k, *range.end() * k);
-    // A height's slider goes past the top of the range (up to twice it):
-    // the Map Output lays the range in the world.
-    let hi = if vertical && lo >= 0.0 { hi.max(2.0 * massif_terrain::compile::HEIGHT_RANGE as f64 * k) } else { hi };
+    // A height whose slider reaches the top of the range goes past it (up
+    // to twice it): the Map Output lays the range in the world. Others stop
+    // at the heights their node makes (a mesa's walls are sheer by 0.3).
+    let range_top = massif_terrain::compile::HEIGHT_RANGE as f64 * k;
+    let hi = if vertical && lo >= 0.0 && hi >= range_top * 0.99 { hi.max(2.0 * range_top) } else { hi };
     let d = if hi - lo >= 20.0 { 1 } else if hi - lo >= 2.0 { 2 } else { 3 };
     let r = ui.add(widgets::Field::new(&mut y, lo..=hi).max_decimals(d).clamping(egui::SliderClamping::Never).width(width));
     if r.changed() {

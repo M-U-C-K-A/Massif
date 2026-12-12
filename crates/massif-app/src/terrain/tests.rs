@@ -2876,6 +2876,53 @@ fn units_and_volcano_4_seen() {
     render_3d(&dir, "volcano-4-high", &engine, one("mountain.volcano@4", r#""height": 900"#), |p| p.view3d.camera = crate::terrain_view::OrbitCamera { yaw: 0.6, pitch: 0.3, distance: 1.1, target: [0.0, 0.0, 0.0] });
 }
 
+/// The last batch of 1.5.2 as it shows (MASSIF_SNAPSHOT_DIR,
+/// MASSIF_FIX_TAG naming them, MASSIF_FIX_V the versions after: "@2" for
+/// Mesas, "@3" for Canyon, "@6" for Alpine Range): mesas under a SatMap
+/// at 4K, their properties, their cliffs close; a network of canyons in
+/// a plateau; an Alpine Range at Erosion 0 and 2.
+#[test]
+fn last_fixes_seen() {
+    let (Some(dir), Some(gpu)) = (snapshot_dir(), Gpu::headless()) else { return };
+    let tag = std::env::var("MASSIF_FIX_TAG").unwrap_or_default();
+    let after = std::env::var("MASSIF_FIX_V").is_ok();
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    let close = |yaw: f32, pitch: f32, distance: f32| crate::terrain_view::OrbitCamera { yaw, pitch, distance, target: [0.0, 0.0, 0.0] };
+    let mesa = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{
+        "m": {{ "type": "plateau.mesa{}", "params": {{ "height": 95 }} }},
+        "sat": {{ "type": "color.satmap", "params": {{ "palette": "desert" }}, "inputs": {{ "height": "m.height" }} }},
+        "out": {{ "type": "output.map", "inputs": {{ "height": "m.height", "albedo": "sat" }} }} }},
+      "ui": {{ "m": {{ "pos": [0, 40] }}, "sat": {{ "pos": [220, 40] }}, "out": {{ "pos": [440, 40] }} }} }}"#, if after { "@2" } else { "" })).unwrap();
+    render_3d(&dir, &format!("mesa-4k{tag}"), &engine, mesa.clone(), |p| {
+        p.look.resolution = 4096;
+        p.view3d.camera = close(0.8, 0.28, 0.14);
+    });
+    render_editor(&dir, &format!("mesa-props{tag}"), egui::Theme::Dark, 2.0, engine.clone(), mesa.clone(), |p| {
+        p.selected = vec!["m".to_owned()];
+    });
+    render_3d(&dir, &format!("mesa-close{tag}"), &engine, mesa, |p| {
+        p.look.resolution = 4096;
+        p.view3d.camera = crate::terrain_view::OrbitCamera { yaw: 0.8, pitch: 0.35, distance: 0.05, target: [-300.0, 0.0, 200.0] };
+    });
+    let canyon = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{
+        "p": {{ "type": "pattern.constant", "params": {{ "value": 160 }} }},
+        "c": {{ "type": "valley.canyon{}", "inputs": {{ "height": "p" }} }},
+        "sat": {{ "type": "color.satmap", "params": {{ "palette": "desert" }}, "inputs": {{ "height": "c.height" }} }},
+        "out": {{ "type": "output.map", "inputs": {{ "height": "c.height", "albedo": "sat" }} }} }},
+      "ui": {{ "p": {{ "pos": [0, 40] }}, "c": {{ "pos": [200, 40] }}, "sat": {{ "pos": [400, 40] }}, "out": {{ "pos": [600, 40] }} }} }}"#, if after { "@3" } else { "@2" })).unwrap();
+    render_3d(&dir, &format!("canyon{tag}"), &engine, canyon, |p| {
+        p.look.resolution = 2048;
+        p.view3d.camera = close(0.5, 0.35, 0.35);
+    });
+    for erosion in [0, 2] {
+        let alpine = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{
+            "a": {{ "type": "massif:alpine-range{}", "params": {{ "erosion": {erosion} }} }},
+            "out": {{ "type": "output.map", "inputs": {{ "height": "a.height" }} }} }},
+          "ui": {{ "a": {{ "pos": [0, 40] }}, "out": {{ "pos": [260, 40] }} }} }}"#, if after { "@6" } else { "@5" })).unwrap();
+        render_3d(&dir, &format!("alpine-erosion-{erosion}{tag}"), &engine, alpine, |p| p.view3d.camera = close(0.6, 0.42, 0.7));
+    }
+}
+
 /// Volcano 4: Height raises the summit as asked; no collapsed caldera.
 #[test]
 fn volcano_4_rises_as_high_as_asked() {
@@ -2943,7 +2990,7 @@ fn render_3d(dir: &std::path::Path, name: &str, engine: &Arc<Engine>, graph: Gra
     loop {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        if (h.state().panel.previews_idle() && h.state().panel.viewer3d.as_ref().is_some_and(|v| v.sharp) && t0.elapsed().as_millis() > 300) || t0.elapsed().as_secs() > 120 {
+        if (h.state().panel.previews_idle() && h.state().panel.viewer3d.as_ref().is_some_and(|v| v.sharp) && !h.state().panel.view3d.uploading() && t0.elapsed().as_millis() > 300) || t0.elapsed().as_secs() > 120 {
             break;
         }
     }

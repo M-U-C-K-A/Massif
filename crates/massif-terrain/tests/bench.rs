@@ -171,3 +171,112 @@ fn relief_bench() {
     println!("{report}");
     println!("{}", summary.join("\n"));
 }
+
+/// How much the Alpine Range's Erosion changes it, on a terrain of 4,096
+/// blocks at a sample every 8: its mean slope, drainage density and the
+/// depth the rivers cut (mean over the terrain, and the 95th percentile),
+/// at each Erosion. MASSIF_ALPINE=<"name": value, …> sets more of its
+/// settings, MASSIF_ALPINE_TYPE its type (massif:alpine-range@5).
+#[test]
+#[ignore]
+fn alpine_erosion_strength() {
+    let e = Engine::new(Settings::default());
+    let extra = std::env::var("MASSIF_ALPINE").map(|s| format!(", {s}")).unwrap_or_default();
+    let kind = std::env::var("MASSIF_ALPINE_TYPE").unwrap_or_else(|_| "massif:alpine-range@5".into());
+    let mut first: Option<Vec<f32>> = None;
+    for erosion in [0.0, 1.0, 2.0, 4.0, 8.0] {
+        let mut g = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{ "a": {{ "type": "{kind}", "params": {{ "erosion": {erosion}{extra} }} }}, "out": {{ "type": "output.map", "inputs": {{ "height": "a.height" }} }} }} }}"#)).unwrap();
+        // MASSIF_ALPINE_FILE: a composite of one's own, as project:alpine.
+        if let Ok(file) = std::env::var("MASSIF_ALPINE_FILE") {
+            g.components.insert("project:alpine".into(), serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap());
+        }
+        let (c, _) = compile(&g, Space::new(4096), 512);
+        let t = Instant::now();
+        let grid = e.whole(&c, c.output("height").unwrap(), 3, &never).unwrap();
+        let n = grid.rect.w as usize;
+        let data: Vec<f32> = (0..N * N).map(|k| grid.data[(k / N) * n + k % N]).collect();
+        let m = measure(&Relief { w: N, h: N, spacing: 8.0, data: data.clone() });
+        let cut: Vec<f32> = first.as_ref().map_or(vec![0.0], |f| f.iter().zip(&data).map(|(a, b)| (a - b).max(0.0)).collect());
+        let mean = cut.iter().sum::<f32>() / cut.len() as f32;
+        eprintln!("Erosion {erosion}: slope {:.1}°, drainage {:.2}, cut {mean:.1} blocks (95 %: {:.1}), {:.1} s", m.slope_mean, m.drainage_density, percentile(&cut, 0.95), t.elapsed().as_secs_f64());
+        first.get_or_insert(data);
+    }
+}
+
+/// The feet of Mesas' walls and the floors of a Canyon network, measured:
+/// how far the ground rises again past a wall's foot (a lip), and the
+/// steepest step between two samples of a canyon's floor (a seam where a
+/// side canyon meets a main one). MASSIF_FEET_V: the versions (default
+/// 1 and 2 for Mesas, 2 and 3 for Canyon).
+#[test]
+#[ignore]
+fn feet_and_seams() {
+    let e = Engine::new(Settings::default());
+    for v in [1, 2] {
+        let g = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{ "m": {{ "type": "plateau.mesa@{v}", "params": {{ "height": 95 }} }}, "out": {{ "type": "output.map", "inputs": {{ "height": "m.height" }} }} }} }}"#)).unwrap();
+        let (c, _) = compile(&g, Space::new(4096), 512);
+        let grid = e.whole(&c, c.output("height").unwrap(), 0, &never).unwrap();
+        let n = grid.rect.w as usize;
+        let h = |x: usize, z: usize| grid.data[z * n + x];
+        let mut rebounds = Vec::new();
+        for z in 0..n {
+            for x in 17..n - 17 {
+                for dir in [1i64, -1] {
+                    let at = |k: i64| h((x as i64 + dir * k).clamp(0, n as i64 - 1) as usize, z);
+                    if at(-1) - at(0) < 15.0 {
+                        continue;
+                    }
+                    // A wall's foot: how far the ground a few samples out
+                    // stands over the ground at the foot (a trench and its
+                    // lip), none where it only goes down.
+                    let foot = (0..=2).map(at).fold(f32::MAX, f32::min);
+                    let out = (2..=10).map(at).fold(f32::MIN, f32::max);
+                    rebounds.push((out - foot).max(0.0));
+                }
+            }
+        }
+        // MASSIF_FEET_PROFILE=z: the heights across the first walls of row z.
+        if let Some(z) = std::env::var("MASSIF_FEET_PROFILE").ok().and_then(|z| z.parse::<usize>().ok()) {
+            let mut shown = 0;
+            let mut x = 40;
+            while x < n - 40 && shown < 3 {
+                if (h(x - 1, z) - h(x, z)).abs() > 15.0 {
+                    let row: Vec<String> = (x - 12..x + 24).map(|i| format!("{:.0}", h(i, z))).collect();
+                    eprintln!("  v{v} x {x}: {}", row.join(" "));
+                    shown += 1;
+                    x += 60;
+                }
+                x += 1;
+            }
+        }
+        // Lips: the ground rising again 2 to 30 blocks (more is the next
+        // wall, a butte's or a terrace's).
+        let mut lips: Vec<f32> = rebounds.iter().copied().filter(|&r| r > 2.0 && r < 30.0).collect();
+        lips.sort_by(f32::total_cmp);
+        eprintln!("Mesas {v}: {} feet, {:.1} % with a lip, {:.1} blocks high in the middle", rebounds.len(), 100.0 * lips.len() as f32 / rebounds.len().max(1) as f32, lips.get(lips.len() / 2).copied().unwrap_or(0.0));
+    }
+    for v in [2, 3] {
+        let g = Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{ "p": {{ "type": "pattern.constant", "params": {{ "value": 160 }} }}, "c": {{ "type": "valley.canyon@{v}", "inputs": {{ "height": "p" }} }}, "out": {{ "type": "output.map", "inputs": {{ "height": "c.height" }} }} }} }}"#)).unwrap();
+        let (c, _) = compile(&g, Space::new(2048), 512);
+        let node = c.nodes.iter().position(|n| n.id == "c").unwrap();
+        let height = e.whole(&c, (node, 0), 0, &never).unwrap();
+        let mask = e.whole(&c, (node, 1), 0, &never).unwrap();
+        let n = height.rect.w as usize;
+        // The floor: carved through, the mask at 1.
+        let floor = |k: usize| mask.data[k] > 0.999;
+        let (mut worst, mut steps) = (0.0f32, 0usize);
+        for z in 0..n - 1 {
+            for x in 0..n - 1 {
+                let k = z * n + x;
+                for o in [k + 1, k + n] {
+                    if floor(k) && floor(o) {
+                        let d = (height.data[k] - height.data[o]).abs();
+                        worst = worst.max(d);
+                        steps += (d > 5.0) as usize;
+                    }
+                }
+            }
+        }
+        eprintln!("Canyon {v}: steepest step on the floors {worst:.1} blocks, {steps} steps over 5 blocks");
+    }
+}

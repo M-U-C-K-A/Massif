@@ -612,7 +612,7 @@ Outputs:
 }
 ```
 
-### Mesas and buttes — `plateau.mesa`
+### Mesas and buttes — `plateau.mesa@2`
 
 Flat-topped tablelands cut by cliffs: mesas, buttes standing alone, stepped walls of rock layers, talus at their feet. Coverage is the share of the ground left high, Scale the size of the mesas: small ones stand alone as buttes. Cliff is how sheer their walls are, Layers how many steps the rock beds make in them, Talus how far the scree spreads at their feet. Dissection cuts canyons into the tablelands. Connect a mask to Area to say where they rise.
 
@@ -627,13 +627,13 @@ Outputs:
 
 | Setting | Kind | Default | Range | What it does |
 |---|---|---|---|---|
-| `height` | number | 60 | 0 to 2048 blocks | How high the tops stand over Base, in blocks. Usually 0 to 200. A field connected to the input `@height` drives it place by place. |
+| `height` | number | 60 | 0 to 2048 blocks | How high the tops stand over Base. In blocks. Usually 0 to 164. A field connected to the input `@height` drives it place by place. |
 | `base` | number | 70 | -2048 to 4096 blocks | The height of the ground around it, in blocks (0 to add it to another relief). Usually -64 to 320. |
-| `scale` | number | 900 | 32 to 32000 blocks | The size of the mesas, in blocks. Usually 100 to 4000. |
+| `scale` | number | 900 | 32 to 32000 blocks | The size of the mesas. In blocks. Usually 100 to 4000. |
 | `coverage` | number | 0.45 | 0 to 1 | The share of the ground left high. |
 | `cliff` | number | 0.85 | 0 to 1 | How sheer the walls are. |
 | `layers` | integer | 3 | 0 to 16 | How many steps the rock beds make in the walls. |
-| `talus` | number | 0.5 | 0 to 1 | How far scree spreads at the feet of the walls. |
+| `talus` | number | 0.5 | 0 to 1 | How far scree spreads at the feet of the walls, easing down into the ground. |
 | `dissection` | number | 0.35 | 0 to 1 | How much canyons cut into the tablelands. |
 | `roughness` | number | 0.4 | 0 to 1 | How much small relief it carries. |
 | `seed` | seed | — | 0 to 4294967295 | Another seed gives another variation of the same settings. Left out, it comes from the node's name. |
@@ -641,13 +641,13 @@ Outputs:
 ```json
 {
   "nodes": {
-    "mesa": { "type": "plateau.mesa" },
+    "mesa": { "type": "plateau.mesa@2" },
     "out": { "type": "output.map", "inputs": { "height": "mesa" } }
   }
 }
 ```
 
-### Canyon — `valley.canyon@2`
+### Canyon — `valley.canyon@3`
 
 A canyon cut into the relief: along a line drawn on the terrain, or a network of them winding across it, with a flat floor and stepped walls. Draw the Path on the viewer for one canyon (each point can make it deeper or wider there). Left empty, Layout makes a network of canyons, Scale apart, winding across the terrain with side canyons (Branches), or one canyon whose course the seed sets. Width is the canyon's width at the rim, Floor the share of it that is flat bottom, Steps how many ledges the rock beds make in its walls. Feed it a plateau (a Mesas node, a Constant) through Height.
 
@@ -678,7 +678,7 @@ Outputs:
 ```json
 {
   "nodes": {
-    "canyon": { "type": "valley.canyon@2", "params": { "path": [{ "x": 0.2, "z": 0.55 }, { "x": 0.5, "z": 0.45 }, { "x": 0.8, "z": 0.5 }] } },
+    "canyon": { "type": "valley.canyon@3", "params": { "path": [{ "x": 0.2, "z": 0.55 }, { "x": 0.5, "z": 0.45 }, { "x": 0.8, "z": 0.5 }] } },
     "out": { "type": "output.map", "inputs": { "height": "canyon" } }
   }
 }
