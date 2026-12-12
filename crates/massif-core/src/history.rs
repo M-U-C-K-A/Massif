@@ -409,6 +409,20 @@ impl History {
         self.commit()
     }
 
+    /// Give the map the registry `registry` (a layer removed or moved in
+    /// its list), as one step to undo labelled `label`, its tiles untouched:
+    /// unlike [`History::replace_settings`], nothing is encoded, cooled or
+    /// drawn again. Returns whether it changed.
+    pub fn set_registry(&mut self, world: &mut World, label: impl Into<String>, registry: crate::registry::Registry) -> bool {
+        if world.registry == registry {
+            return false;
+        }
+        self.begin(label, 0);
+        let step = self.open.as_mut().expect("just begun");
+        step.registry = Some(Box::new(std::mem::replace(&mut world.registry, registry)));
+        self.commit()
+    }
+
     /// Give the map the settings `meta` and the registry `registry` (when
     /// given) in the step open, with its other edits: undone together.
     pub fn set_settings(&mut self, world: &mut World, meta: Option<crate::world::WorldMeta>, registry: Option<crate::registry::Registry>) {
