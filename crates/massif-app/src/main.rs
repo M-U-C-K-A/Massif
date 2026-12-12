@@ -21,6 +21,7 @@ mod video;
 mod app;
 mod autosave;
 mod backdrop;
+mod axolotl;
 mod pond;
 mod river;
 mod block_state;

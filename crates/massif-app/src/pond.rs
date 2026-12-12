@@ -32,26 +32,26 @@ pub const LOOP: f64 = 20.0;
 /// A cell's side, in points.
 pub const CELL: f32 = 6.0;
 
-type Rgb = [f32; 3];
+pub(crate) type Rgb = [f32; 3];
 
 const TAU: f32 = std::f32::consts::TAU;
 
-fn hex(v: u32) -> Rgb {
+pub(crate) fn hex(v: u32) -> Rgb {
     [((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0]
 }
 
 #[inline]
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub(crate) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
 #[inline]
-fn scale(a: Rgb, f: f32) -> Rgb {
+pub(crate) fn scale(a: Rgb, f: f32) -> Rgb {
     [a[0] * f, a[1] * f, a[2] * f]
 }
 
 #[inline]
-fn add(a: Rgb, b: Rgb, f: f32) -> Rgb {
+pub(crate) fn add(a: Rgb, b: Rgb, f: f32) -> Rgb {
     [a[0] + b[0] * f, a[1] + b[1] * f, a[2] + b[2] * f]
 }
 
@@ -61,14 +61,14 @@ fn times(a: Rgb, b: Rgb) -> Rgb {
 }
 
 #[inline]
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
 /// A value from -1 to 1 for whole numbers `i`, `j` and a seed.
 #[inline]
-fn hash(i: i32, j: i32, seed: u32) -> f32 {
+pub(crate) fn hash(i: i32, j: i32, seed: u32) -> f32 {
     let mut h = (i as u32).wrapping_mul(0x9e37_79b1) ^ (j as u32).wrapping_mul(0x85eb_ca6b) ^ seed.wrapping_mul(0xc2b2_ae35);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2c1b_3c6d);
@@ -78,7 +78,7 @@ fn hash(i: i32, j: i32, seed: u32) -> f32 {
 
 /// The same, from 0 to 1.
 #[inline]
-fn hash01(i: i32, j: i32, seed: u32) -> f32 {
+pub(crate) fn hash01(i: i32, j: i32, seed: u32) -> f32 {
     hash(i, j, seed) * 0.5 + 0.5
 }
 
@@ -93,7 +93,7 @@ fn noise(x: f32, y: f32, seed: u32) -> f32 {
     a + (b - a) * sy
 }
 
-fn fbm(x: f32, y: f32, seed: u32) -> f32 {
+pub(crate) fn fbm(x: f32, y: f32, seed: u32) -> f32 {
     noise(x, y, seed) * 0.55 + noise(x * 2.03, y * 2.03, seed + 1) * 0.3 + noise(x * 4.1, y * 4.1, seed + 2) * 0.15
 }
 
@@ -114,33 +114,33 @@ fn since(t: f32, t0: f32) -> f32 {
 // ------------------------------------------------------------- colours --
 
 /// The colours of a theme.
-struct Tones {
-    night: bool,
-    deep: Rgb,
-    shallow: Rgb,
-    sand: Rgb,
-    pebble: Rgb,
-    weed: Rgb,
-    pad: Rgb,
-    pad_dark: Rgb,
-    pad_light: Rgb,
-    leaves: [Rgb; 4],
-    petal: Rgb,
-    petal_in: Rgb,
-    petal_tip: Rgb,
-    heart: Rgb,
-    koi_white: Rgb,
-    koi_red: Rgb,
-    koi_gold: Rgb,
-    koi_black: Rgb,
-    fly: Rgb,
-    fly_eye: Rgb,
-    wing: Rgb,
-    firefly: Rgb,
+pub(crate) struct Tones {
+    pub(crate) night: bool,
+    pub(crate) deep: Rgb,
+    pub(crate) shallow: Rgb,
+    pub(crate) sand: Rgb,
+    pub(crate) pebble: Rgb,
+    pub(crate) weed: Rgb,
+    pub(crate) pad: Rgb,
+    pub(crate) pad_dark: Rgb,
+    pub(crate) pad_light: Rgb,
+    pub(crate) leaves: [Rgb; 4],
+    pub(crate) petal: Rgb,
+    pub(crate) petal_in: Rgb,
+    pub(crate) petal_tip: Rgb,
+    pub(crate) heart: Rgb,
+    pub(crate) koi_white: Rgb,
+    pub(crate) koi_red: Rgb,
+    pub(crate) koi_gold: Rgb,
+    pub(crate) koi_black: Rgb,
+    pub(crate) fly: Rgb,
+    pub(crate) fly_eye: Rgb,
+    pub(crate) wing: Rgb,
+    pub(crate) firefly: Rgb,
 }
 
 impl Tones {
-    fn of(dark: bool) -> Self {
+    pub(crate) fn of(dark: bool) -> Self {
         if dark {
             Self {
                 night: true,
@@ -249,14 +249,14 @@ struct Wave {
 }
 
 /// A closed path, sampled evenly along its length.
-struct Path {
+pub(crate) struct Path {
     points: Vec<[f32; 2]>,
-    length: f32,
+    pub(crate) length: f32,
 }
 
 impl Path {
     /// Through `keys` (cells), a closed Catmull-Rom curve.
-    fn new(keys: &[[f32; 2]]) -> Self {
+    pub(crate) fn new(keys: &[[f32; 2]]) -> Self {
         let n = keys.len();
         let mut dense = Vec::with_capacity(n * 64);
         for i in 0..n {
@@ -290,7 +290,7 @@ impl Path {
     }
 
     /// The point `d` cells along it, around and around.
-    fn at(&self, d: f32) -> [f32; 2] {
+    pub(crate) fn at(&self, d: f32) -> [f32; 2] {
         let n = self.points.len();
         let u = (d / self.length).rem_euclid(1.0) * n as f32;
         let i = u.floor() as usize % n;
@@ -340,17 +340,17 @@ impl Koi {
 /// When the kohaku rises toward the light, seconds of the loop.
 const RISE: (f32, f32) = (4.5, 10.5);
 
-struct Pad {
-    at: [f32; 2],
-    radius: f32,
-    turn: f32,
-    phase: f32,
+pub(crate) struct Pad {
+    pub(crate) at: [f32; 2],
+    pub(crate) radius: f32,
+    pub(crate) turn: f32,
+    pub(crate) phase: f32,
 }
 
 struct Strand {
     x: f32,
     top: f32,
-    length: f32,
+    pub(crate) length: f32,
     sway: f32,
     phase: f32,
     seed: u32,
@@ -670,7 +670,7 @@ pub struct Pond {
 }
 
 /// Something drawn into cells: a cell, a colour, how much of it covers.
-type Sink<'a> = dyn FnMut(i32, i32, Rgb, f32) + 'a;
+pub(crate) type Sink<'a> = dyn FnMut(i32, i32, Rgb, f32) + 'a;
 
 /// A koi's body at a moment.
 struct Pose {
@@ -783,7 +783,7 @@ fn draw_koi(p: &Pose, tones: &Tones, off: [f32; 2], sink: &mut Sink) {
 
 /// Every cell whose centre is within `r` of `c` + `off`, with its offset
 /// from the centre.
-fn disc(c: [f32; 2], off: [f32; 2], r: f32, f: &mut dyn FnMut(i32, i32, f32, f32)) {
+pub(crate) fn disc(c: [f32; 2], off: [f32; 2], r: f32, f: &mut dyn FnMut(i32, i32, f32, f32)) {
     let (cx, cy) = (c[0] + off[0], c[1] + off[1]);
     let r = r.max(0.5);
     for y in (cy - r).floor() as i32..=(cy + r).ceil() as i32 {
@@ -797,7 +797,7 @@ fn disc(c: [f32; 2], off: [f32; 2], r: f32, f: &mut dyn FnMut(i32, i32, f32, f32
 }
 
 /// A lily pad: a disc with its notch, veins and a darker rim.
-fn draw_pad(pad: &Pad, tones: &Tones, t: f32, off: [f32; 2], shadow: bool, sink: &mut Sink) {
+pub(crate) fn draw_pad(pad: &Pad, tones: &Tones, t: f32, off: [f32; 2], shadow: bool, sink: &mut Sink) {
     let p = t / LOOP as f32;
     let turn = pad.turn + 0.12 * (TAU * p + pad.phase).sin();
     let bob = [0.35 * (TAU * 2.0 * p + pad.phase).sin(), 0.35 * (TAU * 3.0 * p + pad.phase * 1.3).cos()];
@@ -1192,7 +1192,7 @@ impl Pond {
 }
 
 #[inline]
-fn to_u8(v: f32) -> u8 {
+pub(crate) fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 

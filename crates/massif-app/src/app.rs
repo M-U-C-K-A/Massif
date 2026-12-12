@@ -22296,7 +22296,7 @@ mod tests {
             app.open_home(Page::NewMap);
         }
         h.run_steps(5);
-        let mut rows = vec![("pond".to_owned(), Background { style: Style::Pond, ..Background::default() }), ("river".to_owned(), Background { style: Style::River, ..Background::default() })];
+        let mut rows = vec![("pond".to_owned(), Background { style: Style::Pond, ..Background::default() }), ("river".to_owned(), Background { style: Style::River, ..Background::default() }), ("axolotl".to_owned(), Background { style: Style::Axolotl, ..Background::default() })];
         rows.extend(Swatch::ALL.map(|solid| (format!("solid-{}", format!("{solid:?}").to_lowercase()), Background { style: Style::Solid, solid })));
         let shots = [
             (ThemeChoice::Dark, false, 0.0, "dark-t0"),
@@ -22334,7 +22334,7 @@ mod tests {
             sheet.save(dir.join(format!("home-backgrounds-sheet-{ppp}x.png"))).unwrap();
         }
         // Reduce motion: a still frame, and no frame asked for.
-        for style in [Style::Pond, Style::River] {
+        for style in [Style::Pond, Style::River, Style::Axolotl] {
             h.state_mut().settings.backdrop = Background { style, ..Background::default() };
             h.state_mut().settings.theme = ThemeChoice::Dark;
             h.state_mut().settings.high_contrast = Follow::Off;
@@ -22375,7 +22375,7 @@ mod tests {
         }
         h.run_steps(10);
         assert!(h.query_all_by_label("Periwinkle").next().is_none(), "the colours only for a plain colour");
-        for (label, style) in [("Forest river", Style::River), ("Solid colour", Style::Solid), ("Pond", Style::Pond)] {
+        for (label, style) in [("Forest river", Style::River), ("Axolotl", Style::Axolotl), ("Solid colour", Style::Solid), ("Pond", Style::Pond)] {
             h.get_by_label(label).click();
             h.run_steps(4);
             assert_eq!(h.state().settings.backdrop.style, style);

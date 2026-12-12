@@ -229,6 +229,7 @@ pub struct Home {
     pub back_to: Option<String>,
     /// The pond's frames, while it is the background.
     pond: Option<crate::pond::View>,
+    axolotl: Option<crate::axolotl::View>,
     /// The river's frames, while it is the background.
     river: Option<crate::river::View>,
     /// The frame the background stands at while it does not move.
@@ -295,6 +296,7 @@ impl Home {
             heightmap: None,
             back_to: None,
             pond: None,
+            axolotl: None,
             river: None,
             still_frame: 0,
             background: backdrop::Background::default(),
@@ -949,7 +951,7 @@ impl Home {
         let ink = Ink::over(&b, &pal);
         ui.data_mut(|d| d.insert_temp(egui::Id::unique("home ink"), ink));
         if b.style == backdrop::Style::Solid {
-            (self.pond, self.river) = (None, None);
+            (self.pond, self.river, self.axolotl) = (None, None, None);
             ui.painter().rect_filled(rect, 0, b.solid.colour(&pal));
             return;
         }
@@ -971,10 +973,13 @@ impl Home {
             self.still_frame = frame;
         }
         if b.style == backdrop::Style::Pond {
-            self.river = None;
+            (self.river, self.axolotl) = (None, None);
             crate::pond::paint(ui, rect, backdrop_fill(&pal), frame, self.pond.get_or_insert_with(Default::default));
+        } else if b.style == backdrop::Style::Axolotl {
+            (self.pond, self.river) = (None, None);
+            crate::axolotl::paint(ui, rect, backdrop_fill(&pal), frame, self.axolotl.get_or_insert_with(Default::default));
         } else {
-            self.pond = None;
+            (self.pond, self.axolotl) = (None, None);
             crate::river::paint(ui, rect, backdrop_fill(&pal), frame, self.river.get_or_insert_with(Default::default));
         }
         // The next frame, only while it moves: coming back to the window
@@ -1071,6 +1076,7 @@ impl Ink {
         }
         match background.style {
             backdrop::Style::Pond if !pal.dark => Self { text: Color32::from_rgb(6, 30, 36), weak: Color32::from_rgb(8, 36, 42), veil: Color32::from_rgb(226, 242, 238), strength: 0.52 },
+            backdrop::Style::Axolotl if !pal.dark => Self { text: Color32::from_rgb(8, 34, 44), weak: Color32::from_rgb(10, 40, 50), veil: Color32::from_rgb(232, 248, 246), strength: 0.52 },
             backdrop::Style::River if !pal.dark => Self { text: Color32::from_rgb(255, 255, 255), weak: Color32::from_rgb(240, 244, 236), veil: Color32::from_rgb(8, 20, 16), strength: 0.7 },
             backdrop::Style::Solid => Self { text: pal.text, weak: art_weak(pal), veil: background.solid.colour(pal), strength: 0.0 },
             _ => Self { text: pal.text, weak: art_weak(pal), veil: backdrop_fill(pal), strength: 0.3 },
@@ -2209,7 +2215,7 @@ mod prompt_tests {
         let page = Color32::from_rgb(248, 248, 249);
         let (cols, rows) = (1400 / 6, 1000 / 6);
         let mut failed = Vec::new();
-        for style in [Style::Pond, Style::River] {
+        for style in [Style::Pond, Style::River, Style::Axolotl] {
             for dark in [false, true] {
                 let pal = Palette::themed(dark, false);
                 let background = Background { style, ..Background::default() };
@@ -2225,9 +2231,13 @@ mod prompt_tests {
                 for t in [0.0, 7.3, 13.1] {
                     let frame = match style {
                         Style::River => crate::river::River::default().frame(&pal, page, cols, rows, t),
+                        Style::Axolotl => crate::axolotl::Pool::default().frame(&pal, page, cols, rows, t),
                         _ => crate::pond::Pond::default().frame(&pal, page, cols, rows, t),
                     };
-                    cells.extend(frame.pixels.iter().map(|&c| rgb_f(c)));
+                    // The axolotl floats above the words: only the rows
+                    // under it, where the words are, count.
+                    let from = if style == Style::Axolotl { rows * 62 / 100 * cols } else { 0 };
+                    cells.extend(frame.pixels[from..].iter().map(|&c| rgb_f(c)));
                 }
                 cells.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
                 let veil = rgb_f(ink.veil);

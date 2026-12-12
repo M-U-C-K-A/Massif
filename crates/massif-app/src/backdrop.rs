@@ -1,8 +1,10 @@
-//! The background of the home screen, one of three styles:
+//! The background of the home screen, one of four styles:
 //! - **Pond**: a pond seen from above in blocks, its own module
 //!   ([`crate::pond`]);
 //! - **Forest river**: a river through a forest, seen from above in the
 //!   same blocks, its water flowing ([`crate::river`]);
+//! - **Axolotl**: an axolotl floating on its back in a pond of the same
+//!   blocks, among corals ([`crate::axolotl`]);
 //! - **Solid colour**: one plain colour, a [`Swatch`] the settings pick.
 //!
 //! Each follows the theme: light behind the light theme's dark words, dark
@@ -25,17 +27,21 @@ pub enum Style {
     /// [`crate::river`]). The trees of a 1.5.1 beta come back as the river.
     #[serde(alias = "Trees")]
     River,
+    /// An axolotl floating on its back in a pond among corals (see
+    /// [`crate::axolotl`]).
+    Axolotl,
     /// One plain colour.
     Solid,
 }
 
 impl Style {
-    pub const ALL: [Style; 3] = [Style::Pond, Style::River, Style::Solid];
+    pub const ALL: [Style; 4] = [Style::Pond, Style::River, Style::Axolotl, Style::Solid];
 
     pub fn label(self) -> &'static str {
         match self {
             Style::Pond => tn!("Pond"),
             Style::River => tn!("Forest river"),
+            Style::Axolotl => tn!("Axolotl"),
             Style::Solid => tn!("Solid colour"),
         }
     }
@@ -45,6 +51,7 @@ impl Style {
         match self {
             Style::Pond => crate::pond::FPS,
             Style::River => crate::river::FPS,
+            Style::Axolotl => crate::axolotl::FPS,
             Style::Solid => 0.0,
         }
     }
@@ -174,13 +181,14 @@ fn to_color(c: [f32; 3]) -> Color32 {
 
 // ------------------------------------------------------------- preview --
 
-/// The picture of the settings: the pond's or the river's frames, drawn
+/// The picture of the settings: the pond's, the river's or the axolotl's frames, drawn
 /// again only when what they show changes.
 #[derive(Default)]
 pub struct Preview {
     shown: Option<(PreviewKey, egui::TextureHandle)>,
     pond: crate::pond::Pond,
     river: crate::river::River,
+    axolotl: crate::axolotl::Pool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -212,6 +220,7 @@ impl Preview {
         let t = frame as f64 / style.fps().max(1.0);
         let image = match style {
             Style::River => self.river.frame(pal, page, cols, rows, t),
+            Style::Axolotl => self.axolotl.frame(pal, page, cols, rows, t),
             _ => crate::pond::picture(&mut self.pond, pal, page, cols, rows, t),
         };
         match &mut self.shown {
