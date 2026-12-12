@@ -729,15 +729,18 @@ fn surface(base: vec3<f32>, wide: vec3<f32>, world: vec3<f32>, smooth_n: vec3<f3
     let rock = smoothstep(0.24, 0.5, 1.0 - n0.y + ragged * 0.22);
 
     // Rock: big lumps and hollows, finer grain, and beds across the face,
-    // wavering a little.
+    // wavering a little. Read where the face is drawn, not in blocks: a
+    // face drawn steeper than it is (the relief exaggerated) would have
+    // them stretched from top to bottom, in streaks.
+    let r = world;
     let octaves = select(2, 3, full);
-    let big = fbmd(p * 0.085, octaves);
+    let big = fbmd(r * 0.085, octaves);
     var grain = vec4<f32>(0.5, 0.0, 0.0, 0.0);
     if (fine > 0.001) {
-        grain = fbmd(p * 0.42 + 11.0, 2);
+        grain = fbmd(r * 0.42 + 11.0, 2);
     }
-    let waver = noise3(vec3<f32>(p.x * 0.025, 0.0, p.z * 0.025)) * 10.0;
-    let bed = fbmd(vec3<f32>(p.x * 0.01, (p.y + waver) * 0.32, p.z * 0.01), octaves - 1);
+    let waver = noise3(vec3<f32>(r.x * 0.025, 0.0, r.z * 0.025)) * 10.0;
+    let bed = fbmd(vec3<f32>(r.x * 0.01, (r.y + waver) * 0.32, r.z * 0.01), octaves - 1);
     var g_rock = big.yzw * 0.085 * 2.6 * medium + grain.yzw * 0.42 * 0.5 * fine;
     g_rock += vec3<f32>(0.0, bed.z * 0.32 * 1.4 * medium, 0.0);
     // The graph's own colour, a little greyed: a SatMap's brown or red

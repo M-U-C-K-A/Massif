@@ -38,6 +38,7 @@ pub static NODES: &[&NodeSpec] = &[
     &valleys::GLACIAL,
     &valleys::FAULT_2,
     &valleys::FAULT,
+    &landforms::DUNES_2,
     &landforms::DUNES,
     &landforms::KARST,
     &landforms::CRATERS,

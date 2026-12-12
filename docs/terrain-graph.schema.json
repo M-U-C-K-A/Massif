@@ -11445,6 +11445,180 @@
       "title": "Dunes",
       "type": "object"
     },
+    "land.dunes@2": {
+      "additionalProperties": false,
+      "description": "Sand shaped by the wind: transverse crests, linear ridges, crescent barchans or star dunes, with ripples over them. Direction is where the wind blows to (0 east, 90 south); Wavelength how far apart the crests are; Height how tall they stand. Irregularity breaks and bends the crests. Connect a mask to Sand to say where there is sand (the dunes fade where there is less). Ripples add the wind's small waves where the samples are fine enough to hold them.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "@height": {
+              "$ref": "#/$defs/source",
+              "description": "A field driving “Height”: each place takes the value it has there."
+            },
+            "sand": {
+              "$ref": "#/$defs/source",
+              "description": "Where there is sand, from 0 to 1 (everywhere when unconnected). (mask)",
+              "title": "Sand"
+            }
+          },
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "default": 70.0,
+              "description": "The height of the ground around it, in blocks (0 to add it to another relief). Usually -64 to 320.",
+              "maximum": 4096.0,
+              "minimum": -2048.0,
+              "title": "Base",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "direction": {
+              "default": 20.0,
+              "description": "Where the wind blows to, in degrees from east (90: south).",
+              "maximum": 180.0,
+              "minimum": -180.0,
+              "title": "Direction",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -180.0,
+                180.0
+              ],
+              "x-unit": "degrees"
+            },
+            "height": {
+              "default": 14.0,
+              "description": "How tall the dunes stand, in blocks. Usually 0 to 60. A field connected to the input `@height` drives it place by place.",
+              "maximum": 512.0,
+              "minimum": 0.0,
+              "title": "Height",
+              "type": "number",
+              "x-drivable": true,
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                60.0
+              ],
+              "x-unit": "blocks"
+            },
+            "irregularity": {
+              "default": 0.5,
+              "description": "How much the crests bend, break and vary.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Irregularity",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "kind": {
+              "default": "transverse",
+              "description": "The kind of dunes.",
+              "enum": [
+                "transverse",
+                "linear",
+                "barchan",
+                "star"
+              ],
+              "title": "Kind",
+              "x-options": [
+                {
+                  "help": "Long crests across the wind, a gentle slope up and a steep one down: sand seas.",
+                  "label": "Transverse",
+                  "value": "transverse"
+                },
+                {
+                  "help": "Long ridges along the wind (seifs), sharp crests between corridors.",
+                  "label": "Linear",
+                  "value": "linear"
+                },
+                {
+                  "help": "Crescents scattered on hard ground, their horns pointing downwind.",
+                  "label": "Barchan",
+                  "value": "barchan"
+                },
+                {
+                  "help": "Pyramids of sand with arms in three directions, where the wind turns.",
+                  "label": "Star",
+                  "value": "star"
+                }
+              ],
+              "x-section": "main"
+            },
+            "ripples": {
+              "default": 0.3,
+              "description": "How strong the wind's small waves are.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Ripples",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "seed": {
+              "description": "Another seed gives another variation of the same settings. Left out, it comes from the node's name.",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "title": "Seed",
+              "type": "integer",
+              "x-section": "detail"
+            },
+            "wavelength": {
+              "default": 140.0,
+              "description": "How far apart the crests are, in blocks. Usually 20 to 800.",
+              "maximum": 8000.0,
+              "minimum": 8.0,
+              "title": "Wavelength",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                20.0,
+                800.0
+              ],
+              "x-unit": "blocks"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "land.dunes@2"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Dunes",
+      "type": "object"
+    },
     "land.karst": {
       "additionalProperties": false,
       "description": "Limestone dissolved by water: steep towers on a plain, crowded cones around hollows, or a plain pitted with sinkholes. Spacing is how far apart the towers, cones or sinkholes are, Height how tall the towers (or deep the sinkholes) are. Steepness makes the towers' walls sheer. Coverage is the share of places that hold one. Put it over a coastline for a drowned karst like Ha Long Bay.",
@@ -17386,6 +17560,21 @@
           "if": {
             "properties": {
               "type": {
+                "const": "land.dunes@2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/land.dunes@2"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "land.dunes"
               }
             },
@@ -19127,6 +19316,7 @@
                 "valley.glacial",
                 "fault.scarp@2",
                 "fault.scarp",
+                "land.dunes@2",
                 "land.dunes",
                 "land.karst",
                 "crater.field",

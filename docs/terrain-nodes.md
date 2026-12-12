@@ -748,7 +748,7 @@ Outputs:
 }
 ```
 
-### Dunes — `land.dunes`
+### Dunes — `land.dunes@2`
 
 Sand shaped by the wind: transverse crests, linear ridges, crescent barchans or star dunes, with ripples over them. Direction is where the wind blows to (0 east, 90 south); Wavelength how far apart the crests are; Height how tall they stand. Irregularity breaks and bends the crests. Connect a mask to Sand to say where there is sand (the dunes fade where there is less). Ripples add the wind's small waves where the samples are fine enough to hold them.
 
@@ -775,7 +775,7 @@ Outputs:
 ```json
 {
   "nodes": {
-    "dunes": { "type": "land.dunes" },
+    "dunes": { "type": "land.dunes@2" },
     "out": { "type": "output.map", "inputs": { "height": "dunes" } }
   }
 }

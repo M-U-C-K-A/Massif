@@ -2836,6 +2836,54 @@ fn the_users_graphs_seen_in_3d() {
     }
 }
 
+/// The viewer of `graph` in 3D, once sharp, `tweak` setting its look.
+fn render_3d(dir: &std::path::Path, name: &str, engine: &Arc<Engine>, graph: Graph, tweak: impl FnOnce(&mut super::TerrainPanel)) {
+    let mut panel = super::TerrainPanel::with_graph(engine.clone(), graph);
+    panel.look.three_d = true;
+    tweak(&mut panel);
+    let theme = egui::Theme::Dark;
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_pixels_per_point(1.0).with_accessibility_check(false).wgpu().build_eframe(move |_| PanelApp { panel, theme });
+    h.run_steps(3);
+    let t0 = std::time::Instant::now();
+    loop {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if (h.state().panel.previews_idle() && h.state().panel.viewer3d.as_ref().is_some_and(|v| v.sharp) && t0.elapsed().as_millis() > 300) || t0.elapsed().as_secs() > 120 {
+            break;
+        }
+    }
+    h.run_steps(5);
+    h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+}
+
+/// 1.5.2's small fixes as they show (MASSIF_SNAPSHOT_DIR, MASSIF_FIX_TAG
+/// naming them): a Dunes node's properties, its Seed among sliders;
+/// transverse dunes and barchans in 3D; a Fault's scarp under a SatMap,
+/// close.
+#[test]
+fn small_fixes_seen() {
+    let (Some(dir), Some(gpu)) = (snapshot_dir(), Gpu::headless()) else { return };
+    let tag = std::env::var("MASSIF_FIX_TAG").unwrap_or_default();
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    let dunes = |kind: &str| Graph::from_json(&format!(r#"{{ "terrain": {{ "sea": false }}, "nodes": {{
+        "d": {{ "type": "land.dunes@2", "params": {{ "kind": "{kind}" }} }},
+        "sat": {{ "type": "color.satmap", "params": {{ "palette": "desert" }}, "inputs": {{ "height": "d.height" }} }},
+        "out": {{ "type": "output.map", "inputs": {{ "height": "d.height", "albedo": "sat" }} }} }},
+      "ui": {{ "d": {{ "pos": [0, 40] }}, "sat": {{ "pos": [220, 40] }}, "out": {{ "pos": [440, 40] }} }} }}"#)).unwrap();
+    render_editor(&dir, &format!("fix-seed{tag}"), egui::Theme::Dark, 2.0, engine.clone(), dunes("transverse"), |p| {
+        p.selected = vec!["d".to_owned()];
+    });
+    for kind in ["transverse", "barchan"] {
+        render_3d(&dir, &format!("fix-dunes-{kind}{tag}"), &engine, dunes(kind), |p| p.view3d.camera = crate::terrain_view::OrbitCamera { yaw: 0.6, pitch: 0.35, distance: 0.12, target: [0.0, 0.0, 0.0] });
+    }
+    let fault = Graph::from_json(r#"{ "terrain": { "sea": false }, "nodes": {
+        "f": { "type": "fault.scarp" },
+        "sat": { "type": "color.satmap", "params": { "palette": "desert" }, "inputs": { "height": "f.height" } },
+        "out": { "type": "output.map", "inputs": { "height": "f.height", "albedo": "sat" } } },
+      "ui": { "f": { "pos": [0, 40] }, "sat": { "pos": [220, 40] }, "out": { "pos": [440, 40] } } }"#).unwrap();
+    render_3d(&dir, &format!("fix-fault{tag}"), &engine, fault, |p| p.view3d.camera = crate::terrain_view::OrbitCamera { yaw: 2.2, pitch: 0.3, distance: 0.16, target: [0.0, 0.0, 0.0] });
+}
+
 /// A terrain of 4,096 blocks applied to a map of 1,024: World range (the
 /// heights in blocks, as before) stands its range four times steeper than
 /// at its own scale, Keep proportions (a new graph's) a quarter as high

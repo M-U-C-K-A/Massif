@@ -368,7 +368,19 @@ fn stoss_lee(f: f32) -> f32 {
     s * s * (3.0 - 2.0 * s)
 }
 
+/// Version 2: each barchan fades out before the edge of its patch, where
+/// 1's met their neighbours' in a wall.
+pub static DUNES_2: NodeSpec = NodeSpec { version: 2, kernel: Kernel::Point { cpu: dunes2_cpu, gpu: None }, ..DUNES };
+
+fn dunes2_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+    dunes_of(ctx, inputs, out, true)
+}
+
 fn dunes_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+    dunes_of(ctx, inputs, out, false)
+}
+
+fn dunes_of(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>], edged: bool) {
     let p = ctx.params;
     let seed = ctx.seed;
     let base = p.f("base");
@@ -426,8 +438,13 @@ fn dunes_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
             }
             "barchan" => {
                 // Crescents: crests bent downwind at their ends, in patches.
-                let (f1, _, id) = voronoi(x / (lambda * 2.5), z / (lambda * 2.5), 0.8, seed);
-                let patch = smoothstep(0.55, 0.2, f1);
+                let (f1, f2, id) = voronoi(x / (lambda * 2.5), z / (lambda * 2.5), 0.8, seed);
+                let mut patch = smoothstep(0.55, 0.2, f1);
+                if edged {
+                    // Gone before the patch's edge: each crescent its own
+                    // phase, never cut where two patches meet.
+                    patch *= smoothstep(0.0, 0.3, f2 - f1);
+                }
                 let horn = ((across / lambda).sin() as f32).powi(2);
                 let f = (along / lambda + 0.5 * horn as f64 + b) as f32 + (id & 0xff) as f32 / 255.0;
                 stoss_lee(f) * patch

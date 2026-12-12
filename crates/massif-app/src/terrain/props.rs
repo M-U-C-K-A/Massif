@@ -1041,10 +1041,13 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
             };
             p.exposing = Some(Exposing { target: format!("{id}.{}", q.name), name, label: label.clone(), help: String::new(), category: section_label(q.section).to_owned(), advanced: q.section == Section::Advanced, range, error: None });
         }
-        // A seed fills the value column to the row's inset, as the Name
-        // field does: no field drives it, and its reset is the dice.
+        // A seed stands where the other rows' fields do, as wide, their
+        // diamond's and reset dot's places kept: no field drives it, and
+        // its reset is the dice.
         if let (ParamKind::Seed, Value::Seed(s)) = (q.kind, v) {
-            let width = (ui.available_width() - 70.0).clamp(90.0, 170.0) + 30.0;
+            ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
+            let width = (ui.available_width() - 70.0).clamp(90.0, 170.0);
             let mut x = *s as f64;
             if widgets::seed(ui, &mut x, 99_999.0, width) {
                 set(p, id, q, &Value::Seed(x.max(0.0) as u32));
