@@ -455,6 +455,7 @@ impl<'l> Compiler<'l> {
             }
             "at_scale" => self.terrain.at_scale = matches!(v, Val::Bool(true)),
             "sea_level" => self.terrain.sea_level = Some(number(&v)? as f32),
+            "sea" => self.terrain.sea = !matches!(v, Val::Bool(false)),
             "title" | "name" => self.title = Some(text(&v)?),
             _ => {
                 let _ = span;

@@ -2081,6 +2081,11 @@ impl TerrainView {
         self.data.as_deref()
     }
 
+    /// Whether the sea is drawn: asked for, and the graph has one.
+    fn sea(&self) -> bool {
+        self.render.sea && self.sea_level > massif_terrain::model::NO_SEA
+    }
+
     fn uniforms(&self, data: &ViewData, aspect: f32, quality: Quality) -> Uniforms {
         let r = &self.render;
         let size = data.size.max(1.0);
@@ -2292,9 +2297,9 @@ impl TerrainView {
             }
             None => self.uniforms(&data, rect.width() / rect.height().max(1.0), quality),
         };
-        let key = (bytemuck::bytes_of(&u).to_vec(), self.render.sea);
+        let key = (bytemuck::bytes_of(&u).to_vec(), self.sea());
         if fresh || self.last.as_ref() != Some(&key) {
-            renderer.render(&u, self.render.sea, small);
+            renderer.render(&u, self.sea(), small);
             crate::graphics::drew_3d();
             self.last = Some(key);
         }
@@ -2397,9 +2402,10 @@ impl TerrainView {
             self.drawn = Some((data.clone(), self.range));
         }
         let u = self.uniforms(&data, size[0] as f32 / size[1].max(1) as f32, quality);
+        let sea = self.sea();
         let renderer = self.renderer.as_mut()?;
         let target = renderer.make_target(size);
-        renderer.render_to(&target, &u, self.render.sea);
+        renderer.render_to(&target, &u, sea);
         let image = renderer.read(&target);
         // The viewport's own image must be drawn again.
         self.last = None;

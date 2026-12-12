@@ -50,6 +50,12 @@ pub struct Space {
 }
 
 impl Space {
+    /// Whether there is a sea: not for a graph without one (see
+    /// [`crate::model::Terrain::sea`]).
+    pub fn has_sea(&self) -> bool {
+        self.sea_level > crate::model::NO_SEA
+    }
+
     pub fn new(size: u32) -> Self {
         Self { x0: 0, z0: 0, size: size.max(1), seed: 0, sea_level: 62.0, scale: 1.0 }
     }

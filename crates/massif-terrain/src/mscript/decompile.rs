@@ -110,6 +110,9 @@ pub fn decompile(graph: &Graph, title: Option<&str>) -> String {
     if let Some(s) = graph.terrain.sea_level {
         let _ = writeln!(out, "    sea_level = {};", number(s as f64));
     }
+    if !graph.terrain.sea {
+        let _ = writeln!(out, "    sea = false;");
+    }
     let mine: BTreeSet<String> = graph.components.keys().filter_map(|k| k.strip_prefix("project:")).map(str::to_owned).collect();
     // Components, those used inside others first.
     let mut done: BTreeSet<String> = BTreeSet::new();

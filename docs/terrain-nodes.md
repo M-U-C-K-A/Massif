@@ -6,7 +6,7 @@ Every type of node a terrain graph of Massif can use, with its inputs, outputs, 
 
 ## How a graph is built
 
-- A graph is a JSON object: `{ "format": "massif.terrain-graph", "version": 3, "terrain": { … }, "nodes": { … } }`. Only `nodes` is needed; `terrain` may give the terrain's `size` (blocks a side, the map's own when left out), its `seed` and its `sea_level`.
+- A graph is a JSON object: `{ "format": "massif.terrain-graph", "version": 3, "terrain": { … }, "nodes": { … } }`. Only `nodes` is needed; `terrain` may give the terrain's `size` (blocks a side, the map's own when left out), its `seed`, its `sea_level`, and `sea`: false for a graph without a sea (no water but the Map Output's Water).
 - Each node has an id of its own (letters, digits, `_` and `-`), by which the others refer to it and which never changes, and a `type` from this catalogue. `name` is what the editor shows, free to change. Their order does not matter.
 - An input names what feeds it: a node's name (its first output), or `name.output` for another of its outputs. An optional input left out stands for what the catalogue says; a required one left out breaks the node, and what follows it.
 - Settings left out take their defaults; a number outside a setting's range is brought back into it, with a warning.
@@ -3752,7 +3752,7 @@ What the graph gives the map: its ground, water, surface, climate, life, undergr
 Inputs:
 
 - `height` (height, optional) — The ground's height, in blocks. Left empty: the map's ground as it is.
-- `water` (height, optional) — The surface of rivers and lakes, in blocks: where it lies above the ground, water fills up to it. Left empty: none: the world's sea only.
+- `water` (height, optional) — The surface of rivers and lakes, in blocks: where it lies above the ground, water fills up to it. Left empty: none: the graph's sea, if it has one (its settings' Sea), else no water.
 - `albedo` (color, optional) — The colour of the ground, for the preview. When Terrain is left empty, Apply lays the blocks of the node that made it (a SatMap's Terrain), else the blocks nearest to it. Left empty: none.
 - `terrain` (terrain, optional) — The terrain (the block material) of each column. Left empty: the Terrain of the node feeding Albedo (a SatMap's blocks), else the blocks nearest to Albedo's colours, else the map's terrains.
 - `biome` (biome, optional) — The game's biome of each column. Left empty: from Temperature and Humidity when given, else the map's biomes.

@@ -972,8 +972,17 @@ its settings back to its default (**Reset to defaults**, one step to undo;
 its wires stay), duplicate it and remove it.
 
 With no node selected, the panel shows the whole graph's settings: the
-terrain's size, its seed, the sea level and the resolution simulations run
+terrain's size, its seed, its **Sea** and the resolution simulations run
 at in the previews.
+
+**Sea** says whether the graph has a sea: water up to its **Sea level**
+wherever the ground lies lower. A new graph has none: Apply lays no water
+but what the Map Output's **Water** carries (rivers, lakes), takes away the
+map's old sea where it lays its ground, and the viewer and the nodes'
+thumbnails draw none; the graph's nodes see no ground under a sea (trees
+grow down to the lowest ground, erosion runs to the bottom). Turn it on for
+an ocean, an island or a coast. Graphs saved before the setting keep their
+sea, so that they apply as they did.
 
 ![Node Properties of a Mountain range node, its Height driven by a mask wired into its diamond socket](images/generator-node-settings.png)
 

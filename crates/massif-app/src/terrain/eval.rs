@@ -636,8 +636,9 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
             None => return Err(t!("Nothing to show here yet").to_owned()),
         },
     };
-    let sea = c.space.sea_level;
     let main = eval(src)?;
+    // Without a sea, none is drawn: its level under the lowest ground.
+    let sea = if c.space.has_sea() { c.space.sea_level } else { main.range().0 - 1.0 };
     let cut = match volume {
         Some(v) => Some(volume_cut(engine, c, v, (sea as i32) - 16, lod, rect, cancel).map_err(|e| e.to_string())?),
         None => None,

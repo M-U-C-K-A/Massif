@@ -306,6 +306,9 @@ pub struct TerrainPanel {
     /// Bumped whenever a composite is opened or left.
     pub scope_revision: u64,
     pub space: Space,
+    /// The world's sea level, which a graph with a sea and no level of its
+    /// own takes.
+    pub world_sea: f32,
     pub sim_res: u32,
     pub env: Arc<dyn Env>,
     pub categories: Arc<Categories>,
@@ -560,6 +563,7 @@ impl TerrainPanel {
             revision: 1,
             scope_revision: 0,
             space: Space::new(8192),
+            world_sea: 62.0,
             sim_res: 1024,
             env: eval::no_env(),
             categories: Arc::new(Categories::of(&massif_core::registry::Registry::vanilla())),
@@ -712,9 +716,7 @@ impl TerrainPanel {
     pub fn set_graph(&mut self, graph: Graph) {
         self.space.size = graph.terrain.size;
         self.space.seed = graph.terrain.seed;
-        if let Some(sea) = graph.terrain.sea_level {
-            self.space.sea_level = sea;
-        }
+        self.space.sea_level = graph.terrain.sea_in(self.world_sea);
         self.layout = Layout::of(&graph);
         self.graph = graph;
         self.updated = None;
@@ -793,7 +795,7 @@ impl TerrainPanel {
     /// A graph to start from on a world that has none: its Map Output
     /// alone, to connect what is added.
     pub fn starter() -> Graph {
-        let mut g = Graph::default();
+        let mut g = Graph { terrain: massif_terrain::model::Terrain::dry(), ..Graph::default() };
         g.nodes.insert("out".to_owned(), Node::new("output.map"));
         g.ui.insert("out".to_owned(), NodeUi { pos: [420.0, 40.0], collapsed: false });
         g
@@ -857,12 +859,11 @@ impl TerrainPanel {
         }
         // The square of the world, as Live and Apply take it, with the
         // graph's own settings over the world's (as compiling does).
-        let terrain = self.root_terrain();
+        let terrain = self.root_terrain().clone();
         let mut space = super::apply::space_for(doc, &Graph { terrain: terrain.clone(), ..Graph::default() }, self.graph_area);
         space.seed = terrain.seed;
-        if let Some(sea) = terrain.sea_level {
-            space.sea_level = sea;
-        }
+        self.world_sea = space.sea_level;
+        space.sea_level = terrain.sea_in(space.sea_level);
         self.space = space;
         let dim = doc.dimension();
         self.map_side = dim.bounds().map(|_| {

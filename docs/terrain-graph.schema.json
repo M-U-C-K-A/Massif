@@ -19578,7 +19578,7 @@
             },
             "water": {
               "$ref": "#/$defs/source",
-              "description": "The surface of rivers and lakes, in blocks: where it lies above the ground, water fills up to it. (height) Left empty: none: the world's sea only.",
+              "description": "The surface of rivers and lakes, in blocks: where it lies above the ground, water fills up to it. (height) Left empty: none: the graph's sea, if it has one (its settings' Sea), else no water.",
               "title": "Water"
             }
           },
@@ -24808,6 +24808,14 @@
       "additionalProperties": false,
       "description": "What the whole graph shares.",
       "properties": {
+        "at_scale": {
+          "description": "Apply lays the terrain at its own scale, a block of the map a block of the terrain, around the map's middle, rather than stretched over the map.",
+          "type": "boolean"
+        },
+        "sea": {
+          "description": "Whether the graph has a sea, water up to the sea level wherever the ground lies lower; false: none, the map takes no water but the Map Output's Water. Left out: true.",
+          "type": "boolean"
+        },
         "sea_level": {
           "description": "The sea level, in blocks; left out, the world's.",
           "type": "number"

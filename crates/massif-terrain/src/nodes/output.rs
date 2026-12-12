@@ -31,7 +31,7 @@ pub static MAP: NodeSpec = NodeSpec {
     keywords: &["output", "result", "final", "material", "map", "ground", "terrain"],
     inputs: &[
         input("height", "Height", PortKind::Height, "The ground's height, in blocks.", "the map's ground as it is"),
-        input("water", "Water", PortKind::Height, "The surface of rivers and lakes, in blocks: where it lies above the ground, water fills up to it.", "none: the world's sea only"),
+        input("water", "Water", PortKind::Height, "The surface of rivers and lakes, in blocks: where it lies above the ground, water fills up to it.", "none: the graph's sea, if it has one (its settings' Sea), else no water"),
         input("albedo", "Albedo", PortKind::Color, "The colour of the ground, for the preview. When Terrain is left empty, Apply lays the blocks of the node that made it (a SatMap's Terrain), else the blocks nearest to it.", "none"),
         input("terrain", "Terrain", PortKind::Terrain, "The terrain (the block material) of each column.", "the Terrain of the node feeding Albedo (a SatMap's blocks), else the blocks nearest to Albedo's colours, else the map's terrains"),
         input("biome", "Biome", PortKind::Biome, "The game's biome of each column.", "from Temperature and Humidity when given, else the map's biomes"),

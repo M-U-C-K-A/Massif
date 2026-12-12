@@ -2673,6 +2673,72 @@ fn ground_at(doc: &crate::doc::Document, x: i32, z: i32) -> f32 {
     massif_core::ops::height_at(doc.dimension(), 0, x, z, massif_core::ops::Surface::Top).unwrap()
 }
 
+/// The user's graph (a Mountain range, a SatMap Desert) in the editor, in
+/// 3D with the Sea toggle on, the graph's settings shown: with the sea, as
+/// graphs saved before have it, and without, as a new graph starts
+/// (MASSIF_SNAPSHOT_DIR renders both).
+#[test]
+fn a_graph_without_a_sea_shows_none() {
+    let (Some(dir), Some(gpu)) = (snapshot_dir(), Gpu::headless()) else { return };
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    for sea in [true, false] {
+        let graph = Graph::from_json(&format!(
+            r#"{{ "terrain": {{ "sea": {sea} }}, "nodes": {{
+                "r": {{ "type": "mountain.range", "params": {{ "base": 0 }} }},
+                "sat": {{ "type": "color.satmap", "params": {{ "palette": "desert" }}, "inputs": {{ "height": "r.height" }} }},
+                "out": {{ "type": "output.map", "inputs": {{ "height": "r.height", "albedo": "sat" }} }} }},
+              "ui": {{ "r": {{ "pos": [0, 40] }}, "sat": {{ "pos": [220, 40] }}, "out": {{ "pos": [440, 40] }} }} }}"#
+        ))
+        .unwrap();
+        let mut panel = super::TerrainPanel::with_graph(engine.clone(), graph);
+        panel.look.three_d = true;
+        panel.view3d.render.sea = true;
+        let theme = egui::Theme::Dark;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_pixels_per_point(1.0).with_accessibility_check(false).wgpu().build_eframe(move |_| PanelApp { panel, theme });
+        h.run_steps(3);
+        let t0 = std::time::Instant::now();
+        loop {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if (h.state().panel.previews_idle() && h.state().panel.viewer3d.as_ref().is_some_and(|v| v.sharp) && t0.elapsed().as_millis() > 300) || t0.elapsed().as_secs() > 60 {
+                break;
+            }
+        }
+        h.run_steps(5);
+        h.render().unwrap().save(dir.join(format!("no-sea-{}.png", if sea { "before" } else { "after" }))).unwrap();
+    }
+}
+
+/// How many of the map's columns stand under water.
+fn wet_columns(doc: &crate::doc::Document) -> usize {
+    let ground = doc.dimension().ground();
+    ground
+        .positions()
+        .map(|p| {
+            let t = ground.view(p).unwrap();
+            (0..massif_core::coords::TILE_SIZE as usize * massif_core::coords::TILE_SIZE as usize).filter(|&i| t.fluid.get(i) != massif_core::tile::NO_FLUID && t.fluid.get(i) as f32 > t.top.get(i)).count()
+        })
+        .sum()
+}
+
+/// A graph without a sea, as a new graph starts, lays no water on the map
+/// (the map's own sea gone under its ground); the same graph with the sea,
+/// as graphs saved before keep it, floods its low ground as before.
+#[test]
+fn a_graph_without_a_sea_lays_no_water() {
+    assert!(!super::TerrainPanel::starter().terrain.sea, "a new graph starts without a sea");
+    let json = |sea: bool| format!(r#"{{ "terrain": {{ "sea": {sea} }}, "nodes": {{ "m": {{ "type": "mountain.range", "params": {{ "base": 0 }} }}, "out": {{ "type": "output.map", "inputs": {{ "height": "m.height" }} }} }} }}"#);
+    let mut wet = Vec::new();
+    for sea in [false, true] {
+        let world = massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 4, tiles_z: 4, landform: massif_core::generate::Landform::Hills, ..Default::default() });
+        let mut doc = crate::doc::Document::new(world, None, 1);
+        apply_to(&mut doc, &Graph::from_json(&json(sea)).unwrap(), None);
+        wet.push(wet_columns(&doc));
+    }
+    assert_eq!(wet[0], 0, "no sea: no water");
+    assert!(wet[1] > 1000, "with the sea, the mountain's foot is under it: {}", wet[1]);
+}
+
 fn mountain_with_caves() -> Graph {
     Graph::from_json(
         r#"{ "nodes": {

@@ -232,9 +232,7 @@ pub fn compile_in(graph: &Graph, mut space: Space, sim_res: u32, env: Arc<dyn En
         space.size = own;
     }
     space.seed = graph.terrain.seed;
-    if let Some(sea) = graph.terrain.sea_level {
-        space.sea_level = sea;
-    }
+    space.sea_level = graph.terrain.sea_in(space.sea_level);
 
     // Each node's type, settings and inputs.
     struct Pending {

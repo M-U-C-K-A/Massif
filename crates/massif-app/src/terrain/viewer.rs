@@ -299,7 +299,9 @@ fn foot_bar(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette, three_d
             if three_d {
                 ui.toggle_value(&mut p.render_open, icon(Icon::Sun)).on_hover_text(t!("Render: sun, clouds, haze, sea and exposure of the view"));
                 ui.toggle_value(&mut p.view3d.render.clouds, icon(Icon::Cloud)).on_hover_text(t!("Clouds"));
-                ui.toggle_value(&mut p.view3d.render.sea, icon(Icon::Waves)).on_hover_text(t!("Sea: water at the world's sea level ({sea_level})", sea_level = format!("{:.0}", p.space.sea_level)));
+                if p.space.has_sea() {
+                    ui.toggle_value(&mut p.view3d.render.sea, icon(Icon::Waves)).on_hover_text(t!("Sea: water at the world's sea level ({sea_level})", sea_level = format!("{:.0}", p.space.sea_level)));
+                }
             }
             let sky = p.look.sky;
             if ui.add(egui::Button::new(icon(if sky { Icon::CloudSun } else { Icon::Moon }))).on_hover_text(if sky { t!("Background: sky. Click for a plain dark background") } else { t!("Background: plain dark. Click for the sky") }).clicked() {

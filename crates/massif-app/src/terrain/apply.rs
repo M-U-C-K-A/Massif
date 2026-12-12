@@ -564,6 +564,12 @@ impl Applying {
         }
     }
 
+    /// The sea Apply lays where the graph has no water of its own: the
+    /// world's, none for a graph without a sea.
+    fn sea(&self, doc: &Document) -> i32 {
+        if self.compiled.space.has_sea() { doc.world.meta.sea_level } else { massif_core::tile::NO_FLUID as i32 }
+    }
+
     /// One window of the terrain into the open step: its ground, rock,
     /// biomes, the old sculpted chunks over it gone.
     fn write_window(&mut self, doc: &mut Document, blocks: &crate::blocks::BlockLibrary, extent: &Extent, outputs: &Outputs, tiles: &[TilePos]) {
@@ -583,7 +589,7 @@ impl Applying {
             self.levels = Some(crate::graph_kit::layer_levels(doc, &outputs.layers, false));
         }
         let seed = doc.world.meta.seed as u64;
-        let sea = doc.world.meta.sea_level;
+        let sea = self.sea(doc);
         let grass = doc.world.registry.terrain_by_name("Grass").unwrap_or(TerrainId::ROCK);
         let climate = ClimateTable::new(&doc.world.registry);
         let paint = Painting { palette: &palette, climate: Some(&climate) };
@@ -647,7 +653,7 @@ impl Applying {
             self.levels = Some(crate::graph_kit::layer_levels(doc, &outputs.layers, false));
         }
         let seed = doc.world.meta.seed as u64;
-        let sea = doc.world.meta.sea_level;
+        let sea = self.sea(doc);
         let grass = doc.world.registry.terrain_by_name("Grass").unwrap_or(TerrainId::ROCK);
         let climate = ClimateTable::new(&doc.world.registry);
         let paint = Painting { palette: &palette, climate: Some(&climate) };
@@ -759,7 +765,8 @@ impl Applying {
             count = trees.len();
             forest.extend(massif_core::forest::Forest::new(trees));
             if let Some(p) = &points {
-                floor = forest_floor(&self.compiled, p, &mut reg, doc.world.meta.seed as u64, doc.world.meta.sea_level);
+                let sea = self.sea(doc);
+                floor = forest_floor(&self.compiled, p, &mut reg, doc.world.meta.seed as u64, sea);
             }
             doc.history.set_settings(&mut doc.world, None, Some(reg));
         }

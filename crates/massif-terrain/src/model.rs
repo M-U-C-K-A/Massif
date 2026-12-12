@@ -103,17 +103,47 @@ pub struct Terrain {
     /// The sea level, in blocks (left out: the world's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sea_level: Option<f32>,
+    /// Whether the graph has a sea: water up to the sea level wherever the
+    /// ground lies lower. Without one the map takes no water but the
+    /// graph's own (its Map Output's Water), and nothing in the graph is
+    /// under the sea. Graphs saved before the setting keep theirs; a new
+    /// graph starts without (see [`Terrain::dry`]).
+    #[serde(default = "Terrain::yes", skip_serializing_if = "Terrain::is_yes")]
+    pub sea: bool,
 }
 
 impl Default for Terrain {
     fn default() -> Self {
-        Self { size: Self::DEFAULT_SIZE, at_scale: false, seed: 0, sea_level: None }
+        Self { size: Self::DEFAULT_SIZE, at_scale: false, seed: 0, sea_level: None, sea: true }
     }
 }
+
+/// The sea level a graph without a sea gives its nodes: the world's floor,
+/// so that no ground is under it.
+pub const NO_SEA: f32 = -64.0;
 
 impl Terrain {
     /// The terrain's own size a graph takes unless given another.
     pub const DEFAULT_SIZE: u32 = 4096;
+
+    /// A new graph's settings: no sea.
+    pub fn dry() -> Self {
+        Self { sea: false, ..Self::default() }
+    }
+
+    /// The sea level the graph's nodes and Apply take: its own, else the
+    /// world's `world`; [`NO_SEA`] without a sea.
+    pub fn sea_in(&self, world: f32) -> f32 {
+        if self.sea { self.sea_level.unwrap_or(world) } else { NO_SEA }
+    }
+
+    fn yes() -> bool {
+        true
+    }
+
+    fn is_yes(b: &bool) -> bool {
+        *b
+    }
 
     fn default_size() -> u32 {
         Self::DEFAULT_SIZE
@@ -531,6 +561,29 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A graph saved before the Sea setting keeps its sea, at its level or
+    /// the world's; a new graph starts without one, which it keeps once
+    /// saved, and its nodes see no ground under a sea.
+    #[test]
+    fn old_graphs_keep_their_sea_and_new_ones_start_dry() {
+        let old = Graph::from_json(r#"{ "nodes": {} }"#).unwrap();
+        assert!(old.terrain.sea);
+        assert_eq!(old.terrain.sea_in(62.0), 62.0);
+        let set = Graph::from_json(r#"{ "terrain": { "sea_level": 40 }, "nodes": {} }"#).unwrap();
+        assert_eq!(set.terrain.sea_in(62.0), 40.0);
+        let new = Graph { terrain: Terrain::dry(), ..Graph::default() };
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(json.contains(r#""sea":false"#), "{json}");
+        let back = Graph::from_json(&json).unwrap();
+        assert!(!back.terrain.sea);
+        assert_eq!(back.terrain.sea_in(62.0), NO_SEA);
+        assert!(!serde_json::to_string(&old).unwrap().contains(r#""sea""#), "a graph with a sea is saved as before");
+        let space = crate::compile::compile_in(&back, crate::space::Space::new(1024), 256, std::sync::Arc::new(crate::kernel::NoEnv)).0.space;
+        assert!(!space.has_sea());
+        let space = crate::compile::compile_in(&old, crate::space::Space::new(1024), 256, std::sync::Arc::new(crate::kernel::NoEnv)).0.space;
+        assert!(space.has_sea() && space.sea_level == 62.0);
+    }
 
     /// Thermal erosion's Talus is Scree: a graph naming the old output
     /// reads it, and is rewritten with the new name, in its components too.

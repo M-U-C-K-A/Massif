@@ -22,7 +22,7 @@ const SOURCE_PATTERN: &str = "^[A-Za-z0-9_-]{1,64}(\\.[A-Za-z0-9_.-]{1,64})?$";
 
 /// How to build a graph, for a model (or a person) about to write one.
 pub const GUIDE: &str = "\
-- A graph is a JSON object: `{ \"format\": \"massif.terrain-graph\", \"version\": 3, \"terrain\": { … }, \"nodes\": { … } }`. Only `nodes` is needed; `terrain` may give the terrain's `size` (blocks a side, the map's own when left out), its `seed` and its `sea_level`.
+- A graph is a JSON object: `{ \"format\": \"massif.terrain-graph\", \"version\": 3, \"terrain\": { … }, \"nodes\": { … } }`. Only `nodes` is needed; `terrain` may give the terrain's `size` (blocks a side, the map's own when left out), its `seed`, its `sea_level`, and `sea`: false for a graph without a sea (no water but the Map Output's Water).
 - Each node has an id of its own (letters, digits, `_` and `-`), by which the others refer to it and which never changes, and a `type` from this catalogue. `name` is what the editor shows, free to change. Their order does not matter.
 - An input names what feeds it: a node's name (its first output), or `name.output` for another of its outputs. An optional input left out stands for what the catalogue says; a required one left out breaks the node, and what follows it.
 - Settings left out take their defaults; a number outside a setting's range is brought back into it, with a warning.
@@ -222,7 +222,9 @@ pub fn schema() -> Value {
                 "properties": {
                     "size": { "type": "integer", "minimum": 1, "description": "Blocks a side of the square of the world the terrain covers; left out, the map's own." },
                     "seed": { "type": "integer", "minimum": 0, "description": "The seed all the graph's randomness starts from." },
-                    "sea_level": { "type": "number", "description": "The sea level, in blocks; left out, the world's." }
+                    "at_scale": { "type": "boolean", "description": "Apply lays the terrain at its own scale, a block of the map a block of the terrain, around the map's middle, rather than stretched over the map." },
+                    "sea_level": { "type": "number", "description": "The sea level, in blocks; left out, the world's." },
+                    "sea": { "type": "boolean", "description": "Whether the graph has a sea, water up to the sea level wherever the ground lies lower; false: none, the map takes no water but the Map Output's Water. Left out: true." }
                 }
             },
             "nodes": {
@@ -779,7 +781,7 @@ fn shape(v: &Value) -> Vec<Diagnostic> {
     if let Some(t) = top.get("terrain") {
         match t.as_object() {
             Some(o) => {
-                unknown_keys(o, "terrain", &["size", "at_scale", "seed", "sea_level"], "the terrain", &mut d);
+                unknown_keys(o, "terrain", &["size", "at_scale", "seed", "sea_level", "sea"], "the terrain", &mut d);
                 if o.get("size").is_some_and(|s| s.as_u64().is_none_or(|s| s == 0 || s > u32::MAX as u64)) {
                     d.push(error("terrain.size", "the size is a whole number of blocks, from 1"));
                 }

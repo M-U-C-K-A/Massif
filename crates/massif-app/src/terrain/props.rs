@@ -127,7 +127,8 @@ fn graph_ui(p: &mut TerrainPanel, ui: &mut Ui) {
     ui.add_space(10.0);
     let mut size = p.graph.terrain.size;
     let mut seed = p.graph.terrain.seed as f64;
-    let mut sea = p.space.sea_level as f64;
+    let mut has_sea = p.graph.terrain.sea;
+    let mut sea = p.graph.terrain.sea_level.unwrap_or(p.world_sea) as f64;
     let mut sim = p.sim_res as f64;
     let mut changed = false;
     // Settings ▸ Experimental ▸ Larger terrain graphs: up to 131,072.
@@ -156,10 +157,17 @@ fn graph_ui(p: &mut TerrainPanel, ui: &mut Ui) {
         });
         hover_help(p, ui, top, "The seed all of the graph's randomness starts from.");
         let top = ui.cursor().top();
-        widgets::row(ui, t!("Sea level"), |ui| {
-            changed |= ui.add(widgets::Field::new(&mut sea, -64.0..=320.0).suffix(" b").max_decimals(0).width((ui.available_width() * 0.58).min(140.0))).changed();
+        widgets::row(ui, t!("Sea"), |ui| {
+            changed |= widgets::switch(ui, &mut has_sea).changed();
         });
-        hover_help(p, ui, top, "Where the sea's surface lies, in blocks.");
+        hover_help(p, ui, top, "Whether the graph has a sea: water up to Sea level wherever the ground lies lower. Off, the map takes no water but the Map Output's Water.");
+        if has_sea {
+            let top = ui.cursor().top();
+            widgets::row(ui, t!("Sea level"), |ui| {
+                changed |= ui.add(widgets::Field::new(&mut sea, -63.0..=320.0).suffix(" b").max_decimals(0).width((ui.available_width() * 0.58).min(140.0))).changed();
+            });
+            hover_help(p, ui, top, "Where the sea's surface lies, in blocks.");
+        }
         let top = ui.cursor().top();
         widgets::row(ui, t!("Simulation resolution"), |ui| {
             changed |= ui.add(widgets::Field::new(&mut sim, 256.0..=8192.0).suffix(" px").logarithmic(true).max_decimals(0).width((ui.available_width() * 0.58).min(140.0))).changed();
@@ -176,13 +184,16 @@ fn graph_ui(p: &mut TerrainPanel, ui: &mut Ui) {
     });
     if changed {
         p.sim_res = (sim.round() as u32).clamp(256, 8192);
+        let world_sea = p.world_sea;
         let g = p.edit();
         g.terrain.size = size;
         g.terrain.seed = seed.round() as u64;
         g.terrain.sea_level = Some(sea as f32);
+        g.terrain.sea = has_sea;
+        let sea = g.terrain.sea_in(world_sea);
         p.space.size = size;
         p.space.seed = seed.round() as u64;
-        p.space.sea_level = sea as f32;
+        p.space.sea_level = sea;
     }
     let s = p.status();
     if !s.diagnostics.is_empty() {
