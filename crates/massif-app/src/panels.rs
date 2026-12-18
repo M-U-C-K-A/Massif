@@ -460,7 +460,7 @@ pub fn tool_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blo
         crate::icons::show(ui, tool, 20.0, pal.accent);
         // Smaller where its longest word would not fit the panel, so as not
         // to be broken in the middle.
-        let name = crate::i18n::tr_name(tool.label());
+        let name = crate::i18n::tr_name(if crate::settlements_ui::laying(tools) { "Villages" } else { tool.label() });
         let longest = name
             .split(' ')
             .map(|w| egui::WidgetText::from(RichText::new(w).bold().size(14.0)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default).size().x)
@@ -469,9 +469,18 @@ pub fn tool_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blo
         let size = if longest > room { (14.0 * room / longest).floor().clamp(10.0, 14.0) } else { 14.0 };
         ui.add(egui::Label::new(RichText::new(name).bold().size(size)).wrap());
     });
-    hint(ui, tool.help());
-
-    section(ui, Icon::SlidersHorizontal, tr!("Options"));
+    let help = ui.scope_id().with(("help", tool.label()));
+    let empty = matches!(tool, Tool::Eyedropper | Tool::Smooth | Tool::EraseSlab | Tool::Pan);
+    let shown = ui.data(|d| d.get_temp::<bool>(help)).unwrap_or(empty);
+    if !crate::settlements_ui::laying(tools) {
+        if ui.add(egui::Button::selectable(shown, theme::with_icon(if shown { Icon::ChevronDown } else { Icon::ChevronRight }, tr!("Help"))).frame_when_inactive(false)).clicked() {
+            ui.data_mut(|d| d.insert_temp(help, !shown));
+        }
+        if shown {
+            hint(ui, tool.help());
+        }
+    }
+    ui.add_space(4.0);
     match tool {
         Tool::Raise => {
             slider_row(ui, tr!("Speed"), |ui| {

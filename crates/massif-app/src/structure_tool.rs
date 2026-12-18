@@ -1117,6 +1117,24 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, catalogu
     let village_now = tools.structure.village;
     if crate::settlements_ui::laying(tools) {
         crate::settlements_ui::read_picked(tools);
+        if let Some(step) = crate::settlements_ui::layout_in(tools, &tools.settle.village_pack)
+            .and_then(|l| l.step(tools.settle.step.as_deref()?).cloned())
+        {
+            ui.label(egui::RichText::new(step.name).strong());
+        }
+        if !tools.settle.panel_visible && button(ui, tr!("Show village panel")).clicked() {
+            tools.settle.open_panel = true;
+        }
+        if button(ui, tr!("Place a structure")).clicked() {
+            tools.settle.laying = false;
+            tools.settle.step = None;
+            tools.settle.line.clear();
+            tools.structure.village = false;
+        }
+        return;
+    }
+    if !tools.settle.panel_visible && button(ui, theme::with_icon(Icon::Castle, tr!("Show village panel"))).clicked() {
+        tools.settle.open_panel = true;
     }
     // The other list folded away while a village is picked, so that its
     // settings come close under the list.

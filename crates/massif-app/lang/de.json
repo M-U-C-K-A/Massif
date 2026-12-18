@@ -4410,7 +4410,6 @@
  "Rename village": "Dorf umbenennen",
  "{name}: draw its steps on the map": "{name}: Zeichnen Sie seine Schritte auf die Karte",
  "Selection for buildings alone: a click picks a house or a building of a village, drag it to move it; Shift R turns it, Delete takes it away; Tool Settings swaps it for another, draws it as it was, rerolls, locks it or opens it in the Building Designer.": "Auswahl nur für Gebäude: Ein Klick nimmt ein Haus oder ein Dorfgebäude, ziehen verschiebt es; Umschalt R dreht es, Entf entfernt es; Tool Settings tauscht es, zeichnet es wie zuvor, würfelt neu, sperrt es oder öffnet es im Building Designer.",
- "No village yet: start one below, then draw its steps on the map.": "Noch kein Dorf: Beginnen Sie unten eines und zeichnen Sie seine Schritte auf die Karte.",
  "The game's structures, its villages among them, and your schematics: pick one and click on the map to place it. Right button: take it away. Custom villages are laid out in the Villages panel.": "Die Strukturen des Spiels, seine Dörfer eingeschlossen, und Ihre Schematics: Wählen Sie eine und klicken Sie auf die Karte, um sie zu setzen. Rechte Taste: entfernen. Eigene Dörfer werden im Panel Dörfer angelegt.",
  "Texture pack": "Texturenpaket",
  "The game's own textures": "Die eigenen Texturen des Spiels",
@@ -4462,5 +4461,11 @@
   "Back to its pack's": "Zurück zum Wert des Pakets",
   "As many as its land and roads hold": "So viele, wie sein Land und seine Straßen fassen",
   "Changed since it was built: build it again to see it.": "Seit dem Bau geändert: erneut bauen, um es zu sehen.",
-  "Roads: the width of its main roads, in blocks. Draw: the same number gives the same village.": "Straßen: die Breite seiner Hauptstraßen in Blöcken. Ziehung: dieselbe Zahl ergibt dasselbe Dorf."
+  "Roads: the width of its main roads, in blocks. Draw: the same number gives the same village.": "Straßen: die Breite seiner Hauptstraßen in Blöcken. Ziehung: dieselbe Zahl ergibt dasselbe Dorf.",
+  "Choose a pack, then place the first point on the map.": "Wähle ein Paket und setze den ersten Punkt auf der Karte.",
+  "Show village panel": "Dörfer anzeigen",
+  "Place a structure": "Bauwerk platzieren",
+  "Move point": "Verschieben",
+  "Click its new position on the map.": "Klicke auf die neue Stelle auf der Karte.",
+  "Navigation controls": "Navigation"
 }

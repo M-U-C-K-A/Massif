@@ -215,6 +215,7 @@ pub enum MillMode {
 pub struct Params {
     /// How many houses (buildings that are not wells, stalls, mills or
     /// towers), 3 to 120; `None`: as many as the area holds.
+    #[serde(alias = "size")]
     pub houses: Option<u32>,
     /// From small houses (−1) to large ones and manors (+1).
     pub size_bias: f32,
@@ -225,7 +226,13 @@ pub struct Params {
     /// the theme's ramparts (which villages placed before 1.2.1 had).
     #[serde(default = "walls::Enclosure::before")]
     pub enclosure: walls::Enclosure,
-    /// How built up: 0.2 (airy) to 1 (tight).
+    /// Optional override of the request seed for reusable recipes.
+    pub seed: Option<u64>,
+    /// Mean prosperity, 0 to 1, before the local gradient.
+    pub wealth: f32,
+    /// Plant behind houses. None follows the village pack.
+    pub gardens: Option<bool>,
+    /// How built up: 0 (airy) to 1 (tight).
     pub density: f32,
     /// From a compact hamlet (0) to a village strung out along its roads
     /// (1).
@@ -242,13 +249,12 @@ pub struct Params {
     /// Blocks kept free round each building, at least.
     pub margin: i32,
     /// The width of the main roads, if not the theme's.
+    #[serde(alias = "road_width")]
     pub street_width: Option<i32>,
-    /// Gardens behind the houses, if not as the theme says.
-    pub gardens: Option<bool>,
-    /// How the houses are spaced: 1 (the default) on plots every few blocks,
-    /// 1 to 3 blocks from their neighbours, tried a little along the road;
-    /// 0 as the graph's released village nodes space them (plots every 15
-    /// to 25 blocks, a margin kept round each house and round the next).
+    /// How the houses are laid along the streets: 1 (the default) on every
+    /// stretch of curb each bank has left, the margin counted once between
+    /// neighbours; 0 as the graph's released village nodes lay them (a plot
+    /// every 9 to 15 blocks, a margin kept round each house and the next).
     pub spacing: u8,
     /// Layers of foundation, if not the theme's.
     pub foundation: Option<i32>,
@@ -280,7 +286,7 @@ pub fn houses_for(area: massif_core::coords::BlockRect, density: f32) -> u32 {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { houses: None, size_bias: 0.0, road: RoadType::Theme, walls: false, enclosure: walls::Enclosure::WoodenFence, density: 0.6, spread: 0.5, flat: 0.7, fields: 1.0, props: 0.5, mill: MillMode::Auto, max_slope: 10, margin: 1, street_width: None, gardens: None, spacing: 1, foundation: None, villagers: None, counts: Vec::new(), houses_by_hand: false, edits: Vec::new(), plan: None }
+        Params { seed: None, wealth: 0.5, gardens: None, houses: None, size_bias: 0.0, road: RoadType::Theme, walls: false, enclosure: walls::Enclosure::WoodenFence, density: 0.6, spread: 0.5, flat: 0.7, fields: 1.0, props: 0.5, mill: MillMode::Auto, max_slope: 10, margin: 1, street_width: None, spacing: 1, foundation: None, villagers: None, counts: Vec::new(), houses_by_hand: false, edits: Vec::new(), plan: None }
     }
 }
 
@@ -323,13 +329,14 @@ pub(crate) fn dist2(a: [i32; 2], b: [i32; 2]) -> i64 {
 /// the game's themes).
 pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Result<(Stages, Option<buildings::Jigsaw>), String> {
     let theme = req.theme;
+    let seed = req.params.seed.unwrap_or(req.seed);
     let p = &req.params;
     let area = Area::new(req.rect, req.inside);
-    let first = site::site(ground, &area, p, req.seed)?;
+    let first = site::site(ground, &area, p, seed)?;
     // The game's villages: assembled in each district first, their
     // buildings then kept clear of by the roads.
     let jigsaw = match &theme.vanilla {
-        Some(kind) => Some(buildings::game_districts(lib.ok_or("the game's villages need the game: no Minecraft was found")?, ground, &area, &first, kind, req.seed)?),
+        Some(kind) => Some(buildings::game_districts(lib.ok_or("the game's villages need the game: no Minecraft was found")?, ground, &area, &first, kind, seed)?),
         None => None,
     };
     let blocked = jigsaw.as_ref().map(|j| j.taken.clone()).unwrap_or_default();
@@ -339,21 +346,33 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
     let plan = p.plan.as_deref().filter(|pl| pl.usable() && theme.vanilla.is_none());
     let mut drawn = 0;
     let mut k = 0;
+    let mut best = None;
+    let mut most = 0;
     let (site, roads, walls, plots, buildings) = loop {
         let mut site = first.clone();
         site.reach = (site.reach as f32 * 1.4f32.powi(k)) as i32;
+        let mut civic = Vec::new();
+        // The room of the square's market rows, which the houses keep out
+        // of too.
+        let mut market_room = roads::Cells::default();
         let mut roads = match plan {
             Some(pl) => {
+                if pl.squares.iter().any(|&[x, z]| !area.contains(x, z) || height(ground, x, z).1) {
+                    return Err("the rallying point needs dry land inside the village".into());
+                }
                 site.centres = pl.centres();
                 let main_w = p.street_width.unwrap_or(theme.main.width).clamp(1, 9);
-                let side_w = theme.side.width.min(main_w);
+                let side_w = theme.side.width.clamp(1, main_w.min(3));
                 let (mut r, n) = plan::roads(ground, &area, &blocked, pl, &site.centres, main_w, side_w, theme.square_width());
+                if !pl.squares.is_empty() {
+                    civic = plan::fit_centre(ground, &area, theme, &r, site.centres[0], plan::centre_sides(&pl.centre, seed));
+                }
                 drawn = n;
                 if !pl.squares.is_empty() && pl.side.iter().all(|l| l.len() < 2) {
                     // Grown round its square: winding lanes out of it,
                     // between the buildings of the centre, and one to the
                     // main road if it does not pass by.
-                    let taken: Vec<Side> = plan::centre_sides(&pl.centre, req.seed).into_iter().map(|c| c.1).collect();
+                    let taken: Vec<Side> = civic.iter().map(|c| c.1).collect();
                     let c = site.centres[0];
                     let mains: Vec<[i32; 2]> = r.lines.iter().filter(|l| l.kind == roads::RoadKind::Main).flat_map(|l| l.points.iter().copied()).collect();
                     if let Some(m) = mains.iter().copied().min_by_key(|m| dist2(*m, c))
@@ -367,19 +386,19 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                     // The lanes go round the ground kept for the centre's
                     // buildings: their largest, in front of the square.
                     let mut kept = blocked.clone();
-                    let sides = plan::centre_sides(&pl.centre, req.seed);
-                    let all: Vec<Side> = sides.iter().map(|s| s.1).collect();
-                    for (kind, side) in &sides {
+                    let all = &taken;
+                    for (kind, side) in &civic {
                         let Some(t) = theme.kind(kind) else { continue };
-                        // Turned either way: its longest side both ways, a
-                        // lane's half width more.
-                        let long = t.variants.iter().map(|v| v.size[0].max(v.size[2])).max().unwrap_or(0);
-                        let (wide, deep) = (long + main_w / 2 * 2, long + main_w / 2);
-                        let door = plan::centre_door(c, *side, &all, theme.square_width());
-                        let (n, l) = (side.step(), [side.step()[1], side.step()[0]]);
-                        for d in -1..=deep + 2 {
-                            for e in -(wide / 2 + 2)..=wide / 2 + 2 {
-                                kept.insert((door[0] + n[0] * d + l[0] * e, door[1] + n[1] * d + l[1] * e));
+                        // Reserve only the rotated variants. Using the
+                        // church's length as its width closes two lanes.
+                        let door = plan::centre_door(c, *side, all, theme.square_width());
+                        let pad = main_w / 2 + 2;
+                        for v in &t.variants {
+                            let b = buildings::fit(v, door, 0, side.opposite()).2;
+                            for x in b.min[0] - pad..=b.max[0] + pad {
+                                for z in b.min[2] - pad..=b.max[2] + pad {
+                                    kept.insert((x, z));
+                                }
                             }
                         }
                     }
@@ -388,26 +407,49 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                     // leaving by the corners.
                     if theme.paving.is_some() && theme.kind("market").is_some() {
                         let h = theme.square_width() / 2;
-                        for side in props::market_sides(&all) {
+                        for side in props::market_sides(all) {
                             let (n, l) = (side.step(), [side.step()[1].abs(), side.step()[0].abs()]);
                             for d in 1..=h + 2 {
                                 for along in -h..=h {
                                     kept.insert((c[0] + n[0] * d + l[0] * along, c[1] + n[1] * d + l[1] * along));
+                                    market_room.insert((c[0] + n[0] * d + l[0] * along, c[1] + n[1] * d + l[1] * along));
                                 }
                             }
                         }
                     }
-                    let lanes = plan::organic(ground, &area, &kept, c, pl.reach.max(40), &taken, main_w, req.seed);
-                    r.lines.extend(lanes);
+                    let mut lanes = plan::organic(ground, &area, &kept, c, pl.reach.max(40), &taken, main_w, seed);
+                    // Preserve authored streets. Open primary fronts before
+                    // branches, retry with more frontage only on a shortfall.
+                    let mut budget = p.houses.map_or(usize::MAX, |n| {
+                        let frontage = n.clamp(3, 120) as f32 * (7.0 + 5.0 * (1.0 - p.density.clamp(0.0, 1.0)));
+                        (frontage * 1.8f32.powi(k)) as usize
+                    }).saturating_sub(mains.len());
+                    lanes.sort_by_key(|l| l.kind == roads::RoadKind::Side);
+                    for mut lane in lanes {
+                        if budget == 0 && k < 3 {
+                            break;
+                        }
+                        if lane.kind == roads::RoadKind::Side {
+                            lane.width = side_w.min((main_w - 1).max(1));
+                            if lane.points.first().is_none_or(|a| !r.lines.iter().any(|l| l.points.contains(a))) {
+                                continue;
+                            }
+                        }
+                        budget = budget.saturating_sub(lane.points.len());
+                        r.lines.push(lane);
+                    }
                     // Lanes running beside another end where they meet it.
                     roads::merge_side_by_side(&mut r.lines, drawn, 4);
+                    if k > 0 && p.houses.is_some() {
+                        roads::extend_fronts(ground, &area, &kept, &mut r.lines, side_w, k);
+                    }
                 } else if pl.side.iter().all(|l| l.len() < 2) {
-                    let lanes = roads::side_roads(ground, &area, &blocked, &r.lines, p.spread.clamp(0.0, 1.0), side_w, req.seed);
+                    let lanes = roads::side_roads(ground, &area, &blocked, &r.lines, p.spread.clamp(0.0, 1.0), side_w, seed);
                     r.lines.extend(lanes);
                 }
                 r
             }
-            None => roads::roads(ground, &area, &site, &blocked, theme, p, req.seed),
+            None => roads::roads(ground, &area, &site, &blocked, theme, p, seed),
         };
         if let Some(j) = &jigsaw {
             roads.extra.extend(j.streets.iter().copied());
@@ -419,12 +461,12 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         if let Some(w) = &walls {
             walls::trim(&mut roads, w);
         }
-        let mut plots = if theme.vanilla.is_some() { Vec::new() } else { plots::plots(&roads, &site, p, req.seed) };
+        let mut plots = if theme.vanilla.is_some() { Vec::new() } else { plots::plots(&roads, &site, p, seed) };
         // The buildings of the centre first, each on its side of the
         // first square, its door to it.
-        if let Some(pl) = plan.filter(|pl| !pl.squares.is_empty()) {
+        if !civic.is_empty() {
             let c = site.centres[0];
-            let sides = plan::centre_sides(&pl.centre, req.seed);
+            let sides = civic;
             let all: Vec<Side> = sides.iter().map(|s| s.1).collect();
             let centre: Vec<plots::Plot> = sides
                 .into_iter()
@@ -435,7 +477,8 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                 .collect();
             plots.splice(0..0, centre);
         }
-        let reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
+        let mut reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
+        reserved.extend(market_room.iter().copied());
         // Drawn walls keep what is built outside them: the town's suburbs.
         let within = match (&walls, plan) {
             (Some(w), None) => w.plots_within(&plots),
@@ -445,17 +488,26 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         // smoothed, and its doors at their level.
         let path_h = if plan.is_some() { roads::path_heights(ground, &roads.cells(&area), &HashMap::new()) } else { HashMap::new() };
         let pathed = Adapted { inner: ground, heights: path_h };
-        let buildings = buildings::buildings(&pathed, &area, &site, &roads, &reserved, &blocked, &within, theme, p, req.seed);
+        let buildings = buildings::buildings(&pathed, &area, &site, &roads, &reserved, &blocked, &within, theme, p, seed);
         let short = buildings.notes.iter().any(|n| n.contains("houses asked for"));
         k += 1;
-        if !short || k >= 4 || theme.vanilla.is_some() || plan.is_some() {
-            break (site, roads, walls, plots, buildings);
+        let retry = short && k < 4 && theme.vanilla.is_none() && plan.is_none_or(|pl| !pl.squares.is_empty() && p.houses.is_some());
+        // More lanes can also consume otherwise buildable land. Never
+        // discard a better result just because it came from an earlier try.
+        let count = buildings.placed.iter().filter(|b| theme.kind(&b.kind).is_some_and(|t| t.is_dwelling() && !t.middle)).count();
+        let attempt = (site, roads, walls, plots, buildings);
+        if !retry {
+            break if short && most > count { best.unwrap_or(attempt) } else { attempt };
+        }
+        if count > most {
+            most = count;
+            best = Some(attempt);
         }
     };
     // The changes made by hand to single buildings.
     let mut roads = roads;
     let mut buildings = buildings;
-    let notes = edits::apply(&p.edits, ground, &area, &mut roads, theme, p.villagers.unwrap_or(theme.villagers), req.seed, &mut buildings);
+    let notes = edits::apply(&p.edits, ground, &area, &mut roads, theme, p.villagers.unwrap_or(theme.villagers), seed, &mut buildings);
     buildings.notes.extend(notes);
     // Walls drawn again round what was built (moved by hand included), so
     // that they enclose every building rather than the area's ring.
@@ -479,9 +531,13 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
     if plan.is_some() {
         // Lanes cut where a building of the centre stands over them, the
         // pieces long enough kept.
-        let inside = |p: &[i32; 2]| buildings.placed.iter().any(|b| p[0] >= b.min[0] - 1 && p[0] <= b.max[0] + 1 && p[1] >= b.min[2] - 1 && p[1] <= b.max[2] + 1);
         let mut cut = Vec::new();
         for (i, r) in std::mem::take(&mut roads.lines).into_iter().enumerate() {
+            // Match Roads::cells exactly. An even street has one more
+            // block to the south and east. A centred buffer would erase a
+            // lane next to its northern houses and clip wide roads too late.
+            let (lo, hi) = (-(r.width - 1) / 2, r.width / 2);
+            let inside = |p: &[i32; 2]| buildings.placed.iter().any(|b| p[0] + hi >= b.min[0] && p[0] + lo <= b.max[0] && p[1] + hi >= b.min[2] && p[1] + lo <= b.max[2]);
             if i < drawn || r.kind == roads::RoadKind::Square || !r.points.iter().any(inside) {
                 cut.push(r);
                 continue;
@@ -492,26 +548,61 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                 }
             }
         }
-        roads.lines = cut;
+        // After clipping and pruning, a short residual spur running
+        // inside another street's frontage no longer serves a new block.
+        // Leave authored strokes intact and reconnect doors below.
+        for (i, mut lane) in cut.into_iter().enumerate() {
+            if i >= drawn && lane.kind != roads::RoadKind::Square && lane.points.len() < 15 {
+                let parallel = roads.lines.iter().filter(|l| l.kind != roads::RoadKind::Square).any(|l| {
+                    let close = lane.points.iter().filter(|p| l.points.iter().any(|q| dist2(**p, *q) <= 25)).count();
+                    close * 3 >= lane.points.len()
+                });
+                if parallel {
+                    continue;
+                }
+            }
+            // A clipped junction may start a step short of
+            // the parent street. Join its centre line on free, dry ground.
+            if i >= drawn && lane.kind == roads::RoadKind::Side && let Some(&head) = lane.points.first() {
+                let nearest = roads.lines.iter().filter(|l| l.kind != roads::RoadKind::Square)
+                    .flat_map(|l| &l.points).min_by_key(|p| dist2(**p, head)).copied();
+                if let Some(q) = nearest.filter(|&p| (p[0] - head[0]).abs().max((p[1] - head[1]).abs()) == 2) {
+                    let step = [(q[0] - head[0]).signum(), (q[1] - head[1]).signum()];
+                    let join = [head[0] + step[0], head[1] + step[1]];
+                    let clear = |[x, z]: [i32; 2]| area.contains(x, z) && !blocked.contains(&(x, z)) && !height(ground, x, z).1
+                        && !buildings.placed.iter().any(|b| x >= b.min[0] && x <= b.max[0] && z >= b.min[2] && z <= b.max[2]);
+                    let lo = -(lane.width - 1) / 2;
+                    let hi = lane.width / 2;
+                    if (lo..=hi).all(|dx| (lo..=hi).all(|dz| clear([join[0] + dx, join[1] + dz]))) {
+                        lane.points.insert(0, join);
+                    }
+                }
+            }
+            roads.lines.push(lane);
+        }
         // A door with no path at it: a path to the nearest road.
         let cells = roads.cells(&area);
-        let mut links = Vec::new();
+        // Walk from each door to the public street. A doorstep is a
+        // one-block access path, never a new street for frontage or props.
+        let taken: roads::Cells = buildings.placed.iter().flat_map(|p| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| (x, z)))).collect();
         for b in &buildings.placed {
             let front = b.front();
-            if (-2..=2).any(|k| (-2..=2).any(|j| cells.contains_key(&(front[0] + k, front[1] + j)))) {
+            if cells.contains_key(&(front[0], front[1])) {
                 continue;
             }
-            let Some(&(x, z)) = cells.keys().min_by_key(|c| (dist2([c.0, c.1], front), **c)) else { continue };
+            let [dx, dz] = b.facing.step();
+            let ahead = (1..=6).map(|k| (front[0] + dx * k, front[1] + dz * k)).find(|p| cells.contains_key(p));
+            let Some((x, z)) = ahead.or_else(|| cells.keys().min_by_key(|c| (dist2([c.0, c.1], front), **c)).copied()) else { continue };
             if dist2([x, z], front) > 40 * 40 {
                 continue;
             }
-            let taken: roads::Cells = buildings.placed.iter().flat_map(|p| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| (x, z)))).collect();
             let path = roads::route(ground, &area, &taken, front, [x, z], 1);
-            if path.len() >= 2 {
-                links.push(roads::Road { points: path, kind: roads::RoadKind::Side, width: 2 });
+            if path.iter().all(|&[x, z]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1) {
+                roads.extra.extend(path.into_iter().map(|[x, z]| (x, z)));
             }
         }
-        roads.lines.extend(links);
+        roads.extra.sort_unstable();
+        roads.extra.dedup();
         // The paths at their smoothed heights, whatever the land under the
         // buildings beside them was levelled to.
         // Each building's door at the height of the path, as smoothed, in
@@ -522,7 +613,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         let mut moved = false;
         for b in buildings.placed.iter_mut() {
             let f = b.front();
-            let at = (-1..=1).flat_map(|k| (-1..=1).map(move |j| (f[0] + k, f[1] + j))).find(|c| cells.contains_key(c));
+            let at = std::iter::once((f[0], f[1])).chain((-1..=1).flat_map(|k| (-1..=1).map(move |j| (f[0] + k, f[1] + j)))).find(|c| cells.contains_key(c));
             let Some(c) = at else { continue };
             let dy = smooth.get(&c).copied().unwrap_or_else(|| ground.floor(c.0, c.1)) - b.door[1];
             if dy != 0 && dy.abs() <= 2 {
@@ -570,7 +661,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         let reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
         let mut graded = buildings.height_map();
         graded.extend(roads::path_heights(ground, &cells, &pins));
-        let mut props = props::props(&Adapted { inner: ground, heights: graded.clone() }, &area, &site, &roads, &reserved, &buildings, theme, p, req.seed);
+        let mut props = props::props(&Adapted { inner: ground, heights: graded.clone() }, &area, &site, &roads, &reserved, &buildings, theme, p, seed);
         // Each stall at the mean height of the square under it: the least
         // cut and fill.
         for b in props.placed.iter_mut().filter(|b| b.kind == "market").chain(buildings.placed.iter_mut().filter(|b| theme.kind(&b.kind).is_some_and(|t| t.middle))) {
@@ -602,14 +693,14 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         return Ok((Stages { area, site, roads, walls, plots, buildings, props }, jigsaw));
     }
     let reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
-    let props = props::props(ground, &area, &site, &roads, &reserved, &buildings, theme, p, req.seed);
+    let props = props::props(ground, &area, &site, &roads, &reserved, &buildings, theme, p, seed);
     Ok((Stages { area, site, roads, walls, plots, buildings, props }, jigsaw))
 }
 
 /// Build the village `req` asks for on `ground`: the six stages, laid.
 pub fn build(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Result<Built, String> {
     let (stages, jigsaw) = stages(lib, ground, req)?;
-    lay::lay(lib, &lay::DiskPlans::default(), ground, req.theme, &req.params, &stages, jigsaw.as_ref(), req.seed, req.id)
+    lay::lay(lib, &lay::DiskPlans::default(), ground, req.theme, &req.params, &stages, jigsaw.as_ref(), req.params.seed.unwrap_or(req.seed), req.id)
 }
 
 #[cfg(test)]

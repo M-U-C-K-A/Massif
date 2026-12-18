@@ -1376,7 +1376,7 @@ pub(crate) mod tests {
         assert!(!String::from_utf8_lossy(&plain).contains("\"settlements\""), "nothing written for no village");
         let mut s = Settlements::default();
         let id = s.take_id();
-        s.villages.push(Village { id, name: "Northbrook".into(), outline: vec![[0, 0], [40, 0], [40, 40], [0, 40]], districts: Vec::new(), pack: None, seed: 3, locked: true, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
+        s.villages.push(Village { id, name: "Northbrook".into(), outline: vec![[0, 0], [40, 0], [40, 40], [0, 40]], districts: Vec::new(), pack: None, seed: 3, locked: true, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.5), road_width: Some(3), gardens: Some(false) }, built_with: None });
         let b = s.take_id();
         s.buildings.push(Building::new(b, [4, 64, 4], BuildingSource::Architecture { pack: "preview".into(), style: "House".into() }));
         s.settle(b);

@@ -17,7 +17,7 @@ pub struct Plot {
     /// other way, to the road.
     pub side: Side,
     /// The size of building it would like: more large ones as
-    /// `params.size_bias` grows, and away from the squares.
+    /// `params.size_bias` grows, and near the squares.
     pub size: SizeClass,
     /// Its district (the index of its square).
     pub district: u16,
@@ -42,17 +42,63 @@ pub fn class_weight(class: SizeClass, bias: f32) -> f32 {
     base * (bias.clamp(-1.0, 1.0) * class.rank() * 1.6).exp()
 }
 
-/// How far apart plots are along a road at `density`: 4 blocks at the
-/// densest, 7 at 0.6, 11 at the sparsest. The buildings take the plots they
-/// fit, a margin of a block or more from their neighbours, so the street
-/// is as full as they are wide.
-pub fn plot_step(density: f32) -> f32 {
-    4.0 + (1.0 - density.clamp(0.2, 1.0)) * 8.5
+/// Stage 4: sample the curb, not guessed house centres. Each bank
+/// advances independently. Stage 5 consumes the actual rotated frontage.
+pub fn plots(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot> {
+    if params.spacing == 0 {
+        return spaced(roads, site, params, seed);
+    }
+    let mut rng = Rng::new(seed ^ 0x706c_6f74);
+    let density = params.density.clamp(0.0, 1.0);
+    let mut out = Vec::new();
+    for r in roads.lines.iter().filter(|r| r.kind != RoadKind::Square) {
+        let line = &r.points;
+        let w = r.width;
+        let mut next = [0usize; 4];
+        let mut k = 2usize;
+        while k + 1 < line.len() {
+            let (a, p, q) = (line[k - 2], line[k], line[(k + 2).min(line.len() - 1)]);
+            let along_x = (q[0] - a[0]).abs() >= (q[1] - a[1]).abs();
+            for (i, side) in Side::ALL.into_iter().enumerate() {
+                if k >= next[i] && along_x == matches!(side, Side::North | Side::South) {
+                    let s = side.step();
+                    // Just past the road's edge on that side.
+                    let edge = (w - 1) / 2 + 1 + (side == Side::South || side == Side::East) as i32 * ((w + 1) % 2);
+                    let door = [p[0] + s[0] * edge, p[1] + s[1] * edge];
+                    let (district, c) = site.centres.iter().enumerate().min_by_key(|(_, c)| dist2(door, **c)).map(|(i, c)| (i, *c)).unwrap_or((0, door));
+                    let from_centre = (dist2(door, c) as f32).sqrt();
+                    let radius = params.plan.as_ref().map_or(site.reach, |p| p.reach).max(1) as f32;
+                    let edge = (from_centre / radius).clamp(0.0, 1.0);
+                    let local = params.plan.as_ref().and_then(|pl| pl.zone_at(door[0] + s[0] * 4, door[1] + s[1] * 4)).and_then(|z| z.density).unwrap_or(density).clamp(0.0, 1.0);
+                    let stride = 1.0 + (1.0 - local).powi(2) * 14.0 + edge.powi(3) * 1.25;
+                    next[i] = k + (stride + rng.float()) as usize;
+                    let bias = (params.size_bias + (params.wealth - 0.5) * 0.8 + (0.5 - edge) * 0.5).clamp(-1.0, 1.0);
+                    let total: f32 = SizeClass::ALL.iter().map(|c| class_weight(*c, bias)).sum();
+                    let mut pick = rng.float() * total;
+                    let size = *SizeClass::ALL.iter().find(|c| {
+                        let w = class_weight(**c, bias);
+                        if pick < w {
+                            true
+                        } else {
+                            pick -= w;
+                            false
+                        }
+                    }).unwrap_or(&SizeClass::Small);
+                    out.push(Plot { door, side, size, district: district as u16, from_centre, main: r.kind == RoadKind::Main, kind: None });
+                }
+            }
+            k += 1;
+        }
+    }
+    // The middles first: the buildings that keep to them take their places
+    // before the others fill the streets.
+    out.sort_by(|a, b| a.from_centre.total_cmp(&b.from_centre));
+    out
 }
 
-/// Stage 4: a plot every few blocks ([`plot_step`]) along each side of
-/// every road, nearest the squares first.
-pub fn plots(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot> {
+/// The released village nodes' plots (`Params::spacing` 0): one every
+/// 9–15 blocks (fewer as the density falls) along each side of every road.
+fn spaced(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot> {
     let mut rng = Rng::new(seed ^ 0x706c_6f74);
     let density = params.density.clamp(0.2, 1.0);
     let mut out = Vec::new();
@@ -96,7 +142,7 @@ pub fn plots(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot
                 (None, None) => density,
                 (a, b) => a.unwrap_or(density).min(b.unwrap_or(density)).clamp(0.2, 1.0),
             };
-            k += if params.spacing == 0 { ((rng.between(9, 15) as f32) / here) as usize } else { (plot_step(here) + rng.float() * 2.0).round().max(3.0) as usize };
+            k += ((rng.between(9, 15) as f32) / here) as usize;
         }
     }
     // The middles first: the buildings that keep to them take their places

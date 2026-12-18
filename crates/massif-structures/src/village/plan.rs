@@ -196,6 +196,42 @@ pub fn centre_door(c: [i32; 2], side: super::Side, sides: &[super::Side], square
     door
 }
 
+/// Keep the relative arrangement and try the other rotations when an
+/// actual footprint would be in a pond, over a stroke or out of bounds.
+/// Ties favour the pack's seeded choice. The fitter still checks slope,
+/// neighbours, walls and the final variant before building.
+pub fn fit_centre(ground: &dyn Ground, area: &Area, theme: &super::pack::Theme, roads: &Roads, c: [i32; 2], mut sides: Vec<(String, super::Side)>) -> Vec<(String, super::Side)> {
+    use super::Side;
+    if sides.is_empty() {
+        return sides;
+    }
+    let fixed = Roads { lines: roads.lines.iter().take(roads.drawn).cloned().collect(), ..Roads::default() }.cells(area);
+    let mut best = sides.clone();
+    let mut score = 0;
+    for _ in 0..4 {
+        let all: Vec<Side> = sides.iter().map(|s| s.1).collect();
+        let fits = sides.iter().filter(|(kind, side)| {
+            let Some(t) = theme.kind(kind) else { return true };
+            let door = centre_door(c, *side, &all, theme.square_width());
+            t.variants.iter().any(|v| {
+                let b = super::buildings::fit(v, door, 0, side.opposite()).2;
+                (b.min[2]..=b.max[2]).all(|z| (b.min[0]..=b.max[0]).all(|x| area.contains(x, z) && !fixed.contains_key(&(x, z)) && !super::height(ground, x, z).1))
+            })
+        }).count();
+        if fits == sides.len() {
+            return sides;
+        }
+        if fits > score {
+            score = fits;
+            best.clone_from(&sides);
+        }
+        for (_, s) in &mut sides {
+            *s = match s { Side::North => Side::East, Side::East => Side::South, Side::South => Side::West, Side::West => Side::North };
+        }
+    }
+    best
+}
+
 /// Lanes that wind out of the square at `centre` to `reach` blocks: five
 /// to seven, leaving it between the sides `taken` by the buildings of the
 /// centre, each bent through a point off its straight line and routed

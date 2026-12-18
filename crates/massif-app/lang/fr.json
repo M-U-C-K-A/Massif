@@ -4529,7 +4529,6 @@
  "Rename village": "Renommer le village",
  "{name}: draw its steps on the map": "{name} : dessinez ses étapes sur la carte",
  "Selection for buildings alone: a click picks a house or a building of a village, drag it to move it; Shift R turns it, Delete takes it away; Tool Settings swaps it for another, draws it as it was, rerolls, locks it or opens it in the Building Designer.": "La sélection pour les bâtiments seuls : un clic prend une maison ou un bâtiment de village, glissez pour le déplacer ; Maj R le tourne, Suppr l'enlève ; Tool Settings le remplace par un autre, le redessine tel qu'il était, le retire au sort, le verrouille ou l'ouvre dans le Building Designer.",
- "No village yet: start one below, then draw its steps on the map.": "Aucun village pour l'instant : créez-en un ci-dessous, puis dessinez ses étapes sur la carte.",
  "The game's structures, its villages among them, and your schematics: pick one and click on the map to place it. Right button: take it away. Custom villages are laid out in the Villages panel.": "Les structures du jeu, ses villages compris, et vos schématiques : choisissez-en une et cliquez sur la carte pour la poser. Clic droit : l'enlever. Les villages personnalisés se créent dans le panneau Villages.",
  "Texture pack": "Pack de textures",
  "The game's own textures": "Les textures du jeu",
@@ -4581,5 +4580,11 @@
   "Back to its pack's": "Revenir à celle du pack",
   "As many as its land and roads hold": "Autant que son terrain et ses routes en accueillent",
   "Changed since it was built: build it again to see it.": "Modifié depuis sa construction : reconstruisez-le pour le voir.",
-  "Roads: the width of its main roads, in blocks. Draw: the same number gives the same village.": "Routes : la largeur de ses routes principales, en blocs. Tirage : le même nombre donne le même village."
+  "Roads: the width of its main roads, in blocks. Draw: the same number gives the same village.": "Routes : la largeur de ses routes principales, en blocs. Tirage : le même nombre donne le même village.",
+  "Choose a pack, then place the first point on the map.": "Choisissez un pack, puis placez le premier point sur la carte.",
+  "Show village panel": "Afficher les villages",
+  "Place a structure": "Placer une structure",
+  "Move point": "Déplacer",
+  "Click its new position on the map.": "Cliquez sur son nouvel emplacement sur la carte.",
+  "Navigation controls": "Commandes de navigation"
 }

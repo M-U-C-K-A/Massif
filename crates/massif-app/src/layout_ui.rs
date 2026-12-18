@@ -22,17 +22,13 @@ fn state_icon(state: State) -> Icon {
     }
 }
 
-/// The blue of an optional step (the accent may be any colour).
-const OPTIONAL: Color32 = Color32::from_rgb(86, 152, 232);
-
-/// The colour of where a step stands: red, yellow, green, blue.
 fn state_color(ui: &Ui, state: State) -> Color32 {
     let pal = Palette::of(ui);
     match state {
         State::Missing => pal.danger,
         State::Off => ui.visuals().warn_fg_color,
         State::Done => pal.success,
-        State::Optional => OPTIONAL,
+        State::Optional => pal.accent,
     }
 }
 
@@ -103,7 +99,9 @@ pub fn checklist(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, la
             let bar = egui::Rect::from_min_max(pos2(r.left(), r.top() + 5.0), pos2(r.left() + 3.0, r.bottom() - 5.0));
             ui.painter().rect_filled(bar, theme::MIN_RADIUS / 2, color_of(step));
             ui.painter().text(pos2(r.left() + 15.0, mid), egui::Align2::CENTER_CENTER, theme::glyph(state_icon(c.state)), egui::FontId::proportional(13.0), state_color(ui, c.state));
+            let move_point = step.kind == Kind::Point && c.marks > 0 && step.ideal.count.is_some_and(|n| n[1] == 1);
             let detail = match (c.state, step.need) {
+                _ if move_point => if on { tr!("Cancel") } else { tr!("Move point") }.to_owned(),
                 (State::Missing, _) => tr!("Required").to_owned(),
                 (State::Optional, _) => tr!("Add").to_owned(),
                 (State::Done, Need::Default) if c.marks == 0 => tr!("By Massif").to_owned(),
@@ -111,7 +109,7 @@ pub fn checklist(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, la
             };
             let detail_color = match c.state {
                 State::Missing => pal.danger,
-                State::Optional => OPTIONAL,
+                State::Optional => pal.accent,
                 _ => pal.weak,
             };
             let dg = ui.painter().layout_no_wrap(detail, egui::FontId::proportional(11.0), detail_color);
@@ -155,9 +153,11 @@ pub fn step_rows(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, la
         }
         let mid = r.center().y;
         let bar = egui::Rect::from_min_max(pos2(r.left() + 10.0, mid - 6.0), pos2(r.left() + 12.0, mid + 6.0));
-        ui.painter().rect_filled(bar, 1, color_of(step));
+        ui.painter().rect_filled(bar, theme::MIN_RADIUS, color_of(step));
         ui.painter().circle_filled(pos2(r.left() + 22.0, mid), 3.5, state_color(ui, c.state));
+        let move_point = step.kind == Kind::Point && c.marks > 0 && step.ideal.count.is_some_and(|n| n[1] == 1);
         let detail = match (c.state, step.need) {
+            _ if move_point => if on { tr!("Cancel") } else { tr!("Move point") }.to_owned(),
             (State::Missing, _) => tr!("Required").to_owned(),
             (State::Optional, _) => tr!("Add").to_owned(),
             (State::Done, Need::Default) if c.marks == 0 => tr!("By Massif").to_owned(),
@@ -165,21 +165,25 @@ pub fn step_rows(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, la
         };
         let detail_color = match c.state {
             State::Missing => pal.danger,
-            State::Optional => OPTIONAL,
+            State::Optional => pal.accent,
             State::Off => ui.visuals().warn_fg_color,
             _ => pal.weak,
         };
         let dg = ui.painter().layout_no_wrap(detail, egui::FontId::proportional(11.0), detail_color);
         let dw = dg.size().x;
         ui.painter().galley(pos2(r.right() - 2.0 - dw, mid - dg.size().y / 2.0), dg, detail_color);
-        let name = ui.painter().layout_no_wrap(step.name.clone(), egui::FontId::proportional(12.5), pal.text);
+        let room = (r.width() - 38.0 - dw).max(1.0);
+        let name = egui::WidgetText::from(egui::RichText::new(&step.name).size(12.5).color(pal.text))
+            .into_galley(ui, Some(egui::TextWrapMode::Truncate), room, egui::FontSelection::Default);
+        let resp = if name.elided { resp.on_hover_text(&step.name) } else { resp };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &step.name));
         ui.painter().galley(pos2(r.left() + 32.0, mid - name.size().y / 2.0), name, pal.text);
         if resp.clicked() {
             *step_in_hand = if on { None } else { Some(step.id.clone()) };
         }
         // The step in hand: its notes, else what to draw, one muted line.
         if on {
-            let line = c.notes.first().map(note_text).unwrap_or_else(|| if step.help.is_empty() { how(step.kind).to_owned() } else { format!("{} {}", step.help, how(step.kind)) });
+            let line = c.notes.first().map(note_text).unwrap_or_else(|| if move_point { tr!("Click its new position on the map.").to_owned() } else if step.help.is_empty() { how(step.kind).to_owned() } else { format!("{} {}", step.help, how(step.kind)) });
             let color = if c.notes.is_empty() { pal.weak } else { ui.visuals().warn_fg_color };
             ui.horizontal(|ui| {
                 ui.add_space(32.0);

@@ -1382,22 +1382,78 @@ fn village_on_wooded_hills(pack: &str, road: bool) {
             let app = h.state_mut();
             let id = *app.maps.keys().next().expect("a map area");
             app.layout.current_mut().root.set_editor(id, crate::layout::EditorKind::View3d);
+            // Alone in the window: the shots 16:9.
+            app.layout.current_mut().maximized = Some(id);
         }
         h.run_steps(5);
-        let mut shots: Vec<(String, [f64; 2], f32, f32, f32)> = vec![(format!("{tag}-top"), [230.0, 250.0], 150.0, 1.35, 0.0)];
-        // At street level, among the houses, from the four ways off the square.
-        for (k, at) in [[262.0, 250.0], [230.0, 282.0], [198.0, 250.0], [230.0, 218.0]].into_iter().enumerate() {
-            shots.push((format!("{tag}-street-{k}"), at, 38.0, 0.24, k as f32 * std::f32::consts::FRAC_PI_2 + 0.4));
+        // (name, what it looks at, distance, pitch, yaw: turned from the
+        // view's own, or set when `true`).
+        let mut shots: Vec<(String, [f64; 2], f32, f32, f32, bool)> = vec![(format!("{tag}-top"), [230.0, 250.0], 150.0, 1.35, 0.0, false)];
+        let streets = all.villages.iter().find(|v| v.id == vid).map(|v| v.streets.clone()).unwrap_or_default();
+        // The top of the land or of the village's blocks on it.
+        let ground = |x: f64, z: f64| {
+            let (x, z) = (x.floor() as i32, z.floor() as i32);
+            let doc = &h.state().doc;
+            let mut col = Vec::new();
+            let built = doc.dimension().structures.iter().filter_map(|s| {
+                col.clear();
+                s.column(x, z, &mut col);
+                col.iter().filter(|(_, k)| !s.palette[*k as usize].ends_with(":air")).map(|(y, _)| *y + 1).max()
+            }).max();
+            crate::tools::probe(doc, x, z).map_or(64.0, |p| p.height as f64).max(built.map_or(f64::MIN, f64::from))
+        };
+        // Down a street, from 8 blocks over it, along it: the eye above one
+        // of its middle line, looking at one 24 further on, every column
+        // between within a block of that line (its columns are a set) and
+        // a block clear of every building, rising four blocks at most.
+        let cells: std::collections::HashSet<[i32; 2]> = streets.iter().copied().collect();
+        let feet: Vec<massif_core::settlements::Footprint> = all.buildings.iter().filter(|b| b.village == Some(vid)).map(|b| b.footprint().grown(1)).collect();
+        let on = |x: f64, z: f64| {
+            let (x, z) = (x.floor() as i32, z.floor() as i32);
+            (-1..=1).any(|i| (-1..=1).any(|j| cells.contains(&[x + i, z + j]))) && !feet.iter().any(|f| x >= f.min[0] && x <= f.max[0] && z >= f.min[1] && z <= f.max[1])
+        };
+        let mut taken: Vec<(f64, f64)> = Vec::new();
+        let mut sorted = streets.clone();
+        sorted.sort_by_key(|p| (((p[0] - 230).pow(2) + (p[1] - 250).pow(2)) as f64).sqrt() as i32 / 6);
+        'shots: for a in sorted.iter().step_by(3) {
+            let away = ((a[0] - 230) as f64).hypot((a[1] - 250) as f64);
+            if !(14.0..=70.0).contains(&away) {
+                continue;
+            }
+            for k in 0..16 {
+                let t = k as f64 * std::f64::consts::TAU / 16.0;
+                let (sx, sz) = (t.sin(), t.cos());
+                let (ax, az) = (a[0] as f64 + 0.5, a[1] as f64 + 0.5);
+                if taken.iter().any(|q| ((q.1 - t + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI).abs() < 0.9 || (q.0 - ax).hypot(0.0) < 0.0)
+                    || !(0..=24).all(|d| on(ax + sx * d as f64, az + sz * d as f64))
+                    || (ground(ax, az) - ground(ax + sx * 24.0, az + sz * 24.0)).abs() > 4.0
+                {
+                    continue;
+                }
+                taken.push((ax, t));
+                let (bx, bz) = (ax + sx * 24.0, az + sz * 24.0);
+                let up = (ground(ax, az) + 8.0 - ground(bx, bz)) as f32;
+                shots.push((format!("{tag}-street-{}", taken.len() - 1), [bx, bz], 24f32.hypot(up), up.atan2(24.0), (-sx).atan2(-sz) as f32, true));
+                if taken.len() == 4 {
+                    break 'shots;
+                }
+                break;
+            }
         }
+        // The square from 9 blocks over its four ways in, 14 out.
         for k in 0..4 {
-            shots.push((format!("{tag}-square-{k}"), [230.0, 250.0], 80.0, 0.5, k as f32 * std::f32::consts::FRAC_PI_2));
+            let t = k as f32 * std::f32::consts::FRAC_PI_2 + 0.3;
+            let (ex, ez) = (230.0 + 14.0 * t.sin() as f64, 250.0 + 14.0 * t.cos() as f64);
+            let up = (ground(ex, ez) + 9.0 - ground(230.0, 250.0)) as f32;
+            shots.push((format!("{tag}-square-{k}"), [230.0, 250.0], 14f32.hypot(up), up.atan2(14.0), t, true));
         }
         if let Some(c) = church {
             for k in 0..2 {
-                shots.push((format!("{tag}-church-{k}"), [(c[0] as f64 + 230.0) / 2.0, (c[1] as f64 + 250.0) / 2.0], 75.0, 0.45, k as f32 * std::f32::consts::PI));
+                shots.push((format!("{tag}-church-{k}"), [(c[0] as f64 + 230.0) / 2.0, (c[1] as f64 + 250.0) / 2.0], 75.0, 0.45, k as f32 * std::f32::consts::PI, false));
             }
         }
-        for (name, at, distance, pitch, yaw) in shots {
+        for (name, at, distance, pitch, yaw, set) in shots {
+            let mut before = Vec::new();
             {
                 let app = h.state_mut();
                 let doc = &app.doc;
@@ -1407,7 +1463,8 @@ fn village_on_wooded_hills(pack: &str, road: bool) {
                     v.go_to(doc, at[0], at[1], false);
                     v.camera.distance = distance;
                     v.camera.pitch = pitch;
-                    v.camera.yaw += yaw;
+                    before.push(v.camera.yaw);
+                    v.camera.yaw = if set { yaw } else { v.camera.yaw + yaw };
                 }
             }
             for _ in 0..200 {
@@ -1416,8 +1473,8 @@ fn village_on_wooded_hills(pack: &str, road: bool) {
             }
             save(&mut h, &name);
             let app = h.state_mut();
-            for v in std::iter::once(&mut app.view3d).chain(app.extra3d.iter_mut()) {
-                v.camera.yaw -= yaw;
+            for (v, y) in std::iter::once(&mut app.view3d).chain(app.extra3d.iter_mut()).zip(before) {
+                v.camera.yaw = y;
             }
         }
     }
@@ -1553,4 +1610,43 @@ fn a_medieval_village_grows_round_its_square() {
             save(&mut h, &name);
         }
     }
+}
+
+#[test]
+fn village_controls_round_trip_and_move_a_single_point() {
+    builtin_packs_dir();
+    let mut h = app(Tool::Structure);
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    h.run_steps(3);
+    h.get_by_label_contains("Show village panel").click();
+    h.run_steps(4);
+    assert!(h.state().layout.current().shows(EditorKind::Villages));
+    new_village_of(&mut h, "Bourg (example)");
+    zoom(&mut h, 1.2, [260.0, 250.0]);
+    h.run_steps(3);
+    h.state_mut().tools.settle.step = Some("square".into());
+    click(&mut h, 200.0, 250.0);
+    h.run_steps(3);
+    let first = settlements(&h).villages[0].marks.clone();
+    h.get_by_label("Rallying point").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tools.settle.step.as_deref(), Some("square"));
+    click(&mut h, 230.0, 270.0);
+    h.run_steps(3);
+    let v = &settlements(&h).villages[0];
+    assert_eq!(v.marks.len(), 1);
+    assert_ne!(v.marks, first);
+    let mut s = settlements(&h);
+    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), gardens: Some(false) };
+    let text = serde_json::to_string(&s).unwrap();
+    let again: massif_core::settlements::Settlements = serde_json::from_str(&text).unwrap();
+    assert_eq!(s, again);
+    crate::settlements_ui::commit(&mut h.state_mut().doc, "settings", again);
+    h.run_steps(3);
+    save(&mut h, "village-manual");
+    h.state_mut().doc.undo();
+    assert!(settlements(&h).villages[0].settings.is_default());
+    h.get_by_label_contains("Place a structure").click();
+    h.run_steps(3);
+    assert!(!crate::settlements_ui::laying(&h.state().tools));
 }

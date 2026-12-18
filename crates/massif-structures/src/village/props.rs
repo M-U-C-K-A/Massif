@@ -103,7 +103,8 @@ pub fn props(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, reser
             .collect();
         for &c in &site.centres {
             if theme.paving.is_some() {
-                let taken: Vec<Side> = params.plan.as_ref().map(|pl| super::plan::centre_sides(&pl.centre, seed).into_iter().map(|s| s.1).collect()).unwrap_or_default();
+                let taken: Vec<Side> = params.plan.as_ref().map(|pl| super::plan::centre_sides(&pl.centre, seed).into_iter()
+                    .map(|(kind, side)| buildings.placed.iter().find(|p| p.kind == kind).map_or(side, |p| p.facing.opposite())).collect()).unwrap_or_default();
                 market_rows(&mut out, &mut free, &mut solid, &lanes, buildings, area, theme, market, max, c, &taken, &floor, &mut rng);
                 continue;
             }
@@ -214,20 +215,34 @@ pub fn props(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, reser
             let mut i = every / 2 + k % 3;
             let mut flip = rng.chance(0.5);
             while i + 1 < r.points.len() {
-                let (p, q) = (r.points[i], r.points[i + 1]);
-                let along_x = (q[0] - p[0]).abs() >= (q[1] - p[1]).abs();
-                let side = match (along_x, flip) {
-                    (true, true) => Side::North,
-                    (true, false) => Side::South,
-                    (false, true) => Side::West,
-                    (false, false) => Side::East,
-                };
-                let s = side.step();
-                let off = (r.width - 1) / 2 + 1 + (side == Side::South || side == Side::East) as i32 * ((r.width + 1) % 2);
-                let at = [p[0] + s[0] * off, p[1] + s[1] * off];
-                // Lampposts mostly, a bench now and then; facing the road.
+                // On a dense street a fixed sample often hits a house.
+                // Keep one prop per interval, search both banks near that
+                // sample and leave the thresholds and pavements clear.
                 let kind = if along.len() > 1 && rng.chance(0.25) { &along[1 + rng.below(along.len() as u32 - 1) as usize] } else { &along[0] };
-                put(&mut out, &mut free, &mut rng, kind, at, side.opposite());
+                // (The released village nodes try the one sample, on one bank.)
+                let legacy = params.spacing == 0;
+                'slot: for j in 0..=if legacy { 0 } else { 2 * (every / 3).min(8) } {
+                    let at = if j % 2 == 0 { i + j / 2 } else { i - j.div_ceil(2) };
+                    if at + 1 >= r.points.len() {
+                        continue;
+                    }
+                    let (p, q) = (r.points[at], r.points[at + 1]);
+                    let along_x = (q[0] - p[0]).abs() >= (q[1] - p[1]).abs();
+                    for bank in if legacy { vec![flip] } else { vec![flip, !flip] } {
+                        let side = match (along_x, bank) {
+                            (true, true) => Side::North,
+                            (true, false) => Side::South,
+                            (false, true) => Side::West,
+                            (false, false) => Side::East,
+                        };
+                        let s = side.step();
+                        let off = (r.width - 1) / 2 + 1 + (side == Side::South || side == Side::East) as i32 * ((r.width + 1) % 2);
+                        let spot = [p[0] + s[0] * off, p[1] + s[1] * off];
+                        if put(&mut out, &mut free, &mut rng, kind, spot, side.opposite()) {
+                            break 'slot;
+                        }
+                    }
+                }
                 flip = !flip;
                 i += every;
             }

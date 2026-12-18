@@ -540,7 +540,6 @@ impl Workspace {
     }
 
     /// Whether an area of it, docked or floating, shows `kind`.
-    #[cfg(test)]
     pub fn shows(&self, kind: EditorKind) -> bool {
         self.root.shows(kind) || self.floating.iter().any(|f| f.editor == kind)
     }

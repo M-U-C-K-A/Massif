@@ -1167,3 +1167,155 @@ fn a_built_village_s_panes_run_along_their_walls() {
     println!("{seen} panes between two walls");
     assert!(seen > 50 && bad.is_empty(), "{} of {seen} panes wrong: {:#?}", bad.len(), &bad[..bad.len().min(10)]);
 }
+/// A pond inside a non-rectangular selection. The small bite in the west
+/// bank also exercises the actual selection predicate, not just its AABB.
+struct Banks(bool);
+
+impl Ground for Banks {
+    fn min_y(&self) -> i32 { -64 }
+    fn max_y(&self) -> i32 { 320 }
+    fn floor(&self, x: i32, z: i32) -> i32 {
+        if self.0 { Hills::h(x, z) } else { 64 }
+    }
+    fn surface(&self, x: i32, z: i32) -> i32 {
+        self.floor(x, z) + if dist2([x, z], [125, 62]) < 14 * 14 { 4 } else { 0 }
+    }
+    fn block(&self, x: i32, y: i32, z: i32) -> crate::ground::WorldBlock {
+        if y >= self.floor(x, z) { crate::ground::WorldBlock::Air } else { crate::ground::WorldBlock::Solid("minecraft:stone".into()) }
+    }
+}
+
+#[test]
+fn street_frontage_on_both_banks() {
+    use massif_core::settlements::{Mark, Shape};
+    let dir = Temp::new("frontage");
+    let themes = read_pack(&medieval::write_medieval_pack(&dir.0).unwrap()).unwrap();
+    let th = &themes[0];
+    let rect = BlockRect::new(0, 0, 180, 180);
+    let inside = |x: i32, z: i32| rect.contains(x, z) && !(x < 43 && (83..129).contains(&z));
+    let area = (0..180).map(|z| (0..180).filter(|&x| inside(x, z)).count()).sum::<usize>();
+    for hill in [false, true] {
+        let ground = Banks(hill);
+        for main in [false, true] {
+            let mut marks = vec![Mark { step: "square".into(), shape: Shape::Point([90, 90]) }];
+            if main {
+                marks.push(Mark { step: "main_road".into(), shape: Shape::Line(vec![[5, 73], [90, 90], [174, 112]]) });
+            }
+            let plan = layout::plan(th.layout.as_ref().unwrap(), &marks);
+            let req = request(th, rect, &inside, Params { density: 0.9, plan: Some(Box::new(plan)), ..Params::default() });
+            let (st, _) = stages(None, &ground, &req).unwrap();
+            let (again, _) = stages(None, &ground, &req).unwrap();
+            assert_eq!(st.buildings.placed, again.buildings.placed);
+            assert_eq!(st.roads, again.roads);
+            for kind in ["church", "town_hall"] {
+                let p = st.buildings.placed.iter().find(|p| p.kind == kind).unwrap_or_else(|| panic!("missing {kind} on hill={hill}, road={main}"));
+                let [dx, dz] = p.facing.step();
+                assert!((90 - p.door[0]) * dx + (90 - p.door[2]) * dz > 0);
+            }
+            let all = &st.buildings.placed;
+            let houses: Vec<_> = all.iter().filter(|b| b.kind == "house").collect();
+            let mut built = std::collections::BTreeSet::new();
+            let (mut outside, mut wet) = (0, 0);
+            for b in all {
+                let (mut out, mut water) = (false, false);
+                for z in b.min[2]..=b.max[2] {
+                    for x in b.min[0]..=b.max[0] {
+                        out |= !inside(x, z);
+                        water |= height(&ground, x, z).1;
+                        built.insert((x, z));
+                    }
+                }
+                outside += out as usize;
+                wet += water as usize;
+            }
+            let streets = st.roads.cells(&st.area);
+            let public = roads::Roads { extra: Vec::new(), ..st.roads.clone() }.cells(&st.area);
+            let direct = houses.iter().filter(|b| {
+                let ([x, z], [dx, dz]) = (b.front(), b.facing.step());
+                (0..=5).any(|k| public.contains_key(&(x + dx * k, z + dz * k)))
+            }).count();
+            let faces = houses.iter().filter(|b| {
+                let ([x, z], [dx, dz]) = (b.front(), b.facing.step());
+                (0..=5).any(|k| streets.contains_key(&(x + dx * k, z + dz * k)))
+            }).count();
+            // Match to the line in front of the door. Measure each pair
+            // once on the same bank, excluding corners and intersections.
+            let lane = |b: &buildings::Placement| {
+                let ([x, z], [dx, dz]) = (b.front(), b.facing.step());
+                st.roads.lines.iter().enumerate().filter(|(_, l)| l.kind != roads::RoadKind::Square && l.points.len() >= 8)
+                    .flat_map(|(i, l)| l.points.iter().map(move |p| (i, p[0] - x, p[1] - z)))
+                    .filter(|&(_, a, c)| (0..=9).contains(&(a * dx + c * dz)) && (a * dz - c * dx).abs() <= 2)
+                    .map(|(i, a, c)| (a * a + c * c, i)).min().map(|(_, i)| i)
+            };
+            let lanes: Vec<_> = houses.iter().map(|b| lane(b)).collect();
+            let mut gaps = Vec::new();
+            for (i, b) in houses.iter().enumerate() {
+                let cross = if b.facing.step()[0] == 0 { 0 } else { 2 };
+                let along = 2 - cross;
+                if lanes[i].is_none() {
+                    continue;
+                }
+                if let Some(gap) = houses.iter().enumerate().filter(|(j, c)| {
+                    lanes[i] == lanes[*j] && c.facing == b.facing && c.min[cross] > b.max[cross]
+                        && c.min[along] <= b.max[along] && c.max[along] >= b.min[along]
+                }).map(|(_, c)| c.min[cross] - b.max[cross] - 1).min() {
+                    let front = if b.facing.step()[along / 2] > 0 { b.max[along] } else { b.min[along] };
+                    let interrupted = (1..=gap).any(|k| {
+                        let pt = if cross == 0 { (b.max[0] + k, front) } else { (front, b.max[2] + k) };
+                        built.contains(&pt) || streets.contains_key(&pt)
+                    });
+                    if !interrupted {
+                        gaps.push(gap);
+                    }
+                }
+            }
+            let mean = gaps.iter().sum::<i32>() as f64 / gaps.len().max(1) as f64;
+            let share = 100.0 * built.len() as f64 / area as f64;
+            let facing = 100.0 * faces as f64 / houses.len().max(1) as f64;
+            println!("hill={hill} road={main} buildings={} houses={} built={share:.2}% pairs={} gap={mean:.2} faces={faces}/{} ({facing:.1}%) outside={outside} wet={wet} direct={direct}", all.len(), houses.len(), gaps.len(), houses.len());
+            if let Some(dir) = std::env::var_os("MASSIF_FRONTAGE_DIR") {
+                let path = PathBuf::from(dir).join(format!("village-{hill}-{main}.json"));
+                std::fs::write(path, serde_json::to_vec(&(all, &st.roads)).unwrap()).unwrap();
+            }
+            assert!(share >= 8.0 && houses.len() >= 20);
+            assert!(gaps.len() >= 3 && (1.0..=3.0).contains(&mean));
+            assert!(direct * 5 >= houses.len() * 4);
+            assert_eq!(faces, houses.len());
+            assert_eq!((outside, wet), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn village_settings_follow_the_recipe_and_honour_user_strokes() {
+    use massif_core::settlements::{Mark, Shape};
+    let dir = Temp::new("village-options");
+    let themes = read_pack(&medieval::write_medieval_pack(&dir.0).unwrap()).unwrap();
+    let th = &themes[0];
+    let rect = BlockRect::new(0, 0, 180, 180);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let marks = [
+        Mark { step: "square".into(), shape: Shape::Point([90, 90]) },
+        Mark { step: "main_road".into(), shape: Shape::Line(vec![[5, 90], [90, 90], [168, 90]]) },
+    ];
+    let plan = layout::plan(th.layout.as_ref().unwrap(), &marks);
+    let old: Params = serde_json::from_str("{}").unwrap();
+    // A missing enclosure predates the new-village wooden fence default.
+    assert_eq!(old, Params { enclosure: walls::Enclosure::Ramparts, ..Params::default() });
+    let mut params: Params = serde_json::from_str(r#"{"size":12,"wealth":0.8,"density":0.91,"road_width":4,"gardens":false,"seed":23}"#).unwrap();
+    assert_eq!((params.houses, params.street_width, params.gardens), (Some(12), Some(4), Some(false)));
+    params.plan = Some(Box::new(plan));
+    let mut req = request(th, rect, &inside, params);
+    let (a, _) = stages(None, &flat(), &req).unwrap();
+    assert!(a.roads.lines.iter().any(|r| r.kind == roads::RoadKind::Main && r.width == 4 && r.points.first() == Some(&[5, 90]) && r.points.last() == Some(&[168, 90])));
+    let count = a.buildings.placed.iter().filter(|b| th.kind(&b.kind).is_some_and(|t| t.is_dwelling())).count();
+    assert!((8..=12).contains(&count), "a target of 12 gave {count}");
+    req.seed = 23;
+    req.params.seed = None;
+    req.params.gardens = Some(true);
+    let (b, _) = stages(None, &flat(), &req).unwrap();
+    assert_eq!(a.buildings.placed, b.buildings.placed);
+    assert_eq!(a.roads, b.roads);
+    req.params.plan.as_mut().unwrap().squares = vec![[125, 62]];
+    assert!(stages(None, &Banks(false), &req).is_err());
+}

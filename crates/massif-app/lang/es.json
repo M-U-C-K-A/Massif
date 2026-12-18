@@ -4407,7 +4407,6 @@
  "Rename village": "Renombrar aldea",
  "{name}: draw its steps on the map": "{name}: dibuja sus pasos en el mapa",
  "Selection for buildings alone: a click picks a house or a building of a village, drag it to move it; Shift R turns it, Delete takes it away; Tool Settings swaps it for another, draws it as it was, rerolls, locks it or opens it in the Building Designer.": "Selección solo de edificios: un clic toma una casa o un edificio de aldea, arrástralo para moverlo; Mayús R lo gira, Supr lo quita; Tool Settings lo cambia por otro, lo dibuja como era, lo sortea de nuevo, lo bloquea o lo abre en el Building Designer.",
- "No village yet: start one below, then draw its steps on the map.": "Aún no hay aldeas: empieza una abajo y dibuja sus pasos en el mapa.",
  "The game's structures, its villages among them, and your schematics: pick one and click on the map to place it. Right button: take it away. Custom villages are laid out in the Villages panel.": "Las estructuras del juego, sus aldeas incluidas, y tus esquemas: elige uno y haz clic en el mapa para colocarlo. Botón derecho: quitarlo. Las aldeas propias se trazan en el panel Aldeas.",
  "Texture pack": "Paquete de texturas",
  "The game's own textures": "Las texturas propias del juego",
@@ -4459,5 +4458,11 @@
   "Back to its pack's": "Volver al del paquete",
   "As many as its land and roads hold": "Tantos como quepan en su terreno y sus caminos",
   "Changed since it was built: build it again to see it.": "Cambiado desde que se construyó: vuelve a construirlo para verlo.",
-  "Roads: the width of its main roads, in blocks. Draw: the same number gives the same village.": "Caminos: el ancho de sus caminos principales, en bloques. Sorteo: el mismo número da el mismo pueblo."
+  "Roads: the width of its main roads, in blocks. Draw: the same number gives the same village.": "Caminos: el ancho de sus caminos principales, en bloques. Sorteo: el mismo número da el mismo pueblo.",
+  "Choose a pack, then place the first point on the map.": "Elige un paquete y marca el primer punto en el mapa.",
+  "Show village panel": "Mostrar aldeas",
+  "Place a structure": "Colocar estructura",
+  "Move point": "Mover",
+  "Click its new position on the map.": "Haz clic en su nueva posición en el mapa.",
+  "Navigation controls": "Controles de navegación"
 }

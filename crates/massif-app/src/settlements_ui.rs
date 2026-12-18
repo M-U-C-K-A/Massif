@@ -140,6 +140,9 @@ pub struct SettleState {
     /// Whether the Villages panel has been opened once by itself, when a
     /// Village Pack was first picked.
     pub panel_shown: bool,
+    /// Whether this workspace already has a visible Villages panel.
+    #[serde(skip)]
+    pub panel_visible: bool,
     /// The Villages panel to open (taken by the app).
     #[serde(skip)]
     pub open_panel: bool,
@@ -189,6 +192,7 @@ impl Default for SettleState {
             draw: 0,
             active: None,
             panel_shown: false,
+            panel_visible: false,
             open_panel: false,
             glide: None,
             renaming: None,
@@ -1009,7 +1013,7 @@ pub fn build_village(doc: &Document, tools: &mut ToolState, vid: Id) -> Feedback
         theme_of(tools, pack);
     }
     let plan = layout_in(tools, pack).map(|l| massif_structures::village::layout::plan(&l, &v.marks)).filter(|p| p.usable());
-    let main = match part(tools, &v, pack, &v.outline, None, &holes, &kept, v.walls.as_deref(), plan) {
+    let main = match part(tools, &v, pack, &v.outline, None, true, &holes, &kept, v.walls.as_deref(), plan) {
         Ok(p) => p,
         Err(e) => return Some(e),
     };
@@ -1019,7 +1023,7 @@ pub fn build_village(doc: &Document, tools: &mut ToolState, vid: Id) -> Feedback
         if df.max[0] - df.min[0] < 23 || df.max[1] - df.min[1] < 23 {
             return Some(tr!("{name} is too small to be built with a pack of its own: 24 × 24 blocks at least", name = d.name.clone()));
         }
-        match part(tools, &v, d.pack.as_deref().unwrap_or_default(), &d.outline, d.density, &[], &kept, None, None) {
+        match part(tools, &v, d.pack.as_deref().unwrap_or_default(), &d.outline, d.density, false, &[], &kept, None, None) {
             Ok((recipe, mask)) => parts.push(crate::structure_tool::VillagePart { district: d.id, recipe, mask: Some(std::sync::Arc::new(mask)), replace: owned(Item::District(d.id)) }),
             Err(e) => return Some(e),
         }
@@ -1042,7 +1046,7 @@ fn rebuilt(b: &Building) -> bool {
 /// `kept`; `density` and `walls` (an enclosure) as given; built from
 /// `plan`, what was drawn for its pack's layout, if any.
 #[allow(clippy::too_many_arguments)]
-fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], density: Option<f32>, holes: &[Vec<[i32; 2]>], kept: &[Footprint], walls: Option<&str>, plan: Option<massif_structures::village::plan::Plan>) -> Result<(massif_structures::placed::Recipe, massif_core::selection::Selection), String> {
+fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], density: Option<f32>, main: bool, holes: &[Vec<[i32; 2]>], kept: &[Footprint], walls: Option<&str>, plan: Option<massif_structures::village::plan::Plan>) -> Result<(massif_structures::placed::Recipe, massif_core::selection::Selection), String> {
     let Some((pack_dir, theme)) = theme_of(tools, pack) else {
         return Err(tr!("The village's pack is not installed: pick another in Pack").to_owned());
     };
@@ -1058,8 +1062,9 @@ fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], de
         if let Some(d) = density.or(v.settings.density) {
             params.density = d;
         }
+        // Its Wealth, −1 to 1, as the mean prosperity, 0 to 1.
         if let Some(w) = v.settings.wealth {
-            params.size_bias = w;
+            params.wealth = (0.5 + w * 0.5).clamp(0.0, 1.0);
         }
         if let Some(w) = v.settings.road_width {
             params.street_width = Some(w);
@@ -1087,9 +1092,11 @@ fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], de
             }
         }
         params.plan = plan.map(Box::new);
-        // As many buildings as the village was set to have.
-        if let Some(n) = v.settings.buildings {
+        // As many buildings as the village was set to have; a district
+        // keeps its own count, never the whole village's.
+        if let Some(n) = v.settings.buildings.filter(|_| main) {
             params.houses = Some(n.clamp(3, 120));
+            params.houses_by_hand = true;
         }
         *seed = v.seed;
     }
@@ -1816,7 +1823,7 @@ fn village_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) -> F
                 if tools.settle.step.as_deref().and_then(|id| layout.step(id)).is_some_and(|s| s.kind == massif_structures::village::layout::Kind::Zone) {
                     widgets::well(ui, |ui| {
                         widgets::row(ui, tr!("Brush"), |ui| {
-                            ui.add(Field::new(&mut tools.settle.zone_radius, 4.0..=48.0).suffix(" blocks"));
+                            ui.add(Field::new(&mut tools.settle.zone_radius, 4.0..=48.0).suffix(tr!(" blocks")));
                         });
                     });
                 }
@@ -1873,7 +1880,7 @@ fn activate(doc: &Document, tools: &mut ToolState, vid: Id) {
 /// The Villages panel, flat in one well: a row for each village of a
 /// Village Pack on the map (its name; its pack and where it stands), the
 /// active one highlighted with its steps as rows under it, the step in
-/// hand's line, then Build and its menu; New village under the well, which
+/// hand's line, then Build and its menu; New village above the well, which
 /// picks the pack.
 pub fn villages_panel(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) -> Feedback {
     // A village selected on the map becomes the active one.
@@ -1888,8 +1895,39 @@ pub fn villages_panel(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
     let packs = village_packs(tools);
     let pal = theme::Palette::of(ui);
     let mut note = None;
+    // A new village: its pack picked from a list that unfolds under the
+    // button (the last used first), Add a pack… at its end.
+    let open = tools.settle.choosing_pack;
+    if ui.add(egui::Button::selectable(open, theme::with_icon(Icon::Plus, tr!("New village")))).clicked() {
+        tools.settle.choosing_pack = !open;
+    }
+    if tools.settle.choosing_pack {
+        let mut list = packs.clone();
+        if let Some(k) = list.iter().position(|p| p.0 == tools.settle.village_pack) {
+            let last = list.remove(k);
+            list.insert(0, last);
+        }
+        widgets::well(ui, |ui| {
+            for (id, name) in &list {
+                if ui.add(egui::Button::selectable(false, theme::with_icon(Icon::Castle, name)).frame_when_inactive(false).truncate()).clicked() {
+                    tools.settle.choosing_pack = false;
+                    note = new_village(doc, tools, id);
+                }
+            }
+            if ui.add(egui::Button::selectable(false, theme::with_icon(Icon::FolderPlus, tr!("Add a pack…"))).frame_when_inactive(false)).on_hover_text(tr!("A folder of schematics by type, with its village.json: see Village packs in the guide")).clicked() {
+                tools.settle.choosing_pack = false;
+                if let Some(dir) = rfd::FileDialog::new().set_title(tr!("A village pack")).pick_folder() {
+                    if !tools.village.packs.contains(&dir) {
+                        tools.village.packs.push(dir.clone());
+                    }
+                    note = new_village(doc, tools, &format!("folder:{}", dir.display()));
+                }
+            }
+        });
+    }
+    ui.add_space(6.0);
     if villages.is_empty() {
-        hint(ui, tr!("No village yet: start one below, then draw its steps on the map."));
+        hint(ui, tr!("Choose a pack, then place the first point on the map."));
     } else {
         widgets::well(ui, |ui| {
             for (k, v) in villages.iter().enumerate() {
@@ -1956,6 +1994,9 @@ pub fn villages_panel(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                         if tools.settle.step.as_ref().is_some_and(|s| layout.step(s).is_none()) {
                             tools.settle.step = None;
                         }
+                        if !laying(tools) {
+                            tools.settle.step = None;
+                        }
                         let before = tools.settle.step.clone();
                         let dim = doc.dimension();
                         crate::layout_ui::step_rows(ui, &mut tools.settle.step, v, layout, &|x, z| massif_core::ops::water_at(dim, x, z).is_some());
@@ -1973,7 +2014,7 @@ pub fn villages_panel(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                         }
                         if tools.settle.step.as_deref().and_then(|id| layout.step(id)).is_some_and(|s| s.kind == massif_structures::village::layout::Kind::Zone) {
                             widgets::row(ui, tr!("Brush"), |ui| {
-                                ui.add(Field::new(&mut tools.settle.zone_radius, 4.0..=48.0).suffix(" blocks"));
+                                ui.add(Field::new(&mut tools.settle.zone_radius, 4.0..=48.0).suffix(tr!(" blocks")));
                             });
                         }
                     }
@@ -1983,7 +2024,7 @@ pub fn villages_panel(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                 let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
                 ui.painter().hline(r.x_range().expand(12.0), r.top(), egui::Stroke::new(1.0, pal.border));
                 ui.add_space(5.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let busy = tools.village.rt.is_busy();
                     let label = if v.built || built > 0 { tr!("Build it again") } else { tr!("Build the village") };
                     let build = ui.add_enabled(!busy && ready, egui::Button::new(theme::with_icon(Icon::House, label)).truncate());
@@ -2014,36 +2055,6 @@ pub fn villages_panel(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
         });
     }
     ui.add_space(6.0);
-    // A new village: its pack picked from a list that unfolds under the
-    // button (the last used first), Add a pack… at its end.
-    let open = tools.settle.choosing_pack;
-    if ui.add(egui::Button::selectable(open, theme::with_icon(Icon::Plus, tr!("New village")))).clicked() {
-        tools.settle.choosing_pack = !open;
-    }
-    if tools.settle.choosing_pack {
-        let mut list = packs.clone();
-        if let Some(k) = list.iter().position(|p| p.0 == tools.settle.village_pack) {
-            let last = list.remove(k);
-            list.insert(0, last);
-        }
-        widgets::well(ui, |ui| {
-            for (id, name) in &list {
-                if ui.add(egui::Button::selectable(false, theme::with_icon(Icon::Castle, name)).frame_when_inactive(false).truncate()).clicked() {
-                    tools.settle.choosing_pack = false;
-                    note = new_village(doc, tools, id);
-                }
-            }
-            if ui.add(egui::Button::selectable(false, theme::with_icon(Icon::FolderPlus, tr!("Add a pack…"))).frame_when_inactive(false)).on_hover_text(tr!("A folder of schematics by type, with its village.json: see Village packs in the guide")).clicked() {
-                tools.settle.choosing_pack = false;
-                if let Some(dir) = rfd::FileDialog::new().set_title(tr!("A village pack")).pick_folder() {
-                    if !tools.village.packs.contains(&dir) {
-                        tools.village.packs.push(dir.clone());
-                    }
-                    note = new_village(doc, tools, &format!("folder:{}", dir.display()));
-                }
-            }
-        });
-    }
     note
 }
 
@@ -2280,7 +2291,6 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
         crate::structure_tool::selected_settings(ui, tools, doc);
         return None;
     }
-    heading(ui, Icon::MousePointer2, tr!("Selection"));
     let mut note = None;
     // A road, wall, square or gate drawn for a village's steps.
     if let Some((vid, k)) = tools.settle.mark {

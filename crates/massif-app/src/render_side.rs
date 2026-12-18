@@ -1776,7 +1776,14 @@ impl RenderSide {
             }
         }
         ui.add_space(4.0);
-        ui.label(RichText::new(tr!("As the 3D View: drag: turn · right-drag: move · wheel: toward the pointer · W A S D: fly, E up, Q down, at the speed in the corner (Shift faster, Alt slower; the wheel while flying sets it) · double-click: look there · .: in close there · Shift-click: focus there · Numpad 1 3 7: views")).size(11.0).color(pal.weak));
+        let help = ui.scope_id().with("navigation help");
+        let on = ui.data(|d| d.get_temp::<bool>(help)).unwrap_or(false);
+        if ui.add(egui::Button::selectable(on, theme::with_icon(if on { Icon::ChevronDown } else { Icon::ChevronRight }, tr!("Navigation controls"))).frame_when_inactive(false)).clicked() {
+            ui.data_mut(|d| d.insert_temp(help, !on));
+        }
+        if on {
+            ui.label(RichText::new(tr!("As the 3D View: drag: turn · right-drag: move · wheel: toward the pointer · W A S D: fly, E up, Q down, at the speed in the corner (Shift faster, Alt slower; the wheel while flying sets it) · double-click: look there · .: in close there · Shift-click: focus there · Numpad 1 3 7: views")).size(11.0).color(pal.weak));
+        }
         if keys.hovered {
             self.key_hover = ui.ctx().cumulative_pass_nr();
         }

@@ -387,14 +387,19 @@ fn plinth(b: &mut Builder, p: &Placement) -> Placement {
 
 /// Flower beds and bushes along the walls of the buildings, a block out,
 /// clear of the roads and of the doors; a few patches of moss further out.
-fn lay_gardens(b: &mut Builder, ground: &dyn Ground, road: &HashMap<(i32, i32), RoadKind>, footprints: &[[i32; 4]], placed: &[Placement], seed: u64) {
+fn lay_gardens(b: &mut Builder, ground: &dyn Ground, area: &super::Area, road: &HashMap<(i32, i32), RoadKind>, footprints: &[[i32; 4]], placed: &[Placement], seed: u64) {
     const FLOWERS: [&str; 8] = ["poppy", "dandelion", "cornflower", "azure_bluet", "oxeye_daisy", "allium", "lily_of_the_valley", "red_tulip"];
     let free = |x: i32, z: i32| !road.contains_key(&(x, z)) && !footprints.iter().any(|f| x >= f[0] && x <= f[2] && z >= f[1] && z <= f[3]);
     for p in placed.iter().filter(|p| p.kind != "market") {
-        for ring in 1..=2 {
+        let [dx, dz] = p.facing.step();
+        for ring in 1..=3 {
             let (x0, z0, x1, z1) = (p.min[0] - ring, p.min[2] - ring, p.max[0] + ring, p.max[2] + ring);
             for z in z0..=z1 {
                 for x in x0..=x1 {
+                    let back = (dx == 1 && x < p.min[0]) || (dx == -1 && x > p.max[0]) || (dz == 1 && z < p.min[2]) || (dz == -1 && z > p.max[2]);
+                    if !back || !area.contains(x, z) {
+                        continue;
+                    }
                     if (x != x0 && x != x1 && z != z0 && z != z1) || !free(x, z) || ((x - p.door[0]).abs() <= 1 && (z - p.door[2]).abs() <= 1) {
                         continue;
                     }
@@ -407,7 +412,8 @@ fn lay_gardens(b: &mut Builder, ground: &dyn Ground, road: &HashMap<(i32, i32), 
                     let block = match ring {
                         1 if roll < 24 => format!("minecraft:{}", FLOWERS[h.below(FLOWERS.len() as u32) as usize]),
                         1 if roll < 38 => (if h.below(3) == 0 { "minecraft:flowering_azalea_leaves" } else { "minecraft:oak_leaves" }).to_owned() + "[distance=1,persistent=true,waterlogged=false]",
-                        2 if roll < 12 => "minecraft:moss_carpet".to_owned(),
+                        2 if roll < 24 => format!("minecraft:{}", FLOWERS[h.below(FLOWERS.len() as u32) as usize]),
+                        3 if roll < 14 => "minecraft:moss_carpet".to_owned(),
                         _ => continue,
                     };
                     b.set([x, floor - 1, z], "minecraft:grass_block[snowy=false]", None);
@@ -518,7 +524,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         }
     }
     if params.gardens.unwrap_or(theme.gardens) {
-        lay_gardens(&mut b, &adapted, &road, &footprints, &stages.buildings.placed, seed);
+        lay_gardens(&mut b, &adapted, &stages.area, &road, &footprints, &stages.buildings.placed, seed);
     }
     // Fields: farmland and crops, a row of water every nine.
     for f in &stages.buildings.fields {

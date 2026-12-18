@@ -114,11 +114,15 @@ checklist (a step taken in hand is drawn with the Structures tool),
 **Build the village** (**Build it again** once built) and a ⋯ menu to
 **Rename** or **Delete** it, all in one list: the villages as rows, the
 active one's steps as rows under it (a dot of where each stands, how many
-or Add), the step in hand's hint one line under its row. **New village**
+or Add), the step in hand's hint one line under its row. **New village**, above the list,
 lists the Village Packs (the last used first) and **Add a pack…**: the pack picked starts an empty village of it,
 made active, its first required step in hand (a click on the map places
 it); a step that takes only one, placed, hands over to the next required
-or suggested one, and picked again, a click elsewhere moves it. A village
+or suggested one; its row then reads **Move point**: a click on it, then on the
+map, moves it (**Cancel** leaves it). A rallying point is refused under water
+or outside the village. While a village is laid out, the Structures tool's
+settings show the step in hand, **Show village panel** if the panel is not
+on screen, and **Place a structure** to go back to the schematics. A village
 of the former example pack, Bourg, keeps what it built and is built with
 Medieval when built again. The Structures tool keeps only the schematics (the
 game's villages and structures, your own). Glass panes, iron bars, fences
@@ -133,8 +137,18 @@ arrow puts it back to as many as its land and roads hold), **Wealth**
 **Roads** (its pack's width, or 3, 5 or 7 blocks), **Gardens** (as its
 pack says, on or off) and **Draw** with a die for another one. Changed
 after it was built, it says so: **Build it again** builds it with them.
-The Medieval pack's houses are of three wealths: 27 hand-built houses (nine poor, nine middle, nine rich) make seven in ten, the others come from its house grammar; the rich ones stand by the square and the poor ones out on the edges, and lanes are joined by cross lanes halfway out. Houses stand 1 to 3 blocks from their neighbours (1 or 2 from 80 %
-density), on plots every 4 to 11 blocks along each side of its lanes.
+The Medieval pack's houses are of three wealths: 27 hand-built houses (nine poor, nine middle, nine rich) make seven in ten, the others come from its house grammar; the rich ones stand by the square and the poor ones out on the edges, and lanes are joined by cross lanes halfway out. Houses take every stretch of street they fit along each side,
+each side on its own, the margin between two neighbours counted once: 1
+to 3 blocks apart in a dense village, wider where it is airier and out on
+its edge, a straight way kept from each door to its street. The streets
+grow until the houses asked for (Buildings) have their frontage, a few
+more opened where they fall short; the buildings round the square are
+tried at its four turns, the one that fits best kept; doors sit on the
+street's smoothed slope, two blocks up or down at most. The same house is
+not built twice side by side, and gardens fill up to three rows behind
+the houses. A recipe of a village (a `.massif` file, a script) may say
+`size` for `houses` and `road_width` for `street_width`, and give a seed
+of its own.
 
 ### Building: Selection for buildings
 

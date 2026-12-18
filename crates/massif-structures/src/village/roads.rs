@@ -87,6 +87,13 @@ impl Roads {
 /// blocks: gentle slopes and dry land preferred, never out of the area, nor
 /// through `blocked` cells. Its columns block by block, or none.
 pub fn route(ground: &dyn Ground, area: &Area, blocked: &Cells, from: [i32; 2], to: [i32; 2], step: i32) -> Vec<[i32; 2]> {
+    route_as(ground, area, blocked, from, to, step, false)
+}
+
+/// [`route`], or with `legacy` as the graph's released village nodes find
+/// it: guessed by the straight distance, a way on the coarse grid kept
+/// even where it clips the area's edge.
+fn route_as(ground: &dyn Ground, area: &Area, blocked: &Cells, from: [i32; 2], to: [i32; 2], step: i32, legacy: bool) -> Vec<[i32; 2]> {
     let snap = |p: [i32; 2]| (p[0].div_euclid(step), p[1].div_euclid(step));
     let (a, b) = (snap(from), snap(to));
     let centre = |c: (i32, i32)| (c.0 * step + step / 2, c.1 * step + step / 2);
@@ -122,7 +129,9 @@ pub fn route(ground: &dyn Ground, area: &Area, blocked: &Cells, from: [i32; 2], 
             if cost.get(&n).is_none_or(|&k| total < k) {
                 cost.insert(n, total);
                 came.insert(n, c);
-                let guess = (((n.0 - b.0).abs() + (n.1 - b.1).abs()) * 10) as i64;
+                // Octile lower bound, including the 14-cost diagonals.
+                let (x, z) = ((n.0 - b.0).abs(), (n.1 - b.1).abs());
+                let guess = i64::from(if legacy { (x + z) * 10 } else { 10 * x.max(z) + 4 * x.min(z) });
                 heap.push(Reverse((total + guess, n)));
             }
         }
@@ -152,6 +161,9 @@ pub fn route(ground: &dyn Ground, area: &Area, blocked: &Cells, from: [i32; 2], 
         }
     }
     out.push(to);
+    if step > 1 && !legacy && out.iter().any(|&[x, z]| !area.contains(x, z) || blocked.contains(&(x, z))) {
+        return route(ground, area, blocked, from, to, 1);
+    }
     out
 }
 
@@ -168,7 +180,7 @@ pub fn roads(ground: &dyn Ground, area: &Area, site: &Site, blocked: &Cells, the
     let mut joined = vec![centres[0]];
     for &c in centres.iter().skip(1) {
         let near = *joined.iter().min_by_key(|j| dist2(**j, c)).expect("one");
-        let line = route(ground, area, blocked, c, near, 4);
+        let line = route_as(ground, area, blocked, c, near, 4, params.spacing == 0);
         if !line.is_empty() {
             lines.push(Road { points: line, kind: RoadKind::Main, width: main_w });
         }
@@ -188,7 +200,7 @@ pub fn roads(ground: &dyn Ground, area: &Area, site: &Site, blocked: &Cells, the
             gone += 8;
         }
         if gone > 24 {
-            let line = route(ground, area, blocked, centres[0], p, 4);
+            let line = route_as(ground, area, blocked, centres[0], p, 4, params.spacing == 0);
             if !line.is_empty() {
                 lines.push(Road { points: line, kind: RoadKind::Main, width: main_w });
             }
@@ -244,6 +256,68 @@ pub fn side_roads(ground: &dyn Ground, area: &Area, blocked: &Cells, lines: &[Ro
         }
     }
     out
+}
+
+/// Open a few new frontages if the requested number did not fit. Try
+/// long dry strips first. Each must start on an existing street and lead
+/// away from it, leaving room for a building on either side. Work on
+/// sparse axis samples, so cost depends on road length, not map area.
+pub fn extend_fronts(ground: &dyn Ground, area: &Area, blocked: &Cells, lines: &mut Vec<Road>, width: i32, pass: i32) {
+    let (lo, hi) = (-(width - 1) / 2, width / 2);
+    let mut axes: Vec<_> = lines.iter().flat_map(|r| r.points.iter().step_by(4).copied()).collect();
+    let mut candidates = Vec::new();
+    for road in lines.iter().filter(|r| r.kind != RoadKind::Square) {
+        for run in road.points.windows(5).step_by(8) {
+            let [x, z] = run[2];
+            let across = (run[4][0] - run[0][0]).abs() >= (run[4][1] - run[0][1]).abs();
+            for s in [-1, 1] {
+                let (dx, dz) = if across { (0, s) } else { (s, 0) };
+                let mut points = vec![[x, z]];
+                let mut y = ground.floor(x, z);
+                for i in 1..=64 {
+                    let (u, v) = (x + i * dx, z + i * dz);
+                    let free = |a, b| area.contains(a, b) && !blocked.contains(&(a, b)) && !height(ground, a, b).1;
+                    if !(lo..=hi).all(|a| (lo..=hi).all(|b| free(u + a, v + b))) {
+                        break;
+                    }
+                    let h = ground.floor(u, v);
+                    if (h - y).abs() > 2 {
+                        break;
+                    }
+                    y = h;
+                    points.push([u, v]);
+                }
+                if points.len() >= 26 {
+                    candidates.push(points);
+                }
+            }
+        }
+    }
+    candidates.sort_by_key(|line| std::cmp::Reverse(line.len()));
+    let gap = 26 - pass * 3;
+    let mut left = 2 + 2 * pass;
+    for mut line in candidates {
+        let near = |p, d| axes.iter().any(|q| super::dist2(p, *q) < d * d);
+        let mut open = 0;
+        for i in (12..line.len()).step_by(4) {
+            if near(line[i], 11) {
+                line.truncate(i);
+                break;
+            }
+            if !near(line[i], gap as i64) {
+                open += 1;
+            }
+        }
+        if open < 3 {
+            continue;
+        }
+        axes.extend(line.iter().step_by(4).copied());
+        lines.push(Road { points: line, kind: RoadKind::Side, width });
+        left -= 1;
+        if left == 0 {
+            break;
+        }
+    }
 }
 
 /// The side roads cut after their last building: a side road no door
@@ -304,12 +378,24 @@ pub fn path_heights(ground: &dyn Ground, cells: &HashMap<(i32, i32), RoadKind>, 
             break;
         }
     }
+    // A one-cell cul-de-sac can oscillate against its neighbour in
+    // synchronous passes. Only lower isolated peaks here, never a pin.
+    let mut peaks: Vec<_> = h.keys().copied().collect();
+    peaks.sort_unstable();
+    for c in peaks {
+        if !pins.contains_key(&c)
+            && let Some(top) = four(c).iter().filter_map(|n| h.get(n).copied()).max()
+            && h[&c] > top
+        {
+            h.insert(c, top);
+        }
+    }
     h.into_iter().filter(|(c, v)| natural.get(c) != Some(v)).collect()
 }
 
 /// `lines` without the stretches that run beside a road before them,
 /// within `gap` blocks: a lane meeting another ends where it meets it
-/// (past its first ten blocks, out of the square); one left shorter than
+/// (past its first six blocks, out of the square); one left shorter than
 /// ten blocks goes. The roads drawn (`kept` first) stay whole.
 pub fn merge_side_by_side(lines: &mut Vec<Road>, kept: usize, gap: i32) {
     let mut out: Vec<Road> = lines.drain(..kept.min(lines.len())).collect();
@@ -320,7 +406,7 @@ pub fn merge_side_by_side(lines: &mut Vec<Road>, kept: usize, gap: i32) {
         }
         let near = |p: &[i32; 2], out: &[Road]| out.iter().filter(|o| o.kind != RoadKind::Square).any(|o| o.points.iter().any(|q| (p[0] - q[0]).abs().max((p[1] - q[1]).abs()) <= gap));
         let n = r.points.len();
-        let cut = (10..n).find(|&i| (i..(i + 6).min(n)).all(|j| near(&r.points[j], &out)) && i + 6 <= n);
+        let cut = (6..n).find(|&i| (i..(i + 6).min(n)).all(|j| near(&r.points[j], &out)) && i + 6 <= n);
         if let Some(i) = cut {
             r.points.truncate(i + 1);
         }

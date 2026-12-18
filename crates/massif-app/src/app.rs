@@ -6656,6 +6656,8 @@ impl MassifApp {
             }
             EditorKind::Tools => scrolled(&mut cui, &mut |ui| panels::tools_panel(ui, &mut self.tools)),
             EditorKind::ToolSettings => {
+                let ws = self.layout.current();
+                self.tools.settle.panel_visible = ws.maximized.is_none() && ws.shows(EditorKind::Villages);
                 scrolled(&mut cui, &mut |ui| panels::tool_settings(ui, &mut self.tools, &mut self.doc, &mut self.blocks))
             }
             EditorKind::Blocks => {
@@ -7073,7 +7075,21 @@ impl MassifApp {
             self.show_editor(EditorKind::AssetLibrary);
         }
         if std::mem::take(&mut self.tools.settle.open_panel) {
-            self.layout.open_below(&[EditorKind::ToolSettings, EditorKind::Layers, EditorKind::Terrain, EditorKind::BrushSettings], EditorKind::Villages);
+            // Keep a useful map alongside the complete village inspector.
+            // Respect panels already docked or floated by the user.
+            let ws = self.layout.current();
+            let rects = ctx.data(|d| d.get_temp::<Vec<(AreaId, Rect)>>(Id::unique("massif areas"))).unwrap_or_default();
+            let wide = rects.iter().filter(|(id, r)| ws.root.editor_of(*id) == Some(EditorKind::Map) && r.width() >= 800.0)
+                .max_by(|a, b| a.1.width().total_cmp(&b.1.width()));
+            if !ws.shows(EditorKind::Villages) {
+                if let Some(&(id, rect)) = wide {
+                    let panel = self.layout.split_at(id, crate::layout::Dir::Row, false, 1.0 - 306.0 / rect.width());
+                    self.layout.set_editor(panel, EditorKind::Villages);
+                } else if !self.layout.open_below(&[EditorKind::ToolSettings, EditorKind::Layers, EditorKind::Terrain, EditorKind::BrushSettings], EditorKind::Villages) {
+                    self.layout.open_below(&[EditorKind::Map, EditorKind::View3d], EditorKind::Villages);
+                }
+            }
+            self.layout.current_mut().maximized = None;
         }
         if let Some(rect) = self.tools.settle.glide.take() {
             for view in self.maps.values_mut() {
