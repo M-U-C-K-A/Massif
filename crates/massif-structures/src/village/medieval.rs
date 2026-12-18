@@ -19,6 +19,33 @@ const FILES: &[(&str, &[u8])] = &[
     ("house/maison_bois.schem", include_bytes!("../../assets/medieval/house/maison_bois.schem")),
     ("house/maison_chaux.schem", include_bytes!("../../assets/medieval/house/maison_chaux.schem")),
     ("house/maison_colombages.schem", include_bytes!("../../assets/medieval/house/maison_colombages.schem")),
+    ("house/maison_poor_1.schem", include_bytes!("../../assets/medieval/house/maison_poor_1.schem")),
+    ("house/maison_poor_2.schem", include_bytes!("../../assets/medieval/house/maison_poor_2.schem")),
+    ("house/maison_poor_3.schem", include_bytes!("../../assets/medieval/house/maison_poor_3.schem")),
+    ("house/maison_poor_4.schem", include_bytes!("../../assets/medieval/house/maison_poor_4.schem")),
+    ("house/maison_poor_5.schem", include_bytes!("../../assets/medieval/house/maison_poor_5.schem")),
+    ("house/maison_poor_6.schem", include_bytes!("../../assets/medieval/house/maison_poor_6.schem")),
+    ("house/maison_poor_7.schem", include_bytes!("../../assets/medieval/house/maison_poor_7.schem")),
+    ("house/maison_poor_8.schem", include_bytes!("../../assets/medieval/house/maison_poor_8.schem")),
+    ("house/maison_poor_9.schem", include_bytes!("../../assets/medieval/house/maison_poor_9.schem")),
+    ("house/maison_middle_1.schem", include_bytes!("../../assets/medieval/house/maison_middle_1.schem")),
+    ("house/maison_middle_2.schem", include_bytes!("../../assets/medieval/house/maison_middle_2.schem")),
+    ("house/maison_middle_3.schem", include_bytes!("../../assets/medieval/house/maison_middle_3.schem")),
+    ("house/maison_middle_4.schem", include_bytes!("../../assets/medieval/house/maison_middle_4.schem")),
+    ("house/maison_middle_5.schem", include_bytes!("../../assets/medieval/house/maison_middle_5.schem")),
+    ("house/maison_middle_6.schem", include_bytes!("../../assets/medieval/house/maison_middle_6.schem")),
+    ("house/maison_middle_7.schem", include_bytes!("../../assets/medieval/house/maison_middle_7.schem")),
+    ("house/maison_middle_8.schem", include_bytes!("../../assets/medieval/house/maison_middle_8.schem")),
+    ("house/maison_middle_9.schem", include_bytes!("../../assets/medieval/house/maison_middle_9.schem")),
+    ("house/maison_rich_1.schem", include_bytes!("../../assets/medieval/house/maison_rich_1.schem")),
+    ("house/maison_rich_2.schem", include_bytes!("../../assets/medieval/house/maison_rich_2.schem")),
+    ("house/maison_rich_3.schem", include_bytes!("../../assets/medieval/house/maison_rich_3.schem")),
+    ("house/maison_rich_4.schem", include_bytes!("../../assets/medieval/house/maison_rich_4.schem")),
+    ("house/maison_rich_5.schem", include_bytes!("../../assets/medieval/house/maison_rich_5.schem")),
+    ("house/maison_rich_6.schem", include_bytes!("../../assets/medieval/house/maison_rich_6.schem")),
+    ("house/maison_rich_7.schem", include_bytes!("../../assets/medieval/house/maison_rich_7.schem")),
+    ("house/maison_rich_8.schem", include_bytes!("../../assets/medieval/house/maison_rich_8.schem")),
+    ("house/maison_rich_9.schem", include_bytes!("../../assets/medieval/house/maison_rich_9.schem")),
     ("manor/manoir.schem", include_bytes!("../../assets/medieval/manor/manoir.schem")),
     ("mill/moulin.schem", include_bytes!("../../assets/medieval/mill/moulin.schem")),
     ("stable/grange_ecurie.schem", include_bytes!("../../assets/medieval/stable/grange_ecurie.schem")),
@@ -81,14 +108,25 @@ const HOUSES: &[(Cells, Cells)] = &[
 /// grammar: each set on two more layers of cobblestone under its plinth
 /// (the pack's three of foundation), its eaves and barge boards inside.
 fn write_houses(root: &Path) -> std::io::Result<()> {
+    for (name, size, placed) in houses() {
+        super::testpack::write(root, &format!("house/{name}.nbt"), (size, placed))?;
+    }
+    Ok(())
+}
+
+/// The houses of the pack: each one's file name, size and blocks, its
+/// door on the north before it is turned.
+fn houses() -> Vec<(String, [i32; 3], super::testpack::Blocks)> {
     use massif_core::settlements::{Building, BuildingSource, Cell, CellKind};
+    let mut out = Vec::new();
     for (k, (ground, upper)) in HOUSES.iter().enumerate() {
-        // Poor, middle and rich, two of each. A rich house's stone ground
-        // floor carries one timber storey: an upper one only over the
-        // largest plans.
+        // Poor, middle and rich, two of each.
         for (wealth, seed) in [(1.5, 1u64), (1.5, 6), (2.0, 2), (2.0, 5), (3.0, 3), (3.0, 4)] {
             let mut b = Building::new(1, [0, 0, 0], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
-            let upper: &[[i32; 2]] = if wealth >= 2.5 && ground.len() < 4 { &[] } else { upper };
+            // One timber storey at most: over a stone ground floor, and
+            // only on the largest plans; the others are a storey under
+            // their roof.
+            let upper: &[[i32; 2]] = if wealth >= 2.5 && ground.len() >= 4 { upper } else { &[] };
             b.cells = ground.iter().map(|c| Cell { at: [c[0], 0, c[1]], kind: CellKind::Room }).chain(upper.iter().map(|c| Cell { at: [c[0], 1, c[1]], kind: CellKind::Room })).collect();
             b.params.insert("wealth".into(), wealth);
             b.seed = seed + k as u64 * 8;
@@ -105,10 +143,10 @@ fn write_houses(root: &Path) -> std::io::Result<()> {
             let size = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
             let placed: super::testpack::Blocks = blocks.into_iter().map(|(p, s)| ([p[0] - lo[0], p[1] - lo[1], p[2] - lo[2]], s, None)).collect();
             let w = if wealth >= 2.5 { 3 } else if wealth >= 1.75 { 2 } else { 1 };
-            super::testpack::write(root, &format!("house/house_{}_w{w}_{seed}.nbt", k + 1), (size, placed))?;
+            out.push((format!("house_{}_w{w}_{seed}", k + 1), size, placed));
         }
     }
-    Ok(())
+    out
 }
 
 /// The pack's wells, into `root/well/`: a rim of stone five blocks square
@@ -177,6 +215,38 @@ fn write_wells(root: &Path) -> std::io::Result<()> {
 }
 
 /// Write the Medieval pack into `dir` (`dir/Medieval/…`): its folder.
+/// The hand-built houses of every wealth: file, wealth, door (its lower
+/// half, as saved, the entrance on the south).
+const BUILT: &[(&str, &str, [i32; 3])] = &[
+    ("maison_poor_1.schem", "poor", [3, 4, 5]),
+    ("maison_poor_2.schem", "poor", [3, 4, 7]),
+    ("maison_poor_3.schem", "poor", [4, 4, 5]),
+    ("maison_poor_4.schem", "poor", [4, 4, 7]),
+    ("maison_poor_5.schem", "poor", [3, 4, 7]),
+    ("maison_poor_6.schem", "poor", [4, 4, 5]),
+    ("maison_poor_7.schem", "poor", [4, 4, 7]),
+    ("maison_poor_8.schem", "poor", [4, 4, 7]),
+    ("maison_poor_9.schem", "poor", [4, 4, 7]),
+    ("maison_middle_1.schem", "middle", [4, 4, 7]),
+    ("maison_middle_2.schem", "middle", [5, 4, 7]),
+    ("maison_middle_3.schem", "middle", [4, 4, 9]),
+    ("maison_middle_4.schem", "middle", [5, 4, 11]),
+    ("maison_middle_5.schem", "middle", [5, 4, 9]),
+    ("maison_middle_6.schem", "middle", [5, 4, 9]),
+    ("maison_middle_7.schem", "middle", [5, 4, 9]),
+    ("maison_middle_8.schem", "middle", [4, 4, 11]),
+    ("maison_middle_9.schem", "middle", [5, 4, 9]),
+    ("maison_rich_1.schem", "rich", [5, 4, 7]),
+    ("maison_rich_2.schem", "rich", [6, 4, 11]),
+    ("maison_rich_3.schem", "rich", [6, 4, 8]),
+    ("maison_rich_4.schem", "rich", [7, 4, 13]),
+    ("maison_rich_5.schem", "rich", [6, 4, 10]),
+    ("maison_rich_6.schem", "rich", [5, 4, 9]),
+    ("maison_rich_7.schem", "rich", [7, 4, 7]),
+    ("maison_rich_8.schem", "rich", [7, 4, 15]),
+    ("maison_rich_9.schem", "rich", [7, 4, 12]),
+];
+
 pub fn write_medieval_pack(dir: &Path) -> std::io::Result<PathBuf> {
     let root = dir.join("Medieval");
     std::fs::create_dir_all(&root)?;
@@ -200,14 +270,24 @@ pub fn write_medieval_pack(dir: &Path) -> std::io::Result<PathBuf> {
     for (name, door) in [("etal_primeur.schem", [1, 3, 3]), ("etal_fruits.schem", [2, 3, 3]), ("etal_fleurs.schem", [2, 3, 4]), ("etal_outils.schem", [2, 3, 4])] {
         files.insert(name.to_owned(), serde_json::json!({ "door": door }));
     }
-    // The user's three houses among the grammar's, three in ten.
+    // Houses built by hand, seven in ten (the user's thirty: three of
+    // their own and twenty-seven of every wealth), the grammar's for the
+    // rest; each of a wealth, the poor ones out on the edges, the rich by
+    // the square.
     let grammar = HOUSES.len() as f64 * 6.0;
-    let theirs = grammar * 0.3 / 0.7 / 3.0;
-    let houses = serde_json::json!({
-        "maison_bois.schem": { "door": [3, 3, 8], "entrance": "south", "weight": theirs },
-        "maison_chaux.schem": { "door": [4, 3, 10], "entrance": "south", "weight": theirs },
-        "maison_colombages.schem": { "door": [5, 3, 12], "entrance": "south", "weight": theirs }
+    let by_hand = grammar * 0.7 / 0.3 / (BUILT.len() + 3) as f64;
+    let mut houses = serde_json::json!({
+        "maison_bois.schem": { "door": [3, 3, 8], "entrance": "south", "weight": by_hand, "wealth": "middle" },
+        "maison_chaux.schem": { "door": [4, 3, 10], "entrance": "south", "weight": by_hand, "wealth": "middle" },
+        "maison_colombages.schem": { "door": [5, 3, 12], "entrance": "south", "weight": by_hand, "wealth": "rich" }
     });
+    for (file, wealth, door) in BUILT {
+        houses[*file] = serde_json::json!({ "door": door, "entrance": "south", "weight": by_hand, "wealth": wealth });
+    }
+    for (name, _, _) in self::houses() {
+        let wealth = if name.contains("_w1_") { "poor" } else if name.contains("_w2_") { "middle" } else { "rich" };
+        houses[format!("{name}.nbt")] = serde_json::json!({ "wealth": wealth });
+    }
     let one = |file: &str, door: [i32; 3]| serde_json::json!({ file: { "door": door, "entrance": "south" } });
     let manifest = serde_json::json!({
         "name": "Medieval",
@@ -261,9 +341,122 @@ pub fn write_medieval_pack(dir: &Path) -> std::io::Result<PathBuf> {
     Ok(root)
 }
 
+/// A house's blocks: each one's place and state.
+pub type HouseBlocks = Vec<([i32; 3], String)>;
+
+/// Every house the pack writes, as the grammar builds it: `(name, blocks)`,
+/// its door on the north, before it is turned.
+pub fn house_variants() -> Vec<(String, HouseBlocks)> {
+    houses().into_iter().map(|(n, _, b)| (n, b.into_iter().map(|(p, s, _)| (p, s)).collect())).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The blocks of a house turned `turn` quarters, as a placement lays it.
+    fn turned(blocks: &[([i32; 3], String)], turn: u8) -> std::collections::HashMap<[i32; 3], String> {
+        blocks.iter().map(|(p, s)| (crate::geom::place(*p, [0, 0, 0], turn), massif_core::objects::transform_state(s, turn, false))).collect()
+    }
+
+    fn prop<'a>(s: &'a str, k: &str) -> Option<&'a str> {
+        s.split_once('[')?.1.trim_end_matches(']').split(',').find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == k).map(|(_, v)| v))
+    }
+
+    /// No stair is upside down but the barge boards' alternate pieces:
+    /// spruce stairs under a spruce stair or slab of the board.
+    #[test]
+    fn every_house_s_stairs_are_the_right_way_up_at_every_turn() {
+        let mut bad = Vec::new();
+        for (name, blocks) in house_variants() {
+            for turn in 0..4 {
+                let w = turned(&blocks, turn);
+                for (p, s) in &w {
+                    if !s.contains("_stairs[") || prop(s, "half") != Some("top") {
+                        continue;
+                    }
+                    let above = w.get(&[p[0], p[1] + 1, p[2]]).map(String::as_str).unwrap_or("");
+                    let barge = s.starts_with("minecraft:spruce_stairs") && (above.starts_with("minecraft:spruce_stairs") && prop(above, "half") == Some("bottom") || above.starts_with("minecraft:spruce_slab"));
+                    if !barge {
+                        bad.push(format!("{name} turned {turn} at {p:?}: {s} under {above}"));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} upside-down stairs: {:#?}", bad.len(), &bad[..bad.len().min(12)]);
+    }
+
+    /// One storey of timber at most: only rich houses (a stone ground
+    /// floor) of four cells or more have a storey over the ground.
+    #[test]
+    fn houses_have_one_timber_storey_at_most() {
+        for (name, blocks) in house_variants() {
+            // The ground floor's windows are at 4 (over two of foundation),
+            // a storey's at 9.
+            let upper = blocks.iter().any(|(p, s)| s.contains("glass_pane") && p[1] > 6);
+            let rich = name.contains("_w3_");
+            let large = name.starts_with("house_4_");
+            assert_eq!(upper, rich && large, "{name}: a storey over the ground {upper}");
+        }
+    }
+
+    /// Nothing hangs before a window where a roof is: no trapdoor or flower
+    /// with a stair or slab over it, or before it.
+    #[test]
+    fn awnings_and_shutters_keep_out_of_the_roofs() {
+        let mut bad = Vec::new();
+        for (name, blocks) in house_variants() {
+            let w: std::collections::HashMap<[i32; 3], String> = blocks.iter().cloned().collect();
+            let roof = |p: [i32; 3]| w.get(&p).is_some_and(|s| s.contains("_stairs") || s.contains("_slab") || s.contains("deepslate_tiles"));
+            for (p, s) in &w {
+                if !s.contains("trapdoor") {
+                    continue;
+                }
+                let f = match prop(s, "facing") {
+                    Some("north") => [0, -1],
+                    Some("south") => [0, 1],
+                    Some("east") => [1, 0],
+                    _ => [-1, 0],
+                };
+                let near = [[p[0], p[1] + 1, p[2]], [p[0] + f[0], p[1], p[2] + f[1]], [p[0] + f[0], p[1] + 1, p[2] + f[1]]];
+                if near.iter().any(|q| roof(*q)) {
+                    bad.push(format!("{name} at {p:?}: {s}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} trapdoors in a roof: {:#?}", bad.len(), &bad[..bad.len().min(12)]);
+    }
+
+    #[test]
+    fn every_house_s_panes_run_along_their_walls_at_every_turn() {
+        let mut bad = Vec::new();
+        for (name, blocks) in house_variants() {
+            for turn in 0..4 {
+                let w = turned(&blocks, turn);
+                for (p, s) in &w {
+                    if !s.contains("glass_pane") {
+                        continue;
+                    }
+                    // A window's wall: the side whose two neighbours are walls
+                    // (not air, panes or trapdoors).
+                    let wall = |dx: i32, dz: i32| w.get(&[p[0] + dx, p[1], p[2] + dz]).is_some_and(|o| !o.contains("trapdoor") && !o.contains("pane") && !o.contains("door") && !o.contains("tulip") && !o.contains("poppy") && !o.contains("cornflower") && !o.contains("bluet"));
+                    let along_x = wall(1, 0) && wall(-1, 0);
+                    let along_z = wall(0, 1) && wall(0, -1);
+                    let ok = if along_x {
+                        prop(s, "east") == Some("true") && prop(s, "west") == Some("true") && prop(s, "north") == Some("false") && prop(s, "south") == Some("false")
+                    } else if along_z {
+                        prop(s, "north") == Some("true") && prop(s, "south") == Some("true") && prop(s, "east") == Some("false") && prop(s, "west") == Some("false")
+                    } else {
+                        false
+                    };
+                    if !ok {
+                        bad.push(format!("{name} turned {turn} at {p:?}: {s} (walls along x {along_x}, along z {along_z})"));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} panes: {:#?}", bad.len(), &bad[..bad.len().min(12)]);
+    }
 
     #[test]
     fn the_medieval_pack_reads_with_its_rules_and_the_user_s_builds() {
@@ -279,16 +472,26 @@ mod tests {
         assert_eq!(th.kind("town_hall").unwrap().variants.len(), 1);
         // The houses of the grammar, their doors found on their fronts.
         let house = th.kind("house").unwrap();
-        assert_eq!(house.variants.len(), HOUSES.len() * 6 + 3);
+        assert_eq!(house.variants.len(), HOUSES.len() * 6 + 3 + BUILT.len());
+        // Every house of a wealth, nine hand-built houses of each.
+        for w in [-1, 0, 1] {
+            assert_eq!(house.variants.iter().filter(|v| v.wealth == Some(w) && v.file.file_name().is_some_and(|n| n.to_string_lossy().contains(["poor", "middle", "rich"][(w + 1) as usize]))).count(), 9, "{w}");
+        }
+        assert!(house.variants.iter().all(|v| v.wealth.is_some()));
+        // Their doors, set back in some, where the manifest says.
+        for (file, _, door) in BUILT {
+            let v = house.variants.iter().find(|v| v.file.file_name().is_some_and(|n| n == *file)).unwrap();
+            assert_eq!(v.door, *door, "{file}");
+        }
         for t in ["tavern", "forge", "bakery", "mill", "manor", "watchtower", "stable", "fountain"] {
             assert_eq!(th.kind(t).map(|k| k.variants.len()), Some(1), "{t}");
         }
         assert_eq!(th.kind("market").unwrap().variants.len(), 26);
         let grammar = |v: &&crate::village::pack::Variant| v.file.file_name().is_some_and(|n| n.to_string_lossy().starts_with("house_"));
         assert!(house.variants.iter().filter(grammar).all(|v| v.door_found && v.entrance == crate::village::Side::North), "{:?}", house.variants.iter().filter(|v| !v.door_found).map(|v| &v.file).collect::<Vec<_>>());
-        // The user's three, three houses in ten.
+        // The houses built by hand, seven in ten.
         let (theirs, all): (f32, f32) = (house.variants.iter().filter(|v| !grammar(v)).map(|v| v.weight).sum(), house.variants.iter().map(|v| v.weight).sum());
-        assert!((theirs / all - 0.3).abs() < 0.01, "{}", theirs / all);
+        assert!((theirs / all - 0.7).abs() < 0.01, "{}", theirs / all);
         assert_eq!(th.kind("chapel").unwrap().rules[0].min_village_size, 40);
         let market = th.kind("market").unwrap();
         // Massif's stalls stand on the ground, their doors at its level.

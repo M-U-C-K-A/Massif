@@ -159,6 +159,9 @@ fn params_of(ctx: &Ctx) -> Params {
         max_slope: if has("max_slope") { p.int("max_slope") as i32 } else { d.max_slope },
         margin: if has("margin") { p.int("margin") as i32 } else { d.margin },
         street_width: (has("width") && p.int("width") > 0).then(|| p.int("width") as i32),
+        gardens: None,
+        // The released village nodes keep their spacing.
+        spacing: 0,
         foundation: None,
         villagers: None,
         counts: Vec::new(),

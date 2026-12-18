@@ -224,7 +224,7 @@ pub fn laying_village(doc: &Document, tools: &ToolState) -> Option<Id> {
 /// A village of the pack picked, not drawn yet: what the steps are
 /// checked against before the first is drawn.
 fn blank_village(tools: &ToolState) -> Village {
-    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new() }
+    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None }
 }
 
 /// The village laid out, made in `s` if there is none yet (selected).
@@ -891,7 +891,7 @@ fn new_area(doc: &mut Document, tools: &mut ToolState, s: &mut Settlements, outl
             let id = s.take_id();
             let n = s.villages.len() + 1;
             let name = format!("{} {n}", tr!("Village"));
-            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new() });
+            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
             // Buildings already there join it.
             let ids: Vec<Id> = s.buildings.iter().map(|b| b.id).collect();
             for b in ids {
@@ -1054,9 +1054,17 @@ fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], de
         *t = theme;
         *centre = [(rect.x0 + rect.x1) / 2, (rect.z0 + rect.z1) / 2];
         *size = [rect.x1 - rect.x0 + 2, rect.z1 - rect.z0 + 2];
-        if let Some(d) = density {
+        // A district's density, else the village's own.
+        if let Some(d) = density.or(v.settings.density) {
             params.density = d;
         }
+        if let Some(w) = v.settings.wealth {
+            params.size_bias = w;
+        }
+        if let Some(w) = v.settings.road_width {
+            params.street_width = Some(w);
+        }
+        params.gardens = v.settings.gardens;
         // As many houses as the outline holds, not its bounds.
         if !params.houses_by_hand {
             let area = area_of(outline) - holes.iter().map(|h| area_of(h)).sum::<f64>();
@@ -1079,6 +1087,10 @@ fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], de
             }
         }
         params.plan = plan.map(Box::new);
+        // As many buildings as the village was set to have.
+        if let Some(n) = v.settings.buildings {
+            params.houses = Some(n.clamp(3, 120));
+        }
         *seed = v.seed;
     }
     let (outline, holes, kept) = (outline.to_vec(), holes.to_vec(), kept.to_vec());
@@ -1175,6 +1187,7 @@ pub fn settle_built(s: &mut Settlements, vid: Id, district: Option<Id>, pieces: 
     }
     if let Some(v) = s.village_mut(vid) {
         v.built = true;
+        v.built_with = Some((v.settings.clone(), v.seed));
         match district.and_then(|d| v.districts.iter_mut().find(|x| x.id == d)) {
             Some(d) => d.streets = streets,
             None => v.streets = streets,
@@ -1707,7 +1720,7 @@ fn example_pack_root() -> std::path::PathBuf {
 /// Where the Medieval pack's folder is, written or not (its version in
 /// the name: a new one is written when the pack changes).
 fn medieval_pack_root() -> std::path::PathBuf {
-    builtin_packs().join("medieval-8").join("Medieval")
+    builtin_packs().join("medieval-9").join("Medieval")
 }
 
 /// Where the Japanese pack's folder is, written or not.
@@ -2474,8 +2487,77 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                 } else {
                     hint(ui, tr!("A district with a pack of its own is built with it, apart from the rest of its village."));
                 }
+                // The village's own settings, over its pack's.
+                if is_village {
+                    ui.add_space(6.0);
+                    let had = s.buildings.iter().filter(|b| b.village == Some(vid)).count() as u32;
+                    let st = &mut v.settings;
+                    widgets::well(ui, |ui| {
+                        widgets::row(ui, tr!("Density"), |ui| {
+                            let mut d = (st.density.unwrap_or(0.6) * 100.0).round() as i32;
+                            if ui.add(Field::new(&mut d, 20..=100).suffix(" %")).changed() {
+                                st.density = Some(d as f32 / 100.0);
+                                label = Some(tr!("Density"));
+                            }
+                            if st.density.is_some() && button(ui, theme::with_icon(Icon::RotateCcw, "")).on_hover_text(tr!("Back to its pack's")).clicked() {
+                                st.density = None;
+                                label = Some(tr!("Density"));
+                            }
+                        });
+                        widgets::row(ui, tr!("Buildings"), |ui| {
+                            let mut n = st.buildings.unwrap_or(if had > 0 { had } else { 30 }).clamp(3, 120);
+                            if ui.add(Field::new(&mut n, 3..=120)).changed() {
+                                st.buildings = Some(n);
+                                label = Some(tr!("Buildings"));
+                            }
+                            if st.buildings.is_some() && button(ui, theme::with_icon(Icon::RotateCcw, "")).on_hover_text(tr!("As many as its land and roads hold")).clicked() {
+                                st.buildings = None;
+                                label = Some(tr!("Buildings"));
+                            }
+                        });
+                        widgets::row(ui, tr!("Wealth"), |ui| {
+                            let w = st.wealth.unwrap_or(0.0);
+                            let on = [w < -0.2, (-0.2..=0.2).contains(&w), w > 0.2];
+                            if let Some(k) = widgets::button_group(ui, "village wealth", &[tr!("Poor"), tr!("Mixed"), tr!("Rich")], &on) {
+                                st.wealth = [Some(-0.7), None, Some(0.7)][k];
+                                label = Some(tr!("Wealth"));
+                            }
+                        });
+                        widgets::row(ui, tr!("Roads"), |ui| {
+                            let widths = [None, Some(3), Some(5), Some(7)];
+                            let on = widths.map(|w| w == st.road_width);
+                            if let Some(k) = widgets::button_group(ui, "village road width", &[tr!("Pack"), "3", "5", "7"], &on) {
+                                st.road_width = widths[k];
+                                label = Some(tr!("Roads"));
+                            }
+                        });
+                        widgets::row(ui, tr!("Gardens"), |ui| {
+                            let kinds = [None, Some(true), Some(false)];
+                            let on = kinds.map(|g| g == st.gardens);
+                            if let Some(k) = widgets::button_group(ui, "village gardens", &[tr!("Pack"), tr!("On"), tr!("Off")], &on) {
+                                st.gardens = kinds[k];
+                                label = Some(tr!("Gardens"));
+                            }
+                        });
+                        widgets::row(ui, tr!("Draw"), |ui| {
+                            if crate::widgets::drag(ui, egui::DragValue::new(&mut v.seed).speed(1.0)).changed() {
+                                label = Some(tr!("Draw"));
+                            }
+                            if button(ui, theme::with_icon(Icon::Dices, "")).on_hover_text(tr!("Another draw: other houses, another layout")).clicked() {
+                                v.seed = v.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1) % 1_000_000;
+                                label = Some(tr!("Draw"));
+                            }
+                        });
+                    });
+                    if v.to_rebuild() {
+                        hint(ui, tr!("Changed since it was built: build it again to see it."));
+                    } else {
+                        hint(ui, tr!("Roads: the width of its main roads, in blocks. Draw: the same number gives the same village."));
+                    }
+                }
                 ui.horizontal(|ui| {
-                    if button(ui, theme::with_icon(Icon::House, tr!("Build the village"))).clicked() {
+                    let text = if v.built { tr!("Build it again") } else { tr!("Build the village") };
+                    if button(ui, theme::with_icon(Icon::House, text)).clicked() {
                         note = Some(vid);
                     }
                 });

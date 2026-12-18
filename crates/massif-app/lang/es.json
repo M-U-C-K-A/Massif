@@ -4449,5 +4449,15 @@
   "Position Z": "Posición Z",
   "Heading": "Rumbo",
   "Pitch": "Inclinación",
-  "Pick the sharp point": "Elegir el punto nítido"
+  "Pick the sharp point": "Elegir el punto nítido",
+  "Wealth": "Riqueza",
+  "Poor": "Pobre",
+  "Mixed": "Mixto",
+  "Rich": "Rico",
+  "Gardens": "Jardines",
+  "Pack": "Paquete",
+  "Back to its pack's": "Volver al del paquete",
+  "As many as its land and roads hold": "Tantos como quepan en su terreno y sus caminos",
+  "Changed since it was built: build it again to see it.": "Cambiado desde que se construyó: vuelve a construirlo para verlo.",
+  "Roads: the width of its main roads, in blocks. Draw: the same number gives the same village.": "Caminos: el ancho de sus caminos principales, en bloques. Sorteo: el mismo número da el mismo pueblo."
 }

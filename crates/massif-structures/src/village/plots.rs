@@ -42,8 +42,16 @@ pub fn class_weight(class: SizeClass, bias: f32) -> f32 {
     base * (bias.clamp(-1.0, 1.0) * class.rank() * 1.6).exp()
 }
 
-/// Stage 4: a plot every 9–15 blocks (fewer as `params.density` falls)
-/// along each side of every road, nearest the squares first.
+/// How far apart plots are along a road at `density`: 4 blocks at the
+/// densest, 7 at 0.6, 11 at the sparsest. The buildings take the plots they
+/// fit, a margin of a block or more from their neighbours, so the street
+/// is as full as they are wide.
+pub fn plot_step(density: f32) -> f32 {
+    4.0 + (1.0 - density.clamp(0.2, 1.0)) * 8.5
+}
+
+/// Stage 4: a plot every few blocks ([`plot_step`]) along each side of
+/// every road, nearest the squares first.
 pub fn plots(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot> {
     let mut rng = Rng::new(seed ^ 0x706c_6f74);
     let density = params.density.clamp(0.2, 1.0);
@@ -88,7 +96,7 @@ pub fn plots(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot
                 (None, None) => density,
                 (a, b) => a.unwrap_or(density).min(b.unwrap_or(density)).clamp(0.2, 1.0),
             };
-            k += ((rng.between(9, 15) as f32) / here) as usize;
+            k += if params.spacing == 0 { ((rng.between(9, 15) as f32) / here) as usize } else { (plot_step(here) + rng.float() * 2.0).round().max(3.0) as usize };
         }
     }
     // The middles first: the buildings that keep to them take their places

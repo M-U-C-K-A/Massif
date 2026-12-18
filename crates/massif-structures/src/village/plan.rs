@@ -206,6 +206,7 @@ pub fn organic(ground: &dyn Ground, area: &Area, blocked: &Cells, centre: [i32; 
     use std::f32::consts::{PI, TAU};
     let mut rng = crate::rng::Rng::new(seed ^ 0x6c61_6e65);
     let mut out: Vec<Road> = Vec::new();
+    let mut radials: Vec<(f32, Vec<[i32; 2]>)> = Vec::new();
     let n = rng.between(6, 8);
     let base = rng.float() * TAU;
     let angle_of = |s: super::Side| {
@@ -270,7 +271,34 @@ pub fn organic(ground: &dyn Ground, area: &Area, blocked: &Cells, centre: [i32; 
                 }
             }
         }
+        radials.push((a.rem_euclid(TAU), line.clone()));
         out.push(Road { points: line, kind: RoadKind::Main, width });
+    }
+    // Cross lanes from each lane to the next, halfway out (and near their
+    // ends in a large village): streets across the land between them, for
+    // houses to face, never alongside them.
+    radials.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let m = radials.len();
+    for i in 0..if m >= 3 { m } else { 0 } {
+        let (a, b) = (&radials[i].1, &radials[(i + 1) % m].1);
+        let gap = (radials[(i + 1) % m].0 - radials[i].0).rem_euclid(TAU);
+        if gap > PI * 0.8 {
+            continue;
+        }
+        for at in if reach >= 70 { &[0.45, 0.8][..] } else { &[0.5][..] } {
+            let (p, q) = (a[((a.len() as f32 * at) as usize).min(a.len() - 1)], b[((b.len() as f32 * at) as usize).min(b.len() - 1)]);
+            if dist2(p, q) < 18 * 18 || dist2(p, q) > 90 * 90 {
+                continue;
+            }
+            let mut cross = Vec::new();
+            bent(&mut cross, &mut rng, p, q);
+            // Not alongside a road already there (its ends join two).
+            let mid = &cross[cross.len().min(8)..cross.len().saturating_sub(8)];
+            let beside = mid.iter().filter(|c| out.iter().any(|r| r.points.iter().any(|p| dist2(*p, **c) <= 100))).count();
+            if cross.len() >= 12 && beside <= 4 {
+                out.push(Road { points: cross, kind: RoadKind::Side, width: (width - 1).max(2) });
+            }
+        }
     }
     out
 }

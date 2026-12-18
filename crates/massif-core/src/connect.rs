@@ -60,21 +60,19 @@ fn joins(kind: Kind, other: &str) -> bool {
     }
 }
 
-/// Whether `state` is a joining block without its joining states.
-pub fn lacks_joins(state: &str) -> bool {
-    kind(state).is_some() && prop(state, "north").is_none()
+/// Whether `state` is a joining block: a pane, bars, a fence or a wall.
+pub fn joining(state: &str) -> bool {
+    kind(state).is_some()
 }
 
-/// The joining blocks of `blocks` that have none of their joining states,
-/// given them from their neighbours. Those that have them already are left
-/// as they are: a builder may have set them on purpose.
+/// The joining blocks of `blocks` given their joining states from their
+/// neighbours, as the game gives them at the first update beside them:
+/// whatever states they had (a pane saved turned into its wall would not
+/// stay so in the game either).
 pub fn connect(blocks: &mut HashMap<[i32; 3], String>) {
     let mut changes = Vec::new();
     for (p, state) in blocks.iter() {
         let Some(k) = kind(state) else { continue };
-        if prop(state, "north").is_some() {
-            continue;
-        }
         let at = |dx: i32, dy: i32, dz: i32| blocks.get(&[p[0] + dx, p[1] + dy, p[2] + dz]).map(String::as_str);
         let side = |dx: i32, dz: i32| at(dx, 0, dz).is_some_and(|o| joins(k, o));
         let (n, e, s, w) = (side(0, -1), side(1, 0), side(0, 1), side(-1, 0));
@@ -119,14 +117,17 @@ mod tests {
         b.insert([6, 0, 0], "minecraft:spruce_fence".into());
         b.insert([7, 0, 0], "minecraft:spruce_fence".into());
         b.insert([6, 0, 1], "minecraft:spruce_fence".into());
-        // One set by hand stays.
+        // One saved turned into its wall, between two stone blocks along x,
+        // is joined along it.
         b.insert([9, 0, 0], "minecraft:glass_pane[east=false,north=true,south=true,waterlogged=false,west=false]".into());
+        b.insert([8, 0, 0], "minecraft:stone".into());
+        b.insert([10, 0, 0], "minecraft:stone".into());
         connect(&mut b);
         assert_eq!(b[&[2, 0, 0]], "minecraft:glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]");
         assert_eq!(b[&[1, 0, 0]], "minecraft:glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]");
         assert_eq!(b[&[0, 0, 3]], "minecraft:cobblestone_wall[east=none,north=low,south=low,up=false,waterlogged=false,west=none]");
         assert!(b[&[0, 0, 4]].contains("north=low") && b[&[0, 0, 4]].contains("up=true"), "{}", b[&[0, 0, 4]]);
         assert_eq!(b[&[6, 0, 0]], "minecraft:spruce_fence[east=true,north=false,south=true,waterlogged=false,west=false]");
-        assert!(b[&[9, 0, 0]].contains("north=true"));
+        assert_eq!(b[&[9, 0, 0]], "minecraft:glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]");
     }
 }

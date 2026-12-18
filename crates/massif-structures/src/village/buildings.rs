@@ -217,6 +217,20 @@ fn draw<T>(rng: &mut Rng, items: &[(T, f32)]) -> Option<usize> {
     Some(items.len() - 1)
 }
 
+/// How likely a house of `wealth` (−1 poor, 0 middle, 1 rich) is at `r`,
+/// its distance from the square over the village's reach: the rich by the
+/// square, the poor out on its edges, the middle anywhere; `bias` (the
+/// village's Wealth, −1 to 1) leans the mix poorer or richer.
+pub fn wealth_weight(wealth: Option<i8>, r: f32, bias: f32) -> f32 {
+    let r = r.clamp(0.0, 1.0);
+    let lean = (bias.clamp(-1.0, 1.0) * 1.4).exp();
+    match wealth {
+        Some(w) if w < 0 => (0.2 + 1.6 * r) / lean,
+        Some(w) if w > 0 => (1.8 - 1.6 * r).max(0.1) * lean,
+        _ => 1.0,
+    }
+}
+
 /// Stage 5: the buildings of a pack's theme on `plots`. `reserved`: what
 /// they keep out of (the walls), `blocked`: what is built already.
 #[allow(clippy::too_many_arguments)]
@@ -234,7 +248,9 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
     // The counts asked for: the user's, else those the pack's rules draw
     // for this village, its size the plots it has room for.
     let mut drawn = Rng::new(seed ^ 0x636f_756e);
-    let size = plots.len() as u32;
+    // The village's size, in buildings it has room for: its plots, every
+    // twelve blocks of road as before.
+    let size = if params.spacing == 0 { plots.len() as u32 } else { (plots.len() as f32 * super::plots::plot_step(params.density) / 12.0).round() as u32 };
     let targets: HashMap<String, u32> = theme
         .types
         .iter()
@@ -337,7 +353,8 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             if asked.is_some_and(|a| so_far >= a) || t.max_village.is_some_and(|m| so_far >= m) || (asked.is_none() && t.max.is_some_and(|m| n >= m)) || (t.centre && plot.from_centre > 48.0) || (t.edge && plot.from_centre < edge_from) {
                 continue;
             }
-            if t.is_dwelling() && want.is_some_and(|w| dwellings >= w) {
+            // (A type asked for so many, farms say, has them all the same.)
+            if t.is_dwelling() && want.is_some_and(|w| dwellings >= w) && !asked.is_some_and(|a| so_far < a) {
                 continue;
             }
             if let Some(near) = &t.near
@@ -418,7 +435,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
                         }
                 })
                 .filter(|v| !(v.unique && used.contains(&v.file)))
-                .map(|v| (v, v.weight * class_weight(v.class, bias) * (if v.class == plot.size { 3.0 } else { 1.0 }) * (if zone.is_some_and(|z| v.zones.contains(&z.tag)) { 8.0 } else { 1.0 })))
+                .map(|v| (v, v.weight * class_weight(v.class, bias) * (if v.class == plot.size { 3.0 } else { 1.0 }) * (if zone.is_some_and(|z| v.zones.contains(&z.tag)) { 8.0 } else { 1.0 }) * wealth_weight(v.wealth, plot.from_centre / site.reach.max(1) as f32, params.size_bias)))
                 .collect();
             let Some(k) = draw(&mut rng, &variants) else { continue 'plots };
             // The variant drawn, else the type's smaller ones in turn: a plot
@@ -429,7 +446,8 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             smaller.sort_by_key(|w| (!zone.is_some_and(|z| w.zones.contains(&z.tag)), w.size[0] * w.size[2]));
             tries.extend(smaller.into_iter().take(3));
             let facing = plot.side.opposite();
-            let margin = params.margin.clamp(0, 8) + rng.between(0, 2);
+            // 1 to 3 blocks from its neighbours, less in a dense village.
+            let margin = params.margin.clamp(0, 8) + rng.between(0, if params.density >= 0.8 && params.spacing > 0 { 1 } else { 2 });
             // On free land of the area, apart from the others, not too steep.
             // Never over a road drawn by hand.
             let drawn_cells: std::collections::HashSet<(i32, i32)> = if plot.kind.is_some() { super::roads::Roads { lines: roads.lines[..roads.drawn.min(roads.lines.len())].to_vec(), extra: Vec::new(), drawn: 0 }.cells(area).into_keys().collect() } else { Default::default() };
@@ -461,7 +479,21 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             // may stand back from it a few blocks rather than across its edge.
             let back = if plot.kind.is_some() { 10 } else if zoned { 4 } else { 0 };
             let step = plot.side.step();
-            let Some((v, (origin, turn, b))) = tries.iter().flat_map(|v| (0..=back).map(move |k| (*v, [plot.door[0] + step[0] * k, plot.door[1] + step[1] * k]))).map(|(v, door)| (v, fit(v, door, floor, facing))).find(|(_, f)| free(&f.2)) else {
+            // Where it is, else a little along the road (into a gap the
+            // houses either side left), else set back from it.
+            let side = [step[1].abs(), step[0].abs()];
+            let shifts: &[i32] = if params.spacing == 0 { &[0] } else { &[0, 2, -2, 4, -4] };
+            let Some((v, (origin, turn, b))) = tries.iter().flat_map(|v| (0..=back).flat_map(move |k| shifts.iter().map(move |&a| (*v, [plot.door[0] + step[0] * k + side[0] * a, plot.door[1] + step[1] * k + side[1] * a])))).filter_map(|(v, door)| {
+                if door == plot.door {
+                    return Some((v, fit(v, door, floor, facing)));
+                }
+                // A door moved along the road at the level of the path before
+                // it, where the road is level beside it (within a block).
+                let c = [1, 2].iter().map(|k| (door[0] - step[0] * k, door[1] - step[1] * k)).find(|c| road_cells.contains_key(c))?;
+                let at = ground.floor(c.0, c.1);
+                let level = (-2..=2).all(|a: i32| !road_cells.contains_key(&(c.0 + side[0] * a, c.1 + side[1] * a)) || (ground.floor(c.0 + side[0] * a, c.1 + side[1] * a) - at).abs() <= 1);
+                level.then(|| (v, fit(v, door, at, facing)))
+            }).find(|(_, f)| free(&f.2)) else {
                 // A building the rules ask for that does not fit leaves the plot
                 // to the others.
                 if owing {
@@ -472,8 +504,11 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             };
             break (t, v, origin, turn, b, facing, margin);
         };
-        for z in b.min[2] - margin..=b.max[2] + margin {
-            for x in b.min[0] - margin..=b.max[0] + margin {
+        // Its footprint alone: the next one keeps its margin from it, so
+        // neighbours stand 1 to 3 blocks apart, not twice that.
+        let kept = if params.spacing == 0 { margin } else { 0 };
+        for z in b.min[2] - kept..=b.max[2] + kept {
+            for x in b.min[0] - kept..=b.max[0] + kept {
                 taken.insert((x, z));
             }
         }

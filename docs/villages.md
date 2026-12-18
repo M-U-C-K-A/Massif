@@ -122,8 +122,19 @@ or suggested one, and picked again, a click elsewhere moves it. A village
 of the former example pack, Bourg, keeps what it built and is built with
 Medieval when built again. The Structures tool keeps only the schematics (the
 game's villages and structures, your own). Glass panes, iron bars, fences
-and walls saved without their joins (a script's schematic) are joined to
-their neighbours as the game would.
+and walls of a pack's schematics are joined to their neighbours as the game
+joins them, whatever joins they were saved with (none, from a script, or a
+pane turned into its wall).
+
+A village selected on the map shows its own settings, over its pack's:
+**Density** (20 % sparse to 100 % dense), **Buildings** (how many; the
+arrow puts it back to as many as its land and roads hold), **Wealth**
+(Poor, Mixed or Rich: from small cottages to large houses and manors),
+**Roads** (its pack's width, or 3, 5 or 7 blocks), **Gardens** (as its
+pack says, on or off) and **Draw** with a die for another one. Changed
+after it was built, it says so: **Build it again** builds it with them.
+The Medieval pack's houses are of three wealths: 27 hand-built houses (nine poor, nine middle, nine rich) make seven in ten, the others come from its house grammar; the rich ones stand by the square and the poor ones out on the edges, and lanes are joined by cross lanes halfway out. Houses stand 1 to 3 blocks from their neighbours (1 or 2 from 80 %
+density), on plots every 4 to 11 blocks along each side of its lanes.
 
 ### Building: Selection for buildings
 

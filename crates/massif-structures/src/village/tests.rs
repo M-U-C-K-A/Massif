@@ -288,8 +288,11 @@ fn buildings_face_the_road_keep_apart_and_follow_the_rules() {
     let c = st.site.centres[0];
     for p in &b.placed {
         let d = (dist2([p.door[0], p.door[2]], c) as f32).sqrt();
+        // (A well by whichever square is nearest.)
+        let near = st.site.centres.iter().map(|q| (dist2([p.door[0], p.door[2]], *q) as f32).sqrt()).fold(f32::MAX, f32::min);
         match p.kind.as_str() {
-            "church" | "well" => assert!(d <= 60.0, "{} at {d}", p.kind),
+            "church" => assert!(d <= 60.0, "{} at {d}", p.kind),
+            "well" => assert!(near <= 60.0, "{} at {near}", p.kind),
             "farm" | "watchtower" => assert!(d >= 24.0, "{} at {d}", p.kind),
             _ => {}
         }
@@ -1013,12 +1016,17 @@ fn measure_hills_village(japanese: bool, main_road: bool) -> Vec<String> {
     let floor = |x: i32, z: i32| built.heights.get(&(x, z)).copied().unwrap_or_else(|| Hills::h(x, z));
     let road = st.roads.cells(&st.area);
     let mut faults = Vec::new();
+    // The path before each door, at the door's level.
+    let fronts: std::collections::HashSet<(i32, i32)> = st.buildings.placed.iter().flat_map(|p| {
+        let (f, s) = (p.front(), p.facing.step());
+        [(f[0], f[1]), (f[0] + s[0], f[1] + s[1])]
+    }).collect();
     // Path cells higher than every path cell beside them.
     let raised: Vec<(i32, i32)> = road
         .keys()
         .copied()
         .filter(|&(x, z)| {
-            let n: Vec<i32> = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|(dx, dz)| (x + dx, z + dz)).filter(|c| road.contains_key(c)).map(|(a, b)| floor(a, b)).collect();
+            let n: Vec<i32> = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|(dx, dz)| (x + dx, z + dz)).filter(|c| road.contains_key(c) || fronts.contains(c)).map(|(a, b)| floor(a, b)).collect();
             !n.is_empty() && n.iter().all(|h| floor(x, z) > *h)
         })
         .collect();
@@ -1084,7 +1092,7 @@ fn measure_hills_village(japanese: bool, main_road: bool) -> Vec<String> {
                 (2..=4).contains(&d) && !(meet && b.points.iter().chain(&a.points).any(|q| near(p, q) <= 6 && b.points.contains(q) && a.points.iter().any(|r| near(r, q) <= 1)))
             }).count();
             if close >= 10 {
-                faults.push(format!("two lanes side by side for {close} blocks, by {:?}", a.points.first()));
+                faults.push(format!("two lanes side by side for {close} blocks, by {:?} ({:?}, {} long; {:?} from {:?}, {} long)", a.points.first(), a.kind, a.points.len(), b.kind, b.points.first(), b.points.len()));
             }
         }
     }
@@ -1104,4 +1112,58 @@ fn a_japanese_village_fits_the_hills() {
     let alone = measure_hills_village(true, false);
     let road = measure_hills_village(true, true);
     assert!(alone.is_empty() && road.is_empty(), "forecourt alone: {alone:#?}\nwith a sandō: {road:#?}");
+}
+
+/// A Medieval village as laid, block by block: every glass pane between
+/// two walls joins those two and no other side, whichever way its building
+/// turned.
+#[test]
+fn a_built_village_s_panes_run_along_their_walls() {
+    use super::plan::Plan;
+    let t = Temp::new("panes");
+    let root = super::medieval::write_medieval_pack(&t.0).unwrap();
+    let themes = read_pack(&root).unwrap();
+    let th = &themes[0];
+    let ground = flat();
+    let rect = BlockRect::new(0, 0, 240, 240);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mark = massif_core::settlements::Mark { step: "square".into(), shape: massif_core::settlements::Shape::Point([120, 120]) };
+    let plan: Plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
+    let req = request(th, rect, &inside, Params { density: 0.7, plan: Some(Box::new(plan)), ..Params::default() });
+    let built = build(None, &ground, &req).unwrap();
+    let s = &built.structure;
+    let mut world: std::collections::HashMap<[i32; 3], String> = std::collections::HashMap::new();
+    let r = s.columns();
+    let mut col = Vec::new();
+    for z in r.z0..r.z1 {
+        for x in r.x0..r.x1 {
+            s.column(x, z, &mut col);
+            for &(y, k) in &col {
+                world.insert([x, y, z], s.palette[k as usize].clone());
+            }
+        }
+    }
+    let prop = |st: &str, key: &str| st.split_once('[').and_then(|(_, r)| r.trim_end_matches(']').split(',').find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == key).map(|(_, v)| v.to_owned())));
+    let mut bad = Vec::new();
+    let mut seen = 0;
+    for (p, st) in &world {
+        if !st.starts_with("minecraft:glass_pane") {
+            continue;
+        }
+        let wall = |dx: i32, dz: i32| world.get(&[p[0] + dx, p[1], p[2] + dz]).is_some_and(|o| !o.contains("air") && !o.contains("trapdoor") && !o.contains("pane") && !o.contains("door") && !o.contains("tulip") && !o.contains("poppy") && !o.contains("cornflower") && !o.contains("bluet") && !o.contains("torch"));
+        let (ax, az) = (wall(1, 0) && wall(-1, 0), wall(0, 1) && wall(0, -1));
+        if ax == az {
+            continue;
+        }
+        seen += 1;
+        let t = |k: &str| prop(st, k).as_deref() == Some("true");
+        // Joined along its wall; across it only to a block standing there,
+        // as the game joins it.
+        let ok = if ax { t("east") && t("west") && (!t("north") || wall(0, -1)) && (!t("south") || wall(0, 1)) } else { t("north") && t("south") && (!t("east") || wall(1, 0)) && (!t("west") || wall(-1, 0)) };
+        if !ok {
+            bad.push(format!("{p:?}: {st}"));
+        }
+    }
+    println!("{seen} panes between two walls");
+    assert!(seen > 50 && bad.is_empty(), "{} of {seen} panes wrong: {:#?}", bad.len(), &bad[..bad.len().min(10)]);
 }

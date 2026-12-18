@@ -70,6 +70,48 @@ pub struct Village {
     /// roads, zones, enclosures and points.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<Mark>,
+    /// What the user set for it in the Villages panel, over its pack's.
+    #[serde(default, skip_serializing_if = "Settings::is_default")]
+    pub settings: Settings,
+    /// The settings and the draw it was last built with: built with
+    /// others, it is to be built again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_with: Option<(Settings, u64)>,
+}
+
+/// A village's own settings, over its Village Pack's: each none keeps the
+/// pack's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// How built up, 0.2 (sparse) to 1 (dense).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub density: Option<f32>,
+    /// How many buildings; none: as many as its area or its roads hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buildings: Option<u32>,
+    /// From poor, small houses (−1) to rich, large ones (+1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wealth: Option<f32>,
+    /// The width of its main roads, in blocks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub road_width: Option<i32>,
+    /// Gardens behind its houses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gardens: Option<bool>,
+}
+
+impl Settings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Village {
+    /// Built, but with other settings or another draw than it has now.
+    pub fn to_rebuild(&self) -> bool {
+        self.built && self.built_with.as_ref().is_some_and(|(s, seed)| *s != self.settings || *seed != self.seed)
+    }
 }
 
 /// What the user drew for one step of a Village Pack's layout.
@@ -1180,7 +1222,7 @@ mod tests {
         let mut s = Settlements::default();
         let vid = s.take_id();
         let did = s.take_id();
-        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new() });
+        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
         let bid = s.take_id();
         s.buildings.push(Building::new(bid, [10, 64, 10], BuildingSource::Architecture { pack: "preview".into(), style: "House".into() }));
         s.settle(bid);

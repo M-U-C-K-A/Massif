@@ -407,7 +407,9 @@ fn a_village_is_built_from_its_pack_inside_its_outline() {
     let built = built_of(&h, vid);
     assert_eq!(built.len(), 1, "one structure the village owns: {:?}", h.state().tools.village.rt.notes());
     let first = built[0].clone();
-    assert!(first.pieces.len() >= 5, "buildings ({})", first.pieces.len());
+    // Its buildings are the map's, its props the structure's pieces.
+    let houses = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid)).count();
+    assert!(houses >= 5 && !first.pieces.is_empty(), "buildings ({houses}), props ({})", first.pieces.len());
     let share = share_inside(&first, &outline);
     assert!(share > 0.995, "inside the outline ({share:.4})");
     assert!(settlements(&h).villages[0].built, "marked built");
@@ -473,7 +475,7 @@ fn a_village_is_built_from_its_pack_inside_its_outline() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new() });
+        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
         crate::settlements_ui::commit(&mut app.doc, "L", s);
         crate::settlements_ui::build_village(&app.doc, &mut app.tools, id);
         id
@@ -749,7 +751,7 @@ fn a_pack_with_layout_steps_lists_them_as_a_checklist() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks });
+        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None });
         crate::settlements_ui::commit(&mut app.doc, "layout", s);
         app.tools.settle.selected = vec![Item::Village(id)];
         app.tools.settle.step = Some("rich".into());
@@ -1383,6 +1385,10 @@ fn village_on_wooded_hills(pack: &str, road: bool) {
         }
         h.run_steps(5);
         let mut shots: Vec<(String, [f64; 2], f32, f32, f32)> = vec![(format!("{tag}-top"), [230.0, 250.0], 150.0, 1.35, 0.0)];
+        // At street level, among the houses, from the four ways off the square.
+        for (k, at) in [[262.0, 250.0], [230.0, 282.0], [198.0, 250.0], [230.0, 218.0]].into_iter().enumerate() {
+            shots.push((format!("{tag}-street-{k}"), at, 38.0, 0.24, k as f32 * std::f32::consts::FRAC_PI_2 + 0.4));
+        }
         for k in 0..4 {
             shots.push((format!("{tag}-square-{k}"), [230.0, 250.0], 80.0, 0.5, k as f32 * std::f32::consts::FRAC_PI_2));
         }

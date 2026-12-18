@@ -243,6 +243,13 @@ pub struct Params {
     pub margin: i32,
     /// The width of the main roads, if not the theme's.
     pub street_width: Option<i32>,
+    /// Gardens behind the houses, if not as the theme says.
+    pub gardens: Option<bool>,
+    /// How the houses are spaced: 1 (the default) on plots every few blocks,
+    /// 1 to 3 blocks from their neighbours, tried a little along the road;
+    /// 0 as the graph's released village nodes space them (plots every 15
+    /// to 25 blocks, a margin kept round each house and round the next).
+    pub spacing: u8,
     /// Layers of foundation, if not the theme's.
     pub foundation: Option<i32>,
     /// Villagers in each house, if not the theme's.
@@ -273,7 +280,7 @@ pub fn houses_for(area: massif_core::coords::BlockRect, density: f32) -> u32 {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { houses: None, size_bias: 0.0, road: RoadType::Theme, walls: false, enclosure: walls::Enclosure::WoodenFence, density: 0.6, spread: 0.5, flat: 0.7, fields: 1.0, props: 0.5, mill: MillMode::Auto, max_slope: 10, margin: 1, street_width: None, foundation: None, villagers: None, counts: Vec::new(), houses_by_hand: false, edits: Vec::new(), plan: None }
+        Params { houses: None, size_bias: 0.0, road: RoadType::Theme, walls: false, enclosure: walls::Enclosure::WoodenFence, density: 0.6, spread: 0.5, flat: 0.7, fields: 1.0, props: 0.5, mill: MillMode::Auto, max_slope: 10, margin: 1, street_width: None, gardens: None, spacing: 1, foundation: None, villagers: None, counts: Vec::new(), houses_by_hand: false, edits: Vec::new(), plan: None }
     }
 }
 
@@ -393,7 +400,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                     let lanes = plan::organic(ground, &area, &kept, c, pl.reach.max(40), &taken, main_w, req.seed);
                     r.lines.extend(lanes);
                     // Lanes running beside another end where they meet it.
-                    roads::merge_side_by_side(&mut r.lines, drawn, 3);
+                    roads::merge_side_by_side(&mut r.lines, drawn, 4);
                 } else if pl.side.iter().all(|l| l.len() < 2) {
                     let lanes = roads::side_roads(ground, &area, &blocked, &r.lines, p.spread.clamp(0.0, 1.0), side_w, req.seed);
                     r.lines.extend(lanes);
@@ -532,12 +539,31 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         // The path at each door, and the land just in front of it, at the
         // door's level.
         let mut pins: HashMap<(i32, i32), i32> = HashMap::new();
+        let mut beside = Vec::new();
         for b in &buildings.placed {
             let s = b.facing.step();
             let f = b.front();
             let front = (f[0], f[1]);
-            for c in [front, (front.0 + s[0], front.1 + s[1]), (front.0 + s[1].abs(), front.1 + s[0].abs()), (front.0 - s[1].abs(), front.1 - s[0].abs())] {
-                pins.entry(c).or_insert(b.door[1]);
+            for (k, c) in [front, (front.0 + s[0], front.1 + s[1]), (front.0 + s[1].abs(), front.1 + s[0].abs()), (front.0 - s[1].abs(), front.1 - s[0].abs())].into_iter().enumerate() {
+                // Beside the door, not where it would stand two blocks or
+                // more from a neighbour's pinned path (houses side by side
+                // at different heights): the path steps between them.
+                // Nor beside it more than a block off the land, which the path
+                // beyond could not climb to.
+                let clash = k > 1 && (ground.floor(c.0, c.1) - b.door[1]).abs() > 1 || k > 0 && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| pins.get(&(c.0 + dx, c.1 + dz)).is_some_and(|h| (h - b.door[1]).abs() >= 2));
+                if !clash && !pins.contains_key(&c) {
+                    pins.insert(c, b.door[1]);
+                    if k > 1 {
+                        beside.push(c);
+                    }
+                }
+            }
+        }
+        // (And none left so by a door pinned after it.)
+        for c in beside {
+            let h = pins[&c];
+            if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| pins.get(&(c.0 + dx, c.1 + dz)).is_some_and(|o| (o - h).abs() >= 2)) {
+                pins.remove(&c);
             }
         }
         // The stalls on the square as it is graded, each on its floor.

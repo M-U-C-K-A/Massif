@@ -110,6 +110,10 @@ pub struct Variant {
     /// one twice).
     #[serde(default)]
     pub unique: bool,
+    /// How rich a house it is: −1 poor, 0 middle, 1 rich (the manifest's
+    /// `"wealth": "poor" | "middle" | "rich"`); none: any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wealth: Option<i8>,
 }
 
 impl Variant {
@@ -408,9 +412,11 @@ pub fn plan_of(path: &Path) -> Result<Plan, String> {
             }
         }
     }
-    // Panes, bars, fences and walls saved without their joining states
-    // (a script's schematic) given them, as the game would.
-    if blocks.iter().any(|b| massif_core::connect::lacks_joins(&b.1)) {
+    // Panes, bars, fences and walls joined to what stands beside them, as
+    // the game joins them at the first update: whatever states they were
+    // saved with (none, from a script; or wrong ones, a pane running into
+    // its wall).
+    if blocks.iter().any(|b| massif_core::connect::joining(&b.1)) {
         let mut states: std::collections::HashMap<[i32; 3], String> = blocks.iter().map(|b| (b.0, b.1.clone())).collect();
         massif_core::connect::connect(&mut states);
         for b in &mut blocks {
@@ -463,6 +469,7 @@ struct FileSpec {
     door: Option<[i32; 3]>,
     zones: Option<Vec<String>>,
     unique: Option<bool>,
+    wealth: Option<i8>,
 }
 
 fn file_spec(spec: Option<&serde_json::Value>, file: &Path) -> FileSpec {
@@ -475,6 +482,12 @@ fn file_spec(spec: Option<&serde_json::Value>, file: &Path) -> FileSpec {
         water: f.and_then(|f| f.get("water")).and_then(|v| v.as_bool()),
         zones: f.and_then(|f| f.get("zones")).map(|z| strings(Some(z))),
         unique: f.and_then(|f| f.get("unique")).and_then(|v| v.as_bool()),
+        wealth: f.and_then(|f| f.get("wealth")).and_then(|v| v.as_str()).and_then(|w| match w {
+            "poor" => Some(-1),
+            "middle" => Some(0),
+            "rich" => Some(1),
+            _ => None,
+        }),
         door: f.and_then(|f| f.get("door")).and_then(|v| v.as_array()).and_then(|a| Some([a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32, a.get(2)?.as_i64()? as i32])),
     }
 }
@@ -499,6 +512,7 @@ fn variant(file: &Path, spec: Option<&serde_json::Value>, sizes: &Sizes, foundat
         water: fs.water.unwrap_or(stem.contains("water")),
         zones: fs.zones.unwrap_or_else(|| strings(spec.and_then(|s| s.get("zones")))),
         unique: fs.unique.or_else(|| spec.and_then(|s| s.get("unique")).and_then(|v| v.as_bool())).unwrap_or(false),
+        wealth: fs.wealth,
     };
     Ok((v, plan))
 }

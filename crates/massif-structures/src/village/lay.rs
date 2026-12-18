@@ -517,7 +517,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
             b.set([x, floor, z], "minecraft:air", None);
         }
     }
-    if theme.gardens {
+    if params.gardens.unwrap_or(theme.gardens) {
         lay_gardens(&mut b, &adapted, &road, &footprints, &stages.buildings.placed, seed);
     }
     // Fields: farmland and crops, a row of water every nine.
