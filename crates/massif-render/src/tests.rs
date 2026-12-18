@@ -402,7 +402,7 @@ fn a_night_lit_by_its_blocks() {
     assert!(r.put(built));
     r.flush();
     assert_eq!(r.light_count(), 5, "the glowstone, the lantern, two torches, the redstone torch");
-    let mut night = Light { exposure: 1.6, ..Light::default() };
+    let mut night = Light { exposure: 32.0, ..Light::default() };
     night.set_time(23.0, 172.0, 45.0, 0.0);
     let camera = Camera::orbit([32.0, 16.5, 31.0], 3.4, -0.55, 30.0, 55f32.to_radians());
     r.resize(960, 600);
@@ -1207,4 +1207,111 @@ fn an_exr_keeps_the_light_brighter_than_white() {
     eprintln!("  toward the sun: brightest {brightest:.1}, {over} of {} pixels above 1", back.data.len());
     assert!(brightest > 1.0 && over > 0, "the light above 1 where the sun is: {brightest}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A day's light judged by numbers (MASSIF_SNAPSHOT_DIR, MASSIF_DAY_TAG):
+/// the village at 14:30 (Fair weather) and at 18:15 (Golden hour), a wood
+/// at noon (Clear noon), AgX Punchy, each saved and measured: the shade's
+/// brightness against the sunlit ground's (by a render without the sun),
+/// the clipped pixels, and the glowing blocks' brightness and saturation
+/// (by a render with neither sun nor sky).
+#[test]
+fn a_day_s_light_by_numbers() {
+    let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) else { return };
+    let tag = std::env::var("MASSIF_DAY_TAG").unwrap_or_default();
+    let Some((device, queue)) = device() else {
+        eprintln!("no GPU adapter: skipping");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let cat = massif_assets::load_newest().and_then(Result::ok).map(Arc::new);
+    let world = diorama::sample::village();
+    let sea = world.meta.sea_level as f64;
+    let target = map_source::target_for(cat.as_ref().map(|c| c.version.as_str()));
+    let extent = Extent::of_map(&world, 0, &target).unwrap();
+    let (vx, vz) = diorama::sample::VILLAGE;
+    let materials = Arc::new(Materials::new(cat.clone(), device.limits().max_texture_array_layers as usize));
+    let tiles = map_source::tiles_by_distance(&world, 0, vx as f64, vz as f64);
+    let mut builder = MapBuilder::start(world, 0, target, materials.clone(), tiles);
+    let built = builder.wait_all();
+    let mut r = Renderer::new(&device, &queue, extent);
+    r.sea_level = sea;
+    r.sync_materials(&materials);
+    for b in built {
+        assert!(r.put(b.chunks));
+    }
+    r.resize(1280, 720);
+    let lum = |c: &[f32]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let pass = |r: &mut Renderer, camera: &Camera, light: &Light, n: u32| {
+        r.restart();
+        while r.samples < n {
+            let cmd = r.render(camera, light, false).unwrap();
+            queue.submit([cmd]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        }
+        r.read_samples().unwrap()
+    };
+    let village = {
+        let g = r.surface(vx as f64, vz as f64).unwrap_or(sea);
+        Camera::orbit([vx as f64, g + 3.0, vz as f64], 0.8, -0.22, 75.0, 50f32.to_radians())
+    };
+    let wood = {
+        let (mx, mz) = (vx as f64 + 80.0, vz as f64 + 60.0);
+        let g = r.surface(mx, mz).unwrap_or(sea);
+        Camera::orbit([mx, g + 4.0, mz], 0.8, -0.02, 30.0, 55f32.to_radians())
+    };
+    for (name, preset, camera) in [("village-1430", 1usize, village), ("village-1815", 2, village), ("village-2006", 3, village), ("wood-noon", 0, wood)] {
+        let (hour, mut light) = crate::camera::sky_preset(preset, &Light::default(), sea as f32, sea as f32);
+        light.set_time(hour, 172.0, 45.0, 0.0);
+        light.look = 1;
+        let full = pass(&mut r, &camera, &light, 128);
+        let glow = pass(&mut r, &camera, &Light { sun_strength: 0.0, sky_strength: 0.0, moon: 0.0, cloud_cover: 0.0, ..light }, 16);
+        let tone = light.tone();
+        let shown = tone.map(&full.color);
+        image::save_buffer(dir.join(format!("day-{name}{tag}.png")), &shown, full.width, full.height, image::ColorType::Rgba8).unwrap();
+        let n = (full.width * full.height) as usize;
+        // The light falling on each pixel's surface (its brightness over its
+        // albedo's): the shade the lower of its two humps.
+        let mut glows = Vec::new();
+        let mut lit = Vec::new();
+        let mut clipped = 0;
+        for i in 0..n {
+            let c = &full.color[i * 3..i * 3 + 3];
+            let px = &shown[i * 4..i * 4 + 4];
+            if px[..3].iter().any(|&v| v >= 254) {
+                clipped += 1;
+            }
+            if full.depth[i] > 5000.0 {
+                continue;
+            }
+            let l = lum(c);
+            if lum(&glow.color[i * 3..i * 3 + 3]) > 0.6 * l && lum(&glow.color[i * 3..i * 3 + 3]) > 0.004 {
+                let (mx, mn) = (px[..3].iter().copied().max().unwrap() as f32, px[..3].iter().copied().min().unwrap() as f32);
+                glows.push((lum(&[px[0] as f32, px[1] as f32, px[2] as f32]) / 255.0, if mx > 0.0 { (mx - mn) / mx } else { 0.0 }));
+                continue;
+            }
+            let a = lum(&full.albedo[i * 3..i * 3 + 3]);
+            if a > 0.05 {
+                lit.push((l / a, lum(&[px[0] as f32, px[1] as f32, px[2] as f32]) / 255.0, c[2] / c[0].max(1e-6)));
+            }
+        }
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+        let mut es: Vec<f32> = lit.iter().map(|x| x.0).collect();
+        es.sort_by(f32::total_cmp);
+        let top = es.get(es.len() * 9 / 10).copied().unwrap_or(1.0);
+        let sun: Vec<f32> = lit.iter().filter(|x| x.0 > 0.6 * top).map(|x| x.0).collect();
+        let shadow: Vec<_> = lit.iter().filter(|x| x.0 < 0.35 * top).collect();
+        eprintln!(
+            "{name}{tag}: shade gets {:.1} % of the sunlit light ({:.0} % of the pixels), shown at {:.3}, blue/red {:.2}; sunlit shown at {:.3}; clipped {:.2} %; glowing {} px shown at {:.3}, saturation {:.2}",
+            100.0 * mean(&shadow.iter().map(|s| s.0).collect::<Vec<_>>()) / mean(&sun).max(1e-6),
+            100.0 * shadow.len() as f32 / lit.len().max(1) as f32,
+            mean(&shadow.iter().map(|s| s.1).collect::<Vec<_>>()),
+            mean(&shadow.iter().map(|s| s.2).collect::<Vec<_>>()),
+            mean(&lit.iter().filter(|x| x.0 > 0.6 * top).map(|x| x.1).collect::<Vec<_>>()),
+            100.0 * clipped as f32 / n as f32,
+            glows.len(),
+            mean(&glows.iter().map(|g| g.0).collect::<Vec<_>>()),
+            mean(&glows.iter().map(|g| g.1).collect::<Vec<_>>()),
+        );
+    }
 }

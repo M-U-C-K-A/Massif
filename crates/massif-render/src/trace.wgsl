@@ -47,6 +47,11 @@ const CLASS_SHAPED: u32 = 5u;
 const CLASS_BLADES: u32 = 6u;
 const MAX_STEPS: i32 = 1536;
 const EPS: f32 = 0.004;
+// The glowing blocks' light against the sun's (6 at noon): a lantern a
+// block away gives a fifth of the sun's light, its face a third of the
+// brightness of a sunlit wall; they show from dusk on and by night, exposed
+// for the dark as the looks of the sky are (40 to 60).
+const GLOW: f32 = 0.05;
 // How far a ray that leaves the scene goes through the fog.
 const FAR: f32 = 30000.0;
 
@@ -1226,7 +1231,7 @@ fn cloud_hit(ro: vec3<f32>, rd: vec3<f32>, t_end: f32, seed: ptr<function, u32>)
             let back = smoothstep(0.03, 0.91, -mu);
             let shoulder = mix(1.0, 0.65 + 0.35 * open, back);
             out.t = t;
-            out.light = 0.96 * (SUN_LIGHT * (beam + CLOUD_MULTIPLE * multiple) + fill) * shoulder;
+            out.light = 0.88 * (SUN_LIGHT * (beam + CLOUD_MULTIPLE * multiple) + fill) * shoulder;
             return out;
         }
     }
@@ -1392,7 +1397,7 @@ fn block_light(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, s: Surface, seed: ptr<f
         return vec3<f32>(0.0);
     }
     let level = f32(glow >> 24u) / 15.0;
-    let intensity = level * level * 24.0 * P.media.z;
+    let intensity = level * level * 24.0 * GLOW * P.media.z;
     return brdf(s, n, v, l, unpack_rgb(glow) * intensity / d2) * f32(count);
 }
 
@@ -1676,7 +1681,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
         surf.diffuse = surf.albedo * (1.0 - metal) * occlusion * (1.0 - transmit);
         guide(surf.albedo, ns, hit.t);
         if (emission > 0.0) {
-            sum += capped(throughput * surf.albedo * emission * 4.0 * P.media.z, bounce);
+            sum += capped(throughput * surf.albedo * emission * 4.0 * GLOW * P.media.z, bounce);
         }
         if (((m.y >> 21u) & 1u) != 0u) {
             // A glowing block seen: by the eyes, or by a bounce from too far
@@ -1686,7 +1691,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
                 // Its bright pixels glow (a torch's flame, not its stick).
                 let level = f32(glow >> 24u) / 15.0;
                 let bright = smoothstep(0.35, 0.7, max(tex.r, max(tex.g, tex.b)));
-                sum += capped(throughput * surf.albedo * (8.0 * level * bright * P.media.z), bounce);
+                sum += capped(throughput * surf.albedo * (8.0 * level * bright * GLOW * P.media.z), bounce);
             }
         }
         let v = -rd;

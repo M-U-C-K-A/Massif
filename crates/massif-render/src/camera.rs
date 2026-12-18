@@ -242,13 +242,13 @@ pub fn sky_preset(k: usize, light: &Light, sea: f32, valley: f32) -> (f32, Light
     };
     let (hour, l) = match k {
         // A deep blue sky over clear air.
-        0 => (12.5, Light { haze: 0.6, exposure: 0.9, ..base }),
+        0 => (12.5, Light { haze: 0.6, exposure: 1.3, ..base }),
         // Fair-weather cumulus: flat grey bases, bright rounded tops, blue
         // between them.
-        1 => (14.5, Light { haze: 0.9, cloud_cover: 0.36, cloud_thickness: 800.0, cloud_density: 0.04, cloud_size: 2200.0, exposure: 1.0, ..base }),
+        1 => (14.5, Light { haze: 0.9, cloud_cover: 0.36, cloud_thickness: 800.0, cloud_density: 0.022, cloud_size: 2200.0, exposure: 1.35, ..base }),
         // The sun low and warm through a light haze that glows round it,
         // scattered clouds lit gold on the side facing it.
-        2 => (18.3, Light { sun_tint: [1.0, 0.9, 0.76], haze: 1.8, haze_g: 0.86, cloud_cover: 0.34, cloud_thickness: 900.0, cloud_density: 0.035, cloud_size: 2000.0, exposure: 1.8, ..base }),
+        2 => (18.3, Light { sun_tint: [1.0, 0.9, 0.76], haze: 1.8, haze_g: 0.86, cloud_cover: 0.34, cloud_thickness: 900.0, cloud_density: 0.035, cloud_size: 2000.0, exposure: 2.2, ..base }),
         // Twilight and moonlight are a thousand and some hundred thousand
         // times dimmer than day: exposed for them, as a camera would be.
         3 => (20.1, Light { haze: 1.2, exposure: 60.0, ..base }),

@@ -1,0 +1,3 @@
+**A truer daylight in the Render**
+
+The Render's lanterns, torches and windows no longer glow orange in broad daylight: their light is now as much fainter than the sun's as a real lantern's, so that at 2 pm they hardly show and from dusk on they light the walls and paths around them, rather than washing a whole village in orange light at the blue hour. Clear noon and Fair weather are exposed a little brighter, so that the shade under trees is no longer near black; the Fair weather clouds are thinner and less white; Golden hour is exposed brighter; AgX's Punchy look is less saturated, so that wood and grass no longer turn orange.

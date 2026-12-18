@@ -3899,7 +3899,10 @@ area draws the viewport at a time; a second one says where it is.
   **Blur** of what is not in focus (0: all sharp) and the distance it is
   **Sharp at**, which **Pick the sharp point** then a click in the view
   (or a Shift-click at any time) sets.
-- **Image**: how much the glowing blocks **Glow**, the light's
+- **Image**: how much the glowing blocks **Glow** (their light is as
+  much fainter than the sun's as a lantern's is: by day it hardly shows,
+  from dusk on it lights the walls and paths around, the looks of the
+  evening and the night being exposed for the dark), the light's
   **Bounces**, **Clamp indirect** (the most light a bounce brings, 10 at
   first: rare bright paths cut down, so that the image settles sooner with
   fewer bright specks, for a little less light; 0 for no limit),

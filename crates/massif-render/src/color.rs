@@ -67,7 +67,7 @@ impl Tone {
     pub fn params(&self) -> [f32; 4] {
         let name = looks(self.view).get(self.look as usize).copied().unwrap_or("None");
         let (c, sat, grey) = match name {
-            "Punchy" => (2.5, 1.35, 0.0),
+            "Punchy" => (2.5, 1.2, 0.0),
             "Greyscale" => (2.2, 1.0, 1.0),
             n => (contrast(n), 1.0, 0.0),
         };
