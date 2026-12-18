@@ -2447,6 +2447,9 @@ tree here and there on Grassland.
 - **Keep away from blocks**: nothing laid within a distance of what is
   listed, as a brush's Keep away (Any structure at first: the villages
   laid in the same run count, so their fences and paths stay clear).
+  Whatever this says, nothing grows on a structure's own blocks or two
+  blocks round them; a built village's gardens and the land between its
+  lanes get their trees, and the forest comes up to its edge.
 
 The preview reads a sample of the map and says how much of the land each
 family covers, the layers it paints and how many village sites it found.

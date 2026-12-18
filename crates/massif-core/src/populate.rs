@@ -646,6 +646,37 @@ fn vegetation_of(reg: &Registry) -> Vec<Option<(f32, f32)>> {
     out
 }
 
+/// The columns a structure's blocks stand in, grown by a margin: a
+/// village's roads, square and buildings, not the gardens and woods
+/// between them that its bounds take in.
+struct Taken {
+    rect: BlockRect,
+    cells: Vec<bool>,
+}
+
+impl Taken {
+    fn of(s: &crate::structures::Structure, margin: i32) -> Taken {
+        let rect = s.columns().expand(margin);
+        let w = rect.width().max(0) as usize;
+        let mut cells = vec![false; w * rect.depth().max(0) as usize];
+        for &(x, z) in s.tops().keys() {
+            for dz in -margin..=margin {
+                for dx in -margin..=margin {
+                    let (cx, cz) = (x + dx - rect.x0, z + dz - rect.z0);
+                    if cx >= 0 && cz >= 0 && (cx as usize) < w && cz < rect.depth() {
+                        cells[cz as usize * w + cx as usize] = true;
+                    }
+                }
+            }
+        }
+        Taken { rect, cells }
+    }
+
+    fn contains(&self, x: i32, z: i32) -> bool {
+        self.rect.contains(x, z) && self.cells[(z - self.rect.z0) as usize * self.rect.width() as usize + (x - self.rect.x0) as usize]
+    }
+}
+
 // ------------------------------------------------------------- the noise --
 
 /// Noise in patches, made even: a share `s` of the land is under `s`,
@@ -770,7 +801,7 @@ struct Chooser<'a> {
     /// (see [`VEGETATION`]).
     vegetation: Vec<Option<(f32, f32)>>,
     /// Where structures stand: no trees nor plants there.
-    taken: Vec<BlockRect>,
+    taken: Vec<Taken>,
     woods: Patches,
     clumps: Patches,
     kinds: Patches,
@@ -797,7 +828,7 @@ impl<'a> Chooser<'a> {
             soily: reg.terrains.iter().map(|t| t.strata.first().is_some_and(|s| s.blocks.iter().any(|b| crate::registry::is_soil(&reg.blocks[b.0.0 as usize].state)))).collect(),
             vegetation: vegetation_of(reg),
             kit,
-            taken: dim.structures.iter().map(|s| BlockRect::new(s.min[0] - 2, s.min[2] - 2, s.max[0] + 3, s.max[2] + 3)).collect(),
+            taken: dim.structures.iter().map(|s| Taken::of(s, 2)).collect(),
             woods: Patches::new(seed, 1),
             clumps: Patches::new(seed, 2),
             kinds: Patches::new(seed, 3),
