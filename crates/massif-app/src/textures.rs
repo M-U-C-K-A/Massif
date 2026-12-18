@@ -536,7 +536,8 @@ fn ground_shade(m0: u32, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if ((w & 8u) == 0u) {
         return vec3<f32>(1.0);
     }
-    return ground_patch(p.xz) * ground_jitter(vec2<i32>(floor(p.xz)));
+    let d = distance(p, g.eye.xyz);
+    return ground_patch(p.xz, d) * ground_jitter(vec2<i32>(floor(p.xz)), d);
 }
 
 /// `uv` turned `quarters` (tops only: sides stay upright) and mirrored.

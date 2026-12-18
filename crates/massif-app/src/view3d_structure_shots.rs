@@ -735,6 +735,11 @@ fn the_medieval_church_s_roof_in_both_views() {
     // The whole village from high and oblique, as one looks over it.
     let tag = std::env::var("MASSIF_SHOT_TAG").unwrap_or_default();
     shot_over(&mut h, &dir, &format!("village-high{tag}"), (c[0], c[2]), 0.0, 0.7, 0.75, 150.0);
+    // The ground's shade from far over the whole map, and close on a field.
+    let centre = [((lo.x + hi.x + 1) * 64) as f64, ((lo.z + hi.z + 1) * 64) as f64];
+    let field = (c[0] + 70.0, c[2] + 40.0);
+    shot_over(&mut h, &dir, &format!("ground-far{tag}"), (centre[0], centre[1]), 0.0, 0.7, 0.95, 900.0);
+    shot_over(&mut h, &dir, &format!("ground-close{tag}"), field, 0.0, 0.7, 0.32, 24.0);
     h.state_mut().layout.show_side(crate::layout::Side::Render);
     h.run_steps(3);
     let eye = [c[0] + reach * 0.6, c[1] + reach * 0.15, c[2] + reach * 0.75];
@@ -757,25 +762,29 @@ fn the_medieval_church_s_roof_in_both_views() {
         h.step();
     }
     eprintln!("{}: {:?}", out.display(), h.state().render_side.saved());
-    let (yaw, pitch, d) = (0.7f64, 0.75f64, 150.0f64);
-    let eye = [c[0] + d * pitch.cos() * yaw.sin(), c[1] + d * pitch.sin(), c[2] + d * pitch.cos() * yaw.cos()];
-    for _ in 0..2 {
-        h.state_mut().render_side.set_view(eye, [c[0], church.min[1] as f64, c[2]]);
-        h.run_steps(3);
-        let started = std::time::Instant::now();
-        while h.state().render_side.building() && started.elapsed().as_secs() < 300 {
-            h.step();
-            std::thread::sleep(std::time::Duration::from_millis(5));
+    let ground = |x: f64, z: f64| h.state().doc.world.dims[0].ground().view(TilePos::containing(x as i32, z as i32)).map_or(64.0, |v| v.top.get(massif_core::coords::local_index(x as i32, z as i32)) as f64);
+    let views = [(format!("village-high{tag}"), [c[0], church.min[1] as f64, c[2]], 0.75f64, 150.0f64), (format!("ground-far{tag}"), [centre[0], ground(centre[0], centre[1]), centre[1]], 0.95, 900.0), (format!("ground-close{tag}"), [field.0, ground(field.0, field.1), field.1], 0.32, 24.0)];
+    for (name, at, pitch, d) in views {
+        let yaw = 0.7f64;
+        let eye = [at[0] + d * pitch.cos() * yaw.sin(), at[1] + d * pitch.sin(), at[2] + d * pitch.cos() * yaw.cos()];
+        for _ in 0..2 {
+            h.state_mut().render_side.set_view(eye, at);
+            h.run_steps(3);
+            let started = std::time::Instant::now();
+            while h.state().render_side.building() && started.elapsed().as_secs() < 300 {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
+        let out = dir.join(format!("{name}-render.png"));
+        let _ = std::fs::remove_file(&out);
+        h.state_mut().render_side.save_still(out.clone(), [1600, 900], 32);
+        let started = std::time::Instant::now();
+        while h.state().render_side.saving() && started.elapsed().as_secs() < 600 {
+            h.step();
+        }
+        eprintln!("{}: {:?}", out.display(), h.state().render_side.saved());
     }
-    let out = dir.join(format!("village-high{tag}-render.png"));
-    let _ = std::fs::remove_file(&out);
-    h.state_mut().render_side.save_still(out.clone(), [1600, 900], 32);
-    let started = std::time::Instant::now();
-    while h.state().render_side.saving() && started.elapsed().as_secs() < 600 {
-        h.step();
-    }
-    eprintln!("{}: {:?}", out.display(), h.state().render_side.saved());
 }
 
 /// The Render Viewport in Preview (the 3D view's image, the default) and

@@ -1544,7 +1544,8 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             // Natural ground a little lighter or darker in wide patches,
             // as the 3D views draw it.
             if (top && (look.z & 2u) != 0u) {
-                tint *= ground_patch(p.xz) * ground_jitter(vec2<i32>(floor(p.xz)));
+                let gd = distance(p, P.eye.xyz);
+                tint *= ground_patch(p.xz, gd) * ground_jitter(vec2<i32>(floor(p.xz)), gd);
             }
             if (hit.axis == 0) {
                 tangent = vec3<f32>(0.0, 0.0, select(1.0, -1.0, rd.x < 0.0));
