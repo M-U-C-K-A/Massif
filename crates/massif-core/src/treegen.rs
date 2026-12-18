@@ -543,6 +543,33 @@ struct Grower<'a> {
     height: f32,
 }
 
+/// A grand spruce's own layout: its first branches near the ground, many
+/// short ones, a wider base and its needles in uneven sprays. A separate
+/// hash stream keeps it independent of the order of the trees. Other
+/// species keep the shared rules.
+fn canopy(p: &TreeParams) -> Option<TreeParams> {
+    use TreePreset::*;
+    if p.scale != TreeScale::Grand || !p.form.is_alive() {
+        return None;
+    }
+    let tree = TreePreset::of(p)?;
+    // First branch as a share of trunk, number of scaffolds, reach,
+    // cluster radius and departure angle.
+    let (base, count, span, radius, angle) = match tree {
+        Spruce => (0.16, 43, 0.20, 1.34, 96.0),
+        _ => return None,
+    };
+    let jitter = |k| hash3(k, 0, 0, p.seed ^ 0x5ca1_ab1e) * 2.0 - 1.0;
+    let mut q = p.clone();
+    q.start = base + 0.045 * jitter(0);
+    q.branches = (count as f32 * (1.0 + 0.13 * jitter(1))).round() as u8;
+    q.length = span * (1.0 + 0.12 * jitter(2));
+    q.angle = angle + 4.0 * jitter(3);
+    q.leaf_size = radius * (1.0 + 0.08 * jitter(4));
+    q.crook *= 1.0 + 0.22 * jitter(5);
+    Some(q)
+}
+
 impl Grower<'_> {
     /// Grow a branch of `level` (1 = a limb from the trunk) from `start`
     /// along `dir`, `length` long and `radius` wide where it starts.
@@ -975,6 +1002,11 @@ fn axis(d: V) -> u8 {
 
 /// Grow a tree. The same settings and seed give the same tree.
 pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
+    // All changes precede voxelisation and the connectivity / decay pass.
+    // The user's own shapes, game scale, dead forms and unlisted species
+    // retain the original stream, including its order of random draws.
+    let tuned = canopy(p);
+    let p = tuned.as_ref().unwrap_or(p);
     let fine = p.fine();
     // A tree of another form grows bare, then withers.
     let bare;
@@ -995,6 +1027,29 @@ pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
         }
     }
     let (mut sk, height, top, growth) = skeleton(p);
+    if tuned.is_some() {
+        // Keep the collars; thin the distal segments continuously. Never
+        // narrow below the finest wood supported by this block set.
+        let min = if fine { 0.25 } else { 0.5 };
+        for s in sk.wood.iter_mut().filter(|s| s.level > 0) {
+            let at = |d: f32, r: f32| {
+                let t = (d / s.length.max(0.01)).clamp(0.0, 1.0);
+                min + (r - min).max(0.0) * (1.0 - t * t)
+            };
+            let d = sub(s.b, s.a);
+            s.ra = at(s.along - dot(d, d).sqrt(), s.ra);
+            s.rb = at(s.along, s.rb);
+        }
+        // Thin upper and lower surfaces into irregular sprays with a
+        // shared windward side. Keep small pads whole near the leader.
+        for (i, (c, radius)) in sk.clumps.iter_mut().enumerate() {
+            if *radius > 1.0 {
+                let light = vnoise(c[0] * 0.24, c[1] * 0.24, c[2] * 0.18, p.seed ^ 0x5a17);
+                *radius *= 0.76 + 0.46 * light;
+                c[2] += (hash3(i as i32, 0, 0, p.seed) - 0.5) * 0.52;
+            }
+        }
+    }
     let fallen = p.form == Form::Fallen;
     // (A grown conifer's trunk stands plumb, as a pine's or a fir's does.)
     if growth && matches!(p.crown, Crown::Umbrella | Crown::Cone) && !fallen {
@@ -1162,7 +1217,7 @@ pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
     let seed = p.seed;
     // Holes as large as the clumps make them: wider in a giant's crown.
     let cell = (p.leaf_size * 0.75).max(1.6);
-    let holes = 0.12 + 0.3 * (1.0 - p.leaf_density.clamp(0.0, 1.0));
+    let holes = (if tuned.is_some() { 0.18 } else { 0.12 }) + 0.3 * (1.0 - p.leaf_density.clamp(0.0, 1.0));
     // Clumps smaller near the trunk, so that the limbs show under the crown.
     let spread = sk.clumps.iter().map(|(c, _)| c[0].hypot(c[1])).fold(1.0f32, f32::max);
     // (A clump of negative radius is one kept whole near the trunk.)
