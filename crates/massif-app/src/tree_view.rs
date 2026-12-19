@@ -610,10 +610,14 @@ impl Atlas {
         if let Some(i) = self.keys.iter().position(|(k, t)| k == key && *t == tint) {
             return i;
         }
+        // A texture coloured already (a mod's autumn leaves, which the mod
+        // colours itself) is not tinted again: the grass's or the foliage's
+        // green over orange would make it black.
+        let tinted = |t: &massif_assets::Texture| if coloured(t) { t.clone() } else { t.tinted(tint) };
         let t = match cat.texture(key) {
-            Some(t) => t.tinted(tint),
+            Some(t) => tinted(t),
             None => match lib.and_then(|l| l.texture(key)) {
-                Some(t) => t.tinted(tint),
+                Some(t) => tinted(&t),
                 None => return 0,
             },
         };
@@ -650,6 +654,21 @@ impl Atlas {
         }
         (egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), cols)
     }
+}
+
+/// Whether a texture has colours of its own, rather than the greys the
+/// game tints (by the biome's grass or foliage): the mean saturation of its
+/// visible pixels over a quarter.
+fn coloured(t: &massif_assets::Texture) -> bool {
+    let (mut sum, mut n) = (0.0f32, 0u32);
+    for p in t.rgba.as_chunks::<4>().0 {
+        if p[3] > 16 {
+            let (hi, lo) = (p[0].max(p[1]).max(p[2]) as f32, p[0].min(p[1]).min(p[2]) as f32);
+            sum += if hi > 0.0 { (hi - lo) / hi } else { 0.0 };
+            n += 1;
+        }
+    }
+    n > 0 && sum / n as f32 > 0.25
 }
 
 /// Where `st` (0 to 1 across tile `k`) is in the atlas.
@@ -983,7 +1002,7 @@ pub fn picture(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32
             let near = ix < sw && iy < sh && lit_depth[iy * sw + ix] > sz + 0.08;
             shade += if near { 0.0 } else { 0.2 };
         }
-        let k = 0.66 + 0.34 * shade;
+        let k = 0.72 + 0.28 * shade;
         let c = [tex.r(), tex.g(), tex.b()].map(|v| v as f32);
         let l = [vc.r(), vc.g(), vc.b()].map(|v| v as f32 / 255.0);
         let px = [0, 1, 2].map(|i| (c[i] * l[i] * k).min(255.0) as u8);
