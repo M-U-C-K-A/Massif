@@ -451,6 +451,8 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
             }
             None => roads::roads(ground, &area, &site, &blocked, theme, p, seed),
         };
+        // A village laid out from a plan: its roads' columns side by side.
+        roads.joined = plan.is_some();
         if let Some(j) = &jigsaw {
             roads.extra.extend(j.streets.iter().copied());
         }
@@ -592,13 +594,102 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
             }
             let [dx, dz] = b.facing.step();
             let ahead = (1..=6).map(|k| (front[0] + dx * k, front[1] + dz * k)).find(|p| cells.contains_key(p));
-            let Some((x, z)) = ahead.or_else(|| cells.keys().min_by_key(|c| (dist2([c.0, c.1], front), **c)).copied()) else { continue };
-            if dist2([x, z], front) > 40 * 40 {
-                continue;
+            // The road ahead of the door, else the nearest ones: the first a
+            // way on free, dry land reaches.
+            let mut near: Vec<(i32, i32)> = cells.keys().copied().filter(|c| dist2([c.0, c.1], front) <= 40 * 40).collect();
+            near.sort_unstable_by_key(|c| (dist2([c.0, c.1], front), *c));
+            let free = |[x, z]: [i32; 2]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1;
+            for (x, z) in ahead.into_iter().chain(near.into_iter().step_by(7).take(8)) {
+                let path = roads::route(ground, &area, &taken, front, [x, z], 1);
+                if path.is_empty() || !path.iter().all(|&c| free(c)) {
+                    continue;
+                }
+                // Side by side, not corner to corner: a step across is
+                // walked round one of its two sides.
+                let mut prev: Option<[i32; 2]> = None;
+                for c in path {
+                    if let Some(p) = prev
+                        && p[0] != c[0]
+                        && p[1] != c[1]
+                    {
+                        let side = [[c[0], p[1]], [p[0], c[1]]].into_iter().find(|&s| free(s)).unwrap_or([c[0], p[1]]);
+                        roads.extra.push((side[0], side[1]));
+                    }
+                    roads.extra.push((c[0], c[1]));
+                    prev = Some(c);
+                }
+                // Its end beside the road it meets, not at its corner.
+                if let Some(e) = prev
+                    && ![[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|d| cells.contains_key(&(e[0] + d[0], e[1] + d[1])))
+                    && let Some(d) = [[1, 1], [1, -1], [-1, 1], [-1, -1]].into_iter().find(|d| cells.contains_key(&(e[0] + d[0], e[1] + d[1])))
+                {
+                    let side = [[e[0] + d[0], e[1]], [e[0], e[1] + d[1]]].into_iter().find(|&s| free(s)).unwrap_or([e[0] + d[0], e[1]]);
+                    roads.extra.push((side[0], side[1]));
+                }
+                break;
             }
-            let path = roads::route(ground, &area, &taken, front, [x, z], 1);
-            if path.iter().all(|&[x, z]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1) {
-                roads.extra.extend(path.into_iter().map(|[x, z]| (x, z)));
+        }
+        // Every piece of road joined to the rest: a lane cut where buildings
+        // stand, a doorstep's path, each led to the nearest other piece.
+        for _ in 0..12 {
+            let cells = roads.cells(&area);
+            let mut part: HashMap<(i32, i32), usize> = HashMap::new();
+            let mut sizes: Vec<usize> = Vec::new();
+            let mut keys: Vec<(i32, i32)> = cells.keys().copied().collect();
+            keys.sort_unstable();
+            for &c in &keys {
+                if part.contains_key(&c) {
+                    continue;
+                }
+                let k = sizes.len();
+                let mut todo = vec![c];
+                part.insert(c, k);
+                let mut n = 0;
+                while let Some((x, z)) = todo.pop() {
+                    n += 1;
+                    for d in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let q = (x + d.0, z + d.1);
+                        if cells.contains_key(&q) && !part.contains_key(&q) {
+                            part.insert(q, k);
+                            todo.push(q);
+                        }
+                    }
+                }
+                sizes.push(n);
+            }
+            if sizes.len() < 2 {
+                break;
+            }
+            let main = (0..sizes.len()).max_by_key(|&k| (sizes[k], std::cmp::Reverse(k))).expect("two parts");
+            let free = |[x, z]: [i32; 2]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1;
+            let mut joined = false;
+            for k in (0..sizes.len()).filter(|&k| k != main) {
+                // The closest pair of columns between it and the rest.
+                let own: Vec<(i32, i32)> = keys.iter().copied().filter(|c| part[c] == k).collect();
+                let Some((a, b)) = own.iter().step_by((own.len() / 24).max(1)).flat_map(|&a| keys.iter().filter(|c| part[*c] != k).map(move |&b| (a, b))).min_by_key(|&(a, b)| (dist2([a.0, a.1], [b.0, b.1]), a, b)) else { continue };
+                if dist2([a.0, a.1], [b.0, b.1]) > 40 * 40 {
+                    continue;
+                }
+                let path = roads::route(ground, &area, &taken, [a.0, a.1], [b.0, b.1], 1);
+                if path.is_empty() || !path.iter().all(|&c| free(c) || cells.contains_key(&(c[0], c[1]))) {
+                    continue;
+                }
+                let mut prev: Option<[i32; 2]> = None;
+                for c in path {
+                    if let Some(p) = prev
+                        && p[0] != c[0]
+                        && p[1] != c[1]
+                    {
+                        let side = [[c[0], p[1]], [p[0], c[1]]].into_iter().find(|&s| free(s)).unwrap_or([c[0], p[1]]);
+                        roads.extra.push((side[0], side[1]));
+                    }
+                    roads.extra.push((c[0], c[1]));
+                    prev = Some(c);
+                }
+                joined = true;
+            }
+            if !joined {
+                break;
             }
         }
         roads.extra.sort_unstable();

@@ -142,7 +142,7 @@ pub fn roads(ground: &dyn Ground, area: &Area, blocked: &Cells, plan: &Plan, cen
             lines.push(Road { points: line, kind: RoadKind::Side, width: side_w });
         }
     }
-    (Roads { lines, extra: Vec::new(), drawn }, drawn)
+    (Roads { lines, extra: Vec::new(), drawn, joined: false }, drawn)
 }
 
 /// The sides of the first square the buildings of the centre take, by

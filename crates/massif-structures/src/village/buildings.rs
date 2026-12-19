@@ -485,7 +485,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             let margin = params.margin.clamp(0, 8) + if plot.kind.is_some() && !legacy { 0 } else { gap };
             // On free land of the area, apart from the others, not too steep.
             // Never over a road drawn by hand.
-            let drawn_cells: std::collections::HashSet<(i32, i32)> = if plot.kind.is_some() { super::roads::Roads { lines: roads.lines[..roads.drawn.min(roads.lines.len())].to_vec(), extra: Vec::new(), drawn: 0 }.cells(area).into_keys().collect() } else { Default::default() };
+            let drawn_cells: std::collections::HashSet<(i32, i32)> = if plot.kind.is_some() { super::roads::Roads { lines: roads.lines[..roads.drawn.min(roads.lines.len())].to_vec(), extra: Vec::new(), drawn: 0, joined: roads.joined }.cells(area).into_keys().collect() } else { Default::default() };
             let free = |b: &BBox| -> bool {
                 let (mut lo, mut hi) = (i32::MAX, i32::MIN);
                 for z in b.min[2] - margin..=b.max[2] + margin {
@@ -641,7 +641,10 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
 /// The land under each of `placed`, to its floor (its door's), and under
 /// `fields` to theirs: each column's new height, in order.
 pub fn levelled(placed: &[Placement], fields: &[Field], ground: &dyn Ground) -> Vec<([i32; 2], i32)> {
-    let mut heights = level_under(placed.iter().map(|p| (p.bbox(), p.door[1])), ground, 4);
+    // The fields flat to a block round them, sloping to the land over 8
+    // more; the buildings' slopes of 4 winning where they meet.
+    let mut heights = level_under(fields.iter().map(|f| (BBox { min: [f.rect[0] - 1, f.floor, f.rect[1] - 1], max: [f.rect[2] + 1, f.floor, f.rect[3] + 1] }, f.floor)), ground, 8);
+    heights.extend(level_under(placed.iter().map(|p| (p.bbox(), p.door[1])), ground, 4));
     for f in fields {
         for z in f.rect[1] - 1..=f.rect[3] + 1 {
             for x in f.rect[0] - 1..=f.rect[2] + 1 {

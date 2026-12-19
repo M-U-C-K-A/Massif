@@ -89,7 +89,10 @@ tool in hand, or of what is selected.
   then goes round them. The square, its corners rounded and its rim
   ragged, lies at the height of the land, graded smoothly, its stalls on
   it at its level. Paths follow the ground, smoothed, a block at most
-  from one to the next; every door has a path to it, and each building's
+  from one to the next, their blocks side by side (never corner to corner);
+  every door has a path to it, joined to the streets as every lane cut
+  short by the buildings is, fields slope to the land round them over a
+  few blocks, and each building's
   door stands at the height of the path in front of it, the land under
   the rest levelled. Buildings face the roads on levelled ground, standing
   back a few blocks where a road runs at an angle; props line the roads.

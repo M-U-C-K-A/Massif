@@ -40,6 +40,10 @@ pub struct Roads {
     /// How many of `lines`, the first, were drawn by hand.
     #[serde(default)]
     pub drawn: usize,
+    /// Its diagonal steps joined by the column beside them (see
+    /// [`Roads::cells`]); off for the graph's released village nodes.
+    #[serde(default)]
+    pub joined: bool,
 }
 
 impl Roads {
@@ -64,7 +68,11 @@ impl Roads {
                 let rim = dx.abs() == h || dz.abs() == h || ax * ax + az * az > (rad - 1) * (rad - 1);
                 ax * ax + az * az <= rad * rad && !(rim && (x.wrapping_mul(73_856_093) ^ z.wrapping_mul(19_349_663)).rem_euclid(3) == 0)
             };
-            for &[x, z] in &r.points {
+            // A step across its line walked round its side: its columns
+            // side by side, never corner to corner.
+            let corners = r.points.windows(2).filter(|w| self.joined && w[0][0] != w[1][0] && w[0][1] != w[1][1]).map(|w| [w[1][0], w[0][1]]);
+            let points: Vec<[i32; 2]> = r.points.iter().copied().chain(corners).collect();
+            for &[x, z] in &points {
                 for dz in lo..=hi {
                     for dx in lo..=hi {
                         if !round(dx, dz, x + dx, z + dz) {
@@ -215,7 +223,7 @@ pub fn roads(ground: &dyn Ground, area: &Area, site: &Site, blocked: &Cells, the
         let lanes = side_roads(ground, area, blocked, &lines, spread, side_w, seed);
         lines.extend(lanes);
     }
-    Roads { lines, extra: Vec::new(), drawn: 0 }
+    Roads { lines, extra: Vec::new(), drawn: 0, joined: false }
 }
 
 /// Side roads every 26–42 blocks along the main roads of `lines`, 20–46

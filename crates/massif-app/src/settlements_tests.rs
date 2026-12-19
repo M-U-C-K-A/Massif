@@ -1973,3 +1973,298 @@ fn a_whole_village_moves_grows_and_turns() {
     eprintln!("moved house: origin y {}, land {land}, sunk {sunk}", b.origin[1]);
     assert_eq!(b.origin[1], land - sunk, "its foundation in the ground");
 }
+
+/// The buildings of village `vid` with doors, and those none of whose
+/// doors a path joins to its streets: for each door, the cells either side
+/// of it out of its building's footprint and up to 3 blocks on, a path
+/// block within a block of them joined, path to path, to a street.
+fn doors_off_the_streets(h: &Harness<'_, MassifApp>, vid: massif_core::settlements::Id) -> (usize, Vec<[i32; 2]>) {
+    use std::collections::{HashSet, VecDeque};
+    let doc = &h.state().doc;
+    let v = doc.dimension().settlements.village(vid).cloned().unwrap();
+    // A column with a path block in it (a lantern or a flower may stand
+    // on it).
+    let mut path = HashSet::new();
+    let mut col = Vec::new();
+    // The village's structure, and its buildings' (a building's box may
+    // take in the path at its door).
+    let models: Vec<massif_core::structures::Structure> = doc.dimension().settlements.buildings.iter().filter(|b| b.village == Some(vid)).filter_map(|b| b.model_structure(0, "")).collect();
+    for st in doc.dimension().structures.iter().filter(|s| s.owner == Some(Item::Village(vid))).map(|s| &**s).chain(models.iter()) {
+        for (c, _) in st.tops() {
+            col.clear();
+            st.column(c.0, c.1, &mut col);
+            if col.iter().any(|(_, k)| { let b = &st.palette[*k as usize]; ["dirt_path", "gravel", "cobble", "stone_brick", "andesite", "coarse_dirt", "mud_brick", "packed_mud", "_slab", "_stairs"].iter().any(|p| b.contains(p)) }) {
+                path.insert([c.0, c.1]);
+            }
+        }
+    }
+    let mut reached: HashSet<[i32; 2]> = HashSet::new();
+    let mut queue: VecDeque<[i32; 2]> = v.streets.iter().copied().collect();
+    reached.extend(v.streets.iter().copied());
+    while let Some([x, z]) = queue.pop_front() {
+        for d in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let n = [x + d[0], z + d[1]];
+            if path.contains(&n) && reached.insert(n) {
+                queue.push_back(n);
+            }
+        }
+    }
+    let mut doors = 0;
+    let mut off = Vec::new();
+    for b in doc.dimension().settlements.buildings.iter().filter(|b| b.village == Some(vid) && b.model.is_some()) {
+        let f = b.footprint();
+        let inside = |c: [i32; 2]| c[0] >= f.min[0] && c[0] <= f.max[0] && c[1] >= f.min[1] && c[1] <= f.max[1];
+        let mut seen = HashSet::new();
+        let Some(st) = b.model_structure(0, "") else { continue };
+        let mut found = Vec::new();
+        for x in f.min[0]..=f.max[0] {
+            for z in f.min[1]..=f.max[1] {
+                col.clear();
+                st.column(x, z, &mut col);
+                if col.iter().any(|(_, k)| { let s = &st.palette[*k as usize]; s.contains("_door") && !s.contains("trapdoor") }) {
+                    found.push([x, 0, z]);
+                }
+            }
+        }
+        found.retain(|p| seen.insert([p[0], p[2]]));
+        if found.is_empty() {
+            continue;
+        }
+        doors += 1;
+        // Out of its footprint (a porch, a recess), then up to 3 blocks on.
+        let ok = found.iter().any(|p| [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|d| {
+            let Some(k) = (1..=24).find(|k| !inside([p[0] + d[0] * k, p[2] + d[1] * k])) else { return false };
+            (k..k + 3).map(|k| [p[0] + d[0] * k, p[2] + d[1] * k]).any(|c| (-1..=1).any(|dx| (-1..=1).any(|dz| reached.contains(&[c[0] + dx, c[1] + dz]))))
+        }));
+        if !ok {
+            // The paths joined to its doors, how many and how far from a street.
+            let mut comp: HashSet<[i32; 2]> = HashSet::new();
+            let mut q: VecDeque<[i32; 2]> = found.iter().flat_map(|p| (-4..=4).flat_map(move |dx| (-4..=4).map(move |dz| [p[0] + dx, p[2] + dz]))).filter(|c| path.contains(c)).collect();
+            comp.extend(q.iter().copied());
+            while let Some([x, z]) = q.pop_front() {
+                for d in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+                    let n = [x + d[0], z + d[1]];
+                    if path.contains(&n) && comp.insert(n) {
+                        q.push_back(n);
+                    }
+                }
+            }
+            let near = comp.iter().flat_map(|c| v.streets.iter().map(move |s| (s[0] - c[0]).abs().max((s[1] - c[1]).abs()))).min();
+            eprintln!("  {} at {:?}: doors {:?}; {} path cells joined, {near:?} from a street line", b.name, f, found.iter().map(|p| [p[0], p[2]]).collect::<Vec<_>>(), comp.len());
+            off.push([found[0][0], found[0][2]]);
+        }
+    }
+    (doors, off)
+}
+
+/// The steps in the land round village `vid`, out of its buildings: the
+/// columns whose ground is 2 blocks or more off a neighbour's, within its
+/// bounds and 12 blocks round. Those between two levelled columns are
+/// counted (terraces between plots); those at the edge of the land
+/// levelled, where `natural` still holds, listed, the worst first
+/// (`(drop, [x, z])`).
+fn land_steps(h: &Harness<'_, MassifApp>, vid: massif_core::settlements::Id, natural: &std::collections::HashMap<[i32; 2], i32>) -> (usize, Vec<(i32, [i32; 2])>) {
+    let doc = &h.state().doc;
+    let s = &doc.dimension().settlements;
+    let f = s.bounds_of(Item::Village(vid)).unwrap().grown(12);
+    let under: Vec<massif_core::settlements::Footprint> = s.buildings.iter().filter(|b| b.village == Some(vid)).map(|b| b.footprint().grown(1)).collect();
+    let free = |x: i32, z: i32| !under.iter().any(|u| x >= u.min[0] && x <= u.max[0] && z >= u.min[1] && z <= u.max[1]);
+    let g = |x: i32, z: i32| crate::settlements_ui::ground(doc, x, z);
+    let mut out = Vec::new();
+    let mut inner = 0;
+    for x in f.min[0]..f.max[0] {
+        for z in f.min[1]..f.max[1] {
+            if !free(x, z) {
+                continue;
+            }
+            let here = g(x, z);
+            for (a, b) in [(x + 1, z), (x, z + 1)] {
+                let d = (g(a, b) - here).abs();
+                if !free(a, b) || d < 2 {
+                    continue;
+                }
+                // At the edge of the land levelled: one side as it was.
+                let kept = |x: i32, z: i32, h: i32| natural.get(&[x, z]) == Some(&h);
+                if kept(x, z, here) || kept(a, b, g(a, b)) {
+                    out.push((d, [x, z]));
+                } else {
+                    inner += 1;
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.cmp(a));
+    (inner, out)
+}
+
+/// The user's case: the Alpine range sample, a Medieval village with no
+/// main road, its frame grown from a corner, then built again. Every door
+/// reaches a street.
+#[test]
+fn an_alpine_village_grown_and_built_again_reaches_every_door() {
+    builtin_packs_dir();
+    let world = {
+        let mut s = harness_with(ThemeChoice::Dark, 1.0);
+        s.run_steps(3);
+        s.state_mut().has_map = false;
+        s.state_mut().open_home(crate::home::Page::NewMap);
+        s.run_steps(3);
+        let started = std::time::Instant::now();
+        s.get_by_label("Alpine range").click();
+        s.run_steps(2);
+        while s.state().sample.is_some() || !s.state().jobs.is_empty() {
+            assert!(started.elapsed().as_secs() < 180, "the sample was not made");
+            s.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        s.state().doc.world.clone()
+    };
+    let mut h = app(Tool::Structure);
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    // Where the user put theirs.
+    let at = [150.0, -100.0];
+    {
+        let app = h.state_mut();
+        app.doc = crate::doc::Document::new(world, None, 51);
+        app.map_cache.invalidate_all();
+        app.view3d.invalidate_all();
+    }
+    h.run_steps(4);
+    let natural: std::collections::HashMap<[i32; 2], i32> = {
+        let doc = &h.state().doc;
+        (-180..180).flat_map(|i| (-180..180).map(move |j| [at[0] as i32 + i, at[1] as i32 + j])).map(|c| (c, crate::settlements_ui::ground(doc, c[0], c[1]))).collect()
+    };
+    new_village_of(&mut h, "Medieval");
+    zoom(&mut h, 1.6, at);
+    h.run_steps(3);
+    click(&mut h, at[0], at[1]);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    assert!(settlements(&h).village(vid).unwrap().marks.iter().all(|m| !matches!(m.shape, massif_core::settlements::Shape::Line(_))), "no main road");
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 120);
+    h.state_mut().tools.select(Tool::Selection);
+    for m in h.state_mut().maps.values_mut() {
+        m.mode = crate::map_render::MapMode::TrueColour;
+    }
+    zoom(&mut h, 1.1, at);
+    h.run_steps(4);
+    let (doors, off) = doors_off_the_streets(&h, vid);
+    eprintln!("built: {doors} buildings with doors, {} off the streets: {off:?}", off.len());
+    save(&mut h, "alpine-built");
+    // The frame grown from its corner by half, as the user did.
+    h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
+    h.run_steps(2);
+    let f = massif_core::settlements::bounds(&settlements(&h).village(vid).unwrap().outline).unwrap();
+    let corner = screen_of(&h, f.max[0] as f64 + 1.0, f.max[1] as f64 + 1.0) + egui::vec2(4.0, 4.0);
+    let c = [(f.min[0] + f.max[0]) as f64 / 2.0, (f.min[1] + f.max[1]) as f64 / 2.0];
+    let out = (corner - screen_of(&h, c[0], c[1])) * 0.5;
+    drag_screen(&mut h, corner, corner + out, None);
+    settle_jobs(&mut h, 120);
+    let g = massif_core::settlements::bounds(&settlements(&h).village(vid).unwrap().outline).unwrap();
+    assert!(g.max[0] - g.min[0] > f.max[0] - f.min[0] + 30, "grown: {f:?} to {g:?}");
+    // Then Build it again.
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 120);
+    let n = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid) && b.model.is_some()).count();
+    let streets = settlements(&h).village(vid).unwrap().streets.len();
+    let (doors, off) = doors_off_the_streets(&h, vid);
+    let (inner, steps) = land_steps(&h, vid, &natural);
+    eprintln!("land steps of 2+ blocks: {inner} between plots, {} at the edge of the land levelled (worst {:?})", steps.len(), &steps[..steps.len().min(8)]);
+    eprintln!("grown and built again: {n} buildings, {streets} street cells, {doors} buildings with doors, {} off the streets: {off:?}", off.len());
+    zoom(&mut h, 0.9, at);
+    h.run_steps(6);
+    save(&mut h, "alpine-grown-built-again");
+    for (k, p) in off.iter().enumerate() {
+        zoom(&mut h, 4.0, [p[0] as f64, p[1] as f64]);
+        h.run_steps(6);
+        save(&mut h, &format!("alpine-off-door-{k}"));
+    }
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
+        // Three houses on the steepest land, from their side at the height
+        // of a player: their foundations against the slope, as built, then
+        // as 1.6.0 set a house it moved (on the land, its foundation over it).
+        let mut houses: Vec<(i32, massif_core::settlements::Id, [i32; 2], u8)> = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid) && b.name.starts_with("House") && b.model.as_ref().is_some_and(|m| m.sunk > 0)).map(|b| {
+            let f = b.footprint();
+            let doc = &h.state().doc;
+            let g = |x, z| crate::settlements_ui::ground(doc, x, z);
+            let drop = [g(f.min[0] - 2, f.min[1] - 2), g(f.max[0] + 2, f.min[1] - 2), g(f.min[0] - 2, f.max[1] + 2), g(f.max[0] + 2, f.max[1] + 2)];
+            (drop.iter().max().unwrap() - drop.iter().min().unwrap(), b.id, f.centre().map(|v| v as i32), ((f.max[0] - f.min[0]).max(f.max[1] - f.min[1]) / 2) as u8)
+        }).collect();
+        houses.sort_by_key(|h| std::cmp::Reverse(h.0));
+        houses.truncate(3);
+        eprintln!("houses on the steepest land: {:?}", houses.iter().map(|h| (h.0, h.2)).collect::<Vec<_>>());
+        let side = |h: &mut Harness<'_, MassifApp>, name: &str| {
+            {
+                let app = h.state_mut();
+                app.tools.settle.selected.clear();
+                let mid = *app.maps.keys().next().expect("a map area");
+                app.layout.current_mut().root.set_editor(mid, crate::layout::EditorKind::View3d);
+                app.layout.current_mut().maximized = Some(mid);
+            }
+            for (k, (_, _, c, half)) in houses.iter().enumerate() {
+                {
+                    let app = h.state_mut();
+                    app.doc.world.meta.fly.entry("3d".into()).or_default().through = true;
+                    let doc = &app.doc;
+                    // From down the slope, a little to the side.
+                    let g = |x: i32, z: i32| crate::settlements_ui::ground(doc, x, z) as f32;
+                    let down = [g(c[0] - 10, c[1]) - g(c[0] + 10, c[1]), g(c[0], c[1] - 10) - g(c[0], c[1] + 10)];
+                    let yaw = down[0].atan2(down[1]) + 0.45;
+                    // Aimed at the foot of its downhill wall.
+                    let len = (down[0] * down[0] + down[1] * down[1]).sqrt().max(1e-3);
+                    let r = *half as f32 + 1.0;
+                    let foot = [c[0] as f32 + down[0] / len * r, c[1] as f32 + down[1] / len * r];
+                    let y = g(foot[0] as i32, foot[1] as i32) as f64 + 2.0;
+                    for v in std::iter::once(&mut app.view3d).chain(app.extra3d.iter_mut()) {
+                        v.mode = crate::map_render::MapMode::TrueColour;
+                        v.invalidate_all();
+                        v.go_to(doc, c[0] as f64, c[1] as f64, false);
+                        v.camera.target = [foot[0] as f64, y, foot[1] as f64];
+                        v.camera.distance = 20.0;
+                        v.camera.pitch = 0.16;
+                        v.camera.yaw = yaw;
+                        v.through_blocks = true;
+                    }
+                }
+                for _ in 0..200 {
+                    h.step();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                save(h, &format!("{name}-{k}"));
+            }
+            let app = h.state_mut();
+            let mid = *app.maps.keys().next().expect("a map area");
+            app.layout.current_mut().maximized = None;
+            app.layout.current_mut().root.set_editor(mid, crate::layout::EditorKind::Map);
+        };
+        side(&mut h, "foundations-after");
+        let steps = h.state().doc.history.undo_count();
+        {
+            let app = h.state_mut();
+            let mut st = (*app.doc.dimension().settlements).clone();
+            for (_, id, _, _) in &houses {
+                let b = st.building_mut(*id).unwrap();
+                let sunk = b.model.as_ref().map_or(0, |m| m.sunk);
+                b.origin[1] += sunk;
+                b.moved = true;
+            }
+            crate::settlements_ui::commit(&mut app.doc, "Move", st);
+        }
+        h.run_steps(3);
+        side(&mut h, "foundations-before");
+        for _ in steps..h.state().doc.history.undo_count() {
+            h.state_mut().doc.undo();
+        }
+    }
+    assert!(streets > 200, "{streets} street cells");
+    assert!(off.is_empty(), "doors off the streets: {off:?}");
+}
