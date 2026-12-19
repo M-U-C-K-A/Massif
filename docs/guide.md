@@ -3910,7 +3910,7 @@ area draws the viewport at a time; a second one says where it is.
   **Bounces**, **Clamp indirect** (the most light a bounce brings, 10 at
   first: rare bright paths cut down, so that the image settles sooner with
   fewer bright specks, for a little less light; 0 for no limit),
-  and **Denoise**.
+  and **Denoise the viewport**.
 - **Color Management**, as Blender's: the **Display Device** (sRGB), the
   **View Transform** (Standard, Khronos PBR Neutral, **AgX** at first,
   Filmic, Filmic Log, False Color, Raw), its **Look** (AgX: None, Punchy,
@@ -3922,7 +3922,7 @@ area draws the viewport at a time; a second one says where it is.
   compresses only the brightest; False Color shows the exposure in bands
   (grey is mid grey, green a stop under, yellow two over, red the
   brightest). Written from the transforms' public descriptions.
-- **Denoise** (on at first) smooths the grain of the first samples away
+- **Denoise the viewport** (on at first) smooths the grain of the first samples away
   while they add up, as Cycles' viewport denoising does: an edge-avoiding
   filter guided by what each pixel's rays first meet (its colour, which
   way it faces, how far it is), which keeps the textures and the edges of
@@ -3983,7 +3983,7 @@ area draws the viewport at a time; a second one says where it is.
   the **Format** (PNG or OpenEXR), **Save to** (a folder, where each image
   is saved under the naming of Settings without asking; Ask each time
   opens the dialog), the **Samples a pixel** (more: cleaner and slower) and
-  **Denoise** (for an image of few samples: past some 128 it changes
+  **Denoise the saved image** (for an image of few samples: past some 128 it changes
   nothing), then **Save image…** draws the image a band of rows at a time,
   the view showing it as it comes, with its progress and **Cancel**; it is
   written as a PNG, or as an **OpenEXR**: the light
@@ -3991,7 +3991,7 @@ area draws the viewport at a time; a second one says where it is.
   in half floats (`R`, `G`, `B`, `A`), above 1 where it is brighter than
   white, with the denoiser's guides as layers of the same file:
   `Depth.Z` (blocks from the camera, 32-bit), `Normal.X/Y/Z` and
-  `Albedo.R/G/B`. It is denoised by Open Image Denoise when **Denoise** is
+  `Albedo.R/G/B`. It is denoised by Open Image Denoise when **Denoise the saved image** is
   on and it is there. A size larger than the graphics card can draw is
   refused.
 - **Scene**: tiles built, chunks, the time they took, the graphics
@@ -4020,8 +4020,8 @@ area draws the viewport at a time; a second one says where it is.
   Timeline as small diamonds under the camera's.
 - The Render panels are in Blender's sections, each folded away by a
   click on its title: **Style**, **Sampling** (the **Viewport samples** the view
-  stops at, **Denoise**, **Clamp indirect**), **Light Paths** (bounces,
-  glow), **Color Management**, **Grass**, **Output: image** and **Output:
+  stops at, **Denoise the viewport**, **Clamp indirect**), **Light Paths** (bounces,
+  glow), **Color Management**, **Grass**, **Image** and **Output:
   animation**.
 - The Timeline answers Blender's keys (not while a field is being typed
   in): **Space** plays and pauses, **I** (or **K**) keeps a keyframe at

@@ -1861,8 +1861,8 @@ impl RenderSide {
             row(ui, tr!("Samples a pixel"), |ui| {
                 ui.add(Field::new(&mut self.still_samples, 16..=4096).logarithmic(true));
             });
-            row(ui, tr!("Denoise"), |ui| {
-                crate::widgets::switch(ui, &mut self.still_denoise).on_hover_text(tr!("Denoise the image before it is saved"));
+            row(ui, tr!("Denoise the saved image"), |ui| {
+                crate::widgets::switch(ui, &mut self.still_denoise);
             });
         });
         let ready = self.scene.is_some() && self.orbit.is_some() && self.view_px != [0; 2];
@@ -1952,7 +1952,7 @@ impl RenderSide {
             row(ui, tr!("Viewport samples"), |ui| {
                 ui.add(Field::new(&mut self.most_samples, 16..=16384).logarithmic(true)).on_hover_text(tr!("The view stops adding samples there"));
             });
-            row(ui, tr!("Denoise"), |ui| {
+            row(ui, tr!("Denoise the viewport"), |ui| {
                 crate::widgets::switch(ui, &mut self.denoise).on_hover_text(tr!("Smooth the grain of the first samples away while they add up, the textures kept sharp"));
             });
             row(ui, tr!("Clamp indirect"), |ui| {
