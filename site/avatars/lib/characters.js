@@ -44,9 +44,10 @@ export const BUILT_IN = [
     colors: { base: '#A5D34A', shade: '#6E9E31', mid: '#86B43B', light: '#C8EF75', accent: '#E9FFC2', eyes: '#211E1B' },
     body: 'M18 146 Q15 141 21 132 L42 99 Q45 94 52 89 L76 74 Q80 72 83 66 L98 38 Q101 32 108 34 L126 39 Q132 41 136 49 L151 78 L174 115 Q178 122 174 129 L162 150 Q158 158 147 160 L63 175 Q55 176 48 171 Z',
     facets: [
-      { role: 'shade', d: 'M107 33 L128 86 L147 121 L147 160 L178 153 L185 90 L136 27 Z' },
       { role: 'light', d: 'M18 119 Q48 118 68 99 Q86 78 96 75 Q110 68 128 68 L137 78 Q111 77 103 83 Q92 88 80 103 Q61 127 26 132 Z' },
       { role: 'mid', d: 'M17 136 Q49 135 70 122 Q85 112 94 100 Q107 82 133 84 L139 91 Q117 90 106 103 Q95 120 79 131 Q54 148 18 148 Z' },
+      // The side face goes over the stripes, so they stop at the ridge as on the 3D mascot.
+      { role: 'shade', d: 'M107 33 L128 86 L147 121 L147 160 L178 153 L185 90 L136 27 Z' },
     ],
     extra: null,
     eyes: { left: [100, 109], right: [123, 105], w: 14, h: 24, rot: 12 },
