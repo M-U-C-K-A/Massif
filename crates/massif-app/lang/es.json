@@ -4489,9 +4489,6 @@
   "Covered area": "Porche",
   "Cell width": "Ancho de celda",
   "Jetty": "Voladizo",
-  "Short window": "Baja",
-  "Tall window": "Alta",
-  "No window": "Sin",
   "Market stall": "Puesto de mercado",
   "Farmhouse": "Granja",
   "Workshop": "Taller",
@@ -4513,5 +4510,6 @@
   "One": "Uno",
   "Across": "Ancho",
   "Floors": "Plantas",
-  " cells": " celdas"
+  " cells": " celdas",
+  "Short": "Bajo"
 }

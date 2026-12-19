@@ -4611,9 +4611,6 @@
   "Covered area": "Auvent",
   "Cell width": "Côté d'une cellule",
   "Jetty": "Encorbellement",
-  "Short window": "Basse",
-  "Tall window": "Haute",
-  "No window": "Sans",
   "Market stall": "Étal",
   "Farmhouse": "Ferme",
   "Workshop": "Atelier",
@@ -4635,5 +4632,6 @@
   "One": "Un seul",
   "Across": "Largeur",
   "Floors": "Niveaux",
-  " cells": " cellules"
+  " cells": " cellules",
+  "Short": "Bas"
 }

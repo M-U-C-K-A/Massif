@@ -4489,9 +4489,6 @@
   "Covered area": "Alpendre",
   "Cell width": "Largura da célula",
   "Jetty": "Balanço",
-  "Short window": "Baixa",
-  "Tall window": "Alta",
-  "No window": "Sem",
   "Market stall": "Banca de mercado",
   "Farmhouse": "Casa de quinta",
   "Workshop": "Oficina",
@@ -4513,5 +4510,6 @@
   "One": "Um só",
   "Across": "Largura",
   "Floors": "Pisos",
-  " cells": " células"
+  " cells": " células",
+  "Short": "Baixo"
 }

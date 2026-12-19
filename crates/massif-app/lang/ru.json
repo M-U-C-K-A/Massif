@@ -4445,9 +4445,6 @@
   "Covered area": "Навес",
   "Cell width": "Ширина ячейки",
   "Jetty": "Выступ этажа",
-  "Short window": "Низкое",
-  "Tall window": "Высокое",
-  "No window": "Без окна",
   "Market stall": "Рыночный прилавок",
   "Farmhouse": "Фермерский дом",
   "Workshop": "Мастерская",
@@ -4469,5 +4466,6 @@
   "One": "Один",
   "Across": "Ширина",
   "Floors": "Этажи",
-  " cells": " ячеек"
+  " cells": " ячеек",
+  "Short": "Низкие"
 }

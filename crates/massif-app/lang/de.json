@@ -4492,9 +4492,6 @@
   "Covered area": "Überdachung",
   "Cell width": "Zellenbreite",
   "Jetty": "Auskragung",
-  "Short window": "Niedrig",
-  "Tall window": "Hoch",
-  "No window": "Keins",
   "Market stall": "Marktstand",
   "Farmhouse": "Bauernhaus",
   "Workshop": "Werkstatt",
@@ -4516,5 +4513,6 @@
   "One": "Einzeln",
   "Across": "Breite",
   "Floors": "Stockwerke",
-  " cells": " Zellen"
+  " cells": " Zellen",
+  "Short": "Niedrig"
 }

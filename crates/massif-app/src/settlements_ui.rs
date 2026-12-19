@@ -114,6 +114,9 @@ pub struct SettleState {
     /// A building to open in the Building Designer.
     #[serde(skip)]
     pub open_designer: Option<Id>,
+    /// The building the Building Designer is open on (set by the app).
+    #[serde(skip)]
+    pub designing: Option<Id>,
     /// The layout step of the selected village's pack in hand, by its id.
     #[serde(skip)]
     pub step: Option<String>,
@@ -184,6 +187,7 @@ impl Default for SettleState {
             clipboard: Default::default(),
             structure_clip: None,
             open_designer: None,
+            designing: None,
             step: None,
             line: Vec::new(),
             zone_radius: 10.0,
@@ -2330,30 +2334,35 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                             label = Some(tr!("Rename"));
                         }
                     });
-                    widgets::row(ui, tr!("Type"), |ui| {
-                        if let BuildingSource::Architecture { style, .. } = &mut b.source {
-                            let mut chosen = style.clone();
-                            ui.add_enabled_ui(!locked, |ui| {
-                                widgets::combo("selected style").selected_text(tr_style(&chosen)).width((ui.available_width() - ui.spacing().item_spacing.x).clamp(60.0, 150.0)).truncate().show_ui(ui, |ui| {
-                                    for s in STYLES {
-                                        ui.selectable_value(&mut chosen, s.to_owned(), tr_style(s));
-                                    }
+                    let designing = tools.settle.designing == Some(b.id);
+                    if !designing {
+                        widgets::row(ui, tr!("Type"), |ui| {
+                            if let BuildingSource::Architecture { style, .. } = &mut b.source {
+                                let mut chosen = style.clone();
+                                ui.add_enabled_ui(!locked, |ui| {
+                                    widgets::combo("selected style").selected_text(tr_style(&chosen)).width((ui.available_width() - ui.spacing().item_spacing.x).clamp(60.0, 150.0)).truncate().show_ui(ui, |ui| {
+                                        for s in STYLES {
+                                            ui.selectable_value(&mut chosen, s.to_owned(), tr_style(s));
+                                        }
+                                    });
                                 });
-                            });
-                            if chosen != *style {
-                                *style = chosen.clone();
-                                let (lo, hi) = b.cell_bounds();
-                                b.cells = style_cells(&chosen, hi[0] - lo[0] + 1, (hi[2] - lo[2] + 1).max(1), hi[1] - lo[1] + 1);
-                                label = Some(tr!("Change type"));
+                                if chosen != *style {
+                                    *style = chosen.clone();
+                                    let (lo, hi) = b.cell_bounds();
+                                    b.cells = style_cells(&chosen, hi[0] - lo[0] + 1, (hi[2] - lo[2] + 1).max(1), hi[1] - lo[1] + 1);
+                                    label = Some(tr!("Change type"));
+                                }
+                            } else {
+                                ui.label(b.source.label().to_owned());
                             }
-                        } else {
-                            ui.label(b.source.label().to_owned());
-                        }
-                    });
+                        });
+                    }
                     // A building of a village built from its pack is its
-                    // schematic: no cells, Wealth or draw of its own.
+                    // schematic: no cells, Wealth or draw of its own. Its
+                    // type, wealth and draw are the Building Designer's while
+                    // it is open on it.
                     let cells = b.model.is_none();
-                    if cells {
+                    if cells && !designing {
                         widgets::row(ui, tr!("Wealth"), |ui| {
                             let mut w = b.params.get("wealth").copied().unwrap_or(2.0);
                             if ui.add_enabled(!locked, Field::new(&mut w, 1.0..=5.0).max_decimals(0)).changed() {
@@ -2758,28 +2767,29 @@ impl Designer {
             }
         });
         if self.building.cells.iter().any(|c| c.at == at && c.kind == CellKind::Room) {
-            for (key, label, options) in [
-                ("wall", tr!("Wall"), vec![tr!("Auto"), tr!("Oak"), tr!("Calcite"), tr!("Stone")]),
-                ("windows", tr!("Windows"), vec![tr!("Auto"), tr!("No window"), tr!("Short window"), tr!("Tall window")]),
-                ("roof", tr!("Roof"), vec![tr!("Auto"), "X", "Z", tr!("Half hip")]),
-                ("use", tr!("Room"), vec![tr!("Auto"), tr!("Kitchen"), tr!("Bedroom")]),
-            ] {
-                let name = massif_core::house::rule_key(at, key);
-                let pick = self.building.params.get(&name).copied().unwrap_or_default() as usize;
-                ui.horizontal(|ui| {
-                    ui.add_sized([72.0, 18.0], egui::Label::new(label));
-                    let on: Vec<_> = (0..options.len()).map(|i| i == pick).collect();
-                    if let Some(i) = widgets::button_group(ui, key, &options, &on) {
-                        self.change(|b| {
-                            if i == 0 {
-                                b.params.remove(&name);
-                            } else {
-                                b.params.insert(name, i as f32);
-                            }
-                        });
-                    }
-                });
-            }
+            widgets::well(ui, |ui| {
+                for (key, label, options) in [
+                    ("wall", tr!("Wall"), vec![tr!("Auto"), tr!("Oak"), tr!("Calcite"), tr!("Stone")]),
+                    ("windows", tr!("Windows"), vec![tr!("Auto"), tr!("None"), tr!("Short"), tr!("Tall")]),
+                    ("roof", tr!("Roof"), vec![tr!("Auto"), "X", "Z", tr!("Half hip")]),
+                    ("use", tr!("Room"), vec![tr!("Auto"), tr!("Kitchen"), tr!("Bedroom")]),
+                ] {
+                    let name = massif_core::house::rule_key(at, key);
+                    let pick = self.building.params.get(&name).copied().unwrap_or_default() as usize;
+                    widgets::row(ui, label, |ui| {
+                        let on: Vec<_> = (0..options.len()).map(|i| i == pick).collect();
+                        if let Some(i) = widgets::button_group(ui, key, &options, &on) {
+                            self.change(|b| {
+                                if i == 0 {
+                                    b.params.remove(&name);
+                                } else {
+                                    b.params.insert(name, i as f32);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
         }
         if ui.add_enabled(self.removable(at), egui::Button::new(tr!("Remove cell"))).clicked() {
             self.change(|b| {
@@ -2881,29 +2891,29 @@ impl Designer {
                     self.properties(ui, at);
                 }
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr!("Cell width"));
-                    let on: Vec<_> = (5..=8).map(|n| n == self.building.cell[0]).collect();
-                    if let Some(i) = widgets::button_group(ui, "pitch", &["5 × 5", "6 × 6", "7 × 7", "8 × 8"], &on) {
-                        self.change(|b| {
-                            b.cell[0] = 5 + i as i32;
-                            b.cell[2] = b.cell[0];
-                        });
-                    }
-                });
-                ui.horizontal(|ui| {
-                    for (key, label) in [("jetty", tr!("Jetty")), ("dormer", tr!("Dormer"))] {
-                        let mut on =
-                            self.building.params.get(key).map_or(key == "dormer" && self.building.params.get("wealth").is_some_and(|w| *w >= 2.5), |v| *v > 0.0);
-                        if crate::widgets::checkbox(ui, &mut on, label).changed() {
+                let locked = self.building.locked;
+                // The whole house: its cells' width, its jetty and dormer,
+                // its type, wealth and draw.
+                widgets::well(ui, |ui| {
+                    widgets::row(ui, tr!("Cell width"), |ui| {
+                        let on: Vec<_> = (5..=8).map(|n| n == self.building.cell[0]).collect();
+                        if let Some(i) = widgets::button_group(ui, "pitch", &["5 × 5", "6 × 6", "7 × 7", "8 × 8"], &on) {
                             self.change(|b| {
-                                b.params.insert(key.into(), if on { 1.0 } else { 0.0 });
+                                b.cell[0] = 5 + i as i32;
+                                b.cell[2] = b.cell[0];
                             });
                         }
+                    });
+                    for (key, label) in [("jetty", tr!("Jetty")), ("dormer", tr!("Dormer"))] {
+                        widgets::row(ui, label, |ui| {
+                            let mut on = self.building.params.get(key).map_or(key == "dormer" && self.building.params.get("wealth").is_some_and(|w| *w >= 2.5), |v| *v > 0.0);
+                            if widgets::switch(ui, &mut on).changed() {
+                                self.change(|b| {
+                                    b.params.insert(key.into(), if on { 1.0 } else { 0.0 });
+                                });
+                            }
+                        });
                     }
-                });
-                let locked = self.building.locked;
-                widgets::well(ui, |ui| {
                     widgets::row(ui, tr!("Type"), |ui| {
                         if let BuildingSource::Architecture { style, .. } = &self.building.source {
                             ui.label(tr_style(style));
@@ -2931,8 +2941,7 @@ impl Designer {
             ui.vertical(|ui| {
                 ui.set_width(428.0);
                 ui.horizontal(|ui| {
-                    let [w, _, d] = self.building.size();
-                    ui.label(format!("{}   {w} × {d}", tr!("Floor plan")));
+                    ui.label(tr!("Preview"));
                     if button(ui, theme::with_icon(Icon::RotateCcw, "")).clicked() {
                         self.view = (self.view + 3) % 4;
                     }
@@ -2959,7 +2968,8 @@ impl Designer {
                         self.choose(at);
                     }
                 }
-                ui.label(format!("{}   {} × {} × {}     ·     {} {}", tr!("With roof"), extent[0], extent[2], extent[1], self.building.cells.len(), tr!("cells")));
+                let [w, _, d] = self.building.size();
+                ui.label(format!("{}   {w} × {d}     ·     {}   {} × {} × {}     ·     {} {}", tr!("Floor plan"), tr!("With roof"), extent[0], extent[2], extent[1], self.building.cells.len(), tr!("cells")));
             });
         });
         ui.add_space(8.0);
@@ -3104,13 +3114,12 @@ fn draw_blocks(p: &egui::Painter, rect: Rect, b: &Building, turns: u8, level: i3
         for z in lo[2] - 1..=hi[2] + 1 {
             let (px, pz) = (b.cell[0] - 1, b.cell[2] - 1);
             let [u, v] = view.to_world((x - lo[0]) * px + px / 2, (z - lo[2]) * pz + pz / 2);
-            let q = proj(u as f32 + 0.5, (level * b.cell[1] + 1) as f32, v as f32 + 0.5);
-            // The rear addition buttons must not cover the roof in front of
-            // them. Clamp their targets to a small inset around the stage.
-            let mut q = q;
-            if level == 0 && (u < 0 || v < 0) {
-                q.y = rect.top() + 27.;
+            // A cell behind the house would sit in the air over its roof:
+            // it is added from the plan instead.
+            if u < 0 || v < 0 {
+                continue;
             }
+            let q = proj(u as f32 + 0.5, (level * b.cell[1] + 1) as f32, v as f32 + 0.5);
             if rect.shrink(12.).contains(q) {
                 markers.push(([x, level, z], q));
             }

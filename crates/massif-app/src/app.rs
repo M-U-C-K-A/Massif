@@ -7101,6 +7101,10 @@ impl MassifApp {
         {
             self.dialog = Some(Dialog::BuildingDesigner(Box::new(crate::settlements_ui::Designer::new(b.clone()))));
         }
+        self.tools.settle.designing = match &self.dialog {
+            Some(Dialog::BuildingDesigner(d)) => Some(d.building.id),
+            _ => None,
+        };
         if std::mem::take(&mut self.tools.grow_trees) {
             self.dialog = Some(Dialog::GrowTrees(Box::new(crate::grow_trees::GrowForm::new())));
         }
