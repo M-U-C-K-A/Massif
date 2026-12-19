@@ -5,6 +5,7 @@ import { avatarMarkup, svgDocument, FACES, FACE_NAMES, REST } from './lib/render
 import { BUILT_IN_CLIPS, BUILT_IN_STATES, OVERLAYS, LANES, composeClip } from './lib/clips.js';
 import { Player } from './lib/player.js';
 import * as X from './lib/exporters.js';
+import * as ST from './lib/stickers.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -29,16 +30,33 @@ function rebuildLib() {
 rebuildLib();
 
 const characters = () => [...BUILT_IN, ...customChars];
+// Stickers of the built-in mascots are kept apart; one's own avatars keep theirs in their .avatar.json.
+const builtInStickers = store.get('massif-avatars:stickers', {});
+for (const c of BUILT_IN) c.stickers = (builtInStickers[c.id] || []).map(ST.normalize);
 let current = characters().find((c) => c.id === store.get('massif-avatars:selected', 'communication')) || BUILT_IN[0];
 
 const player = new Player(lib);
-const ui = { tab: 'avatar', photo: false, clipSel: 'Idle_A', stateSel: 'idle', follow: false, pointer: null, composer: null, exp: { kind: 'state', name: 'idle', seconds: 6, format: 'webm', size: 512, fps: 30, background: 'none' }, photoOpts: { face: 'neutral', ry: 0, rx: 0, rz: 0, zoom: 1, background: 'none', color: '#1E2A47', format: 'png', size: 1024 } };
+for (const m of ['playState', 'playClip']) {
+  const f = player[m].bind(player);
+  player[m] = (name) => { f(name); resetStickers(); };
+}
+const ui = { stickerT0: 0, stickerSel: 0, tab: 'avatar', photo: false, clipSel: 'Idle_A', stateSel: 'idle', follow: false, pointer: null, composer: null, exp: { kind: 'state', name: 'idle', seconds: 6, format: 'webm', size: 512, fps: 30, background: 'none' }, photoOpts: { face: 'neutral', ry: 0, rx: 0, rz: 0, zoom: 1, background: 'none', color: '#1E2A47', format: 'png', size: 1024 } };
 let uidN = 0;
 const uid = () => `u${++uidN}`;
 
 function thumb(c, pose = {}, opts = {}) {
-  return `<svg viewBox="${opts.viewBox || '6 6 190 190'}" aria-hidden="true">${avatarMarkup(c, { ...REST, ...pose }, { uid: uid(), face: opts.face || 'neutral', silhouette: opts.silhouette, t: 0.6 })}</svg>`;
+  return `<svg viewBox="${opts.viewBox || '6 6 190 190'}" aria-hidden="true">${avatarMarkup(c, { ...REST, ...pose }, { uid: uid(), face: opts.face || 'neutral', silhouette: opts.silhouette, t: 0.6, stickers: opts.stickers, stickerOpts: { still: true } })}</svg>`;
 }
+
+function saveStickers() {
+  if (BUILT_IN.includes(current)) {
+    builtInStickers[current.id] = current.stickers;
+    store.set('massif-avatars:stickers', builtInStickers);
+  } else saveChars();
+}
+
+// Stickers come in again from the start whenever something new plays.
+function resetStickers() { ui.stickerT0 = player.time; }
 
 function setAccent() {
   const r = document.documentElement.style;
@@ -349,7 +367,37 @@ function viewPhoto() {
   </section>`;
 }
 
-const VIEWS = { avatar: viewAvatar, pose: viewPose, states: viewStates, clips: viewClips, faces: viewFaces, export: viewExport };
+function viewStickers() {
+  const list = current.stickers;
+  const sel = list[ui.stickerSel] ? ui.stickerSel : list.length ? 0 : -1;
+  ui.stickerSel = sel;
+  const s = list[sel];
+  const pre = ST.presets(current).map((p, i) => `<button class="tile clickable" data-preset="${i}" type="button" title="Add this sticker"><div class="frame">${thumb(current, {}, { viewBox: '-38 -52 276 276', stickers: [p], face: p.entrance === 'wiggle' ? 'joyful' : 'happy' })}</div><span class="label">${esc(p.text)}</span></button>`).join('');
+  const items = list.map((x, i) => `<div class="list-item${i === sel ? ' on' : ''}" data-sticker-sel="${i}" style="cursor:pointer"><span><b>${esc(x.text)}</b> <small>${x.place} · ${x.entrance}${x.delay ? ` · ${x.delay} s` : ''}</small></span><button type="button" data-sticker-del="${i}" aria-label="Remove">${icon.x}</button></div>`).join('') || '<p class="note" style="margin:0">No sticker yet: pick a preset or add your own.</p>';
+  const k = current.colors;
+  const swatches = [k.base, k.light, k.shade, k.accent, '#FFD23F', '#FFFFFF'];
+  const editor = s ? `<section class="card"><h2>Edit ${esc(s.text)}</h2>
+    <div class="field" style="border:0"><label>Text</label><input class="text" id="st-text" maxlength="24" value="${esc(s.text)}"></div>
+    <div class="opt-row"><span>Place</span>${seg('st-place', [['above', 'Above'], ['behind', 'Behind'], ['left', 'Left'], ['right', 'Right'], ...(s.place === 'custom' ? [['custom', 'Moved']] : [])], s.place)}</div>
+    <div class="opt-row"><span>Comes in</span>${seg('st-entrance', [['pop', 'Pop'], ['bounce', 'Bounce'], ['type', 'Type on'], ['wiggle', 'Wiggle']], s.entrance)}</div>
+    <div class="opt-row"><span>After</span>${seg('st-delay', [[0, '0 s'], [0.3, '0.3 s'], [0.6, '0.6 s'], [1, '1 s'], [2, '2 s']], s.delay)}</div>
+    <div class="opt-row"><span>Size</span>${seg('st-size', [['s', 'S'], ['m', 'M'], ['l', 'L']], s.size)}</div>
+    <div class="opt-row"><span>Colour</span><span style="display:flex;gap:6px;align-items:center">${swatches.map((c) => `<button type="button" class="swatch${c.toLowerCase() === s.color.toLowerCase() ? ' on' : ''}" data-st-color="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')}<input type="color" id="st-color" value="${s.color}"></span></div>
+    <div class="opt-row"><span>Speech bubble</span><input type="checkbox" class="switch" id="st-bubble" ${s.bubble ? 'checked' : ''}></div>
+    <div class="btn-row"><button class="btn" data-act="st-replay" type="button">${icon.play}Play its entrance</button></div>
+    <p class="note">Drag a sticker on the stage to put it anywhere. Stickers come with every export, and in the .avatar.json.</p>
+  </section>` : '';
+  return `${header('Stickers')}
+  <p class="section-note">Big rounded words that come in with the mascot, like a chat sticker.</p>
+  <section class="card sheet"><div class="card-head"><span>Presets for ${esc(current.name)}</span><small>click to add</small></div>
+    <div class="grid c3">${pre}</div></section>
+  <section class="card"><div class="card-head"><span>On ${esc(current.name)}</span><small>${list.length} / 8</small></div>
+    <div class="list">${items}</div>
+    <div class="btn-row"><button class="btn" data-act="st-add" type="button">${icon.plus}Add a sticker</button>${list.length ? '<button class="btn plain" data-act="st-clear" type="button">Remove all</button>' : ''}</div></section>
+  ${editor}`;
+}
+
+const VIEWS = { avatar: viewAvatar, pose: viewPose, states: viewStates, clips: viewClips, faces: viewFaces, stickers: viewStickers, export: viewExport };
 
 function render() {
   const view = $('#view');
@@ -381,7 +429,7 @@ function frame(now) {
   lastT = now;
   if (!reduceMotion.matches || player.playing) player.tick(reduceMotion.matches ? 0 : dt);
   const { pose, face } = stagePose();
-  stageSvg.innerHTML = avatarMarkup(current, pose, { face, uid: 'stage', shadow: true, t: player.time, silhouette: !ui.photo && ui.stageSil && !!player.handPose });
+  stageSvg.innerHTML = avatarMarkup(current, pose, { face, uid: 'stage', shadow: true, t: player.time, silhouette: !ui.photo && ui.stageSil && !!player.handPose, stickers: current.stickers, stickerT: ui.photo ? 10 : player.time - ui.stickerT0, stickerOpts: { grab: !ui.photo, still: ui.photo } });
   updatePlayer();
   if (face !== lastFace) { lastFace = face; }
   requestAnimationFrame(frame);
@@ -414,6 +462,38 @@ function updatePlayer() {
 // Dragging the avatar turns it, to look at it from another side; a
 // double-click lets it play again.
 let drag = null;
+// A sticker on the stage is dragged where it should go.
+let stickerDrag = null;
+function svgPoint(e) {
+  const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(stageSvg.getScreenCTM().inverse());
+  return [p.x, p.y];
+}
+stageSvg.addEventListener('pointerdown', (e) => {
+  const g = e.target.closest('[data-sticker]');
+  if (!g || ui.photo) return;
+  e.stopImmediatePropagation();
+  const i = +g.dataset.sticker;
+  const s = current.stickers[i];
+  const a = ST.anchor(s);
+  const [x, y] = svgPoint(e);
+  stickerDrag = { i, dx: a.x - x, dy: a.y - y };
+  ui.stickerSel = i;
+  stageSvg.setPointerCapture(e.pointerId);
+}, true);
+stageSvg.addEventListener('pointermove', (e) => {
+  if (!stickerDrag) return;
+  e.stopImmediatePropagation();
+  const s = current.stickers[stickerDrag.i];
+  const [x, y] = svgPoint(e);
+  Object.assign(s, ST.normalize({ ...s, place: 'custom', x: x + stickerDrag.dx, y: y + stickerDrag.dy }));
+}, true);
+stageSvg.addEventListener('pointerup', (e) => {
+  if (!stickerDrag) return;
+  e.stopImmediatePropagation();
+  stickerDrag = null;
+  saveStickers();
+  if (ui.tab === 'stickers') render();
+}, true);
 stageSvg.addEventListener('pointerdown', (e) => {
   if (ui.photo) return;
   const p = player.last.pose;
@@ -500,6 +580,20 @@ view.addEventListener('click', async (e) => {
   if (char) { const c = characters().find((x) => x.id === char.dataset.char); if (c && c !== current) select(c); return; }
   const face = e.target.closest('[data-face]');
   if (face) { setFace(face.dataset.face); return; }
+  const pre = e.target.closest('[data-preset]');
+  if (pre) {
+    if (current.stickers.length >= 8) { toast('Eight stickers at most.'); return; }
+    current.stickers.push(ST.presets(current)[+pre.dataset.preset]);
+    ui.stickerSel = current.stickers.length - 1;
+    saveStickers(); resetStickers(); render();
+    return;
+  }
+  const sdel = e.target.closest('[data-sticker-del]');
+  if (sdel) { current.stickers.splice(+sdel.dataset.stickerDel, 1); saveStickers(); render(); return; }
+  const ssel = e.target.closest('[data-sticker-sel]');
+  if (ssel) { ui.stickerSel = +ssel.dataset.stickerSel; render(); return; }
+  const sw = e.target.closest('[data-st-color]');
+  if (sw) { editSticker({ color: sw.dataset.stColor }); return; }
   const v = e.target.closest('[data-view]');
   if (v) {
     const [, pose, sil] = SHEET[+v.dataset.view];
@@ -540,6 +634,8 @@ view.addEventListener('change', (e) => {
   else if (t.id === 'clip-sel') { ui.clipSel = t.value; ui.composer = null; player.playClip(t.value); render(); }
   else if (t.id === 'exp-name') ui.exp.name = t.value;
   else if (t.id === 'photo-color') ui.photoOpts.color = t.value;
+  else if (t.id === 'st-bubble') editSticker({ bubble: t.checked });
+  else if (t.id === 'st-color') editSticker({ color: t.value });
   else if (t.dataset.act === 'follow') ui.follow = t.checked;
   else if (t.dataset.stepClip !== undefined) { ui.composer.steps[+t.dataset.stepClip].clip = t.value; render(); }
   else if (t.dataset.stepFace !== undefined) { ui.composer.steps[+t.dataset.stepFace].face = t.value || null; }
@@ -549,6 +645,7 @@ view.addEventListener('change', (e) => {
 view.addEventListener('input', (e) => {
   const t = e.target;
   if (t.dataset.pose) setHandPose(t.dataset.pose, parseFloat(t.value));
+  if (t.id === 'st-text') editSticker({ text: t.value || 'HI!' });
   if (t.dataset.photo) { ui.photoOpts[t.dataset.photo] = parseFloat(t.value); t.nextElementSibling.textContent = t.value + (t.dataset.photo === 'zoom' ? '×' : '°'); }
 });
 
@@ -595,6 +692,10 @@ function onSeg(name, v) {
       break;
     case 'photo-format': o.format = v; break;
     case 'photo-size': o.size = +v; break;
+    case 'st-place': editSticker({ place: v }); return;
+    case 'st-entrance': editSticker({ entrance: v }); return;
+    case 'st-delay': editSticker({ delay: +v }); return;
+    case 'st-size': editSticker({ size: v }); return;
   }
   render();
 }
@@ -703,7 +804,26 @@ async function onAct(act, el) {
     case 'photo': openPhoto(); break;
     case 'photo-exit': ui.photo = false; render(); break;
     case 'photo-take': await takePicture(el); break;
+    case 'st-add':
+      if (current.stickers.length >= 8) { toast('Eight stickers at most.'); break; }
+      current.stickers.push(ST.normalize({ text: 'HI!', place: 'above', color: current.colors.base, entrance: 'pop', bubble: true }));
+      ui.stickerSel = current.stickers.length - 1;
+      saveStickers(); resetStickers(); render();
+      break;
+    case 'st-clear': current.stickers.length = 0; saveStickers(); render(); break;
+    case 'st-replay': resetStickers(); break;
   }
+}
+
+function editSticker(change) {
+  const s = current.stickers[ui.stickerSel];
+  if (!s) return;
+  current.stickers[ui.stickerSel] = ST.normalize({ ...s, ...change });
+  saveStickers();
+  // Typing keeps the field as it is; any other change shows the entrance again.
+  if ('text' in change) return;
+  resetStickers();
+  render();
 }
 
 function uniqueId(base) {
@@ -813,10 +933,12 @@ async function exportAnimation(btn) {
 async function takePicture() {
   const o = ui.photoOpts;
   const { pose, face } = stagePose();
-  const half = 112 / o.zoom;
-  const vb = `${100 - half} ${100 - half} ${half * 2} ${half * 2}`;
+  const st = current.stickers.length > 0;
+  const half = (st ? 138 : 112) / o.zoom;
+  const cy = st ? 82 : 100;
+  const vb = `${100 - half} ${cy - half} ${half * 2} ${half * 2}`;
   const bg = o.background === 'none' ? 'none' : o.background === 'stage' ? X.STAGE_BG : o.color;
-  const svg = svgDocument(current, pose, { face, uid: 'photo', size: o.size, viewBox: vb, background: bg, shadow: o.background !== 'none', t: 0.6 });
+  const svg = svgDocument(current, pose, { face, uid: 'photo', size: o.size, viewBox: vb, background: bg, shadow: o.background !== 'none', t: 0.6, stickers: current.stickers, stickerOpts: { still: true } });
   const name = `${current.id}-${face}`;
   if (o.format === 'svg') download(new Blob([svg], { type: 'image/svg+xml' }), `${name}.svg`);
   else download(await X.svgToPng(svg, o.size), `${name}.png`);
@@ -852,10 +974,11 @@ function fromQuery() {
   if (q.has('photo')) { ui.photo = true; if (FACES[q.get('face')]) ui.photoOpts.face = q.get('face'); }
 }
 
+ST.loadFont('fonts/fredoka.woff2');
 fromHash();
 fromQuery();
 setAccent();
 render();
 requestAnimationFrame(frame);
 
-window.massifLab = { lib, player, X, get current() { return current; }, characters, ui, render };
+window.massifLab = { lib, player, X, ST, get current() { return current; }, characters, ui, render };

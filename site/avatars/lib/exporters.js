@@ -3,6 +3,7 @@
 import { avatarMarkup, svgDocument } from './render.js';
 import { Player, rng } from './player.js';
 import { encodeGif, zip } from './encoders.js';
+import { fontCss } from './stickers.js';
 
 export const ANIM_VIEWBOX = '-25 -58 250 250';
 export const STAGE_BG = { gradient: ['#1E2A47', '#090C15'] };
@@ -49,7 +50,7 @@ export function animatedSvg(character, list, { fps, size, background }) {
     else if (i === 0) { values = 'visible;hidden'; times = `0;${r(1 / n)}`; }
     else if (i === n - 1) { values = 'hidden;visible'; times = `0;${r(i / n)}`; }
     else { values = 'hidden;visible;hidden'; times = `0;${r(i / n)};${r((i + 1) / n)}`; }
-    body += `<g visibility="${i === 0 ? 'visible' : 'hidden'}"><animate attributeName="visibility" values="${values}" keyTimes="${times}" dur="${dur}s" calcMode="discrete" repeatCount="indefinite"/>${avatarMarkup(character, f.pose, { face: f.face, uid: `f${i}`, t: f.t, shadow: true })}</g>`;
+    body += `<g visibility="${i === 0 ? 'visible' : 'hidden'}"><animate attributeName="visibility" values="${values}" keyTimes="${times}" dur="${dur}s" calcMode="discrete" repeatCount="indefinite"/>${avatarMarkup(character, f.pose, { face: f.face, uid: `f${i}`, t: f.t, shadow: true, stickers: character.stickers })}</g>`;
   });
   const bg = bgFor(background, character, true);
   let bgm = '';
@@ -58,7 +59,7 @@ export function animatedSvg(character, list, { fps, size, background }) {
       ? `<defs><radialGradient id="bg" cx="50%" cy="55%" r="70%"><stop offset="0" stop-color="${bg.gradient[0]}"/><stop offset="1" stop-color="${bg.gradient[1]}"/></radialGradient></defs><rect x="-25" y="-58" width="250" height="250" fill="url(#bg)"/>`
       : `<rect x="-25" y="-58" width="250" height="250" fill="${bg}"/>`;
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${ANIM_VIEWBOX}"><title>${character.name}</title>${bgm}${body}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${ANIM_VIEWBOX}"><title>${character.name}</title>${character.stickers?.length && fontCss ? `<style>${fontCss}</style>` : ''}${bgm}${body}</svg>`;
 }
 
 function loadImage(svg) {
@@ -79,7 +80,7 @@ export async function rasterFrames(character, list, { size, background, alphaOk,
   const out = [];
   for (let i = 0; i < list.length; i++) {
     const f = list[i];
-    const svg = svgDocument(character, f.pose, { face: f.face, uid: `r${i}`, t: f.t, shadow: true, size, viewBox: ANIM_VIEWBOX, background: bg });
+    const svg = svgDocument(character, f.pose, { face: f.face, uid: `r${i}`, t: f.t, shadow: true, size, viewBox: ANIM_VIEWBOX, background: bg, stickers: character.stickers });
     const img = await loadImage(svg);
     ctx.clearRect(0, 0, size, size);
     ctx.drawImage(img, 0, 0, size, size);

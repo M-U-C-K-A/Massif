@@ -139,6 +139,10 @@ button.tag:hover { border-color: var(--accent); color: var(--accent); }
 .step { display: grid; grid-template-columns: 22px 1fr 1fr 24px; gap: 6px; align-items: center; font-size: 12px; }
 .step b { color: var(--ink-3); font-weight: 600; text-align: center; }
 
+@font-face { font-family: Fredoka; font-weight: 300 700; font-display: swap; src: url("fonts/fredoka.woff2") format("woff2"); }
+.swatch { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); padding: 0; }
+.swatch.on { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--accent); }
+
 /* Code */
 pre.code { background: #15161B; color: #E6E7EB; padding: 12px 14px; border-radius: var(--r-md); font-size: 11.5px; line-height: 1.55; overflow-x: auto; margin: 8px 0 0; }
 .mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; }
@@ -168,7 +172,7 @@ pre.code { background: #15161B; color: #E6E7EB; padding: 12px 14px; border-radiu
 .menu { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 10; background: #fff; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: 0 12px 32px rgba(15,18,30,.14); padding: 6px; width: 190px; max-height: 340px; overflow-y: auto; }
 .menu button { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; background: none; padding: 6px 8px; border-radius: 8px; font-size: 12.5px; text-align: left; }
 .menu button:hover, .menu button.on { background: var(--soft); }
-.tabs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 4px 10px 10px; }
+.tabs { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; padding: 4px 10px 10px; }
 .tabs button { display: flex; flex-direction: column; align-items: center; gap: 3px; border: 0; background: none; padding: 8px 2px 7px; border-radius: 14px; font-size: 11px; font-weight: 600; color: var(--ink-2); }
 .tabs button svg { width: 20px; height: 20px; }
 .tabs button .mini { width: 20px; height: 20px; }

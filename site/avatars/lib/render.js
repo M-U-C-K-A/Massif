@@ -1,6 +1,8 @@
 // Draws a character as SVG markup for a pose and a face. The same function
 // draws the stage, the thumbnails, the sheets and every exported frame.
 
+import { stickersMarkup, fontCss } from './stickers.js';
+
 export const REST = { x: 0, y: 0, zoom: 1, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, lookX: 0, lookY: 0, blink: 0, wave: 0 };
 
 // Eyes are drawn in each eye's own frame: centred on it, turned by the
@@ -132,7 +134,8 @@ export function faceMarkup(c, face, blink, uid = 'a') {
 const SILHOUETTE = '#1D2026';
 
 // opts: face (a FACES entry or a face name), uid (unique in the document),
-// silhouette, shadow, t (time in seconds, for the extra part's own motion)
+// silhouette, shadow, t (time in seconds, for the extra part's own motion),
+// stickers with stickerT (seconds into their entrance) and stickerOpts
 export function avatarMarkup(c, pose = REST, opts = {}) {
   const p = { ...REST, ...pose };
   const face = typeof opts.face === 'string' ? FACES[opts.face] || FACES.neutral : opts.face || FACES.neutral;
@@ -149,7 +152,8 @@ export function avatarMarkup(c, pose = REST, opts = {}) {
   const squashX = 0.9 + 0.1 * Math.abs(cx);
   const bodyT = `translate(${f1(100 + p.x)} ${f1(172 + p.y)}) rotate(${f1(p.rz)}) scale(${f1(p.zoom * p.sx * turn)} ${f1(p.zoom * p.sy * squashX * stretch)}) translate(-100 -172)`;
 
-  let out = '';
+  const stT = opts.stickerT ?? opts.t ?? 0;
+  let out = opts.stickers ? stickersMarkup(opts.stickers, stT, 'behind', opts.stickerOpts) : '';
   if (opts.shadow) {
     const lift = Math.min(1, Math.max(0, -p.y / 90));
     const w = 50 * p.zoom * (1 - lift * 0.45) * Math.max(0.6, Math.abs(turn));
@@ -188,6 +192,7 @@ export function avatarMarkup(c, pose = REST, opts = {}) {
   out += `<path d="${c.body}" fill="${col('base')}"/>`;
   out += `<g clip-path="url(#b${uid})">${facets}${c.extra && c.extra.inside ? extra : ''}${faceG}</g>`;
   out += '</g>';
+  if (opts.stickers) out += stickersMarkup(opts.stickers, stT, 'front', opts.stickerOpts);
   return out;
 }
 
@@ -205,5 +210,6 @@ export function svgDocument(c, pose, opts = {}) {
       bg = `<rect x="-1000" y="-1000" width="3000" height="3000" fill="${opts.background}"/>`;
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${vb}">${bg}${avatarMarkup(c, pose, opts)}</svg>`;
+  const font = opts.stickers?.length && fontCss ? `<style>${fontCss}</style>` : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${vb}">${font}${bg}${avatarMarkup(c, pose, opts)}</svg>`;
 }

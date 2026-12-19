@@ -2,6 +2,8 @@
 // a body outline, facets clipped to it, an optional extra part, and two eyes
 // the faces are drawn on. Coordinates are in a 200 × 200 box, the feet near y 172.
 
+import { normalize as normalizeSticker } from './stickers.js';
+
 export const FORMAT = 'massif-avatar';
 export const FORMAT_VERSION = 1;
 
@@ -92,6 +94,7 @@ export function toAvatarJson(c) {
     eyes: { left: [...c.eyes.left], right: [...c.eyes.right], w: c.eyes.w, h: c.eyes.h, rot: c.eyes.rot },
     ...(c.faceArea ? { faceArea: c.faceArea } : {}),
     ...(c.faceSlide !== undefined ? { faceSlide: c.faceSlide } : {}),
+    stickers: (c.stickers || []).map(normalizeSticker),
   };
 }
 
@@ -146,6 +149,7 @@ export function fromAvatarJson(data) {
     },
     ...(data.faceArea !== undefined ? { faceArea: path(data.faceArea, 'The face area') } : {}),
     ...(data.faceSlide !== undefined ? { faceSlide: Math.max(0, Math.min(80, num(data.faceSlide, 'The face slide'))) } : {}),
+    stickers: (Array.isArray(data.stickers) ? data.stickers : []).slice(0, 8).map(normalizeSticker),
   };
 }
 
