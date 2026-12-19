@@ -232,12 +232,129 @@ pub fn fit_centre(ground: &dyn Ground, area: &Area, theme: &super::pack::Theme, 
     best
 }
 
+/// Streets first, for a village grown round its square at `centre`: a main
+/// street straight through it along the axis the land climbs least, out to
+/// `reach` blocks each way, then streets across it every 28 to 40 blocks
+/// (room for a house and its garden on each side), out to either side. The
+/// buildings, which turn only a quarter at a time, stand in rows along
+/// straight streets, where they stood askew on winding lanes. Each street
+/// steps a block aside where the land climbs more than a block in two
+/// (once in 12 blocks at most, a gentle bend), and stops at water, at the
+/// area's edge, where it still climbs so, or at `blocked` (the centre's buildings): a half of the
+/// main street that would cross them runs beside them instead, up to 14
+/// blocks aside. `width` wide.
+#[allow(clippy::too_many_arguments)]
+pub fn street_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, centre: [i32; 2], reach: i32, width: i32, square: i32, seed: u64) -> Vec<Road> {
+    let mut rng = crate::rng::Rng::new(seed ^ 0x7374_7265);
+    let at = |p: [i32; 2]| super::height(ground, p[0], p[1]);
+    // A straight run from `from` along `d`, `len` at most, its first `skip`
+    // blocks allowed on `blocked` (the square).
+    let run = |from: [i32; 2], d: [i32; 2], len: i32, skip: i32| -> Vec<[i32; 2]> {
+        let mut out: Vec<[i32; 2]> = Vec::new();
+        let mut last: Option<i32> = None;
+        // Where the land climbs, a block aside (no more than once in 12):
+        // a gentle bend, each stretch straight.
+        let side = [d[1].abs(), d[0].abs()];
+        let (mut aside, mut bent_at) = (0i32, -12i32);
+        // A block of climb in two at most, the doors along it pinning the
+        // path at their floors.
+        let mut before: Option<i32> = None;
+        let ok = |p: [i32; 2], t: i32, last: Option<i32>, before: Option<i32>| {
+            let (h, wet) = at(p);
+            (area.contains(p[0], p[1]) && !wet && !(t >= skip && blocked.contains(&(p[0], p[1]))) && !last.is_some_and(|l| (h - l).abs() > 1) && !before.is_some_and(|l| (h - l).abs() > 1)).then_some(h)
+        };
+        for t in 0..=len {
+            let p = |a: i32| [from[0] + d[0] * t + side[0] * a, from[1] + d[1] * t + side[1] * a];
+            let mut h = ok(p(aside), t, last, before);
+            if h.is_none() && t > 0 && t - bent_at >= 12 {
+                for a in [aside + 1, aside - 1] {
+                    if let Some(v) = ok(p(a), t, last, before) {
+                        // The corner between the two stretches.
+                        out.push([from[0] + d[0] * (t - 1) + side[0] * a, from[1] + d[1] * (t - 1) + side[1] * a]);
+                        (aside, bent_at, h) = (a, t, Some(v));
+                        break;
+                    }
+                }
+            }
+            let Some(h) = h else { break };
+            before = last;
+            last = Some(h);
+            out.push(p(aside));
+        }
+        out
+    };
+    // The axis the land climbs least along, through the square.
+    let climb = |d: [i32; 2]| -> i64 {
+        (-reach..reach).step_by(2).map(|t| {
+            let (p, q) = ([centre[0] + d[0] * t, centre[1] + d[1] * t], [centre[0] + d[0] * (t + 2), centre[1] + d[1] * (t + 2)]);
+            let ((a, wa), (b, wb)) = (at(p), at(q));
+            if wa || wb || !area.contains(q[0], q[1]) { 6 } else { (a - b).abs() as i64 }
+        }).sum()
+    };
+    let axis = if climb([1, 0]) <= climb([0, 1]) { [1, 0] } else { [0, 1] };
+    let across = [axis[1], axis[0]];
+    let mut out = Vec::new();
+    for dir in [1, -1] {
+        let d = [axis[0] * dir, axis[1] * dir];
+        // Straight out of the square if it can, else beside the centre's
+        // buildings: the nearest line aside that runs furthest.
+        let mut best: Vec<[i32; 2]> = Vec::new();
+        for o in (0..=14).flat_map(|o| if o == 0 { vec![0] } else { vec![o, -o] }) {
+            let from = [centre[0] + across[0] * o, centre[1] + across[1] * o];
+            let line = run(from, d, reach, if o == 0 { 8 } else { 0 });
+            if line.len() as i32 >= reach * 6 / 10 {
+                best = line;
+                break;
+            }
+            if line.len() > best.len() {
+                best = line;
+            }
+        }
+        if best.len() < 12 {
+            continue;
+        }
+        // A half run aside joins the square: across to it from the middle,
+        // where that crosses none of the centre's buildings.
+        if let Some(&head) = best.first() {
+            let o = (head[0] - centre[0]) * across[0] + (head[1] - centre[1]) * across[1];
+            let link: Vec<[i32; 2]> = (0..o.abs()).map(|j| [centre[0] + across[0] * j * o.signum(), centre[1] + across[1] * j * o.signum()]).collect();
+            if !link.is_empty() && link.iter().enumerate().all(|(j, p)| j < 8 || !blocked.contains(&(p[0], p[1]))) {
+                best.splice(0..0, link);
+            } else if o != 0 {
+                // Else a way round them, out of the square's own ground.
+                let h = square / 2 + 1;
+                let open: Cells = blocked.iter().copied().filter(|c| (c.0 - centre[0]).abs() > h || (c.1 - centre[1]).abs() > h).collect();
+                let way = route(ground, area, &open, centre, head, 1);
+                if way.len() >= 2 {
+                    out.push(Road { points: way, kind: RoadKind::Main, width: (width - 1).max(2) });
+                }
+            }
+        }
+        // Streets across it, to either side.
+        let mut t = 28 + rng.below(13) as i32;
+        while (t as usize) + 10 < best.len() {
+            let m = best[t as usize];
+            for side in [1, -1] {
+                let line = run(m, [across[0] * side, across[1] * side], reach * 55 / 100, 0);
+                if line.len() >= 12 {
+                    // Streets of the main road's style, not lanes: houses
+                    // stand along them as along it.
+                    out.push(Road { points: line, kind: RoadKind::Main, width: (width - 1).max(2) });
+                }
+            }
+            t += 28 + rng.below(13) as i32;
+        }
+        out.insert(0, Road { points: best, kind: RoadKind::Main, width });
+    }
+    out
+}
+
 /// Lanes that wind out of the square at `centre` to `reach` blocks: five
 /// to seven, leaving it between the sides `taken` by the buildings of the
 /// centre, each bent through a point off its straight line and routed
 /// along the land, with a branch off most. `width` wide, the branches a
 /// block less (two at least).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn organic(ground: &dyn Ground, area: &Area, blocked: &Cells, centre: [i32; 2], reach: i32, taken: &[super::Side], width: i32, seed: u64) -> Vec<Road> {
     use std::f32::consts::{PI, TAU};
     let mut rng = crate::rng::Rng::new(seed ^ 0x6c61_6e65);

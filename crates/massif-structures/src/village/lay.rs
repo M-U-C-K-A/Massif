@@ -385,6 +385,68 @@ fn plinth(b: &mut Builder, p: &Placement) -> Placement {
     Placement { origin: up(p.origin), min: up(p.min), max: up(p.max), door: up(p.door), ..p.clone() }
 }
 
+/// The gardens behind the houses: a fence round three sides (a gate in
+/// its back), a yard of grass and trodden earth against the house, then
+/// beds of one crop in rows, a path every third row, a composter or a
+/// barrel in a corner.
+fn lay_plots(b: &mut Builder, ground: &dyn Ground, gardens: &[super::buildings::Garden], seed: u64) {
+    const CROPS: [(&str, u32); 4] = [("wheat", 7), ("carrots", 7), ("potatoes", 7), ("beetroots", 3)];
+    for g in gardens {
+        let [x0, z0, x1, z1] = g.rect;
+        let s = g.back.step();
+        // How far from the house, and the house's row.
+        let depth = |x: i32, z: i32| if s[0] == 0 { if s[1] > 0 { z - z0 } else { z1 - z } } else if s[0] > 0 { x - x0 } else { x1 - x };
+        let deep = if s[0] == 0 { z1 - z0 } else { x1 - x0 };
+        let edge = |x: i32, z: i32| (x == x0 || x == x1 || z == z0 || z == z1) && depth(x, z) > 0 || (depth(x, z) == 0 && (if s[0] == 0 { x == x0 || x == x1 } else { z == z0 || z == z1 }));
+        let mut h = Rng::at(seed, [x0, 41, z0]);
+        let (crop, age) = CROPS[h.below(CROPS.len() as u32) as usize];
+        let gate = if s[0] == 0 { [(x0 + x1) / 2, if s[1] > 0 { z1 } else { z0 }] } else { [if s[0] > 0 { x1 } else { x0 }, (z0 + z1) / 2] };
+        let corner = if h.below(2) == 0 { "minecraft:composter[level=3]" } else { "minecraft:barrel[facing=up,open=false]" };
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let (floor, wet) = height(ground, x, z);
+                if wet {
+                    continue;
+                }
+                let d = depth(x, z);
+                if edge(x, z) {
+                    if [x, z] == gate {
+                        let facing = match g.back { super::Side::North | super::Side::South => "north", _ => "east" };
+                        b.set([x, floor, z], &format!("minecraft:spruce_fence_gate[facing={facing},in_wall=false,open=false,powered=false]"), None);
+                    } else {
+                        let on = |x: i32, z: i32| edge(x, z) && x >= x0 && x <= x1 && z >= z0 && z <= z1;
+                        // Its first posts against the house's wall.
+                        let wall = |x: i32, z: i32| depth(x, z) < 0;
+                        let n = on(x, z - 1) || wall(x, z - 1);
+                        let e = on(x + 1, z) || wall(x + 1, z);
+                        let so = on(x, z + 1) || wall(x, z + 1);
+                        let w = on(x - 1, z) || wall(x - 1, z);
+                        b.set([x, floor, z], &format!("minecraft:spruce_fence[east={e},north={n},south={so},waterlogged=false,west={w}]"), None);
+                    }
+                    b.set([x, floor - 1, z], "minecraft:grass_block[snowy=false]", None);
+                    continue;
+                }
+                let mut r = Rng::at(seed, [x, 43, z]);
+                if d <= 1 {
+                    // The yard.
+                    let earth = r.below(5) == 0;
+                    b.set([x, floor - 1, z], if earth { "minecraft:coarse_dirt" } else { "minecraft:grass_block[snowy=false]" }, None);
+                } else if d == deep - 1 && (x == x0 + 1 || z == z0 + 1) && !b.get([x, floor, z]).is_some() && d > 2 {
+                    b.set([x, floor - 1, z], "minecraft:grass_block[snowy=false]", None);
+                    b.set([x, floor, z], corner, None);
+                } else if (d - 2) % 3 == 2 {
+                    // Trodden earth, not a street.
+                    b.set([x, floor - 1, z], "minecraft:coarse_dirt", None);
+                } else {
+                    b.set([x, floor - 1, z], "minecraft:farmland[moisture=7]", None);
+                    let a = (age as i32 - r.below(3) as i32).max(0);
+                    b.set([x, floor, z], &format!("minecraft:{crop}[age={a}]"), None);
+                }
+            }
+        }
+    }
+}
+
 /// Flower beds and bushes along the walls of the buildings, a block out,
 /// clear of the roads and of the doors; a few patches of moss further out.
 fn lay_gardens(b: &mut Builder, ground: &dyn Ground, area: &super::Area, road: &HashMap<(i32, i32), RoadKind>, footprints: &[[i32; 4]], placed: &[Placement], seed: u64) {
@@ -523,6 +585,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
             b.set([x, floor, z], "minecraft:air", None);
         }
     }
+    lay_plots(&mut b, &adapted, &stages.buildings.gardens, seed);
     if params.gardens.unwrap_or(theme.gardens) {
         lay_gardens(&mut b, &adapted, &stages.area, &road, &footprints, &stages.buildings.placed, seed);
     }

@@ -1777,6 +1777,7 @@ fn a_medieval_village_built_again_keeps_its_streets() {
         }
         assert!(streets > 150 && paved * 10 > streets * 7, "round {round}: {streets} street cells, {paved} paved");
     }
+    aerial(&mut h, vid, "hills-aerial");
     if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
         // Three houses near the square, from 16 blocks out and a little
         // over them: their foundations against the slope.
@@ -2057,6 +2058,56 @@ fn doors_off_the_streets(h: &Harness<'_, MassifApp>, vid: massif_core::settlemen
     (doors, off)
 }
 
+/// A 16:9 view of village `vid` from above and aside, named `name`, then
+/// the map back: how its streets, houses and gardens sit together.
+fn aerial(h: &mut Harness<'_, MassifApp>, vid: massif_core::settlements::Id, name: &str) {
+    {
+        let doc = &h.state().doc;
+        let gates: usize = doc.dimension().structures.iter().filter(|s| s.owner == Some(Item::Village(vid))).map(|s| s.palette.iter().enumerate().filter(|(_, p)| p.contains("spruce_fence_gate")).map(|(k, _)| s.sections.iter().map(|sec| sec.blocks.iter().filter(|b| b.1 as usize == k).count()).sum::<usize>()).sum::<usize>()).sum();
+        let s = &doc.dimension().settlements;
+        let streets = &s.village(vid).unwrap().streets;
+        let houses: Vec<_> = s.buildings.iter().filter(|b| b.village == Some(vid) && b.name.starts_with("House")).collect();
+        // On the street line: its walls a block at most from a street 3
+        // wide (3 from its middle line).
+        let lined = houses.iter().filter(|b| b.model_structure(0, "").is_some_and(|st| st.tops().keys().any(|c| streets.iter().any(|p| (p[0] - c.0).abs().max((p[1] - c.1).abs()) <= 3)))).count();
+        eprintln!("{name}: {gates} gardens for {} houses ({}%), {lined} on the street line ({}%)", houses.len(), gates * 100 / houses.len().max(1), lined * 100 / houses.len().max(1));
+    }
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
+        return;
+    }
+    let c = settlements(h).bounds_of(Item::Village(vid)).map(|f| f.centre()).unwrap();
+    // Round its square, where the houses are.
+    let c = settlements(h).village(vid).unwrap().marks.iter().find_map(|m| match &m.shape { massif_core::settlements::Shape::Point(p) => Some([p[0] as f64, p[1] as f64]), _ => None }).unwrap_or(c);
+    {
+        let app = h.state_mut();
+        app.tools.settle.selected.clear();
+        app.doc.world.meta.fly.entry("3d".into()).or_default().through = true;
+        let mid = *app.maps.keys().next().expect("a map area");
+        app.layout.current_mut().root.set_editor(mid, crate::layout::EditorKind::View3d);
+        app.layout.current_mut().maximized = Some(mid);
+        let doc = &app.doc;
+        for v in std::iter::once(&mut app.view3d).chain(app.extra3d.iter_mut()) {
+            v.mode = crate::map_render::MapMode::TrueColour;
+            v.invalidate_all();
+            v.go_to(doc, c[0], c[1], false);
+            v.camera.distance = 95.0;
+            v.camera.pitch = 0.62;
+            v.camera.yaw = 0.8;
+            v.through_blocks = true;
+        }
+    }
+    for _ in 0..240 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    save(h, name);
+    let app = h.state_mut();
+    let mid = *app.maps.keys().next().expect("a map area");
+    app.layout.current_mut().maximized = None;
+    app.layout.current_mut().root.set_editor(mid, crate::layout::EditorKind::Map);
+    h.run_steps(3);
+}
+
 /// The steps in the land round village `vid`, out of its buildings: the
 /// columns whose ground is 2 blocks or more off a neighbour's, within its
 /// bounds and 12 blocks round. Those between two levelled columns are
@@ -2183,6 +2234,7 @@ fn an_alpine_village_grown_and_built_again_reaches_every_door() {
     zoom(&mut h, 0.9, at);
     h.run_steps(6);
     save(&mut h, "alpine-grown-built-again");
+    aerial(&mut h, vid, "alpine-aerial");
     for (k, p) in off.iter().enumerate() {
         zoom(&mut h, 4.0, [p[0] as f64, p[1] as f64]);
         h.run_steps(6);

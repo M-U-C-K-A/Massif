@@ -417,7 +417,8 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                             }
                         }
                     }
-                    let mut lanes = plan::organic(ground, &area, &kept, c, pl.reach.max(40), &taken, main_w, seed);
+                    // Streets first: houses stand in rows along straight streets.
+                    let mut lanes = plan::street_plan(ground, &area, &kept, c, pl.reach.max(40), main_w, theme.square_width(), seed);
                     // Preserve authored streets. Open primary fronts before
                     // branches, retry with more frontage only on a shortfall.
                     let mut budget = p.houses.map_or(usize::MAX, |n| {
@@ -587,16 +588,20 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         // Walk from each door to the public street. A doorstep is a
         // one-block access path, never a new street for frontage or props.
         let taken: roads::Cells = buildings.placed.iter().flat_map(|p| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| (x, z)))).collect();
+        // A door on the square's corner gets its path to a street too (in
+        // a village laid out from a plan): the square's edge is not always
+        // laid joined to the streets there.
+        let street = |c: &(i32, i32)| cells.get(c).is_some_and(|k| plan.is_none() || *k != roads::RoadKind::Square);
         for b in &buildings.placed {
             let front = b.front();
-            if cells.contains_key(&(front[0], front[1])) {
+            if street(&(front[0], front[1])) {
                 continue;
             }
             let [dx, dz] = b.facing.step();
-            let ahead = (1..=6).map(|k| (front[0] + dx * k, front[1] + dz * k)).find(|p| cells.contains_key(p));
+            let ahead = (1..=6).map(|k| (front[0] + dx * k, front[1] + dz * k)).find(|p| street(p));
             // The road ahead of the door, else the nearest ones: the first a
             // way on free, dry land reaches.
-            let mut near: Vec<(i32, i32)> = cells.keys().copied().filter(|c| dist2([c.0, c.1], front) <= 40 * 40).collect();
+            let mut near: Vec<(i32, i32)> = cells.keys().copied().filter(|c| street(c) && dist2([c.0, c.1], front) <= 40 * 40).collect();
             near.sort_unstable_by_key(|c| (dist2([c.0, c.1], front), *c));
             let free = |[x, z]: [i32; 2]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1;
             for (x, z) in ahead.into_iter().chain(near.into_iter().step_by(7).take(8)) {
@@ -718,6 +723,11 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         if moved {
             buildings.heights = buildings::levelled(&buildings.placed, &buildings.fields, ground);
         }
+        // Behind each house its garden, fenced, at its floor.
+        buildings.gardens = buildings::gardens(&buildings.placed, &buildings.fields, &cells, ground, &area, theme, seed);
+        if !buildings.gardens.is_empty() {
+            buildings.heights = buildings::levelled_with(&buildings.placed, &buildings.fields, &buildings.gardens, &cells, ground);
+        }
         // The path at each door, and the land just in front of it, at the
         // door's level.
         let mut pins: HashMap<(i32, i32), i32> = HashMap::new();
@@ -748,8 +758,12 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                 pins.remove(&c);
             }
         }
-        // The stalls on the square as it is graded, each on its floor.
-        let reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
+        // The stalls on the square as it is graded, each on its floor; no
+        // prop in a garden.
+        let mut reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
+        for g in &buildings.gardens {
+            reserved.extend((g.rect[1]..=g.rect[3]).flat_map(|z| (g.rect[0]..=g.rect[2]).map(move |x| (x, z))));
+        }
         let mut graded = buildings.height_map();
         graded.extend(roads::path_heights(ground, &cells, &pins));
         let mut props = props::props(&Adapted { inner: ground, heights: graded.clone() }, &area, &site, &roads, &reserved, &buildings, theme, p, seed);

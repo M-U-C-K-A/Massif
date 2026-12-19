@@ -183,6 +183,13 @@ impl BuildingType {
         !matches!(self.name.as_str(), "well" | "market" | "mill" | "watchtower" | "walls" | "props")
     }
 
+    /// Whether its buildings keep a garden behind them: the houses, not
+    /// the centre's landmarks (a church, a town hall), the fields' nor
+    /// those at the village's edge (a stable, a manor).
+    pub fn has_garden(&self) -> bool {
+        self.is_dwelling() && !self.centre && !self.middle && !self.edge && self.field.is_none()
+    }
+
     /// Whether villagers live in it.
     pub fn has_villagers(&self) -> bool {
         !matches!(self.name.as_str(), "farm" | "well" | "market" | "watchtower" | "walls" | "mill" | "props")

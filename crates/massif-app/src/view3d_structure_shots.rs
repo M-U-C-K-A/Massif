@@ -1294,8 +1294,33 @@ fn the_camera_slides_along_a_village_s_walls_and_roofs() {
     h.get_by_label_contains("Build the village").click();
     h.run_steps(2);
     settle(&mut h, 180);
-    // A house: a structure of the village no wider than 16 blocks.
-    let house = h.state().doc.world.dims[0].structures.iter().filter(|s| (s.max[0] - s.min[0]) < 16 && (s.max[2] - s.min[2]) < 16 && (s.max[0] - s.min[0]) > 5 && (s.max[2] - s.min[2]) > 5).max_by_key(|s| s.block_count()).expect("a house").clone();
+    // A house: a structure of the village no wider than 16 blocks, the
+    // largest with a stretch of its south wall closed at the eyes' height
+    // (no door nor window) to fly into and slide along.
+    let run_of = |h: &Harness<'_, MassifApp>, house: &massif_core::structures::Structure| -> Option<(i32, i32)> {
+        let dim = h.state().doc.dimension();
+        let mut ground = crate::player::MapBlocks::new(dim);
+        let wall_z = (house.min[2]..=house.max[2]).rev().find(|&z| (house.min[0]..=house.max[0]).filter(|&x| stops_camera(dim, &mut ground, x, (house.min[1] as f64 + 3.25).floor() as i32, z)).count() > 3).expect("a south wall");
+        let closed: Vec<bool> = (house.min[0]..=house.max[0]).map(|x| stops_camera(dim, &mut ground, x, (house.min[1] as f64 + 3.25).floor() as i32, wall_z) && !(1..16).any(|d| stops_camera(dim, &mut ground, x, (house.min[1] as f64 + 3.25).floor() as i32, wall_z + d))).collect();
+        let mut best = (0, 0);
+        let mut start = 0;
+        for (i, &c) in closed.iter().chain([false].iter()).enumerate() {
+            if !c {
+                if i - start > best.1 - best.0 {
+                    best = (start, i);
+                }
+                start = i + 1;
+            }
+        }
+        eprintln!("south wall at z {wall_z}, closed from x {} to {}", house.min[0] + best.0 as i32, house.min[0] + best.1 as i32);
+        if best.1 - best.0 < 3 {
+            return None;
+        }
+        Some((house.min[0] + best.0 as i32, house.min[0] + best.1 as i32))
+        };
+    let mut small: Vec<massif_core::structures::Structure> = h.state().doc.world.dims[0].structures.iter().filter(|s| (s.max[0] - s.min[0]) < 16 && (s.max[2] - s.min[2]) < 16 && (s.max[0] - s.min[0]) > 5 && (s.max[2] - s.min[2]) > 5).map(|s| (**s).clone()).collect();
+    small.sort_by_key(|s| std::cmp::Reverse(s.block_count()));
+    let (house, (run0, run1)) = small.into_iter().find_map(|s| run_of(&h, &s).map(|r| (s, r))).expect("a house with a closed stretch of wall");
     eprintln!("house {:?} {:?}..{:?}", house.name, house.min, house.max);
     h.state_mut().tools.select(Tool::Selection);
     if let Some(&id) = h.state().maps.keys().next() {
@@ -1365,25 +1390,6 @@ fn the_camera_slides_along_a_village_s_walls_and_roofs() {
     // The longest stretch of the south wall closed at the eyes' height
     // (no door nor window), to fly into and slide along.
     let eye_y = ground_y + 3.25;
-    let (run0, run1) = {
-        let dim = h.state().doc.dimension();
-        let mut ground = crate::player::MapBlocks::new(dim);
-        let wall_z = (house.min[2]..=house.max[2]).rev().find(|&z| (house.min[0]..=house.max[0]).filter(|&x| stops_camera(dim, &mut ground, x, eye_y.floor() as i32, z)).count() > 3).expect("a south wall");
-        let closed: Vec<bool> = (house.min[0]..=house.max[0]).map(|x| stops_camera(dim, &mut ground, x, eye_y.floor() as i32, wall_z) && !(1..4).any(|d| stops_camera(dim, &mut ground, x, eye_y.floor() as i32, wall_z + d))).collect();
-        let mut best = (0, 0);
-        let mut start = 0;
-        for (i, &c) in closed.iter().chain([false].iter()).enumerate() {
-            if !c {
-                if i - start > best.1 - best.0 {
-                    best = (start, i);
-                }
-                start = i + 1;
-            }
-        }
-        eprintln!("south wall at z {wall_z}, closed from x {} to {}", house.min[0] + best.0 as i32, house.min[0] + best.1 as i32);
-        assert!(best.1 - best.0 >= 3, "a closed stretch of wall: {closed:?}");
-        (house.min[0] + best.0 as i32, house.min[0] + best.1 as i32)
-    };
     let front = {
         let dim = h.state().doc.dimension();
         let mut ground = crate::player::MapBlocks::new(dim);

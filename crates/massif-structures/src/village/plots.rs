@@ -51,6 +51,8 @@ pub fn plots(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot
     let mut rng = Rng::new(seed ^ 0x706c_6f74);
     let density = params.density.clamp(0.0, 1.0);
     let mut out = Vec::new();
+    // How far along its street each plot is.
+    let mut along: Vec<usize> = Vec::new();
     for r in roads.lines.iter().filter(|r| r.kind != RoadKind::Square) {
         let line = &r.points;
         let w = r.width;
@@ -85,10 +87,19 @@ pub fn plots(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot
                         }
                     }).unwrap_or(&SizeClass::Small);
                     out.push(Plot { door, side, size, district: district as u16, from_centre, main: r.kind == RoadKind::Main, kind: None });
+                    along.push(k);
                 }
             }
             k += 1;
         }
+    }
+    // A village laid out from a plan fills its streets outward together,
+    // each from where it starts (the square, the street it leaves): rows
+    // along every street, not a heap round the square.
+    if params.plan.is_some() {
+        let mut both: Vec<(usize, Plot)> = along.into_iter().zip(out).collect();
+        both.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.from_centre.total_cmp(&b.1.from_centre)));
+        return both.into_iter().map(|(_, p)| p).collect();
     }
     // The middles first: the buildings that keep to them take their places
     // before the others fill the streets.

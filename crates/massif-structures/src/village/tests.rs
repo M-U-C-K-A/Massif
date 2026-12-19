@@ -822,15 +822,17 @@ fn a_village_grows_round_a_rallying_point_alone() {
     assert!(near(church) <= 18 && near(hall) <= 18, "church {:?} hall {:?}", church.door, hall.door);
     assert_ne!(church.facing, hall.facing);
     assert_ne!(church.facing, hall.facing.opposite(), "side by side, not across");
-    // Lanes wind out of it: five or more, none straight.
+    // Streets first: a main street through it and streets across it,
+    // four or more, each straight but for a gentle bend.
     let lanes: Vec<_> = st.roads.lines.iter().filter(|r| r.kind != super::roads::RoadKind::Square).collect();
     assert!(lanes.len() >= 4, "{} lanes", lanes.len());
     let straight = |pts: &[[i32; 2]]| {
         let (a, b) = (pts[0], pts[pts.len() - 1]);
         let len = (dist2(a, b) as f32).sqrt().max(1.0);
-        pts.iter().all(|p| (((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) as f32).abs() / len < 3.0)
+        pts.iter().all(|p| (((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) as f32).abs() / len < 6.0)
     };
-    assert!(lanes.iter().filter(|r| r.points.len() > 40).all(|r| !straight(&r.points)), "winding lanes");
+    let long: Vec<_> = lanes.iter().filter(|r| r.points.len() > 40).collect();
+    assert!(!long.is_empty() && long.iter().filter(|r| straight(&r.points)).count() * 4 >= long.len() * 3, "straight streets");
     let houses = placed.iter().filter(|b| !b.kind.starts_with("prop:")).count();
     assert!(houses >= 25, "{houses} buildings");
     eprintln!("{houses} buildings round the square, {} lanes; church faces {:?}, town hall {:?}", lanes.len(), church.facing, hall.facing);

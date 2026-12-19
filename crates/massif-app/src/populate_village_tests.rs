@@ -130,9 +130,12 @@ fn populate_leaves_no_empty_disc_round_a_built_village() {
         eprintln!("{:>3}–{:>3}: trees painted on {:.1} %", k * 16, k * 16 + 16, 100.0 * *t as f32 / (*n).max(1) as f32);
     }
     // The village's own structure (its roads, square and fences) spans
-    // its whole site: its bounds once kept every tree out of it.
-    let near = rings[1].1 as f32 / rings[1].0.max(1) as f32;
-    assert!(near > 0.12, "trees between the houses, 16 to 32 blocks from the middle: {:.1} %", near * 100.0);
+    // its whole site: its bounds once kept every tree out of it. Within
+    // 32 blocks of the middle its rows of houses, their gardens and its
+    // streets leave no room for one; further out, still inside it, trees
+    // stand between them.
+    let near = rings[2].1 as f32 / rings[2].0.max(1) as f32;
+    assert!(near > 0.05, "trees between the houses, 32 to 48 blocks from the middle: {:.1} %", near * 100.0);
     h.state_mut().tools.select(Tool::Selection);
     for m in h.state_mut().maps.values_mut() {
         m.mode = crate::map_render::MapMode::TrueColour;

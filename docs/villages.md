@@ -82,9 +82,15 @@ tool in hand, or of what is selected.
   there, as tight or airy as it asks, and lanes into the parts of it no
   road comes near. A pack that asks only for a rallying point grows the
   village round it, as far as the pack says: its centre first (a church
-  facing the square, a town hall beside it), then lanes winding out of
-  the square between them, turning in curves; lanes that would run side
-  by side end where they meet. The church and the town hall always stand
+  facing the square, a town hall beside it), then its streets: a main
+  street straight through the square along the way the land climbs
+  least, a block aside here and there where it climbs (a gentle bend),
+  and streets across it every 28 to 40 blocks. The houses fill every
+  street outward together, in rows facing it, each on the street line or
+  a block back, with a fenced garden behind: a yard against the house,
+  rows of one crop (wheat, carrots, potatoes or beetroots), a composter
+  or a barrel in a corner, a gate at the back, as a terrace 2 blocks at
+  most off the house's floor. The church and the town hall always stand
   on the square, facing it, even on steep land or over a lane, which
   then goes round them. The square, its corners rounded and its rim
   ragged, lies at the height of the land, graded smoothly, its stalls on
