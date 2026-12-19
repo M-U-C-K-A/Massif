@@ -347,7 +347,7 @@ picture costs nothing a frame at any zoom.
 
 ## The tools
 
-The **Tools** panel holds every tool of the World side, a row for each theme. Hover one for its card: a little animation of what it does, then each gesture and key. The left button uses a tool, the right button does the opposite (lowers, rubs out, takes away). Tool Settings shows the options of the tool in hand, Brush Settings its brush. The keys are those out of the box; **Settings ▸ Keyboard** changes them (see [Controls](#controls)).
+The **Tools** panel holds every tool of the World side, a row for each theme. Hover one for its card: a little animation of what it does, then each gesture and key. The left button uses a tool, the right button does the opposite (lowers, rubs out, takes away). Tool Settings shows the options of the tool in hand, Brush Settings its brush; the (i) beside the tool's name in Tool Settings shows or hides what the tool does. The keys are those out of the box; **Settings ▸ Keyboard** changes them (see [Controls](#controls)).
 
 | Group | Tool | What it does |
 |---|---|---|
@@ -2496,7 +2496,7 @@ of the ground; the water and the ice of Frost stay as they are.
 
 - Left drag turns the view, right drag moves it. Scroll flies toward the land under the cursor and back; Alt + scroll comes closer around the point the view turns about, Shift + scroll moves the view. Double-click looks at the point under the cursor.
 - **W A S D** or the arrows fly over the map, **Q** and **E** go down and up, at the speed set by the slider at the view's bottom right (blocks a second, 1 to 400), the same near a wall as high over the map; **Shift** three times faster, **Alt** three times slower; the wheel while a flying key is held sets it. The same speed sets how far the mouse moves the camera: a right drag over the land, a turn of the wheel and the glide to a double-clicked point go further and faster at a high speed and slower at a low one (at 20, the default, as before). The 3D views keep one speed and the Render another, both with the project.
-- The eyes never go into a solid block, of the ground or of a structure: flying (at any speed), zooming, panning, gliding to a double-clicked point or turning into one, the camera stops at it and slides along it, as a player does, and a block close to the eyes is never cut through. A camera put inside blocks (a path played, the minimap, Spectator turned off underground) goes to the nearest free spot, and the eyes never go under the bottom of the world. The ghost beside the speed (**Spectator**) lets the camera through, as the game's spectator mode, kept with the speed.
+- The eyes never go into a solid block, of the ground or of a structure: flying (at any speed), zooming, panning, gliding to a double-clicked point or turning into one, the camera stops at it and slides along it, as a player does, and a block close to the eyes is never cut through. A camera put inside blocks (a path played, the minimap, Spectator turned off underground) goes to the nearest free spot, and the eyes never go under the bottom of the world. The ghost beside the speed (**Spectator**) lets the camera through, as the game's spectator mode, kept with the speed. The same corner says how the camera moves now (**Orbit** round the point looked at, or **Fly** with the keys) and its **Recentre** button puts the whole map in view.
 - The header picks the mode (**Terrain**, **Height**, **Slope**, **Biome**, **Relief**, **True Colour**), **Show water**, **X-ray** (the caves under the ground drawn through it, warm near the surface, cold deep down), **Objects** (the trees, bushes and rocks of the layers shown or hidden: shown by default in Terrain and True Colour, hidden in Height, Slope, Biome and Relief, each family of modes keeping its own choice) and **Density** (the land coloured by how many objects its layers will place, from few in blue to many in red), **Shaders** (the sun: the look of a Minecraft shader pack, with the sun's shadows cast by the hills and the trees, shade where blocks close in, warmer sunlight and the Render side's AgX colours; remembered from one session to the next), **Studio** (the aperture: a plain dark sky, without fog, haze, clouds or shaders, the land whole with its sides; remembered from one session to the next), and buttons to look at the middle of the map view or show the whole map. In Height, Slope and Biome the map's outer sides are drawn in a neutral grey rather than in each edge column's colour all the way down.
 
 Structures (village houses, roads and paths, schematics) show in the 3D views with the game's textures, in Terrain and in True Colour, block for block as the export lays them. Blocks that are not whole cubes keep their shapes: stairs by their facing, half and corner (a roof of stairs is a pitched roof, upside-down stairs make its eaves), slabs low, high or double, fences and fence gates, stone walls, glass panes and iron bars by what they join, doors and trapdoors open or shut, carpets, paths and farmland a sixteenth low, torches, lanterns, ladders, signs and flower pots. The plants of the covers (grass, tall grass, ferns, flowers, bushes, saplings, crops) stand on the ground as the game draws them: two crossed faces cut out of their textures, one block high or two, grass and ferns tinted by the biome. They are drawn within about 220 blocks of the eyes; further off, the ground under them takes a little of their colour.
@@ -3862,9 +3862,10 @@ area draws the viewport at a time; a second one says where it is.
   clouds lit gold; Blue hour; Foggy morning; Night; Valley mist: a thin
   bright mist in the low ground at sunrise, the air clear above; the fog and the
   mist lie on the floor of the map's valleys, measured from the scene,
-  whatever the map's height), then the **Time**, the
-  **Day** of the year and the **Latitude** put the sun; **North** turns the
-  map under it. **Sun** and **Sky** set their light. At night, a moon.
+  whatever the map's height), then the **Time** puts the sun, and **Sun**
+  and **Sky** set their light. Folded under **Place and season**, the
+  **Day** of the year and the **Latitude** put the sun too, and **North**
+  turns the map under it. At night, a moon.
 - A **Look** sets everything of the sky it owns: the hour, the sun's and
   the sky's strength, the air, the haze, the fog, the clouds and the
   exposure (the Blue hour and the Night exposed for their dim light, as a
@@ -3978,12 +3979,14 @@ area draws the viewport at a time; a second one says where it is.
   Blades cost time: a sample at the grass's height took some four times as
   long as with the game's grass on this Mac. Changing between Blocks and
   Blades builds the scene again.
-- **Image to save**: a **Size** (the view's, HD, 4K or 8K), the
-  **Samples a pixel** (more: cleaner and slower) and **Denoise** (for an
-  image of few samples: past some 128 it changes nothing), then **Save image…**
-  asks where and draws the image a band of rows at a time, the view showing
-  it as it comes, with its progress and **Cancel**; it is written as a PNG,
-  or as an **OpenEXR** when that format is picked in the dialog: the light
+- **Image**, first in the panel: a **Size** (the view's, HD, 4K or 8K),
+  the **Format** (PNG or OpenEXR), **Save to** (a folder, where each image
+  is saved under the naming of Settings without asking; Ask each time
+  opens the dialog), the **Samples a pixel** (more: cleaner and slower) and
+  **Denoise** (for an image of few samples: past some 128 it changes
+  nothing), then **Save image…** draws the image a band of rows at a time,
+  the view showing it as it comes, with its progress and **Cancel**; it is
+  written as a PNG, or as an **OpenEXR**: the light
   as traced, linear and before Colour Management's view, look and exposure,
   in half floats (`R`, `G`, `B`, `A`), above 1 where it is brighter than
   white, with the denoiser's guides as layers of the same file:

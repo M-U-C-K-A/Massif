@@ -292,6 +292,10 @@ pub struct RenderSide {
     /// The view shown denoised, and the stills saved so.
     denoise: bool,
     still_denoise: bool,
+    /// Stills saved as OpenEXR (their linear light) rather than PNG.
+    still_exr: bool,
+    /// The folder stills go to without asking; none to ask each time.
+    still_folder: Option<PathBuf>,
     /// The style the image is given (see `massif_render::style`): the
     /// view's, the stills' and the animations' saved.
     style: u32,
@@ -387,6 +391,8 @@ impl Default for RenderSide {
             still_samples: 256,
             denoise: true,
             still_denoise: true,
+            still_exr: false,
+            still_folder: None,
             style: massif_render::style::NATURAL,
             stylizer: None,
             styled: None,
@@ -634,6 +640,22 @@ impl RenderSide {
     #[cfg(test)]
     pub fn movie_state(&self) -> (bool, Option<&Result<String, String>>) {
         (self.movie.is_some(), self.movie_saved.as_ref())
+    }
+
+    /// Where a still of `size` is saved: under a free name in the folder
+    /// chosen, else where the save dialog says (none if cancelled), in the
+    /// format chosen.
+    fn still_path(&self, doc: &Document, size: [u32; 2]) -> Option<PathBuf> {
+        let ext = if self.still_exr { "exr" } else { "png" };
+        let export = crate::file_names::Export { name: &doc.title(), kind: tr!("Render"), size: Some(size) };
+        if let Some(folder) = self.still_folder.as_ref().filter(|f| f.is_dir()) {
+            let naming = crate::file_names::current();
+            let stem = naming.format(&export, crate::file_names::Moment::now(), naming.counter + 1);
+            return Some(crate::file_names::saved(folder.join(crate::file_names::free_name(Some(folder), &stem, ext))));
+        }
+        let d = crate::file_names::dialog(export, ext);
+        let d = if self.still_exr { d.add_filter(tr!("OpenEXR, linear light with depth, normal and albedo"), &["exr"]) } else { d.add_filter(tr!("PNG image"), &["png"]) };
+        d.save_file().map(crate::file_names::saved)
     }
 
     /// Draw a still now, without asking where: for tests.
@@ -1569,15 +1591,6 @@ impl RenderSide {
                 let r = ui.add(Field::new(&mut time.hour, 0.0..=24.0).suffix(" h").max_decimals(2));
                 keys.diamond(ui, "hour", time.hour, &r);
             });
-            row(ui, tr!("Day"), |ui| {
-                ui.add(Field::new(&mut time.day, 1.0..=365.0).max_decimals(0));
-            });
-            row(ui, tr!("Latitude"), |ui| {
-                ui.add(Field::new(&mut time.latitude, -66.0..=66.0).suffix("°").max_decimals(0));
-            });
-            row(ui, tr!("North"), |ui| {
-                ui.add(Field::new(&mut time.north, 0.0..=360.0).suffix("°").max_decimals(0));
-            });
             row(ui, tr!("Sun"), |ui| {
                 let r = ui.add(Field::new(&mut light.sun_strength, 0.0..=20.0).max_decimals(1));
                 keys.diamond(ui, "sun", light.sun_strength, &r);
@@ -1585,6 +1598,21 @@ impl RenderSide {
             row(ui, tr!("Sky"), |ui| {
                 let r = ui.add(Field::new(&mut light.sky_strength, 0.0..=4.0).max_decimals(2));
                 keys.diamond(ui, "sky", light.sky_strength, &r);
+            });
+        });
+        // Where on Earth and when in the year: what the sun's path follows,
+        // set once, folded away.
+        egui::CollapsingHeader::new(tr!("Place and season")).id_salt("render sky place").default_open(false).show(ui, |ui| {
+            well(ui, |ui| {
+                row(ui, tr!("Day"), |ui| {
+                    ui.add(Field::new(&mut time.day, 1.0..=365.0).max_decimals(0));
+                });
+                row(ui, tr!("Latitude"), |ui| {
+                    ui.add(Field::new(&mut time.latitude, -66.0..=66.0).suffix("°").max_decimals(0));
+                });
+                row(ui, tr!("North"), |ui| {
+                    ui.add(Field::new(&mut time.north, 0.0..=360.0).suffix("°").max_decimals(0));
+                });
             });
         });
         if *time != before {
@@ -1795,6 +1823,96 @@ impl RenderSide {
         let pal = Palette::of(ui);
         ui.spacing_mut().item_spacing.y = 6.0;
         let mut keys = Keyer::new(doc, self.playback.playhead);
+        title(ui, tr!("Image"));
+        let mut start = false;
+        well(ui, |ui| {
+            row(ui, tr!("Size"), |ui| {
+                let (name, size) = STILL_SIZES[self.still_size.min(STILL_SIZES.len() - 1)];
+                let text = size.map_or_else(|| crate::i18n::tr_name(name).to_owned(), |[w, h]| format!("{name} · {w} × {h}"));
+                crate::widgets::combo("render still size").selected_text(text).show_ui(ui, |ui| {
+                    for (k, (name, size)) in STILL_SIZES.iter().enumerate() {
+                        let text = size.map_or_else(|| crate::i18n::tr_name(name).to_owned(), |[w, h]| format!("{name} · {w} × {h}"));
+                        ui.selectable_value(&mut self.still_size, k, text);
+                    }
+                });
+            });
+            row(ui, tr!("Format"), |ui| {
+                let labels = ["PNG", "OpenEXR"];
+                if let Some(k) = crate::widgets::button_group(ui, "render still format", &labels, &[!self.still_exr, self.still_exr]) {
+                    self.still_exr = k == 1;
+                }
+            });
+            row(ui, tr!("Save to"), |ui| {
+                let name = self.still_folder.as_ref().and_then(|f| f.file_name()).map_or_else(|| tr!("Ask each time").to_owned(), |n| n.to_string_lossy().into_owned());
+                if self.still_folder.is_some() && ui.add(egui::Button::new(RichText::new(theme::glyph(Icon::X).to_string()).color(pal.weak)).frame_when_inactive(false)).on_hover_text(tr!("Ask each time")).clicked() {
+                    self.still_folder = None;
+                }
+                let r = ui.add(egui::Button::new(theme::with_icon(Icon::FolderOpen, &name)).truncate());
+                let r = match &self.still_folder {
+                    Some(f) => r.on_hover_text(f.display().to_string()),
+                    None => r.on_hover_text(tr!("A folder to save the images in without asking")),
+                };
+                if r.clicked()
+                    && let Some(f) = rfd::FileDialog::new().set_title(tr!("A folder for the images")).pick_folder()
+                {
+                    self.still_folder = Some(f);
+                }
+            });
+            row(ui, tr!("Samples a pixel"), |ui| {
+                ui.add(Field::new(&mut self.still_samples, 16..=4096).logarithmic(true));
+            });
+            row(ui, tr!("Denoise"), |ui| {
+                crate::widgets::switch(ui, &mut self.still_denoise).on_hover_text(tr!("Denoise the image before it is saved"));
+            });
+        });
+        let ready = self.scene.is_some() && self.orbit.is_some() && self.view_px != [0; 2];
+        if let (Some(s), Some(scene)) = (&self.still, &self.scene) {
+            let done = (scene.renderer.samples as f32 + s.row as f32 / s.size[1].max(1) as f32) / s.samples.max(1) as f32;
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                crate::widgets::progress(ui, Some(done), ui.available_width() - 90.0);
+                cancel = ui.button(tr!("Cancel")).clicked();
+            });
+            if cancel {
+                self.still = None;
+                if let Some(scene) = &mut self.scene {
+                    scene.renderer.restart();
+                }
+            }
+        } else if ui
+            .add_enabled(ready && self.writing.is_none(), theme::primary_button(ui, theme::with_icon(Icon::Camera, tr!("Save image…"))))
+            .on_hover_text(tr!("Render the view at full quality and save it"))
+            .on_disabled_hover_text(tr!("Show the Render Viewport first"))
+            .clicked()
+        {
+            start = true;
+        }
+        match &self.saved {
+            Some(Ok(name)) => {
+                ui.label(RichText::new(tr!("Saved {name}", name)).size(11.5).color(pal.weak));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e.as_str()).size(11.5).color(pal.danger));
+            }
+            None => {}
+        }
+        let size = STILL_SIZES[self.still_size.min(STILL_SIZES.len() - 1)].1.unwrap_or(self.view_px);
+        if start
+            && let (Some(orbit), Some(fits)) = (self.shot(), self.scene.as_ref().map(|s| s.renderer.fits(size[0], size[1])))
+        {
+            if !fits {
+                self.saved = Some(Err(tr!("This size is larger than the graphics card can draw").to_owned()));
+            } else if let Some(path) = self.still_path(doc, size) {
+                self.saved = None;
+                self.still = Some(Still { path, size, samples: self.still_samples, camera: orbit.camera(self.fov), light: self.light, denoise: self.still_denoise, style: self.style, row: 0, started: Instant::now() });
+                if let Some(scene) = &mut self.scene {
+                    scene.renderer.restart();
+                }
+            }
+        }
+        if keys.hovered {
+            self.key_hover = ui.ctx().cumulative_pass_nr();
+        }
         title(ui, tr!("Style"));
         well(ui, |ui| {
             row(ui, tr!("Style"), |ui| {
@@ -1891,73 +2009,6 @@ impl RenderSide {
                 ui.add(Field::new(&mut light.gamma, 0.1..=5.0).max_decimals(2));
             });
         });
-        title(ui, tr!("Output: image"));
-        let mut start = false;
-        well(ui, |ui| {
-            row(ui, tr!("Size"), |ui| {
-                let (name, size) = STILL_SIZES[self.still_size.min(STILL_SIZES.len() - 1)];
-                let text = size.map_or_else(|| crate::i18n::tr_name(name).to_owned(), |[w, h]| format!("{name} · {w} × {h}"));
-                crate::widgets::combo("render still size").selected_text(text).show_ui(ui, |ui| {
-                    for (k, (name, size)) in STILL_SIZES.iter().enumerate() {
-                        let text = size.map_or_else(|| crate::i18n::tr_name(name).to_owned(), |[w, h]| format!("{name} · {w} × {h}"));
-                        ui.selectable_value(&mut self.still_size, k, text);
-                    }
-                });
-            });
-            row(ui, tr!("Samples a pixel"), |ui| {
-                ui.add(Field::new(&mut self.still_samples, 16..=4096).logarithmic(true));
-            });
-            row(ui, tr!("Denoise"), |ui| {
-                crate::widgets::switch(ui, &mut self.still_denoise).on_hover_text(tr!("Denoise the image before it is saved"));
-            });
-        });
-        let ready = self.scene.is_some() && self.orbit.is_some() && self.view_px != [0; 2];
-        if let (Some(s), Some(scene)) = (&self.still, &self.scene) {
-            let done = (scene.renderer.samples as f32 + s.row as f32 / s.size[1].max(1) as f32) / s.samples.max(1) as f32;
-            let mut cancel = false;
-            ui.horizontal(|ui| {
-                crate::widgets::progress(ui, Some(done), ui.available_width() - 90.0);
-                cancel = ui.button(tr!("Cancel")).clicked();
-            });
-            if cancel {
-                self.still = None;
-                if let Some(scene) = &mut self.scene {
-                    scene.renderer.restart();
-                }
-            }
-        } else if ui
-            .add_enabled(ready && self.writing.is_none(), theme::primary_button(ui, theme::with_icon(Icon::Camera, tr!("Save image…"))))
-            .on_hover_text(tr!("Render the view at full quality and save it as a PNG, or as an OpenEXR of its linear light"))
-            .on_disabled_hover_text(tr!("Show the Render Viewport first"))
-            .clicked()
-        {
-            start = true;
-        }
-        match &self.saved {
-            Some(Ok(name)) => {
-                ui.label(RichText::new(tr!("Saved {name}", name)).size(11.5).color(pal.weak));
-            }
-            Some(Err(e)) => {
-                ui.label(RichText::new(e.as_str()).size(11.5).color(pal.danger));
-            }
-            None => {}
-        }
-        if start
-            && let (Some(orbit), true) = (self.shot(), self.scene.is_some())
-            && let Some(scene) = &mut self.scene
-        {
-            let size = STILL_SIZES[self.still_size.min(STILL_SIZES.len() - 1)].1.unwrap_or(self.view_px);
-            if !scene.renderer.fits(size[0], size[1]) {
-                self.saved = Some(Err(tr!("This size is larger than the graphics card can draw").to_owned()));
-            } else if let Some(path) = crate::file_names::dialog(crate::file_names::Export { name: &doc.title(), kind: tr!("Render"), size: Some(size) }, "png").add_filter(tr!("PNG image"), &["png"]).add_filter(tr!("OpenEXR, linear light with depth, normal and albedo"), &["exr"]).save_file().map(crate::file_names::saved) {
-                self.saved = None;
-                self.still = Some(Still { path, size, samples: self.still_samples, camera: orbit.camera(self.fov), light: self.light, denoise: self.still_denoise, style: self.style, row: 0, started: Instant::now() });
-                scene.renderer.restart();
-            }
-        }
-        if keys.hovered {
-            self.key_hover = ui.ctx().cumulative_pass_nr();
-        }
         keys.apply(doc);
         self.movie_ui(ui, doc);
         let Some(scene) = &self.scene else { return };

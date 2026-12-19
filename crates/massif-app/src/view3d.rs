@@ -8485,9 +8485,7 @@ impl View3d {
             text.push_str(&tr!(" · {build_ms:.0} ms", build_ms = self.build_ms));
         }
         // The speed of flight and Spectator, in the bottom right corner.
-        if self.walk.is_none() && input {
-            self.fly_controls(ui, rect);
-        }
+        let pill = (self.walk.is_none() && input).then(|| self.fly_controls(ui, rect, doc));
         // The camera kept with the project (not a change to save by itself).
         if drive.is_none() {
             let c = self.camera;
@@ -8501,8 +8499,14 @@ impl View3d {
             doc.mark_changed();
         }
         if self.walk.is_none() && drive.is_none() {
-            let at = rect.left_bottom() + vec2(10.0, -10.0);
             let galley = painter.layout_no_wrap(text, FontId::proportional(10.5), Color32::WHITE);
+            // Over the corner's controls where it would run into them.
+            let mut at = rect.left_bottom() + vec2(10.0, -10.0);
+            if let Some(pill) = pill
+                && at.x + galley.size().x + 10.0 > pill.left()
+            {
+                at.y = pill.top() - 8.0;
+            }
             let bg = Rect::from_min_size(at - vec2(4.0, galley.size().y + 4.0), galley.size() + vec2(8.0, 6.0));
             painter.rect_filled(bg, 4, Color32::from_black_alpha(110));
             painter.galley(at - vec2(0.0, galley.size().y + 1.0), galley, Color32::WHITE);
@@ -8554,20 +8558,35 @@ impl View3d {
         self.drift = [0.0; 2];
     }
 
-    /// The speed of flight, a slider in the bottom right corner of `rect`,
-    /// and Spectator beside it: through solid blocks or not.
-    fn fly_controls(&mut self, ui: &mut Ui, rect: Rect) {
+    /// The bottom right corner of `rect`: how the camera moves now (flying
+    /// with the keys, or turning round the point looked at), Recentre
+    /// (the whole map in view, as the Render's Reset view), Spectator
+    /// (through solid blocks or not) and the speed of flight.
+    fn fly_controls(&mut self, ui: &mut Ui, rect: Rect, doc: &Document) -> Rect {
         let pal = Palette::of(ui);
-        let size = vec2(196.0, 30.0);
+        let size = vec2(262.0, 30.0);
         let at = Rect::from_min_size(rect.right_bottom() - size - vec2(10.0, 10.0), size);
         ui.painter().rect(at, crate::theme::PILL, pal.panel, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(at.shrink2(vec2(6.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(at.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         inner.spacing_mut().item_spacing.x = 6.0;
+        let flying = self.fly.iter().any(|v| v.abs() > 0.05);
+        let (icon, mode, how) = if flying {
+            (crate::theme::Icon::Move, tr!("Fly"), tr!("Flying with the keys: W A S D, E up, Q down"))
+        } else {
+            (crate::theme::Icon::Rotate3d, tr!("Orbit"), tr!("Turning round the point looked at: drag to turn, right-drag to move, the wheel to come closer"))
+        };
+        inner.add(egui::Label::new(egui::RichText::new(crate::theme::with_icon(icon, mode)).size(11.5).color(pal.weak)).selectable(false)).on_hover_text(how);
+        let recentre = inner.add(egui::Button::new(crate::theme::glyph(crate::theme::Icon::Focus).to_string()).frame_when_inactive(false)).on_hover_text(tr!("Recentre: the whole map in view"));
+        recentre.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("Recentre: the whole map in view")));
+        if recentre.clicked() {
+            self.place(framing(doc));
+        }
         let ghost = crate::widgets::toggle_button(&mut inner, crate::theme::glyph(crate::theme::Icon::Ghost).to_string(), self.through_blocks).on_hover_text(tr!("Spectator: fly through solid blocks"));
         if ghost.clicked() {
             self.through_blocks = !self.through_blocks;
         }
         inner.add(crate::widgets::Field::new(&mut self.fly_speed, FLY_SLOWEST..=FLY_FASTEST).logarithmic(true).suffix(tr!(" b/s")).max_decimals(0)).on_hover_text(tr!("Speed of flight with the keys (the wheel while flying; Shift faster, Alt slower)"));
+        at
     }
 }
 

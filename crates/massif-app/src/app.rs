@@ -13487,6 +13487,57 @@ mod tests {
     /// The Render's Camera panel: the lens, depth of field, the camera
     /// copied from the 3D View or framing the map again, and the exact
     /// numbers folded away (MASSIF_SNAPSHOT_DIR shoots it).
+    /// The Render's Sun and Sky (time and sky first, the place folded
+    /// away) and Output (the image's size, format and folder with Save
+    /// image, first), the 3D View's corner (how the camera moves,
+    /// Recentre) and Tool Settings (its help on demand). Renders with
+    /// MASSIF_SNAPSHOT_DIR, as ui-audit/*{MASSIF_SHOT_TAG}.png.
+    #[test]
+    fn the_panels_put_first_what_one_uses() {
+        use crate::layout::Side;
+        use egui_kittest::kittest::Queryable;
+        let tag = std::env::var("MASSIF_SHOT_TAG").unwrap_or_default();
+        let shoot = |h: &mut egui_kittest::Harness<'static, MassifApp>, name: &str| {
+            if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(|d| PathBuf::from(d).join("ui-audit")) {
+                std::fs::create_dir_all(&dir).unwrap();
+                h.render().unwrap().save(dir.join(format!("{name}{tag}.png"))).unwrap();
+            }
+        };
+        let mut h = harness(ThemeChoice::Dark);
+        h.set_size(egui::vec2(1600.0, 1800.0));
+        h.run_steps(3);
+        h.state_mut().tools.select(Tool::Raise);
+        h.run_steps(3);
+        shoot(&mut h, "world");
+        assert!(h.query_by_label_contains("Show help").is_some(), "the help behind the title's (i)");
+        assert!(h.query_by_label_contains("Orbit").is_some(), "the 3D View says how the camera moves");
+        h.get_by_label_contains("Show help").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Hide help").is_some());
+        h.state_mut().tools.select(Tool::Smooth);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Show help").is_none(), "a tool with nothing to set keeps its help in view");
+        h.state_mut().layout.show_side(Side::Render);
+        h.run_steps(3);
+        let started = std::time::Instant::now();
+        while h.state().render_side.building() && started.elapsed().as_secs() < 120 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.run_steps(5);
+        shoot(&mut h, "render");
+        assert!(h.query_by_label("Latitude").is_none() && h.query_by_label("Place and season").is_some(), "the place folded away");
+        assert!(h.query_by_label("Save to").is_some() && h.query_by_label("PNG").is_some(), "the image's format and folder");
+        h.get_by_label("Place and season").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Latitude").is_some());
+        // Recentre puts the Render's camera over the whole map.
+        let before = h.state().render_side.view_now().unwrap().3;
+        h.get_by_label_contains("Recentre").click();
+        h.run_steps(5);
+        assert_ne!(h.state().render_side.view_now().unwrap().3, before, "recentred");
+    }
+
     #[test]
     fn the_render_camera_panel_shows_what_one_tunes() {
         use crate::layout::Side;
