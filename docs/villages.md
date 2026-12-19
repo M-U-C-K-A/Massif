@@ -171,7 +171,15 @@ takes it away. Selection still selects anything.
   is selected (a house of a village selected as a whole moves the whole
   village, its roads and zones with it), drag a corner to **spread** the
   buildings apart from its middle, drag the round handle over it to
-  **turn** them by quarter turns. Each lands on the land where it ends up.
+  **turn** them by quarter turns. Each lands on the land where it ends up,
+  its foundation in the ground as its village laid it.
+- A **whole village**: click its name over its outline (or double-click
+  one of its houses) and drag to move it; a corner of its box grows or
+  shrinks its area, the round handle turns it a quarter at a time, its
+  outline, rallying point, roads and zones drawn following the pointer.
+  Let go, it is built again where it now is, and the gesture and the
+  building again are one step to undo. Its houses moved by hand are built
+  again with it when it is grown or turned (those locked stay).
 - **R** (or **Shift R**) turns the selection a quarter; **⌘C** / **⌘V**
   copy and paste it; **Delete** deletes it; **Escape** lets it go.
 - With one house selected, Tool Settings shows its name, type, seed

@@ -156,6 +156,26 @@ impl Shape {
         }
     }
 
+    /// Every column of it mapped by `f` (cells by their middles, to the
+    /// cell they land in).
+    pub fn map(&mut self, f: impl Fn([f64; 2]) -> [f64; 2]) {
+        let round = |p: [f64; 2]| [p[0].round() as i32, p[1].round() as i32];
+        match self {
+            Shape::Line(points) => points.iter_mut().for_each(|p| *p = round(f([p[0] as f64, p[1] as f64]))),
+            Shape::Point(p) => *p = round(f([p[0] as f64, p[1] as f64])),
+            Shape::Cells { size, cells } => {
+                let s = (*size).max(1) as f64;
+                let mut out: Vec<[i32; 2]> = cells.iter().map(|c| {
+                    let q = f([(c[0] as f64 + 0.5) * s, (c[1] as f64 + 0.5) * s]);
+                    [(q[0] / s).floor() as i32, (q[1] / s).floor() as i32]
+                }).collect();
+                out.sort_unstable();
+                out.dedup();
+                *cells = out;
+            }
+        }
+    }
+
     /// Its extent in blocks, x and z, from the first to the last column
     /// it covers.
     pub fn bounds(&self) -> Option<([i32; 2], [i32; 2])> {
@@ -1088,6 +1108,48 @@ impl Settlements {
                 b.origin[2] = (rz - d / 2.0).round() as i32;
             }
         }
+    }
+
+    /// Village `id`'s outline, its districts' and what was drawn for its
+    /// steps mapped by `f`, about the middle of its outline.
+    fn map_village(&mut self, id: Id, f: impl Fn([f64; 2], [f64; 2]) -> [f64; 2]) {
+        let Some(v) = self.village_mut(id) else { return };
+        let Some(b) = bounds(&v.outline) else { return };
+        let c = b.centre();
+        let g = |p: [f64; 2]| f(p, c);
+        let round = |p: [f64; 2]| [p[0].round() as i32, p[1].round() as i32];
+        for p in v.outline.iter_mut().chain(v.districts.iter_mut().flat_map(|d| d.outline.iter_mut())) {
+            *p = round(g([p[0] as f64, p[1] as f64]));
+        }
+        for m in &mut v.marks {
+            m.shape.map(g);
+        }
+    }
+
+    /// Village `id` grown (or shrunk) by `factor` about its middle: its
+    /// outline, districts and steps drawn; its buildings are built again.
+    pub fn scale_village(&mut self, id: Id, factor: f64) {
+        self.map_village(id, |p, c| [c[0] + (p[0] - c[0]) * factor, c[1] + (p[1] - c[1]) * factor]);
+        self.release_moved(id);
+    }
+
+    /// The buildings of village `id` moved by hand, but for those locked,
+    /// built again with it from now on.
+    fn release_moved(&mut self, id: Id) {
+        for b in self.buildings.iter_mut().filter(|b| b.village == Some(id) && !b.locked) {
+            b.moved = false;
+        }
+    }
+
+    /// Village `id` turned `turns` quarters clockwise about its middle:
+    /// its outline, districts, steps drawn and buildings.
+    pub fn turn_village(&mut self, id: Id, turns: u8) {
+        for _ in 0..turns % 4 {
+            self.map_village(id, |p, c| [c[0] - (p[1] - c[1]), c[1] + (p[0] - c[0])]);
+        }
+        let ids: Vec<Id> = self.buildings.iter().filter(|b| b.village == Some(id)).map(|b| b.id).collect();
+        self.rotate(&ids, turns);
+        self.release_moved(id);
     }
 
     /// Spread buildings apart from (or draw them towards) the centre of

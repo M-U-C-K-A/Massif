@@ -1692,3 +1692,284 @@ fn the_building_designer_grows_round_its_rooms() {
         crate::i18n::set_language(previous);
     }
 }
+
+/// The user's case: a Medieval village on wooded hills, built, then built
+/// again. Its streets stay (on the map and as blocks), and its houses
+/// stand in the ground, a course of foundation at most above it.
+#[test]
+fn a_medieval_village_built_again_keeps_its_streets() {
+    builtin_packs_dir();
+    let mut h = app(Tool::Structure);
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Hills, relief: 250.0, feature_size: 70.0, seed: 7, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+    }
+    h.run_steps(4);
+    new_village_of(&mut h, "Medieval");
+    zoom(&mut h, 1.6, [230.0, 250.0]);
+    h.run_steps(3);
+    click(&mut h, 230.0, 250.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    let streets_of = |h: &Harness<'_, MassifApp>| {
+        let doc = &h.state().doc;
+        let v = doc.dimension().settlements.village(vid).cloned().unwrap();
+        let mut col = Vec::new();
+        let mut paths = 0;
+        for s in doc.dimension().structures.iter().filter(|s| s.owner == Some(Item::Village(vid))) {
+            for &[x, z] in &v.streets {
+                col.clear();
+                s.column(x, z, &mut col);
+                paths += col.iter().any(|(_, k)| { let p = &s.palette[*k as usize]; p.contains("dirt_path") || p.contains("coarse_dirt") || p.contains("gravel") || p.contains("cobble") || p.contains("stone_bricks") || p.contains("andesite") }) as usize;
+            }
+        }
+        (v.streets.len(), paths)
+    };
+    // Built, built again, then built again denser and with 48 buildings
+    // asked for (the user's village), then with wider roads.
+    for round in 0..4 {
+        if round >= 2 {
+            let app = h.state_mut();
+            let mut st = (*app.doc.dimension().settlements).clone();
+            let v = st.villages.iter_mut().find(|v| v.id == vid).unwrap();
+            v.settings.density = Some(1.0);
+            v.settings.buildings = Some(48);
+            if round == 3 {
+                v.settings.road_width = Some(5);
+            }
+            crate::settlements_ui::commit(&mut app.doc, "Settings", st);
+        }
+        {
+            let app = h.state_mut();
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        }
+        h.run_steps(2);
+        settle_jobs(&mut h, 120);
+        let n = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid)).count();
+        let (streets, paved) = streets_of(&h);
+        // Houses with no path within 3 blocks of any side.
+        let orphans: Vec<[i32; 2]> = {
+            let doc = &h.state().doc;
+            let mut path = std::collections::HashSet::new();
+            for st in doc.dimension().structures.iter().filter(|s| s.owner == Some(Item::Village(vid))) {
+                for (c, (_, k)) in st.tops() {
+                    let b = &st.palette[k as usize];
+                    if b.contains("dirt_path") || b.contains("gravel") || b.contains("cobble") || b.contains("stone_bricks") || b.contains("andesite") || b.contains("_planks") {
+                        path.insert(c);
+                    }
+                }
+            }
+            settlements(&h).buildings.iter().filter(|b| b.village == Some(vid)).filter(|b| {
+                let f = b.footprint();
+                !(f.min[0] - 3..=f.max[0] + 3).any(|x| (f.min[1] - 3..=f.max[1] + 3).any(|z| (x < f.min[0] || x > f.max[0] || z < f.min[1] || z > f.max[1]) && path.contains(&(x, z))))
+            }).map(|b| { let f = b.footprint(); [f.min[0], f.min[1]] }).collect()
+        };
+        eprintln!("round {round}: {n} buildings, {streets} street cells, {paved} with a path block, {} with no path beside: {orphans:?}", orphans.len());
+        if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
+            for m in h.state_mut().maps.values_mut() {
+                m.mode = crate::map_render::MapMode::TrueColour;
+            }
+            zoom(&mut h, 3.0, [230.0, 250.0]);
+            h.run_steps(6);
+            save(&mut h, &format!("rebuilt-{round}-map"));
+        }
+        assert!(streets > 150 && paved * 10 > streets * 7, "round {round}: {streets} street cells, {paved} paved");
+    }
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
+        // Three houses near the square, from 16 blocks out and a little
+        // over them: their foundations against the slope.
+        let mut houses: Vec<[i32; 2]> = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid) && b.name.starts_with("House")).map(|b| { let f = b.footprint(); [(f.min[0] + f.max[0]) / 2, (f.min[1] + f.max[1]) / 2] }).collect();
+        houses.sort_by_key(|c| (c[0] - 230).pow(2) + (c[1] - 250).pow(2));
+        {
+            let app = h.state_mut();
+            app.tools.select(Tool::Selection);
+            let id = *app.maps.keys().next().expect("a map area");
+            app.layout.current_mut().root.set_editor(id, crate::layout::EditorKind::View3d);
+            app.layout.current_mut().maximized = Some(id);
+        }
+        h.run_steps(5);
+        for (k, c) in houses.iter().take(3).enumerate() {
+            {
+                let app = h.state_mut();
+                let doc = &app.doc;
+                for v in std::iter::once(&mut app.view3d).chain(app.extra3d.iter_mut()) {
+                    v.mode = crate::map_render::MapMode::TrueColour;
+                    v.invalidate_all();
+                    v.go_to(doc, c[0] as f64, c[1] as f64, false);
+                    v.camera.distance = 30.0;
+                    v.camera.pitch = 0.32;
+                    v.camera.yaw = 0.7 + k as f32 * 2.1;
+                }
+            }
+            for _ in 0..200 {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            save(&mut h, &format!("rebuilt-house-{k}"));
+        }
+    }
+}
+
+/// A pointer drag on the screen from `a` to `b`, a shot named `mid` taken
+/// halfway if given.
+fn drag_screen(h: &mut Harness<'_, MassifApp>, a: Pos2, b: Pos2, mid: Option<&str>) {
+    h.event(egui::Event::PointerMoved(a));
+    h.step();
+    press(h, a, true, Modifiers::NONE);
+    for k in 1..=8 {
+        let t = k as f32 / 8.0;
+        h.event(egui::Event::PointerMoved(a + (b - a) * t));
+        h.step();
+        if k == 5
+            && let Some(name) = mid
+            && std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some()
+        {
+            save(h, name);
+        }
+    }
+    press(h, b, false, Modifiers::NONE);
+    h.run_steps(2);
+}
+
+/// A whole village with the Selection tool: its name grabbed and dragged
+/// moves it, built again where it lands; a corner of its box grows it; the
+/// handle over its box turns it, its frame shown turned while turning;
+/// each one step to undo.
+#[test]
+fn a_whole_village_moves_grows_and_turns() {
+    builtin_packs_dir();
+    let mut h = app(Tool::Structure);
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Hills, relief: 120.0, feature_size: 90.0, seed: 7, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+    }
+    h.run_steps(4);
+    new_village_of(&mut h, "Medieval");
+    zoom(&mut h, 1.6, [230.0, 250.0]);
+    h.run_steps(3);
+    click(&mut h, 230.0, 250.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 120);
+    h.state_mut().tools.select(Tool::Selection);
+    for m in h.state_mut().maps.values_mut() {
+        m.mode = crate::map_render::MapMode::TrueColour;
+    }
+    zoom(&mut h, 1.1, [250.0, 250.0]);
+    h.run_steps(4);
+    let outline = |h: &Harness<'_, MassifApp>| settlements(h).village(vid).unwrap().outline.clone();
+    let centre = |h: &Harness<'_, MassifApp>| {
+        let f = massif_core::settlements::bounds(&outline(h)).unwrap();
+        f.centre()
+    };
+    let houses = |h: &Harness<'_, MassifApp>| settlements(h).buildings.iter().filter(|b| b.village == Some(vid)).count();
+    let before = outline(&h);
+    let n0 = houses(&h);
+    save(&mut h, "village-move-0");
+    // The user's case as 1.6.0 left it: the corner handle spread the
+    // village's houses apart, its outline as it was; each was then kept
+    // as moved by hand, and built again the village had no street between
+    // them.
+    let at_first = h.state().doc.history.undo_count();
+    {
+        let app = h.state_mut();
+        let mut st = (*app.doc.dimension().settlements).clone();
+        let ids: Vec<_> = st.buildings.iter().filter(|b| b.village == Some(vid)).map(|b| b.id).collect();
+        st.spread(&ids, 1.5);
+        crate::settlements_ui::commit(&mut app.doc, "Spread", st);
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 120);
+    let kept = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid) && b.moved).count();
+    eprintln!("1.6.0's spread: {kept} buildings kept as moved by hand");
+    save(&mut h, "user-case-before");
+    for _ in at_first..h.state().doc.history.undo_count() {
+        h.state_mut().doc.undo();
+    }
+    h.run_steps(2);
+    assert_eq!(outline(&h), before);
+    // The name over the outline, grabbed and dragged 40 blocks east.
+    let top = before.iter().map(|p| screen_of(&h, p[0] as f64, p[1] as f64)).min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap()).unwrap();
+    let grab = top + egui::vec2(20.0, -13.0);
+    let steps = h.state().doc.history.undo_count();
+    let shift = screen_of(&h, 40.0, 0.0) - screen_of(&h, 0.0, 0.0);
+    drag_screen(&mut h, grab, grab + shift, Some("village-move-dragging"));
+    settle_jobs(&mut h, 120);
+    let after = outline(&h);
+    assert_eq!(after.iter().zip(&before).map(|(a, b)| [a[0] - b[0], a[1] - b[1]]).collect::<Vec<_>>(), vec![[40, 0]; before.len()], "moved 40 east");
+    let n1 = houses(&h);
+    eprintln!("moved: {n0} then {n1} buildings, {} steps", h.state().doc.history.undo_count() - steps);
+    assert!(n1 * 10 >= n0 * 7, "built again where it landed: {n0} then {n1}");
+    save(&mut h, "village-move-1");
+    // A corner of the box dragged out: the village grows.
+    let f = massif_core::settlements::bounds(&outline(&h)).unwrap();
+    let corner = screen_of(&h, f.max[0] as f64 + 1.0, f.max[1] as f64 + 1.0) + egui::vec2(4.0, 4.0);
+    let c = centre(&h);
+    let out = (corner - screen_of(&h, c[0], c[1])) * 0.25;
+    drag_screen(&mut h, corner, corner + out, Some("village-grow-dragging"));
+    settle_jobs(&mut h, 120);
+    let g = massif_core::settlements::bounds(&outline(&h)).unwrap();
+    eprintln!("grown: {:?} to {:?}", f, g);
+    assert!(g.max[0] - g.min[0] > f.max[0] - f.min[0] + 20, "grown: {f:?} to {g:?}");
+    save(&mut h, "village-grow-1");
+    // The handle over the box: a quarter turn.
+    let g = massif_core::settlements::bounds(&outline(&h)).unwrap();
+    let r = egui::Rect::from_two_pos(screen_of(&h, g.min[0] as f64, g.min[1] as f64), screen_of(&h, g.max[0] as f64 + 1.0, g.max[1] as f64 + 1.0)).expand(4.0);
+    let handle = r.center_top() - egui::vec2(0.0, 22.0);
+    let c = screen_of(&h, (g.min[0] + g.max[0]) as f64 / 2.0, (g.min[1] + g.max[1]) as f64 / 2.0);
+    let radius = handle.distance(c);
+    let turned = c + egui::vec2(radius, 0.0);
+    let marks_before = settlements(&h).village(vid).unwrap().marks.clone();
+    drag_screen(&mut h, handle, turned, Some("village-turn-dragging"));
+    settle_jobs(&mut h, 120);
+    let marks_after = settlements(&h).village(vid).unwrap().marks.clone();
+    assert_ne!(marks_before, marks_after, "its steps turned");
+    save(&mut h, "village-turn-1");
+    // Each one step to undo, the rebuild included.
+    let total = h.state().doc.history.undo_count() - steps;
+    eprintln!("{total} steps for move, grow and turn");
+    assert_eq!(total, 3, "one step each, the rebuild with it");
+    for _ in 0..total {
+        h.state_mut().doc.undo();
+    }
+    h.run_steps(2);
+    assert_eq!(outline(&h), before, "all undone");
+    // One house moved: its foundation stays in the ground (1.6.0 set it
+    // on the land, its foundation over it).
+    let house = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid) && b.name.starts_with("House") && b.model.as_ref().is_some_and(|m| m.sunk > 0)).map(|b| (b.id, b.footprint())).next().expect("a house with a foundation");
+    let (id, f) = house;
+    let c = f.centre();
+    let sunk = settlements(&h).building(id).unwrap().model.as_ref().unwrap().sunk;
+    let steps = h.state().doc.history.undo_count();
+    {
+        let app = h.state_mut();
+        let mut st = (*app.doc.dimension().settlements).clone();
+        let b = st.building_mut(id).unwrap();
+        b.origin[0] += 6;
+        b.origin[1] = crate::settlements_ui::ground(&app.doc, c[0] as i32 + 6, c[1] as i32);
+        crate::settlements_ui::commit(&mut app.doc, "Move", st);
+    }
+    h.run_steps(3);
+    for _ in steps..h.state().doc.history.undo_count() {
+        h.state_mut().doc.undo();
+    }
+    h.run_steps(3);
+    zoom(&mut h, 3.0, [c[0], c[1]]);
+    h.state_mut().tools.settle.selected.clear();
+    click(&mut h, c[0], c[1]);
+    drag(&mut h, (c[0], c[1]), (c[0] + 6.0, c[1]));
+    let b = settlements(&h).building(id).unwrap().clone();
+    let land = crate::settlements_ui::ground(&h.state().doc, b.footprint().centre()[0] as i32, b.footprint().centre()[1] as i32);
+    eprintln!("moved house: origin y {}, land {land}, sunk {sunk}", b.origin[1]);
+    assert_eq!(b.origin[1], land - sunk, "its foundation in the ground");
+}

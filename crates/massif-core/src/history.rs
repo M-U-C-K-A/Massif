@@ -345,6 +345,54 @@ impl History {
         Some(label)
     }
 
+    /// The number of the last step done, if any.
+    pub fn last_id(&self) -> Option<u64> {
+        self.undo.last().map(|s| s.id)
+    }
+
+    /// Make the last step done part of the one before it, numbered
+    /// `before`, as one step to undo under that one's label: what a
+    /// gesture set off when it was done (a village built again where it
+    /// was moved). Nothing is joined unless the step before is `before`,
+    /// both are of one dimension and neither holds the whole level stack
+    /// or map. Returns whether they were joined.
+    pub fn join_last(&mut self, before: u64) -> bool {
+        self.commit();
+        let n = self.undo.len();
+        if n < 2 || self.undo[n - 2].id != before {
+            return false;
+        }
+        let (a, b) = (&self.undo[n - 2], &self.undo[n - 1]);
+        if a.dim != b.dim || a.structure.is_some() || b.structure.is_some() || a.whole.is_some() || b.whole.is_some() {
+            return false;
+        }
+        let b = self.undo.pop().expect("two steps");
+        let a = self.undo.last_mut().expect("two steps");
+        // What the first touched keeps its pre-image; what only the second
+        // did, the second's.
+        for (level, pos, blob) in b.tiles {
+            if a.seen.insert((level, pos)) {
+                a.tiles.push((level, pos, blob));
+            }
+        }
+        for (pos, chunk) in b.voxels {
+            if a.voxel_seen.insert(pos) {
+                a.voxels.push((pos, chunk));
+            }
+        }
+        a.selection = a.selection.take().or(b.selection);
+        a.caves = a.caves.take().or(b.caves);
+        a.placed = a.placed.take().or(b.placed);
+        a.areas = a.areas.take().or(b.areas);
+        a.settlements = a.settlements.take().or(b.settlements);
+        a.forest = a.forest.take().or(b.forest);
+        a.meta = a.meta.take().or(b.meta);
+        a.registry = a.registry.take().or(b.registry);
+        let joined = std::mem::replace(a, Step::new(String::new(), 0)).measure();
+        *self.undo.last_mut().expect("two steps") = joined;
+        true
+    }
+
     /// Redo the last undone step. Returns its label.
     pub fn redo(&mut self, world: &mut World) -> Option<String> {
         self.commit();

@@ -17,7 +17,7 @@ use crate::panels::{hint, section};
 use crate::theme::{self, Icon, Palette};
 use crate::tools::{Feedback, Tool, ToolState};
 use crate::widgets::{self, Field, button};
-use egui::{Color32, Pos2, Rect, RichText, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Color32, Pos2, Rect, RichText, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use massif_core::settlements::{Building, BuildingSource, Cell, CellKind, District, Footprint, Id, Item, Settlements, Village, Wall, bounds, inside};
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +114,10 @@ pub struct SettleState {
     /// A building to open in the Building Designer.
     #[serde(skip)]
     pub open_designer: Option<Id>,
+    /// A village moved, grown or turned, being built again, and the step
+    /// of that gesture, which the building joins.
+    #[serde(skip)]
+    pub join: Option<(Id, u64)>,
     /// The building the Building Designer is open on (set by the app).
     #[serde(skip)]
     pub designing: Option<Id>,
@@ -187,6 +191,7 @@ impl Default for SettleState {
             clipboard: Default::default(),
             structure_clip: None,
             open_designer: None,
+            join: None,
             designing: None,
             step: None,
             line: Vec::new(),
@@ -326,7 +331,7 @@ fn hash(a: i32, b: i32, c: i32) -> u32 {
 
 /// The height of the land's top at column `(x, z)`: where a building's
 /// floor goes.
-fn ground(doc: &Document, x: i32, z: i32) -> i32 {
+pub(crate) fn ground(doc: &Document, x: i32, z: i32) -> i32 {
     massif_core::ops::height_at(doc.dimension(), 0, x, z, massif_core::ops::Surface::Top).map_or(64, |h| h.floor() as i32 - 1)
 }
 
@@ -449,6 +454,17 @@ pub fn press(doc: &mut Document, tools: &mut ToolState, at: (f64, f64), pointer:
             }
             // The Building tool: Selection for buildings alone.
             let only_buildings = tools.tool == Tool::Building;
+            // A village's name over its outline: the whole village, to drag.
+            if !only_buildings
+                && let Some(v) = s.villages.iter().rev().find(|v| label_rect(v, screen, vec2(7.0 * v.name.chars().count() as f32 + 4.0, 15.0)).is_some_and(|r| r.expand(2.0).contains(pointer)))
+            {
+                tools.settle.mark = None;
+                tools.building.selected = None;
+                tools.structure.selected = None;
+                tools.settle.selected = vec![Item::Village(v.id)];
+                tools.settle.gesture = Some(Gesture::Move { from: p, to: p });
+                return None;
+            }
             // The transform box's handles first.
             if let Some(f) = selection_bounds(&s, &tools.settle.selected) {
                 let r = screen_rect(screen, f);
@@ -456,9 +472,8 @@ pub fn press(doc: &mut Document, tools: &mut ToolState, at: (f64, f64), pointer:
                 // The handles stand on the box drawn 4 points out: inside
                 // the footprints, a press takes what is there instead.
                 let r = r.expand(4.0);
-                let outside = !r.shrink(4.0).contains(pointer);
-                let corner = outside && [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].into_iter().any(|q| q.distance(pointer) < 7.0);
-                if outside && rotate_handle(r).distance(pointer) < 9.0 {
+                let corner = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].into_iter().any(|q| q.distance(pointer) < 11.0);
+                if rotate_handle(r).distance(pointer) < 11.0 {
                     let a = (at.1 - c[1]).atan2(at.0 - c[0]);
                     tools.settle.gesture = Some(Gesture::Rotate { centre: c, from: a, now: a });
                     return None;
@@ -761,6 +776,21 @@ fn quarter_turns(from: f64, now: f64) -> u8 {
     ((d / 90.0).round() as i32).rem_euclid(4) as u8
 }
 
+/// The villages among the items.
+fn villages_of(items: &[Item]) -> Vec<Id> {
+    items.iter().filter_map(|i| match i {
+        Item::Village(v) => Some(*v),
+        _ => None,
+    }).collect()
+}
+
+/// The box of village `v`'s name, drawn over the top of its outline.
+fn label_rect(v: &Village, screen: &dyn Fn(f64, f64) -> Pos2, size: Vec2) -> Option<Rect> {
+    let pts: Vec<Pos2> = v.outline.iter().map(|p| screen(p[0] as f64, p[1] as f64)).collect();
+    let top = pts.iter().min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap_or(std::cmp::Ordering::Equal))?;
+    Some(Rect::from_min_size(*top - vec2(0.0, size.y + 8.0), size + vec2(12.0, 4.0)))
+}
+
 /// The buildings of the items: those named, and those of the villages and
 /// districts named.
 fn buildings_of(s: &Settlements, items: &[Item]) -> Vec<Id> {
@@ -794,16 +824,33 @@ pub fn transformed(doc: &Document, tools: &ToolState) -> Option<Settlements> {
                 shift_mark(m, dx, dz);
             }
         }
-        Gesture::Spread { from, now, .. } => s.spread(&buildings_of(&s, sel), (now / from).clamp(0.25, 4.0)),
-        Gesture::Rotate { from, now, .. } => s.rotate(&buildings_of(&s, sel), quarter_turns(*from, *now)),
+        // A village selected: its outline and steps, built again on
+        // release; buildings alone otherwise.
+        Gesture::Spread { from, now, .. } => {
+            let f = (now / from).clamp(0.25, 4.0);
+            for v in villages_of(sel).into_iter().filter(|v| !s.is_locked(Item::Village(*v))).collect::<Vec<_>>() {
+                s.scale_village(v, f);
+            }
+            let alone: Vec<Item> = sel.iter().copied().filter(|i| !matches!(i, Item::Village(_))).collect();
+            s.spread(&buildings_of(&s, &alone), f);
+        }
+        Gesture::Rotate { from, now, .. } => {
+            let turns = quarter_turns(*from, *now);
+            for v in villages_of(sel).into_iter().filter(|v| !s.is_locked(Item::Village(*v))).collect::<Vec<_>>() {
+                s.turn_village(v, turns);
+            }
+            let alone: Vec<Item> = sel.iter().copied().filter(|i| !matches!(i, Item::Village(_))).collect();
+            s.rotate(&buildings_of(&s, &alone), turns);
+        }
         _ => return None,
     }
-    // Moved buildings sit on the land where they land.
+    // Moved buildings sit on the land where they land, their foundation
+    // in it as their village laid it.
     let ids = buildings_of(&s, sel);
     for id in ids {
         let c = s.building(id).map(|b| b.footprint().centre());
         if let (Some(c), Some(b)) = (c, s.building_mut(id)) {
-            b.origin[1] = ground(doc, c[0] as i32, c[1] as i32);
+            b.origin[1] = ground(doc, c[0] as i32, c[1] as i32) - b.model.as_ref().map_or(0, |m| m.sunk);
         }
     }
     Some(s)
@@ -883,6 +930,7 @@ pub fn release(doc: &mut Document, tools: &mut ToolState) -> Feedback {
             let done = commit(doc, label, after);
             for vid in moved {
                 if doc.dimension().structures.iter().any(|st| st.owner == Some(Item::Village(vid))) {
+                    tools.settle.join = doc.history.last_id().map(|step| (vid, step));
                     build_village(doc, tools, vid);
                 }
             }
@@ -1395,7 +1443,7 @@ pub fn paste_at(doc: &mut Document, tools: &mut ToolState, at: Option<(f64, f64)
         if let Item::Building(id) = *i {
             let c = s.building(id).map(|b| b.footprint().centre());
             if let (Some(c), Some(b)) = (c, s.building_mut(id)) {
-                b.origin[1] = ground(doc, c[0] as i32, c[1] as i32);
+                b.origin[1] = ground(doc, c[0] as i32, c[1] as i32) - b.model.as_ref().map_or(0, |m| m.sunk);
             }
         }
     }
@@ -1453,6 +1501,10 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
     let line = |pts: &[[i32; 2]]| -> Vec<Pos2> { pts.iter().map(|p| screen(p[0] as f64, p[1] as f64)).collect() };
     let font = egui::FontId::proportional(12.0);
     let selected = |i: Item| tools.settle.selected.contains(&i) && active;
+    // The settlements as the gesture under way would leave them: the
+    // villages' frames follow a move, a resize or a turn.
+    let moved = transformed(doc, tools);
+    let shown: &Settlements = moved.as_ref().unwrap_or(s);
     // The streets of the built villages, ribbons three blocks wide in one
     // flat track colour along their middle lines, cased in a darker one so
     // they stand out of sand, under the outlines.
@@ -1464,7 +1516,7 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
             }
         }
     }
-    for v in &s.villages {
+    for v in &shown.villages {
         let pts = line(&v.outline);
         let width = if selected(Item::Village(v.id)) { 2.5 } else { 1.5 };
         let col = if active { accent } else { accent.gamma_multiply(0.6) };
@@ -1478,13 +1530,13 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
                 painter.text(screen(c[0], c[1]), egui::Align2::CENTER_CENTER, &d.name, egui::FontId::proportional(11.0), col.gamma_multiply(0.9));
             }
         }
-        if let Some(top) = pts.iter().min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap_or(std::cmp::Ordering::Equal)) {
+        {
             let mut name = v.name.clone();
             if v.locked {
                 name = format!("{} {name}", theme::glyph(Icon::Lock));
             }
             let galley = painter.layout_no_wrap(name, font.clone(), pal.text);
-            let r = Rect::from_min_size(*top - vec2(0.0, galley.size().y + 8.0), galley.size() + vec2(12.0, 4.0));
+            let Some(r) = label_rect(v, screen, galley.size()) else { continue };
             painter.rect_filled(r, theme::MIN_RADIUS, pal.panel.gamma_multiply(0.9));
             painter.galley(r.min + vec2(6.0, 2.0), galley, pal.text);
         }
@@ -1493,7 +1545,7 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
     // village is laid out or with the Selection tool.
     if laying(tools) || tools.tool == Tool::Selection {
         let hot = laying_village(doc, tools).filter(|_| laying(tools));
-        for v in s.villages.iter().filter(|v| !v.marks.is_empty()) {
+        for v in shown.villages.iter().filter(|v| !v.marks.is_empty()) {
             if let Some(layout) = v.pack.as_deref().and_then(|p| layout_in(tools, p)) {
                 crate::layout_ui::draw_marks(painter, screen, v, &layout, tools.settle.step.as_deref().filter(|_| hot == Some(v.id)));
             }
@@ -1516,8 +1568,6 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
         }
     }
     // Buildings and walls as the gesture would leave them.
-    let moved = transformed(doc, tools);
-    let shown: &Settlements = moved.as_ref().unwrap_or(s);
     for b in &shown.buildings {
         let f = b.footprint();
         let r = Rect::from_two_pos(screen(f.min[0] as f64, f.min[1] as f64), screen(f.max[0] as f64 + 1.0, f.max[1] as f64 + 1.0));
@@ -2667,7 +2717,7 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
             for b in &mut next.buildings {
                 let c = b.footprint().centre();
                 if s.building(b.id) != Some(b) {
-                    b.origin[1] = ground(doc, c[0] as i32, c[1] as i32);
+                    b.origin[1] = ground(doc, c[0] as i32, c[1] as i32) - b.model.as_ref().map_or(0, |m| m.sunk);
                 }
             }
             commit(doc, l, next);

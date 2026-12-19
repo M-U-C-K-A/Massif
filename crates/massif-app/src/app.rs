@@ -5070,6 +5070,13 @@ impl MassifApp {
                             }
                         }
                         self.doc.commit();
+                        // Built again where a gesture left it: one step with
+                        // the gesture, to undo together.
+                        if let Some((v, step)) = self.tools.settle.join.take()
+                            && owner == Some(v)
+                        {
+                            self.doc.history.join_last(step);
+                        }
                         if owner.is_none() {
                             self.tools.structure.selected = Some(id);
                         }
