@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Massif Avatar Lab — animate Massif's mascots</title>
+  <meta name="description" content="Pose, animate and download Massif's four mascots as animated SVG, WebM, MP4, GIF or PNG.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <section class="stage" id="stage">
+    <header class="stage-head">
+      <a class="brand" href="../" title="Massif">
+        <span class="brand-dot" id="brand-dot"></span>
+        <strong>Massif</strong><span class="muted">Avatar Lab</span>
+      </a>
+      <a class="pill-link" href="https://github.com/M-U-C-K-A/Massif" target="_blank" rel="noopener">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.83-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.52.56.83 1.28.83 2.15 0 3.07-1.87 3.75-3.66 3.95.29.25.54.74.54 1.49v2.21c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>
+        GitHub
+      </a>
+    </header>
+    <div class="stage-canvas" id="stage-canvas">
+      <svg id="stage-svg" viewBox="-70 -50 340 280" role="img" aria-label="The avatar"></svg>
+      <div class="chip" id="chip"><span class="chip-dot"></span><span><small>Playing</small><b id="chip-state">idle</b></span></div>
+    </div>
+    <button class="photo-btn" id="photo-btn" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      Photo Mode
+    </button>
+    <p class="stage-foot">Made for <a href="../">Massif</a>, the Minecraft map editor. The mascots are free to use in your videos and maps.</p>
+  </section>
+
+  <main class="panel">
+    <div class="panel-scroll" id="view"></div>
+    <footer class="player" id="player">
+      <div class="player-row">
+        <span class="live-dot"></span>
+        <button class="link-btn strong" id="p-state" type="button">idle</button>
+        <svg viewBox="0 0 16 16" width="14" height="14" class="arrow" aria-hidden="true"><path d="M2 8h11M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <button class="link-btn" id="p-clip" type="button">Idle_A</button>
+        <span class="posed" id="p-posed" hidden>· posed by hand</span>
+        <span class="time" id="p-time">0.0 s / 4.0 s</span>
+      </div>
+      <div class="progress"><div id="p-bar"></div></div>
+      <div class="player-row controls">
+        <button class="sq dark" id="p-play" type="button" aria-label="Pause"></button>
+        <button class="sq" id="p-stop" type="button" aria-label="Stop"><svg viewBox="0 0 16 16" width="12" height="12"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></svg></button>
+        <span class="sep"></span>
+        <div class="face-pick">
+          <button class="ghost" id="p-face" type="button" aria-haspopup="listbox"><span class="mini" id="p-face-mini"></span><span id="p-face-name">Auto</span><svg viewBox="0 0 16 16" width="12" height="12"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+          <div class="menu" id="p-face-menu" role="listbox" hidden></div>
+        </div>
+        <span class="sep"></span>
+        <span class="grow"></span>
+        <button class="ghost" data-overlay="nod" type="button"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.5v13M5 4.5l3-3 3 3M5 11.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>nod</button>
+        <button class="ghost" data-overlay="bounce" type="button"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 14V3M4 7l4-4 4 4M3 14.5h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>bounce</button>
+        <button class="ghost" data-overlay="spin" type="button"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M13.5 8A5.5 5.5 0 1 1 11 3.4M11 1v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>spin</button>
+      </div>
+      <nav class="tabs" id="tabs" aria-label="Editing mode">
+        <button data-tab="avatar" type="button"><span class="mini" id="tab-mini"></span><span id="tab-name">Avatar</span></button>
+        <button data-tab="pose" type="button"><svg viewBox="0 0 24 24"><path d="M5 4v15h15M5 19l6-6M9 4l-4 0M20 15v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Pose</span></button>
+        <button data-tab="states" type="button"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>States</span></button>
+        <button data-tab="clips" type="button"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 4.5v15M16.5 4.5v15M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>Clips</span></button>
+        <button data-tab="faces" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 14.5q3.5 3 7 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="9" cy="10" r="1.1" fill="currentColor"/><circle cx="15" cy="10" r="1.1" fill="currentColor"/></svg><span>Faces</span></button>
+        <button data-tab="export" type="button"><svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 16v3.5h15V16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Export</span></button>
+      </nav>
+    </footer>
+  </main>
+
+  <dialog id="dialog"></dialog>
+  <div class="toast" id="toast" hidden></div>
+  <input type="file" id="file-input" accept=".json,application/json" hidden>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

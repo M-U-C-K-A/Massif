@@ -50,3 +50,15 @@ listed once every chapter of it is there.
   The build prints the same list.
 - `node manual-tool.mjs stamp <language> <document>` marks a translation as
   made from the current English chapter, once it has been brought up to date.
+
+## Avatar Lab
+
+`site/avatars/` is a standalone page that animates Massif's four mascots and
+exports them as animated SVG, WebM with alpha, MP4, GIF, PNG frames and
+`.avatar.json`. It is plain HTML, CSS and JavaScript modules with no build and
+no dependency: serve the folder (`python3 -m http.server -d site/avatars`) and
+open it. The mascots' shapes come from `design/mascots/*/symbol/*.svg`, and
+`site/avatars/guide.md` documents the tabs and the file formats.
+
+The site build does not copy it yet, so it is not deployed. To publish it at
+`/avatars/`, copy the folder into `dist/avatars` in `build.mjs`.
