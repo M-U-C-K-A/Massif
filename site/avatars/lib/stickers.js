@@ -126,20 +126,22 @@ export function stickerMarkup(s, t, index = 0, opts = {}) {
   const y = f1(fs * 0.36);
   let bubble = '';
   if (s.bubble) {
-    const w = textWidth(s.text) * fs + fs * 0.9;
     const h = fs * 1.42;
-    let tail = '';
+    const r = h / 2;
+    const half = fs * 0.32; // half the tail's base
+    const w = Math.max(textWidth(s.text) * fs + fs * 0.9, h + half * 2 + fs * 0.3);
+    const flat = w / 2 - r; // the straight part of the bubble's bottom, each side of the middle
+    // One outline for the bubble and its tail, so that they join without a seam.
+    let bottom = `H${f1(-flat)}`;
     if (s.place !== 'behind') {
       // The tail points down towards the mascot.
       const dir = a.x < 70 ? 1 : a.x > 130 ? -1 : 0;
-      const bx = dir * w * 0.22;
-      tail = `M${f1(bx - fs * 0.32)} ${f1(h / 2 - 2)} L${f1(bx + dir * fs * 0.35)} ${f1(h / 2 + fs * 0.5)} L${f1(bx + fs * 0.32)} ${f1(h / 2 - 2)} Z`;
+      const bx = Math.max(-(flat - half), Math.min(flat - half, dir * w * 0.22));
+      bottom = `H${f1(bx + half)} L${f1(bx + dir * fs * 0.35)} ${f1(r + fs * 0.5)} L${f1(bx - half)} ${f1(r)} H${f1(-flat)}`;
     }
-    const rect = `<rect x="${f1(-w / 2)}" y="${f1(-h / 2)}" width="${f1(w)}" height="${f1(h)}" rx="${f1(h / 2)}"`;
-    bubble = `${rect} fill="#fff" stroke="#fff" stroke-width="${f1(fs * 0.3)}"/>`
-      + (tail ? `<path d="${tail}" fill="#fff" stroke="#fff" stroke-width="${f1(fs * 0.3)}" stroke-linejoin="round"/>` : '')
-      + `${rect} fill="#fff" stroke="${INK}" stroke-width="${f1(fs * 0.1)}"/>`
-      + (tail ? `<path d="${tail}" fill="#fff" stroke="${INK}" stroke-width="${f1(fs * 0.1)}" stroke-linejoin="round"/><path d="M${f1(-fs * 0.5)} ${f1(h / 2 - fs * 0.05)} H${f1(fs * 0.5)}" stroke="#fff" stroke-width="${f1(fs * 0.12)}"/>` : '');
+    const d = `M${f1(-flat)} ${f1(-r)} H${f1(flat)} A${f1(r)} ${f1(r)} 0 0 1 ${f1(flat)} ${f1(r)} ${bottom} A${f1(r)} ${f1(r)} 0 0 1 ${f1(-flat)} ${f1(-r)} Z`;
+    bubble = `<path d="${d}" fill="#fff" stroke="#fff" stroke-width="${f1(fs * 0.3)}" stroke-linejoin="round"/>`
+      + `<path d="${d}" fill="#fff" stroke="${INK}" stroke-width="${f1(fs * 0.1)}" stroke-linejoin="round"/>`;
   }
   const letters = (s.bubble ? '' : `<text ${body} y="${y}" fill="#fff" stroke="#fff" stroke-width="${f1(fs * 0.42)}" stroke-linejoin="round">${tx}</text>`)
     + `<text ${body} y="${y}" fill="${INK}" stroke="${INK}" stroke-width="${f1(fs * 0.2)}" stroke-linejoin="round">${tx}</text>`
