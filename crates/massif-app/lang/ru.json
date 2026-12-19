@@ -4467,5 +4467,7 @@
   "Across": "Ширина",
   "Floors": "Этажи",
   " cells": " ячеек",
-  "Short": "Низкие"
+  "Short": "Низкие",
+  "A palette needs a name": "У палитры должно быть имя",
+  "Another palette has this name": "Это имя уже у другой палитры"
 }

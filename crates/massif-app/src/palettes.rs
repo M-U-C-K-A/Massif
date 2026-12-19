@@ -34,6 +34,10 @@ pub struct PaletteEditor {
     pub search: String,
     pub typed: String,
     problem: Option<String>,
+    /// The name being typed for the palette at this index, kept until it
+    /// is taken (Enter or a click elsewhere) as it is not empty nor another
+    /// palette's.
+    draft: Option<(usize, String)>,
     /// A palette read from the map, offered to be kept.
     of_map: Palette,
 }
@@ -50,7 +54,7 @@ impl PaletteEditor {
     /// player's `own`, `shown` first if it is one of them; `of_map` is the
     /// map's terrains read as a palette.
     pub fn new(shipped: Vec<Palette>, own: Vec<Palette>, shown: Option<&str>, of_map: Palette) -> Self {
-        let mut me = Self { shipped, own, selected: 0, slot: Some("Grass".into()), layer: 0, search: String::new(), typed: String::new(), problem: None, of_map };
+        let mut me = Self { shipped, own, selected: 0, slot: Some("Grass".into()), layer: 0, search: String::new(), typed: String::new(), problem: None, draft: None, of_map };
         if let Some(name) = shown {
             me.selected = me.all().iter().position(|p| p.name == name).unwrap_or(0);
         }
@@ -162,17 +166,40 @@ impl PaletteEditor {
         let editable = self.selected >= self.built_ins();
         let missing: Vec<&str> = shown.namespaces().into_iter().filter(|ns| !blocks.catalogue.as_ref().is_some_and(|c| c.mods.iter().any(|m| m.namespaces.iter().any(|n| n == ns)))).collect();
         if editable {
-            ui.horizontal(|ui| {
+            let selected = self.selected;
+            let mut name = match &self.draft {
+                Some((i, typed)) if *i == selected => typed.clone(),
+                _ => shown.name.clone(),
+            };
+            let r = ui.horizontal(|ui| {
                 ui.label(tr!("Name"));
-                let mut name = shown.name.clone();
-                if ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0)).changed()
-                    && !name.trim().is_empty()
-                    && !self.all().iter().enumerate().any(|(i, p)| i != self.selected && p.name == name)
-                    && let Some(p) = self.own_mut()
-                {
-                    p.name = name;
-                }
+                ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0))
             });
+            let r = r.inner;
+            let wrong = if name.trim().is_empty() {
+                Some(tr!("A palette needs a name"))
+            } else if self.all().iter().enumerate().any(|(i, p)| i != selected && p.name == name.trim()) {
+                Some(tr!("Another palette has this name"))
+            } else {
+                None
+            };
+            if r.changed() {
+                self.draft = Some((selected, name.clone()));
+            }
+            if r.lost_focus()
+                && self.draft.as_ref().is_some_and(|(i, _)| *i == selected)
+                && wrong.is_none()
+            {
+                if let Some(p) = self.own_mut() {
+                    p.name = name.trim().to_owned();
+                }
+                self.draft = None;
+            }
+            if let (Some(note), Some((i, _))) = (wrong, &self.draft)
+                && *i == selected
+            {
+                ui.label(RichText::new(note).size(11.5).color(pal.weak));
+            }
         } else {
             ui.label(RichText::new(tr!("A palette that comes with Massif: duplicate it to change it.")).size(12.0).color(pal.weak));
         }
@@ -504,6 +531,50 @@ mod tests {
 
     fn blocks_of(h: &egui_kittest::Harness<'_, (PaletteEditor, BlockLibrary)>) -> Vec<String> {
         h.state().0.own[0].terrains["Grass"].strata[0].blocks.iter().map(|b| b.0.clone()).collect()
+    }
+
+    /// A palette's name is typed as one likes: emptied with Backspace and
+    /// typed anew, kept while it is empty or another palette's (with a
+    /// note), taken on Enter.
+    #[test]
+    fn a_palette_is_renamed_by_typing_its_name_anew() {
+        let of_map = Palette { name: "Map".into(), terrains: BTreeMap::new(), stone: None, deepslate: None, colors: BTreeMap::new() };
+        let copy = Palette { name: "Copy of Mine".into(), ..own() };
+        let editor = PaletteEditor::new(Vec::new(), vec![own(), copy], Some("Copy of Mine"), of_map);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(WIDTH + 40.0, 900.0)).with_accessibility_check(false).build_ui_state(
+            |ui, s: &mut (PaletteEditor, BlockLibrary)| {
+                crate::theme::install(ui.ctx());
+                let _ = s.0.ui(ui, &mut s.1);
+            },
+            (editor, BlockLibrary::default()),
+        );
+        h.run_steps(2);
+        h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.value().as_deref() == Some("Copy of Mine")).expect("the name field").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::End);
+        for _ in 0.."Copy of Mine".len() {
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        assert!(h.query_by_label("A palette needs a name").is_some(), "the empty name noted, not snapped back");
+        assert_eq!(h.state().0.own[1].name, "Copy of Mine", "nothing taken yet");
+        // Another palette's name: kept as typed, with a note.
+        h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.value().as_deref() == Some("")).expect("the name field").type_text("Mine");
+        h.run_steps(2);
+        assert!(h.query_by_label("Another palette has this name").is_some());
+        assert!(h.get_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("Mine")), "the draft kept");
+        for _ in 0.."Mine".len() {
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(1);
+        }
+        h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.value().as_deref() == Some("")).expect("the name field").type_text("Blackstone deep");
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().0.own[1].name, "Blackstone deep");
+        assert_eq!(h.state().0.own[0].name, "Mine");
+        assert!(h.query_by_label("Another palette has this name").is_none() && h.query_by_label("A palette needs a name").is_none());
     }
 
     /// A block added to a palette of one's own goes again: by the ✕ on its

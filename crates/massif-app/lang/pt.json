@@ -4511,5 +4511,7 @@
   "Across": "Largura",
   "Floors": "Pisos",
   " cells": " células",
-  "Short": "Baixo"
+  "Short": "Baixo",
+  "A palette needs a name": "Uma paleta precisa de um nome",
+  "Another palette has this name": "Outra paleta tem este nome"
 }

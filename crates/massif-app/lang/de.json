@@ -4514,5 +4514,7 @@
   "Across": "Breite",
   "Floors": "Stockwerke",
   " cells": " Zellen",
-  "Short": "Niedrig"
+  "Short": "Niedrig",
+  "A palette needs a name": "Eine Palette braucht einen Namen",
+  "Another palette has this name": "Eine andere Palette hat diesen Namen"
 }
