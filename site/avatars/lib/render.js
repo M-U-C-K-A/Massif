@@ -173,12 +173,17 @@ export function avatarMarkup(c, pose = REST, opts = {}) {
     }
     extra = `<path d="${c.extra.d}" fill="${col(c.extra.role)}" transform="${tf}"/>`;
   }
-  const facets = c.facets.map((f) => `<path d="${f.d}" fill="${col(f.role)}"/>`).join('');
+  // A light parallax: as the mascot turns, its side facets slide further than
+  // the ones facing us, and the ridge the face stops at slides with them.
+  const DEPTH = { shade: 1, mid: 0.6, light: 0.35, accent: 0.5, base: 0 };
+  const par = (role) => sy * 7 * (DEPTH[role] ?? 0);
+  const shift = (role) => (Math.abs(par(role)) > 0.01 ? ` transform="translate(${f1(par(role))} 0)"` : '');
+  const facets = c.facets.map((f) => `<path d="${f.d}" fill="${col(f.role)}"${shift(f.role)}/>`).join('');
   let faceG = '';
   if (!opts.silhouette && cy > 0.08) {
     const fx = (c.eyes.left[0] + c.eyes.right[0]) / 2;
     const fy = (c.eyes.left[1] + c.eyes.right[1]) / 2;
-    const dx = sy * (c.faceSlide ?? 52) + p.lookX;
+    const dx = sy * (c.faceSlide ?? 34) + p.lookX;
     const dy = sx * 30 + p.lookY;
     const ksx = Math.pow(Math.max(cy, 0), 0.8);
     const ksy = Math.pow(Math.max(cx, 0.05), 0.8);
@@ -186,7 +191,7 @@ export function avatarMarkup(c, pose = REST, opts = {}) {
     // A face that belongs to one side of the body stays on it.
     if (c.faceArea) faceG = `<g clip-path="url(#f${uid})">${faceG}</g>`;
   }
-  out += `<defs><clipPath id="b${uid}"><path d="${c.body}"/></clipPath>${c.faceArea ? `<clipPath id="f${uid}"><path d="${c.faceArea}"/></clipPath>` : ''}</defs>`;
+  out += `<defs><clipPath id="b${uid}"><path d="${c.body}"/></clipPath>${c.faceArea ? `<clipPath id="f${uid}"><path d="${c.faceArea}"${shift('shade')}/></clipPath>` : ''}</defs>`;
   out += `<g transform="${bodyT}">`;
   if (c.extra && !c.extra.inside) out += extra;
   out += `<path d="${c.body}" fill="${col('base')}"/>`;

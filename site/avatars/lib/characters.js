@@ -21,6 +21,8 @@ export const BUILT_IN = [
     ],
     extra: { role: 'base', d: 'M154 45 L163 28 Q165 25 168 27 L178 33 Q181 36 178 38 L158 49 Q154 51 154 45 Z', pivot: [155, 47], motion: 'wave' },
     eyes: { left: [81, 102], right: [108, 97], w: 16, h: 27, rot: 13 },
+    // The face stops at the ridge with the shaded side, so that it goes round it in profile.
+    faceArea: 'M10 20 L116 26 L128 87 L137 137 L117 171 L10 190 Z',
   },
   {
     id: 'render',
@@ -37,6 +39,7 @@ export const BUILT_IN = [
     ],
     extra: { role: 'accent', d: 'M112 71 Q119 69 121 60 Q121 68 126 71 Q121 72 119 80 Q119 73 112 71 Z', pivot: [119, 70], motion: 'twinkle', inside: true },
     eyes: { left: [66, 111], right: [89, 104], w: 14, h: 24, rot: 14 },
+    faceArea: 'M10 20 L128 17 L116 71 L89 178 L10 190 Z',
   },
   {
     id: 'terrain',
@@ -53,6 +56,7 @@ export const BUILT_IN = [
     ],
     extra: null,
     eyes: { left: [100, 109], right: [123, 105], w: 14, h: 24, rot: 12 },
+    faceArea: 'M0 20 L107 33 L128 86 L147 121 L147 190 L0 190 Z',
   },
   {
     id: 'world',
@@ -71,7 +75,7 @@ export const BUILT_IN = [
     eyes: { left: [60, 103], right: [84, 110], w: 14, h: 24, rot: 8 },
     // The face belongs to the cube's front: it slides little as it turns, and stays on that side.
     faceArea: 'M29 68 L111 78 L111 181 L30 151 Z',
-    faceSlide: 18,
+    faceSlide: 34,
   },
 ];
 
