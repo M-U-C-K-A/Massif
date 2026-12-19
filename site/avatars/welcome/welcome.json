@@ -1,0 +1,90 @@
+{
+  "format": "massif-welcome-stickers",
+  "version": 1,
+  "stickers": [
+    {
+      "file": "01-communication-hey.gif",
+      "webp": "01-communication-hey.webp",
+      "mascot": "communication",
+      "text": "HEY!",
+      "size": 320
+    },
+    {
+      "file": "02-render-welcome.gif",
+      "webp": "02-render-welcome.webp",
+      "mascot": "render",
+      "text": "WELCOME!",
+      "size": 320
+    },
+    {
+      "file": "03-terrain-hi.gif",
+      "webp": "03-terrain-hi.webp",
+      "mascot": "terrain",
+      "text": "HI!",
+      "size": 320
+    },
+    {
+      "file": "04-world-yo.gif",
+      "webp": "04-world-yo.webp",
+      "mascot": "world",
+      "text": "YO!",
+      "size": 320
+    },
+    {
+      "file": "05-communication-sup.gif",
+      "webp": "05-communication-sup.webp",
+      "mascot": "communication",
+      "text": "SUP?",
+      "size": 320
+    },
+    {
+      "file": "06-render-hello-there.gif",
+      "webp": "06-render-hello-there.webp",
+      "mascot": "render",
+      "text": "HELLO THERE",
+      "size": 320
+    },
+    {
+      "file": "07-terrain-welcome.gif",
+      "webp": "07-terrain-welcome.webp",
+      "mascot": "terrain",
+      "text": "WELCOME!",
+      "size": 320
+    },
+    {
+      "file": "08-world-hey.gif",
+      "webp": "08-world-hey.webp",
+      "mascot": "world",
+      "text": "HEY!",
+      "size": 320
+    },
+    {
+      "file": "09-communication-welcome.gif",
+      "webp": "09-communication-welcome.webp",
+      "mascot": "communication",
+      "text": "WELCOME!",
+      "size": 320
+    },
+    {
+      "file": "10-world-hello.gif",
+      "webp": "10-world-hello.webp",
+      "mascot": "world",
+      "text": "HELLO!",
+      "size": 320
+    },
+    {
+      "file": "11-terrain-yo.gif",
+      "webp": "11-terrain-yo.webp",
+      "mascot": "terrain",
+      "text": "YO!",
+      "size": 320
+    },
+    {
+      "file": "12-render-hi.gif",
+      "webp": "12-render-hi.webp",
+      "mascot": "render",
+      "text": "HI!",
+      "size": 320
+    }
+  ]
+}

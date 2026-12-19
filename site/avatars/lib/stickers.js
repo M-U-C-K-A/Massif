@@ -93,9 +93,17 @@ export function normalize(s) {
   return out;
 }
 
+// The exported frame spans x -25 to 225: a sticker beside the mascot moves in
+// so that its whole word stays in it.
+const FRAME = [-25, 225];
+
 export function anchor(s) {
   if (s.place === 'custom') return { x: s.x, y: s.y, rot: Math.max(-12, Math.min(12, (s.x - 100) / 10)) };
-  return ANCHORS[s.place];
+  const a = ANCHORS[s.place];
+  const fs = SIZES[s.size] * (s.place === 'behind' ? 1.5 : 1);
+  const half = (textWidth(s.text) * fs + fs * (s.bubble ? 1.2 : 0.6)) / 2;
+  const lo = FRAME[0] + half + 4, hi = FRAME[1] - half - 4;
+  return { ...a, x: lo > hi ? 100 : Math.max(lo, Math.min(hi, a.x)) };
 }
 
 const backOut = (u) => { const c = 2.2; return 1 + (c + 1) * Math.pow(u - 1, 3) + c * Math.pow(u - 1, 2); };

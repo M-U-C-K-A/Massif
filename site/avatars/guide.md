@@ -67,3 +67,7 @@ A `.clip.json` is `{ "format": "massif-clip", "version": 1, "name": "…", "step
 ## Using the mascots
 
 The mascots are Massif's. Use them freely in your videos, thumbnails, maps and posts about your work with Massif.
+
+## Welcome stickers
+
+`welcome/` holds twelve animated stickers for the Discord bot's welcome messages: each mascot with a short greeting (HEY!, SUP?, WELCOME!, HI!, YO!, HELLO THERE, HELLO!), as a transparent GIF and an animated WebP of 320 × 320, each under 512 KB. `welcome/welcome.json` lists them with their mascot and text. `node site/avatars/welcome/make.mjs` draws them again with the lab itself (it needs Google Chrome, Python 3 and `img2webp`).
