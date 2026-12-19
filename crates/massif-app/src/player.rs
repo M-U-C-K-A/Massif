@@ -75,6 +75,10 @@ pub trait Blocks {
 /// The blocks of a map, column by column as asked.
 pub struct MapBlocks<'a> {
     dim: &'a Dimension,
+    /// For the camera's eyes: a structure's block of some size stops them,
+    /// a roof's stairs and slabs, a fence or a door, not only its whole
+    /// blocks (see [`stops_eyes`]).
+    eyes: bool,
     stacks: HashMap<TilePos, Option<TileStack<'a>>>,
     columns: HashMap<(i32, i32), Column>,
 }
@@ -90,13 +94,20 @@ impl<'a> MapBlocks<'a> {
     pub fn new(dim: &'a Dimension) -> Self {
         Self {
             dim,
+            eyes: false,
             stacks: HashMap::new(),
             columns: HashMap::new(),
         }
     }
 
+    /// The blocks as they stop the camera's eyes: a structure's stairs,
+    /// slabs, fences, panes and doors as well as its whole blocks.
+    pub fn for_eyes(dim: &'a Dimension) -> Self {
+        Self { eyes: true, ..Self::new(dim) }
+    }
+
     fn column(&mut self, x: i32, z: i32) -> &Column {
-        let (dim, stacks) = (self.dim, &mut self.stacks);
+        let (dim, stacks, eyes) = (self.dim, &mut self.stacks, self.eyes);
         self.columns.entry((x, z)).or_insert_with(|| {
             let tile = TilePos::containing(x, z);
             let mut column = Column::default();
@@ -113,7 +124,8 @@ impl<'a> MapBlocks<'a> {
                 s.column(x, z, &mut blocks);
                 for &(y, k) in &blocks {
                     let state = s.palette.get(k as usize).map_or("", String::as_str);
-                    if !s.is_air(k) && !crate::block_shapes::is_cross(state) && crate::block_shapes::shape_of(state) == crate::block_shapes::Shape::Full {
+                    let stops = if eyes { stops_eyes(state) } else { crate::block_shapes::is_cross(state) || crate::block_shapes::shape_of(state) != crate::block_shapes::Shape::Full };
+                    if !s.is_air(k) && (if eyes { stops } else { !stops }) {
                         column.solid.push((y, y + 1));
                     }
                 }
@@ -139,6 +151,25 @@ impl Blocks for MapBlocks<'_> {
 
     fn bottom(&self) -> i32 {
         self.dim.min_y
+    }
+}
+
+/// Whether a structure's block `state` stops the camera's eyes: a whole
+/// block, or one whose boxes take an eighth of the block or more (stairs,
+/// slabs, fences, walls, panes, doors, trapdoors); not a plant, a torch, a
+/// lantern, a carpet or a button, which the eyes go through.
+pub fn stops_eyes(state: &str) -> bool {
+    use crate::block_shapes::{Shape, is_cross, shape_of};
+    if is_cross(state) {
+        return false;
+    }
+    match shape_of(state) {
+        Shape::Full => true,
+        Shape::Boxes(boxes) => {
+            let (lo, hi) = boxes.iter().fold(([16u8; 3], [0u8; 3]), |(lo, hi), b| ([lo[0].min(b[0]), lo[1].min(b[1]), lo[2].min(b[2])], [hi[0].max(b[3]), hi[1].max(b[4]), hi[2].max(b[5])]));
+            let size: u32 = (0..3).map(|i| hi[i].saturating_sub(lo[i]) as u32).product();
+            size >= 16 * 16 * 16 / 8
+        }
     }
 }
 

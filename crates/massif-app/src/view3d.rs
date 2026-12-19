@@ -8048,7 +8048,7 @@ impl View3d {
         // (blocks laid where the eyes are, another view's camera taken):
         // eyes in blocks are pushed out to the nearest free spot.
         if !walking && !self.through_blocks && (self.free_camera != Some(self.camera) || self.kept_for != doc.generation) {
-            self.camera = keep_out(&mut crate::player::MapBlocks::new(doc.dimension()), self.free_camera, self.camera);
+            self.camera = keep_out(&mut crate::player::MapBlocks::for_eyes(doc.dimension()), self.free_camera, self.camera);
         }
         self.free_camera = Some(self.camera);
         self.kept_for = doc.generation;
@@ -8831,7 +8831,7 @@ const EYE_RADIUS: f64 = 0.2;
 
 /// Whether a solid block is within `reach` of the eyes at `eye`.
 fn near_blocks(dim: &massif_core::Dimension, eye: [f64; 3], reach: f64) -> bool {
-    crate::player::eyes_in_blocks(&mut crate::player::MapBlocks::new(dim), eye, reach)
+    crate::player::eyes_in_blocks(&mut crate::player::MapBlocks::for_eyes(dim), eye, reach)
 }
 
 /// A whole map put on the graphics card once, to draw pictures of it from

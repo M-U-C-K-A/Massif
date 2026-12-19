@@ -1216,3 +1216,206 @@ fn moss_grows_its_plants_as_grass() {
     shot_over(&mut h, &dir, "moss-plants-close", (mx as f64, mz as f64), 1.0, 0.0, 0.35, 22.0);
     shot_over(&mut h, &dir, "moss-plants-wide", (mx as f64, mz as f64), 2.0, 0.0, 0.6, 50.0);
 }
+
+/// Whether block `(x, y, z)` stops the camera: the land's, or a
+/// structure's block that is not air nor a plant and has a shape (a wall,
+/// a roof's stairs and slabs, a fence).
+fn stops_camera(dim: &massif_core::Dimension, ground: &mut crate::player::MapBlocks<'_>, x: i32, y: i32, z: i32) -> bool {
+    use crate::player::Blocks;
+    if ground.solid(x, y, z) {
+        return true;
+    }
+    let mut blocks = Vec::new();
+    dim.structures.iter().filter(|s| s.columns().contains(x, z)).any(|s| {
+        s.column(x, z, &mut blocks);
+        blocks.iter().any(|&(by, k)| {
+            let state = s.palette.get(k as usize).map_or("", String::as_str);
+            by == y && !s.is_air(k) && crate::player::stops_eyes(state)
+        })
+    })
+}
+
+/// The structure block at `(x, y, z)`, if any.
+fn block_at(dim: &massif_core::Dimension, x: i32, y: i32, z: i32) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut out = Vec::new();
+    for s in dim.structures.iter().filter(|s| s.columns().contains(x, z)) {
+        s.column(x, z, &mut blocks);
+        out.extend(blocks.iter().filter(|b| b.0 == y).map(|&(_, k)| s.palette.get(k as usize).cloned().unwrap_or_default()));
+    }
+    out
+}
+
+/// The camera flown into a built Medieval village's houses, Spectator off:
+/// straight into a wall, along it, and down onto a roof's edge, slowly and
+/// fast. Every frame the eyes stay out of the walls and the roofs (their
+/// stairs and slabs too), never go back and forth once against them, never
+/// jump, and slide along a wall met at an angle.
+#[test]
+fn the_camera_slides_along_a_village_s_walls_and_roofs() {
+    use egui::{Key, Modifiers};
+    let packs = std::env::temp_dir().join(format!("massif-builtin-packs-{}", std::process::id()));
+    // SAFETY: the tests of this run that set it set it to this same value.
+    unsafe { std::env::set_var("MASSIF_BUILTIN_PACKS_DIR", &packs) };
+    let mut h = harness_with(ThemeChoice::Dark, 1.0);
+    h.set_size(egui::vec2(1600.0, 900.0));
+    h.run_steps(3);
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: Landform::Flat, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+        app.map_cache.invalidate_all();
+        app.view3d.invalidate_all();
+        app.tools = crate::tools::ToolState::default();
+        app.tools.select(Tool::Structure);
+    }
+    h.run_steps(5);
+    let (lo, hi) = h.state().doc.world.dims[0].bounds().unwrap();
+    let mid = (((lo.x + hi.x + 1) * 64 + 60) as f64, ((lo.z + hi.z + 1) * 64 + 60) as f64);
+    for _ in 0..2 {
+        let m = h.state_mut().maps.values_mut().next().unwrap();
+        m.zoom = 1.6;
+        m.center = [mid.0, mid.1];
+        h.run_steps(2);
+    }
+    h.state_mut().tools.settle.open_panel = true;
+    h.run_steps(3);
+    h.get_by_label_contains("New village").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label_contains("New village").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Medieval").click();
+    h.run_steps(3);
+    h.state_mut().tools.settle.step = Some("square".into());
+    click(&mut h, mid.0, mid.1);
+    h.run_steps(2);
+    h.get_by_label_contains("Build the village").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label_contains("Build the village").click();
+    h.run_steps(2);
+    settle(&mut h, 180);
+    // A house: a structure of the village no wider than 16 blocks.
+    let house = h.state().doc.world.dims[0].structures.iter().filter(|s| (s.max[0] - s.min[0]) < 16 && (s.max[2] - s.min[2]) < 16 && (s.max[0] - s.min[0]) > 5 && (s.max[2] - s.min[2]) > 5).max_by_key(|s| s.block_count()).expect("a house").clone();
+    eprintln!("house {:?} {:?}..{:?}", house.name, house.min, house.max);
+    h.state_mut().tools.select(Tool::Selection);
+    if let Some(&id) = h.state().maps.keys().next() {
+        h.state_mut().layout.current_mut().root.set_editor(id, crate::layout::EditorKind::View3d);
+    }
+    h.run_steps(5);
+    let areas: Vec<(crate::layout::AreaId, egui::Rect)> = h.ctx.data(|d| d.get_temp(egui::Id::unique("massif areas"))).unwrap();
+    let (vid, view) = areas.iter().filter(|(id, _)| h.state().layout.current().root.editor_of(*id) == Some(crate::layout::EditorKind::View3d)).max_by(|a, b| a.1.area().total_cmp(&b.1.area())).copied().unwrap();
+    // The yaw looking along `dir` (x, z).
+    let yaw_to = |dir: [f64; 2]| -> f32 {
+        (0..64).map(|k| k as f32 * std::f32::consts::TAU / 64.0 - std::f32::consts::PI).max_by(|a, b| {
+            let f = |y: f32| { let back = crate::view3d::Camera { target: [0.0; 3], yaw: y, pitch: 0.0, distance: 1.0 }.eye(); -(back[0] * dir[0] + back[2] * dir[1]) };
+            f(*a).total_cmp(&f(*b))
+        }).unwrap()
+    };
+    let put = |h: &mut Harness<'_, MassifApp>, eye: [f64; 3], yaw: f32, pitch: f32, speed: f32| {
+        // What the keys left of the last flight dies away first.
+        h.run_steps(30);
+        let v = &mut h.state_mut().slot3d(vid);
+        let back = crate::view3d::Camera { target: [0.0; 3], yaw, pitch, distance: 0.5 }.eye();
+        v.place(crate::view3d::Camera { target: std::array::from_fn(|i| eye[i] - back[i]), yaw, pitch, distance: 0.5 });
+        v.through_blocks = false;
+        v.fly_speed = speed;
+        h.run_steps(4);
+        let mut waited = 0;
+        while waited < 3000 && { let v = h.state_mut().slot3d(vid); v.pending() > 0 || v.building() } {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            waited += 1;
+        }
+    };
+    // Holds `keys` for `steps` frames: the eyes of each frame.
+    let hold = |h: &mut Harness<'_, MassifApp>, keys: &[Key], steps: usize, what: &str| -> Vec<[f64; 3]> {
+        h.event(egui::Event::PointerMoved(view.center()));
+        for &key in keys {
+            h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        }
+        let mut eyes = Vec::new();
+        let mut slowest = 0.0f64;
+        for k in 0..steps {
+            let t = std::time::Instant::now();
+            h.step();
+            slowest = slowest.max(t.elapsed().as_secs_f64());
+            let eye = h.state_mut().slot3d(vid).camera.eye();
+            let dim = h.state().doc.dimension();
+            let mut ground = crate::player::MapBlocks::new(dim);
+            let r = 0.19;
+            for x in (eye[0] - r).floor() as i32..=(eye[0] + r).floor() as i32 {
+                for y in (eye[1] - r).floor() as i32..=(eye[1] + r).floor() as i32 {
+                    for z in (eye[2] - r).floor() as i32..=(eye[2] + r).floor() as i32 {
+                        assert!(!stops_camera(dim, &mut ground, x, y, z), "{what}, frame {k}: the eyes at {eye:?} in the block {:?} of {:?}", (x, y, z), block_at(dim, x, y, z));
+                    }
+                }
+            }
+            eyes.push(eye);
+        }
+        for &key in keys {
+            h.event(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(2);
+        eprintln!("{what}: from {:?} to {:?}, slowest frame {:.0} ms", eyes[0], eyes[eyes.len() - 1], slowest * 1000.0);
+        eyes
+    };
+    let ground_y = house.min[1] as f64;
+    let cz = (house.min[2] + house.max[2]) as f64 / 2.0 + 0.5;
+    let north = yaw_to([0.0, -1.0]);
+    // The longest stretch of the south wall closed at the eyes' height
+    // (no door nor window), to fly into and slide along.
+    let eye_y = ground_y + 3.25;
+    let (run0, run1) = {
+        let dim = h.state().doc.dimension();
+        let mut ground = crate::player::MapBlocks::new(dim);
+        let wall_z = (house.min[2]..=house.max[2]).rev().find(|&z| (house.min[0]..=house.max[0]).filter(|&x| stops_camera(dim, &mut ground, x, eye_y.floor() as i32, z)).count() > 3).expect("a south wall");
+        let closed: Vec<bool> = (house.min[0]..=house.max[0]).map(|x| stops_camera(dim, &mut ground, x, eye_y.floor() as i32, wall_z) && !(1..4).any(|d| stops_camera(dim, &mut ground, x, eye_y.floor() as i32, wall_z + d))).collect();
+        let mut best = (0, 0);
+        let mut start = 0;
+        for (i, &c) in closed.iter().chain([false].iter()).enumerate() {
+            if !c {
+                if i - start > best.1 - best.0 {
+                    best = (start, i);
+                }
+                start = i + 1;
+            }
+        }
+        eprintln!("south wall at z {wall_z}, closed from x {} to {}", house.min[0] + best.0 as i32, house.min[0] + best.1 as i32);
+        assert!(best.1 - best.0 >= 3, "a closed stretch of wall: {closed:?}");
+        (house.min[0] + best.0 as i32, house.min[0] + best.1 as i32)
+    };
+    let front = {
+        let dim = h.state().doc.dimension();
+        let mut ground = crate::player::MapBlocks::new(dim);
+        (house.min[2]..=house.max[2]).rev().find(|&z| stops_camera(dim, &mut ground, run0, eye_y.floor() as i32, z)).unwrap() + 1
+    } as f64;
+    let cx = (run0 + run1) as f64 / 2.0;
+    for speed in [6.0f32, 60.0, 400.0] {
+        // Straight into the south wall, north.
+        put(&mut h, [cx + 0.3, eye_y, front + 14.0], north, 0.0, speed);
+        let eyes = hold(&mut h, &[Key::W], 150, &format!("wall at {speed} b/s"));
+        let last = eyes[eyes.len() - 1];
+        assert!(last[2] < front + 0.5, "{speed} b/s: came up to the wall at z {front}: {last:?}");
+        // Never back and forth, never up, once moving.
+        for w in eyes.windows(2) {
+            assert!(w[1][2] <= w[0][2] + 1e-6, "{speed} b/s: went back from the wall: {:?} then {:?}", w[0], w[1]);
+            assert!((w[1][1] - w[0][1]).abs() < 0.05 && (w[1][0] - w[0][0]).abs() < 0.05, "{speed} b/s: jumped: {:?} then {:?}", w[0], w[1]);
+        }
+        // At an angle: north and east, sliding east along the wall.
+        put(&mut h, [run0 as f64 + 0.5, eye_y, front + 1.0], north, 0.0, 6.0);
+        let eyes = hold(&mut h, &[Key::W, Key::D], ((run1 - run0 - 1) as f64 / 4.2 * 60.0) as usize, "slide at 6 b/s");
+        let last = eyes[eyes.len() - 1];
+        assert!(last[0] > run0 as f64 + 2.0, "slid along the wall: {:?} to {last:?}", eyes[0]);
+        assert!(eyes.iter().all(|e| e[2] >= front + 0.19), "kept out of the wall while sliding");
+        for w in eyes.windows(2) {
+            assert!((w[1][1] - w[0][1]).abs() < 0.05, "{speed} b/s: jumped while sliding: {:?} then {:?}", w[0], w[1]);
+        }
+        // Down onto the roof's edge, from above its eave.
+        put(&mut h, [house.max[0] as f64 + 0.3, house.max[1] as f64 + 10.0, cz + 0.3], north, -1.2, speed);
+        let eyes = hold(&mut h, &[Key::Q], 120, &format!("roof at {speed} b/s"));
+        for w in eyes.windows(2) {
+            assert!(w[1][1] <= w[0][1] + 1e-6, "{speed} b/s: went up from the roof: {:?} then {:?}", w[0], w[1]);
+            assert!((w[1][0] - w[0][0]).abs() < 0.05 && (w[1][2] - w[0][2]).abs() < 0.05, "{speed} b/s: jumped on the roof: {:?} then {:?}", w[0], w[1]);
+        }
+    }
+}
