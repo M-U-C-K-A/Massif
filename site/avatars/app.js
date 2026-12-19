@@ -37,7 +37,7 @@ let uidN = 0;
 const uid = () => `u${++uidN}`;
 
 function thumb(c, pose = {}, opts = {}) {
-  return `<svg viewBox="${opts.viewBox || '-12 -8 224 224'}" aria-hidden="true">${avatarMarkup(c, { ...REST, ...pose }, { uid: uid(), face: opts.face || 'neutral', silhouette: opts.silhouette, t: 0.6 })}</svg>`;
+  return `<svg viewBox="${opts.viewBox || '6 6 190 190'}" aria-hidden="true">${avatarMarkup(c, { ...REST, ...pose }, { uid: uid(), face: opts.face || 'neutral', silhouette: opts.silhouette, t: 0.6 })}</svg>`;
 }
 
 function setAccent() {
@@ -133,10 +133,15 @@ function header(title, extra = '') {
 const SHEET = [
   ['Front', {}], ['3/4 right', { ry: 35 }], ['Right profile', { ry: 80 }], ['Back', { ry: 180 }],
   ['Left profile', { ry: -80 }], ['3/4 left', { ry: -35 }], ['From above', { rx: 30 }], ['From below', { rx: -30 }],
+  ['Silhouette', {}, true], ['Silhouette 3/4', { ry: 35 }, true],
 ];
 
-function sheetTiles(face) {
-  return SHEET.map(([label, pose]) => `<div class="tile"><div class="frame">${thumb(current, pose, { face })}</div><span class="label">${label}</span></div>`).join('');
+// Each view is a button that turns the avatar on the stage to it.
+function sheetTiles(face, withSilhouettes) {
+  return SHEET.filter((v) => withSilhouettes || !v[2]).map(([label, pose, sil]) => {
+    const i = SHEET.findIndex((v) => v[0] === label);
+    return `<button class="tile clickable${ui.view === i && player.handPose ? ' selected' : ''}" data-view="${i}" type="button" title="Show this view on the stage"><div class="frame">${thumb(current, pose, { face, silhouette: sil })}</div><span class="label">${label}</span></button>`;
+  }).join('');
 }
 
 function viewAvatar() {
@@ -156,13 +161,10 @@ function viewAvatar() {
   </section>
   <section class="card sheet">
     <p class="section-title">Character sheet</p>
-    <p class="section-note">The dashed square is the avatar's view: what goes past it may be cut in an app.</p>
-    <div class="grid c4">${sheetTiles('neutral')}
-      <div class="tile"><div class="frame">${thumb(current, {}, { silhouette: true })}</div><span class="label">Silhouette</span></div>
-      <div class="tile"><div class="frame">${thumb(current, { ry: 35 }, { silhouette: true })}</div><span class="label">Silhouette 3/4</span></div>
-    </div>
+    <p class="section-note">Click a view to turn the avatar to it on the stage; Play lets it go on.</p>
+    <div class="scroller"><div class="grid c3">${sheetTiles('neutral', true)}</div></div>
     <p class="section-title" style="margin-top:22px">Faces</p>
-    <div class="grid c5">${FACE_NAMES.map((f) => `<button class="tile clickable${player.faceOverride === f ? ' selected' : ''}" data-face="${f}" type="button"><div class="frame">${thumb(current, {}, { face: f })}</div><span class="label">${f}</span></button>`).join('')}</div>
+    <div class="scroller"><div class="grid c3">${FACE_NAMES.map((f) => `<button class="tile clickable${player.faceOverride === f ? ' selected' : ''}" data-face="${f}" type="button"><div class="frame">${thumb(current, {}, { face: f })}</div><span class="label">${f}</span></button>`).join('')}</div></div>
   </section>`;
 }
 
@@ -174,7 +176,7 @@ function viewPose() {
   const p = player.last.pose;
   const r = (v, d = 0) => Number(v.toFixed(d));
   return `${header('Pose')}
-  <p class="section-note">Drag the avatar on the stage, from any tab: what it does pauses and it follows your hand. Refine it here with the values. Play makes it go on from where it was.</p>
+  <p class="section-note">Drag the avatar on the stage, from any tab, to turn it and see it from another side: what it does pauses. Refine the pose here with the values. Play, or a double-click on the stage, makes it go on.</p>
   <section class="card"><h2>Head rotation</h2><p class="note" style="margin:0 0 6px">Labels marked ↔ can be scrubbed.</p>
     ${field('rx', 'Rotation X', '°', r(p.rx))}${field('ry', 'Rotation Y', '°', r(p.ry))}${field('rz', 'Rotation Z', '°', r(p.rz))}
   </section>
@@ -271,17 +273,17 @@ function viewFaces() {
   return `${header('Faces')}
   <section class="card sheet"><div class="card-head"><span>Built-in faces</span><small>${FACE_NAMES.length}</small></div>
     <p class="section-note">Click a face to wear it; Auto lets each clip choose.</p>
-    <div class="grid c4">${auto}${FACE_NAMES.map((n) => `<button class="tile clickable${sel === n ? ' selected' : ''}" data-face="${n}" type="button"><div class="frame">${thumb(current, {}, { face: n })}</div><span class="label">${n}</span></button>`).join('')}</div>
+    <div class="scroller"><div class="grid c3">${auto}${FACE_NAMES.map((n) => `<button class="tile clickable${sel === n ? ' selected' : ''}" data-face="${n}" type="button"><div class="frame">${thumb(current, {}, { face: n })}</div><span class="label">${n}</span></button>`).join('')}</div></div>
   </section>
   <section class="card sheet"><p class="section-title">Face sheet · ${f}</p>
-    <div class="grid c4">${sheetTiles(f)}</div>
+    <div class="scroller"><div class="grid c3">${sheetTiles(f, false)}</div></div>
     <p class="section-title" style="margin-top:20px">Small size</p>
     <div style="display:flex;gap:14px;align-items:flex-end"><div style="width:40px">${thumb(current, {}, { face: f })}</div><div style="width:24px">${thumb(current, {}, { face: f })}</div><span class="note" style="margin:0">40 px · 24 px</span></div>
     <p class="section-title" style="margin-top:20px">Blink</p>
-    <div class="grid c4">${[0, 0.35, 0.7, 1].map((b) => `<div class="tile"><div class="frame">${thumb(current, { blink: b }, { face: f })}</div><span class="label">${Math.round(b * 100)} %</span></div>`).join('')}</div>
+    <div class="grid c3">${[0, 0.5, 1].map((b) => `<div class="tile"><div class="frame">${thumb(current, { blink: b }, { face: f })}</div><span class="label">${Math.round(b * 100)} %</span></div>`).join('')}</div>
     <p class="section-title" style="margin-top:20px">Change of face · neutral → ${f}</p>
     <p class="section-note">The new face comes in under a blink.</p>
-    <div class="grid c3" style="grid-template-columns:repeat(6,1fr);gap:6px">${change}</div>
+    <div class="grid c3">${change}</div>
   </section>`;
 }
 
@@ -379,7 +381,7 @@ function frame(now) {
   lastT = now;
   if (!reduceMotion.matches || player.playing) player.tick(reduceMotion.matches ? 0 : dt);
   const { pose, face } = stagePose();
-  stageSvg.innerHTML = avatarMarkup(current, pose, { face, uid: 'stage', shadow: true, t: player.time });
+  stageSvg.innerHTML = avatarMarkup(current, pose, { face, uid: 'stage', shadow: true, t: player.time, silhouette: !ui.photo && ui.stageSil && !!player.handPose });
   updatePlayer();
   if (face !== lastFace) { lastFace = face; }
   requestAnimationFrame(frame);
@@ -409,27 +411,29 @@ function updatePlayer() {
   });
 }
 
-// Dragging the avatar poses it by hand.
+// Dragging the avatar turns it, to look at it from another side; a
+// double-click lets it play again.
 let drag = null;
 stageSvg.addEventListener('pointerdown', (e) => {
   if (ui.photo) return;
   const p = player.last.pose;
-  player.handPose = { x: p.x, y: p.y, rx: p.rx, ry: p.ry, rz: p.rz, zoom: p.zoom };
-  drag = { x: e.clientX, y: e.clientY, ox: p.x, oy: p.y, scale: 340 / stageSvg.getBoundingClientRect().width };
+  player.handPose = { x: 0, y: 0, rx: p.rx, ry: ((p.ry % 360) + 540) % 360 - 180, rz: 0, zoom: 1 };
+  drag = { x: e.clientX, y: e.clientY, ry: player.handPose.ry, rx: p.rx };
   stageSvg.setPointerCapture(e.pointerId);
   stageSvg.classList.add('dragging');
+  $('#stage-hint').classList.add('used');
 });
 stageSvg.addEventListener('pointermove', (e) => {
   if (!drag) return;
-  player.handPose.x = drag.ox + (e.clientX - drag.x) * drag.scale;
-  player.handPose.y = Math.min(20, drag.oy + (e.clientY - drag.y) * drag.scale);
-  player.handPose.rz = Math.max(-20, Math.min(20, (e.movementX || 0) * 1.5 + (player.handPose.rz || 0) * 0.85));
+  player.handPose.ry = drag.ry + (e.clientX - drag.x) * 0.6;
+  player.handPose.rx = Math.max(-40, Math.min(40, drag.rx + (e.clientY - drag.y) * 0.3));
 });
 stageSvg.addEventListener('pointerup', () => {
   drag = null;
   stageSvg.classList.remove('dragging');
   if (ui.tab === 'pose' && !ui.photo) render();
 });
+stageSvg.addEventListener('dblclick', () => { player.handPose = null; player.playing = true; ui.stageSil = false; render(); });
 $('#stage').addEventListener('pointermove', (e) => {
   const r = stageSvg.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height * 0.55;
@@ -439,7 +443,7 @@ $('#stage').addEventListener('pointermove', (e) => {
 // ---------- Player bar ----------
 
 $('#p-play').addEventListener('click', () => {
-  if (player.handPose) { player.handPose = null; player.playing = true; return; }
+  if (player.handPose) { player.handPose = null; player.playing = true; ui.stageSil = false; render(); return; }
   if (!player.playing && player.clipTime === 0 && !player.clipName) player.playState(player.stateName);
   player.playing = !player.playing;
 });
@@ -496,6 +500,15 @@ view.addEventListener('click', async (e) => {
   if (char) { const c = characters().find((x) => x.id === char.dataset.char); if (c && c !== current) select(c); return; }
   const face = e.target.closest('[data-face]');
   if (face) { setFace(face.dataset.face); return; }
+  const v = e.target.closest('[data-view]');
+  if (v) {
+    const [, pose, sil] = SHEET[+v.dataset.view];
+    player.handPose = { x: 0, y: 0, zoom: 1, rx: pose.rx || 0, ry: pose.ry || 0, rz: 0 };
+    ui.view = +v.dataset.view;
+    ui.stageSil = !!sil;
+    render();
+    return;
+  }
   const ps = e.target.closest('[data-play-state]');
   if (ps) { player.playState(ps.dataset.playState); ui.stateSel = ps.dataset.playState; ui.tab = 'states'; render(); return; }
   const segB = e.target.closest('[data-seg] button');

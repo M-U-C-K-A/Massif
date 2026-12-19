@@ -67,6 +67,9 @@ export const BUILT_IN = [
     ],
     extra: null,
     eyes: { left: [60, 103], right: [84, 110], w: 14, h: 24, rot: 8 },
+    // The face belongs to the cube's front: it slides little as it turns, and stays on that side.
+    faceArea: 'M29 68 L111 78 L111 181 L30 151 Z',
+    faceSlide: 18,
   },
 ];
 
@@ -87,6 +90,8 @@ export function toAvatarJson(c) {
     facets: c.facets.map((f) => ({ role: f.role, d: f.d })),
     extra: c.extra ? { role: c.extra.role, d: c.extra.d, pivot: [...c.extra.pivot], motion: c.extra.motion, inside: !!c.extra.inside } : null,
     eyes: { left: [...c.eyes.left], right: [...c.eyes.right], w: c.eyes.w, h: c.eyes.h, rot: c.eyes.rot },
+    ...(c.faceArea ? { faceArea: c.faceArea } : {}),
+    ...(c.faceSlide !== undefined ? { faceSlide: c.faceSlide } : {}),
   };
 }
 
@@ -139,6 +144,8 @@ export function fromAvatarJson(data) {
       h: num(e.h, 'The eye height'),
       rot: num(e.rot, 'The eye angle'),
     },
+    ...(data.faceArea !== undefined ? { faceArea: path(data.faceArea, 'The face area') } : {}),
+    ...(data.faceSlide !== undefined ? { faceSlide: Math.max(0, Math.min(80, num(data.faceSlide, 'The face slide'))) } : {}),
   };
 }
 
