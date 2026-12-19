@@ -28,6 +28,9 @@ fn source(language: Language) -> Option<&'static str> {
         Language::German => Some(include_str!("lang/de.json")),
         Language::Spanish => Some(include_str!("lang/es.json")),
         Language::Portuguese => Some(include_str!("lang/pt.json")),
+        // Russian: the mesh nodes' words so far; the rest falls back on
+        // the app's catalogue, then on the English.
+        Language::Russian => Some(include_str!("lang/ru.json")),
         _ => None,
     }
 }

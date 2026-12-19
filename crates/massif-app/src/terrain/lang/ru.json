@@ -1,0 +1,17 @@
+{
+  "Grab": "Захват",
+  "Mesh": "Сетка",
+  "Mesh from Height": "Сетка из высоты",
+  "Mesh Sculpt": "Лепка сетки",
+  "Mesh to Height": "Сетка в высоту",
+  "The relief as a mesh: a sheet of vertices over it, to sculpt by hand.": "Рельеф в виде сетки: слой вершин поверх него, чтобы лепить вручную.",
+  "A mesh shaped by hand in the Graph Viewport: grab, smooth, inflate.": "Сетка, вылепленная вручную в окне графа: захват, сглаживание, раздувание.",
+  "A mesh back as heights: the ground, and the rock it holds over the ground.": "Сетка обратно в высоты: земля и скала, которую она держит над землёй.",
+  "Level top": "Верх уровня",
+  "Level bottom": "Низ уровня",
+  "Strokes": "Мазки",
+  "Orbit": "Орбита",
+  "Left drag turns the view.": "Перетаскивание левой кнопкой вращает вид.",
+  "Drag the surface to pull it; [ and ] change the radius.": "Тяните поверхность, чтобы вытянуть её; [ и ] меняют радиус.",
+  "Paint to smooth the surface; [ and ] change the radius.": "Рисуйте, чтобы сгладить поверхность; [ и ] меняют радиус."
+}
