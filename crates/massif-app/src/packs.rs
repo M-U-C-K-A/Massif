@@ -20,6 +20,22 @@ pub enum Item {
     Mix(&'static MaterialMix),
 }
 
+/// The smallest and largest size classes of a kind's full-grown trees
+/// (see [`massif_core::tree_class`]), worked out once.
+fn classes(k: TreeKind) -> (u8, u8) {
+    static CLASSES: std::sync::OnceLock<Vec<(u8, u8)>> = std::sync::OnceLock::new();
+    let all = CLASSES.get_or_init(|| {
+        TreeKind::ALL
+            .iter()
+            .map(|k| {
+                let c: Vec<u8> = k.trees().iter().map(massif_core::tree_class::class).collect();
+                (c.iter().copied().min().unwrap_or(0), c.iter().copied().max().unwrap_or(0))
+            })
+            .collect()
+    });
+    TreeKind::ALL.iter().position(|&x| x == k).map_or((0, 0), |i| all[i])
+}
+
 impl Item {
     pub fn name(&self) -> &'static str {
         match self {
@@ -39,7 +55,11 @@ impl Item {
 
     fn tip(&self) -> String {
         match self {
-            Item::Tree(k) => tr!("{about}. Eight trees, an object layer.", about = crate::i18n::tr_name(k.about())),
+            Item::Tree(k) => {
+                let (lo, hi) = classes(*k);
+                let classes = if lo == hi { massif_core::tree_class::label(lo) } else { format!("{}–{}", massif_core::tree_class::label(lo), massif_core::tree_class::label(hi)) };
+                tr!("{about}. Eight trees, an object layer, sizes {classes}.", about = crate::i18n::tr_name(k.about()), classes)
+            }
             Item::Plants(p) => tr!("{about}. A ground cover.", about = p.about),
             Item::Mix(m) => tr!("{describe}. A terrain.", describe = m.describe()),
         }

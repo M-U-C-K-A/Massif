@@ -85,6 +85,7 @@ pub mod stamps;
 pub mod settlements;
 pub mod structures;
 pub mod thumbnail;
+pub mod tree_class;
 pub mod treegen;
 pub mod treepack;
 pub mod tile;

@@ -2394,7 +2394,7 @@
  "y {min} to {max}": "y от {min} до {max}",
  "y {y} to {value}": "y от {y} до {value}",
  "{about}. A ground cover.": "{about}. Покров.",
- "{about}. Eight trees, an object layer.": "{about}. Восемь деревьев, слой объектов.",
+ "{about}. Eight trees, an object layer, sizes {classes}.": "{about}. Восемь деревьев, слой объектов, размеры {classes}.",
  "{action} takes modifiers alone, as Shift or Alt.": "{action} принимает только модификаторы, такие как Shift или Alt.",
  "{biome} · {terrain}": "{biome} · {terrain}",
  "{by} · {things}": "{by} · {things}",
@@ -4469,5 +4469,35 @@
   " cells": " ячеек",
   "Short": "Низкие",
   "A palette needs a name": "У палитры должно быть имя",
-  "Another palette has this name": "Это имя уже у другой палитры"
+  "Another palette has this name": "Это имя уже у другой палитры",
+ "Grown species": "Выращенные виды",
+ "Conifers": "Хвойные",
+ "Deciduous and broadleaf": "Лиственные",
+ "Palms": "Пальмы",
+ "Other trees": "Другие деревья",
+ "all to the same scale, 1 block = 1 m": "все в одном масштабе, 1 блок = 1 м",
+ "10 m": "10 м",
+ "Export tree sheet": "Экспорт таблицы деревьев",
+ "The species of up to three packs side by side, each in its sizes, to the same scale: a picture to compare them or show them off.": "Виды из трёх наборов максимум, бок о бок, каждый во всех размерах, в одном масштабе: картинка, чтобы сравнить их или показать.",
+ "Export Tree Sheet…": "Экспорт таблицы деревьев…",
+ "The species of up to three tree packs side by side in their sizes, to the same scale, as one picture": "Виды из трёх наборов деревьев максимум, бок о бок во всех размерах, в одном масштабе, одной картинкой",
+ "Tree sheet": "Таблица деревьев",
+ "Save the tree sheet": "Сохранить таблицу деревьев",
+ "Saved the sheet, {w} × {h} pixels, in {secs:.1} s": "Таблица сохранена, {w} × {h} пикселей, за {secs:.1} с",
+ "The sheet could not be saved: {e}": "Не удалось сохранить таблицу: {e}",
+ "{n} species": {
+  "one": "{n} вид",
+  "few": "{n} вида",
+  "many": "{n} видов",
+  "other": "{n} вида"
+ },
+ "{n} designs": {
+  "one": "{n} модель",
+  "few": "{n} модели",
+  "many": "{n} моделей",
+  "other": "{n} модели"
+ },
+ "Background": "Фон",
+ "One per size class": "По одному на класс размера",
+ "{n} designs of {m}, one of each size class": "{n} моделей из {m}, по одной на класс размера"
 }

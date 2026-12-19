@@ -39,6 +39,7 @@ pub enum Command {
     ExportHeightMap,
     /// File ▸ Share Image…: a picture of the map to post (see `share`).
     ShareImage,
+    ExportTreeSheet,
     /// A part of the map as images, to bring back with Import mask.
     ExportRegion,
     /// The selection as a WorldEdit or Litematica schematic.
@@ -315,6 +316,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
         Entry::Separator,
         tipped(Command::ShareImage, Icon::Share2, tr!("Share Image…"), map, tr!("A picture of the map, ready to post: as a diorama, its relief, the map from above")),
         item(Command::ExportHeightMap, Icon::ImageDown, tr!("Export Height Map…"), map),
+        tipped(Command::ExportTreeSheet, Icon::TreeDeciduous, tr!("Export Tree Sheet…"), map, tr!("The species of up to three tree packs side by side in their sizes, to the same scale, as one picture")),
         tipped(Command::ExportRegion, Icon::ImageDown, tr!("Export Region…"), map, tr!("A part of the map as a heightmap and masks, to work on in another tool and import back in place")),
         tipped(Command::ExportSchematic, Icon::Box, tr!("Export Selection as Schematic…"), map && state.selected, tr!("The selected part of the map as a WorldEdit or Litematica schematic, with the materials it holds")),
         item(Command::Export, Icon::Package, tr!("Export to Minecraft…"), map),
@@ -644,6 +646,7 @@ mod tests {
                 "Game & mods…",
                 "Share Image…",
                 "Export Height Map…",
+                "Export Tree Sheet…",
                 "Export Region…",
                 "Export Selection as Schematic…",
                 "Export to Minecraft…",

@@ -119,6 +119,7 @@ mod theme;
 mod tools;
 mod travel;
 mod tour;
+mod tree_sheet;
 mod tree_sizes;
 mod true_color;
 mod update;

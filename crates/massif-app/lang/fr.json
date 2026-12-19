@@ -2412,7 +2412,7 @@
  "y {min} to {max}": "y {min} à {max}",
  "y {y} to {value}": "y {y} à {value}",
  "{about}. A ground cover.": "{about}. Un couvert du sol.",
- "{about}. Eight trees, an object layer.": "{about}. Huit arbres, un calque d'objets.",
+ "{about}. Eight trees, an object layer, sizes {classes}.": "{about}. Huit arbres, un calque d'objets, tailles {classes}.",
  "{action} takes modifiers alone, as Shift or Alt.": "{action} ne prend que des touches de modification, comme Maj ou Alt.",
  "{biome} · {terrain}": "{biome} · {terrain}",
  "{by} · {things}": "{by} · {things}",
@@ -4635,5 +4635,31 @@
   " cells": " cellules",
   "Short": "Bas",
   "A palette needs a name": "Une palette doit avoir un nom",
-  "Another palette has this name": "Une autre palette porte ce nom"
+  "Another palette has this name": "Une autre palette porte ce nom",
+ "Grown species": "Espèces générées",
+ "Conifers": "Conifères",
+ "Deciduous and broadleaf": "Feuillus",
+ "Palms": "Palmiers",
+ "Other trees": "Autres arbres",
+ "all to the same scale, 1 block = 1 m": "tous à la même échelle, 1 bloc = 1 m",
+ "10 m": "10 m",
+ "Export tree sheet": "Exporter une planche d'arbres",
+ "The species of up to three packs side by side, each in its sizes, to the same scale: a picture to compare them or show them off.": "Les espèces de trois packs au plus, côte à côte, chacune dans ses tailles, à la même échelle : une image pour les comparer ou les montrer.",
+ "Export Tree Sheet…": "Exporter une planche d'arbres…",
+ "The species of up to three tree packs side by side in their sizes, to the same scale, as one picture": "Les espèces de trois packs d'arbres au plus, côte à côte dans leurs tailles, à la même échelle, en une image",
+ "Tree sheet": "Planche d'arbres",
+ "Save the tree sheet": "Enregistrer la planche d'arbres",
+ "Saved the sheet, {w} × {h} pixels, in {secs:.1} s": "Planche enregistrée, {w} × {h} pixels, en {secs:.1} s",
+ "The sheet could not be saved: {e}": "La planche n'a pas pu être enregistrée : {e}",
+ "{n} species": {
+  "one": "{n} espèce",
+  "other": "{n} espèces"
+ },
+ "{n} designs": {
+  "one": "{n} modèle",
+  "other": "{n} modèles"
+ },
+ "Background": "Fond",
+ "One per size class": "Un par classe de taille",
+ "{n} designs of {m}, one of each size class": "{n} modèles sur {m}, un par classe de taille"
 }

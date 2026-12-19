@@ -1753,6 +1753,42 @@ The **lava** setting of a new map, and the **Lava** ground cover, give lava in p
 
 ![Flood in hand: its Tool Settings beside the map](images/flood-tool.png)
 
+### Tree sheets and size classes
+
+**File ▸ Export Tree Sheet…** draws the species of up to three packs side
+by side as one picture, as a field guide's plate of trees: the generator's
+species (**Grown species**), the **Tree pack**'s sixteen kinds, or any
+object layer of the map (schematics imported, a Workshop tree pack
+installed). Each species stands as a group of its sizes on a thin ground
+line, one tree of each size class, with the class under each tree, its
+name in bold and its scientific name in italics when Massif knows it. The
+species are sorted into sections by family — **Conifers**, **Deciduous and
+broadleaf**, **Palms**, **Other trees** — when their names or leaves tell
+it, else by pack. Every tree is drawn three-quarters from the south-west,
+without perspective, each block of its model and textures (a mod's branches
+and leaf plates too, with its blocks loaded in **File ▸ Game & mods…**), in
+the game's light on their faces and the shadows the sun casts through the
+leaves, to the same scale (one block a metre), with a ten-metre scale bar
+at the top right. The sheet is a PNG 2400, 4800 or 9600 pixels wide, on a
+**Light** (cream) or **Dark** background; **Trees** shows **One per size
+class** of each species, and the subtitle says how many of the packs'
+trees that is, or **All** of them. The species of an imported layer are read from its objects' names,
+without the numbers, sizes and colours that tell its trees apart
+(`english_oak_autumnal_l_01` is an English oak).
+
+**Size classes** say how large a tree is, the same for every pack. **M** is
+a tree as large as the game's own oaks and spruces; each class up is about
+1.6 times the one below. A tree's size is its height above the ground, or
+three quarters of its crown's width when that is more (a broad oak counts
+as large as it looks):
+
+| Class | XS | S | M | L | XL | XXL | XXXL | 4XL | 5XL | 6XL |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Size, in blocks | under 3 | 3 to 4 | 5 to 8 | 9 to 14 | 15 to 24 | 25 to 39 | 40 to 64 | 65 to 104 | 105 to 169 | 170 and more |
+
+They are not the map's **tree sizes** (Bushes, Small, Medium and Large
+trees), which rank the trees of one layer among themselves for painting.
+
 ### Flood and drain
 
 The Water group has three tools: the **Water brush**, **Flood** and the

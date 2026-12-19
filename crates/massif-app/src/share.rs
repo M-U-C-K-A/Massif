@@ -547,7 +547,7 @@ const FONT: &[u8] = include_bytes!("../assets/fonts/Geist.ttf");
 const LOGO: &[u8] = include_bytes!("../assets/icon.png");
 
 /// Marks drawn over a picture on the processor: text, bars and the band.
-struct Marks {
+pub(crate) struct Marks {
     ctx: RenderContext,
     resources: Resources,
     font: peniko::FontData,
@@ -557,7 +557,7 @@ struct Marks {
 }
 
 impl Marks {
-    fn new(img: &RgbaImage) -> Marks {
+    pub(crate) fn new(img: &RgbaImage) -> Marks {
         let (w, h) = img.dimensions();
         Marks {
             ctx: RenderContext::new(w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16),
@@ -573,23 +573,32 @@ impl Marks {
     }
 
     /// A rectangle `[x0, y0, x1, y1]`, its corners rounded by `radius`.
-    fn rect(&mut self, r: [f32; 4], c: [u8; 4], radius: f32) {
+    pub(crate) fn rect(&mut self, r: [f32; 4], c: [u8; 4], radius: f32) {
         self.paint(c);
         let path = kurbo::RoundedRect::new(r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64, radius as f64).to_path(0.1);
         self.ctx.fill_path(&path);
     }
 
     /// How wide `text` is, `px` high, of weight `weight`.
-    fn measure(text: &str, px: f32, weight: f32) -> f32 {
+    pub(crate) fn measure(text: &str, px: f32, weight: f32) -> f32 {
         layout(text, px, weight).1
     }
 
     /// `text` from `x` on the baseline `y`; its width.
-    fn text(&mut self, text: &str, [x, y]: [f32; 2], px: f32, weight: f32, c: [u8; 4]) -> f32 {
+    pub(crate) fn text(&mut self, text: &str, [x, y]: [f32; 2], px: f32, weight: f32, c: [u8; 4]) -> f32 {
         let (glyphs, width, coords) = layout(text, px, weight);
         self.paint(c);
         let font = self.font.clone();
         self.ctx.glyph_run(&mut self.resources, &font).font_size(px).hint(false).normalized_coords(&coords).fill_glyphs(glyphs.into_iter().map(|(id, gx)| vello_cpu::Glyph { id, x: x + gx, y }));
+        width
+    }
+
+    /// `text` as [`Marks::text`], slanted as italics.
+    pub(crate) fn italic(&mut self, text: &str, [x, y]: [f32; 2], px: f32, weight: f32, c: [u8; 4]) -> f32 {
+        let (glyphs, width, coords) = layout(text, px, weight);
+        self.paint(c);
+        let font = self.font.clone();
+        self.ctx.glyph_run(&mut self.resources, &font).font_size(px).hint(false).normalized_coords(&coords).glyph_transform(kurbo::Affine::skew(-0.2, 0.0)).fill_glyphs(glyphs.into_iter().map(|(id, gx)| vello_cpu::Glyph { id, x: x + gx, y }));
         width
     }
 
@@ -655,7 +664,7 @@ impl Marks {
         self.logos.push(([right - mark_w - 12.0 * s - logo, mid - logo / 2.0], logo));
     }
 
-    fn finish(mut self, img: &mut RgbaImage) {
+    pub(crate) fn finish(mut self, img: &mut RgbaImage) {
         let [w, h] = self.size;
         let mut pixmap = vello_cpu::Pixmap::new(w as u16, h as u16);
         pixmap.data_as_u8_slice_mut().copy_from_slice(img.as_raw());

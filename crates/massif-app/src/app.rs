@@ -617,6 +617,7 @@ enum Dialog {
     ImportMask(Box<crate::import_mask::MaskForm>),
     /// A part of the map to write as images: where, and what.
     ExportRegion(Box<crate::region_export::RegionForm>),
+    TreeSheet(Box<crate::tree_sheet::SheetForm>),
     /// The selection to write as a schematic: its settings, its blocks and
     /// its file as they are built.
     ExportSchematic(Box<crate::schem_export::SchemForm>),
@@ -5592,6 +5593,7 @@ impl MassifApp {
             }
             Command::ExportHeightMap => self.export_heightmap(ctx),
             Command::ShareImage => self.open_share(),
+            Command::ExportTreeSheet => self.dialog = Some(Dialog::TreeSheet(Box::new(crate::tree_sheet::SheetForm::new(&self.doc.world.registry)))),
             Command::ExportRegion => {
                 let dim = self.doc.dimension();
                 if let Some((lo, hi)) = dim.bounds() {
@@ -8109,6 +8111,35 @@ impl MassifApp {
                 }
                 if keep {
                     self.dialog = Some(Dialog::MapSize(form));
+                }
+            }
+            Dialog::TreeSheet(mut form) => {
+                use crate::tree_sheet::Choice;
+                let mut choice = Choice::Keep;
+                let response = modal(ctx, "tree sheet").show(ctx, |ui| {
+                    choice = form.ui(ui);
+                });
+                if response.should_close() {
+                    keep = false;
+                }
+                match choice {
+                    Choice::Keep => {}
+                    Choice::Close => keep = false,
+                    Choice::Export(packs, options) => {
+                        let names: Vec<&str> = packs.iter().map(|p| p.name.as_str()).collect();
+                        let name = format!("{} {}", tr!("Tree sheet"), names.join(" "));
+                        if let Some(path) = crate::file_names::dialog(crate::file_names::Export { name: &name, kind: tr!("Tree sheet"), size: None }, "png").set_title(tr!("Save the tree sheet")).add_filter("PNG", &["png"]).save_file().map(crate::file_names::saved) {
+                            let started = std::time::Instant::now();
+                            let img = crate::tree_sheet::render(&packs, self.blocks.catalogue.as_deref(), options);
+                            form.said = Some(match img.save(&path) {
+                                Ok(()) => tr!("Saved the sheet, {w} × {h} pixels, in {secs:.1} s", w = img.width(), h = img.height(), secs = started.elapsed().as_secs_f32()),
+                                Err(e) => tr!("The sheet could not be saved: {e}", e = e.to_string()),
+                            });
+                        }
+                    }
+                }
+                if keep {
+                    self.dialog = Some(Dialog::TreeSheet(form));
                 }
             }
             Dialog::ExportRegion(mut form) => {

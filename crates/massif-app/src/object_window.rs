@@ -188,7 +188,9 @@ fn schematics_pane(ui: &mut Ui, reg: &mut Registry, k: usize) -> bool {
                 job.wrap = egui::text::TextWrapping::truncate_at_width(room);
                 let name = painter.fonts_mut(|f| f.layout_job(job));
                 painter.galley(pos2(rect.left() + 38.0, rect.top() + 3.0), name, pal.text);
-                painter.text(pos2(rect.left() + 38.0, rect.bottom() - 4.0), egui::Align2::LEFT_BOTTOM, format!("{} × {} × {}", def.size[0], def.size[1], def.size[2]), egui::FontId::proportional(10.5), pal.weak);
+                // Its size class, the same in every pack (see massif_core::tree_class).
+                let measures = format!("{} × {} × {} · {}", def.size[0], def.size[1], def.size[2], massif_core::tree_class::label(massif_core::tree_class::class(def)));
+                painter.text(pos2(rect.left() + 38.0, rect.bottom() - 4.0), egui::Align2::LEFT_BOTTOM, measures, egui::FontId::proportional(10.5), pal.weak);
                 let response = response.on_hover_text(format!("{} · {} × {} × {}\n{}", def.name, def.size[0], def.size[1], def.size[2], def.source));
                 if response.clicked() {
                     clicked = Some(row);
