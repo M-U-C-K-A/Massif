@@ -7887,6 +7887,7 @@
                   "splines",
                   "footprints",
                   "instances",
+                  "mesh",
                   "density"
                 ]
               }
@@ -14715,6 +14716,291 @@
       "title": "Wetness",
       "type": "object"
     },
+    "mesh.from_height": {
+      "additionalProperties": false,
+      "description": "The relief as a mesh: a sheet of vertices over it, to sculpt by hand. Turns a height into a mesh a Mesh Sculpt can shape: grab a cliff's top and pull it out into an overhang, smooth a ridge. The sheet has a vertex every few blocks (at most 1024 a side), whatever the map's size; Mesh to Height brings the change back onto the full relief.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "$ref": "#/$defs/source",
+              "description": "The relief the sheet rests on. (height)",
+              "title": "Height"
+            }
+          },
+          "required": [
+            "height"
+          ],
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "type": {
+          "const": "mesh.from_height"
+        }
+      },
+      "required": [
+        "type",
+        "inputs"
+      ],
+      "title": "Mesh from Height",
+      "type": "object"
+    },
+    "mesh.sculpt": {
+      "additionalProperties": false,
+      "description": "A mesh shaped by hand in the Graph Viewport: grab, smooth, inflate. Select it and sculpt on the Graph Viewport: Grab pulls the surface under the pointer where you drag it (sideways off a cliff, an overhang), Smooth evens it out. Each stroke is kept in the node and played again over the mesh coming in, so changing the nodes before it keeps your strokes where you made them.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "mesh": {
+              "$ref": "#/$defs/source",
+              "description": "The mesh to shape. (mesh)",
+              "title": "Mesh"
+            }
+          },
+          "required": [
+            "mesh"
+          ],
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "strokes": {
+              "default": [],
+              "description": "The strokes made on the viewer, played in order.",
+              "items": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "dx": {
+                        "default": 0.0,
+                        "description": "Grab: how far the anchor moved east, in blocks. In blocks.",
+                        "maximum": 16384.0,
+                        "minimum": -16384.0,
+                        "title": "Move east",
+                        "type": "number"
+                      },
+                      "dy": {
+                        "default": 0.0,
+                        "description": "Grab: how far the anchor moved up. In blocks.",
+                        "maximum": 16384.0,
+                        "minimum": -16384.0,
+                        "title": "Move up",
+                        "type": "number"
+                      },
+                      "dz": {
+                        "default": 0.0,
+                        "description": "Grab: how far the anchor moved south, in blocks. In blocks.",
+                        "maximum": 16384.0,
+                        "minimum": -16384.0,
+                        "title": "Move south",
+                        "type": "number"
+                      },
+                      "radius": {
+                        "default": 64.0,
+                        "description": "How far round its anchor the stroke reaches, in blocks. In blocks.",
+                        "maximum": 16384.0,
+                        "minimum": 1.0,
+                        "title": "Radius",
+                        "type": "number"
+                      },
+                      "strength": {
+                        "default": 0.5,
+                        "description": "Smooth: how much, 0 to 1; inflate: how far, in blocks.",
+                        "maximum": 64.0,
+                        "minimum": -64.0,
+                        "title": "Strength",
+                        "type": "number"
+                      },
+                      "tool": {
+                        "default": 0.0,
+                        "description": "0 grab, 1 smooth, 2 inflate.",
+                        "maximum": 2.0,
+                        "minimum": 0.0,
+                        "title": "Tool",
+                        "type": "number"
+                      },
+                      "x": {
+                        "description": "West to east, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      "z": {
+                        "description": "North to south, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "z"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "maxItems": 8,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "description": "West to east, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      {
+                        "description": "North to south, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      {
+                        "default": 0.0,
+                        "description": "0 grab, 1 smooth, 2 inflate.",
+                        "maximum": 2.0,
+                        "minimum": 0.0,
+                        "title": "Tool",
+                        "type": "number"
+                      },
+                      {
+                        "default": 64.0,
+                        "description": "How far round its anchor the stroke reaches, in blocks. In blocks.",
+                        "maximum": 16384.0,
+                        "minimum": 1.0,
+                        "title": "Radius",
+                        "type": "number"
+                      },
+                      {
+                        "default": 0.0,
+                        "description": "Grab: how far the anchor moved east, in blocks. In blocks.",
+                        "maximum": 16384.0,
+                        "minimum": -16384.0,
+                        "title": "Move east",
+                        "type": "number"
+                      },
+                      {
+                        "default": 0.0,
+                        "description": "Grab: how far the anchor moved up. In blocks.",
+                        "maximum": 16384.0,
+                        "minimum": -16384.0,
+                        "title": "Move up",
+                        "type": "number"
+                      },
+                      {
+                        "default": 0.0,
+                        "description": "Grab: how far the anchor moved south, in blocks. In blocks.",
+                        "maximum": 16384.0,
+                        "minimum": -16384.0,
+                        "title": "Move south",
+                        "type": "number"
+                      },
+                      {
+                        "default": 0.5,
+                        "description": "Smooth: how much, 0 to 1; inflate: how far, in blocks.",
+                        "maximum": 64.0,
+                        "minimum": -64.0,
+                        "title": "Strength",
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  }
+                ]
+              },
+              "maxItems": 20000,
+              "title": "Strokes",
+              "type": "array",
+              "x-section": "main"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "mesh.sculpt"
+        }
+      },
+      "required": [
+        "type",
+        "inputs"
+      ],
+      "title": "Mesh Sculpt",
+      "type": "object"
+    },
+    "mesh.to_height": {
+      "additionalProperties": false,
+      "description": "A mesh back as heights: the ground, and the rock it holds over the ground. The ground is the mesh's lowest surface; where the mesh folds over itself (an overhang, an arch) the rock above the void comes out as Level top and Level bottom, for the Map Output's levels. Give it Detail, the full relief the mesh came from, to keep every block of its detail: the mesh's change is added to it.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "detail": {
+              "$ref": "#/$defs/source",
+              "description": "The full relief the mesh came from: the mesh's change is added to it. (height) Left empty: the mesh's own heights.",
+              "title": "Detail"
+            },
+            "mesh": {
+              "$ref": "#/$defs/source",
+              "description": "The mesh. (mesh)",
+              "title": "Mesh"
+            }
+          },
+          "required": [
+            "mesh"
+          ],
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "type": {
+          "const": "mesh.to_height"
+        }
+      },
+      "required": [
+        "type",
+        "inputs"
+      ],
+      "title": "Mesh to Height",
+      "type": "object"
+    },
     "mountain.alpine": {
       "additionalProperties": false,
       "description": "Young, sharp mountains: pyramidal summits, knife-edge ridges and deep valleys, like the Alps or the Himalaya. Mountains over an area: summits about Peak spacing apart joined by ridges, valleys between them, and the relief of Detail size on their slopes. Connect a mask to Area to say where they stand (a painted area, a coastline's land), or let Coverage spread them. Height is the summits' height over Base; the Profile shapes the massif from its edges to its heart. Run erosion after them for valleys carved by water.",
@@ -19813,6 +20099,51 @@
           "if": {
             "properties": {
               "type": {
+                "const": "mesh.from_height"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/mesh.from_height"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mesh.sculpt"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/mesh.sculpt"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mesh.to_height"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/mesh.to_height"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "points.forest"
               }
             },
@@ -20442,6 +20773,9 @@
                 "combine.blend@2",
                 "points.scatter",
                 "points.mask",
+                "mesh.from_height",
+                "mesh.sculpt",
+                "mesh.to_height",
                 "points.forest",
                 "village.site",
                 "village.roads",

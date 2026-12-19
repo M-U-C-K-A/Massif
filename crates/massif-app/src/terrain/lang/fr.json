@@ -832,5 +832,20 @@
   "At its scale": "À son échelle",
   "At its own scale: a block of the terrain a block of the map, its {size} blocks around the middle of the map (or the area).": "À son échelle : un bloc du terrain pour un bloc de la carte, ses {size} blocs autour du milieu de la carte (ou de la zone).",
   "Stretched over the map (or the area), which is the terrain's own {size} blocks: a block of the terrain a block of the map.": "Étiré sur la carte (ou la zone), qui fait les {size} blocs du terrain : un bloc du terrain pour un bloc de la carte.",
-  "Stretched ×{by} over the map (or the area): the terrain's {size} blocks cover its {side}, heights kept. The relief is the same on any map; only the detail a block changes.": "Étiré ×{by} sur la carte (ou la zone) : les {size} blocs du terrain couvrent ses {side}, hauteurs gardées. Le relief est le même sur toute carte ; seul le détail par bloc change."
+  "Stretched ×{by} over the map (or the area): the terrain's {size} blocks cover its {side}, heights kept. The relief is the same on any map; only the detail a block changes.": "Étiré ×{by} sur la carte (ou la zone) : les {size} blocs du terrain couvrent ses {side}, hauteurs gardées. Le relief est le même sur toute carte ; seul le détail par bloc change.",
+  "Orbit": "Orbite",
+  "Grab": "Saisir",
+  "Mesh": "Maillage",
+  "Left drag turns the view.": "Glisser à gauche fait tourner la vue.",
+  "Drag the surface to pull it; [ and ] change the radius.": "Glissez la surface pour la tirer ; [ et ] changent le rayon.",
+  "Paint to smooth the surface; [ and ] change the radius.": "Peignez pour lisser la surface ; [ et ] changent le rayon.",
+  "Mesh from Height": "Maillage depuis hauteur",
+  "Mesh Sculpt": "Sculpture de maillage",
+  "Mesh to Height": "Maillage vers hauteur",
+  "The relief as a mesh: a sheet of vertices over it, to sculpt by hand.": "Le relief en maillage : une nappe de sommets posée dessus, à sculpter à la main.",
+  "A mesh shaped by hand in the Graph Viewport: grab, smooth, inflate.": "Un maillage façonné à la main dans la vue du graphe : saisir, lisser, gonfler.",
+  "A mesh back as heights: the ground, and the rock it holds over the ground.": "Un maillage ramené en hauteurs : le sol, et la roche qu'il tient au-dessus du sol.",
+  "Level top": "Haut du niveau",
+  "Level bottom": "Bas du niveau",
+  "Strokes": "Traits"
 }

@@ -16,6 +16,7 @@ mod geometry;
 mod inputs;
 mod legacy;
 pub(crate) mod masks;
+pub mod mesh;
 mod output;
 mod primitives;
 pub mod satmap;
@@ -35,7 +36,7 @@ pub const WGSL_COMMON: &str = include_str!("wgsl/common.wgsl");
 pub fn all() -> &'static [&'static NodeSpec] {
     static ALL: OnceLock<Vec<&'static NodeSpec>> = OnceLock::new();
     ALL.get_or_init(|| {
-        [inputs::NODES, primitives::NODES, shapes::NODES, adjust::NODES, erosion::NODES, climate::NODES, masks::NODES, color::NODES, combine::NODES, geometry::NODES, forest::NODES, structures::NODES, volume::NODES, caves::NODES, legacy::NODES, output::NODES, convert::NODES].concat()
+        [inputs::NODES, primitives::NODES, shapes::NODES, adjust::NODES, erosion::NODES, climate::NODES, masks::NODES, color::NODES, combine::NODES, geometry::NODES, mesh::NODES, forest::NODES, structures::NODES, volume::NODES, caves::NODES, legacy::NODES, output::NODES, convert::NODES].concat()
     })
 }
 

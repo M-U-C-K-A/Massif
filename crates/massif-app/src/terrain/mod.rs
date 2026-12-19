@@ -20,6 +20,7 @@ pub mod place;
 pub mod region;
 pub mod props;
 pub mod script;
+pub mod sculpt;
 pub mod shape;
 pub mod shade;
 pub mod sockets;

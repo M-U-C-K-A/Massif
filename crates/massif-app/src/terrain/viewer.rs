@@ -327,7 +327,9 @@ fn foot_bar(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette, three_d
 fn three_d(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
     let painter = ui.painter_at(pic);
     // The viewer's look drives the view: its sun, its relief, its backdrop.
+    let sculpting = super::sculpt::active(p, ui);
     let v = &mut p.view3d;
+    v.sculpting = sculpting;
     v.render.sun_azimuth = p.look.sun[0];
     v.render.sun_elevation = p.look.sun[1];
     let auto = p.viewer3d.as_ref().map_or(1.0, |v| v.auto);
@@ -341,6 +343,7 @@ fn three_d(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
         v.ui_with(&mut child, p.gpu_view.as_ref());
         super::region::overlay_3d(p, ui, pic);
         super::place::overlay_3d(p, ui, pic);
+        super::sculpt::overlay_3d(p, ui, pic);
     } else {
         let text = if p.graph.nodes.is_empty() {
             t!("Add nodes to see the terrain they make.")

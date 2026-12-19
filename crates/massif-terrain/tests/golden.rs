@@ -44,6 +44,7 @@ fn fingerprints() -> BTreeMap<String, Vec<f64>> {
                 PortKind::Footprints => "lt",
                 PortKind::Instances => "bd",
                 PortKind::Density => "vol",
+                PortKind::Mesh => "msh",
                 PortKind::Layer => "cav",
                 _ => "feed",
             };
@@ -64,7 +65,7 @@ fn fingerprints() -> BTreeMap<String, Vec<f64>> {
             "rd": {{ "type": "village.roads", "inputs": {{ "height": "feed", "squares": "sq" }}, "params": {{ "pack": {pack}, "seed": 5 }} }},
             "lt": {{ "type": "village.plots", "inputs": {{ "squares": "sq", "roads": "rd" }}, "params": {{ "pack": {pack}, "seed": 6 }} }},
             "bd": {{ "type": "village.buildings", "inputs": {{ "height": "feed", "squares": "sq", "roads": "rd", "plots": "lt" }}, "params": {{ "pack": {pack}, "seed": 7 }} }},
-            "vol": {{ "type": "volume.from_height", "inputs": {{ "height": "feed" }} }}, "cav": {{ "type": "caves.layer", "params": {{ "seed": 4 }} }},
+            "vol": {{ "type": "volume.from_height", "inputs": {{ "height": "feed" }} }}, "msh": {{ "type": "mesh.from_height", "inputs": {{ "height": "feed" }} }}, "cav": {{ "type": "caves.layer", "params": {{ "seed": 4 }} }},
             "n": {{ "type": "{}", "inputs": {{ {} }}, "params": {{ "seed": 3 }} }} }} }}"#,
             spec.type_name(),
             inputs.join(", "),
@@ -95,6 +96,7 @@ fn fingerprints() -> BTreeMap<String, Vec<f64>> {
                     massif_terrain::kernel::Geo::Splines(s) => s.lines.iter().flat_map(|l| l.points.iter().copied()).collect(),
                     massif_terrain::kernel::Geo::Footprints(f) => f.items.iter().map(|f| [f.min[0] as f64, 0.0, f.min[1] as f64]).collect(),
                     massif_terrain::kernel::Geo::Instances(i) => i.items.iter().map(|i| i.origin.map(f64::from)).collect(),
+                    massif_terrain::kernel::Geo::Mesh(m) => m.sheets.iter().flat_map(|s| s.pos.iter().step_by(97).map(|p| p.map(f64::from))).collect(),
                 };
                 let n = pos.len().max(1) as f64;
                 let mut f = vec![pos.len() as f64];

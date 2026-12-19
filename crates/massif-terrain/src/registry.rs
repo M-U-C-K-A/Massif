@@ -80,6 +80,9 @@ pub enum PortKind {
     /// What stands there (a pack's building, a structure, an object):
     /// [`massif_core::geometry::Instances`].
     Instances,
+    /// Geometry shaped by hand: sheets of vertices displaced in 3D, solid
+    /// below ([`crate::mesh::Mesh`]).
+    Mesh,
     /// A field over the volume, in bricks of 16³ blocks: negative inside
     /// matter, positive in the air, its distance to the surface where it
     /// can (a signed distance), which caves, arches and overhangs are made
@@ -99,7 +102,7 @@ pub enum Conversion {
 }
 
 impl PortKind {
-    pub const ALL: [PortKind; 12] = [
+    pub const ALL: [PortKind; 13] = [
         PortKind::Height,
         PortKind::Mask,
         PortKind::Color,
@@ -111,6 +114,7 @@ impl PortKind {
         PortKind::Splines,
         PortKind::Footprints,
         PortKind::Instances,
+        PortKind::Mesh,
         PortKind::Density,
     ];
 
@@ -127,7 +131,7 @@ impl PortKind {
 
     /// Geometry, made and read whole ([`crate::kernel::Geo`]).
     pub const fn is_geometry(self) -> bool {
-        matches!(self, PortKind::Points | PortKind::Splines | PortKind::Footprints | PortKind::Instances)
+        matches!(self, PortKind::Points | PortKind::Splines | PortKind::Footprints | PortKind::Instances | PortKind::Mesh)
     }
 
     /// A field over the volume, made by bricks.
@@ -148,6 +152,7 @@ impl PortKind {
             PortKind::Splines => "splines",
             PortKind::Footprints => "footprints",
             PortKind::Instances => "instances",
+            PortKind::Mesh => "mesh",
             PortKind::Density => "density",
         }
     }
@@ -157,7 +162,7 @@ impl PortKind {
         match self {
             PortKind::Color => 3,
             PortKind::Vector | PortKind::Layer => 2,
-            PortKind::Points | PortKind::Splines | PortKind::Footprints | PortKind::Instances | PortKind::Density => 0,
+            PortKind::Points | PortKind::Splines | PortKind::Footprints | PortKind::Instances | PortKind::Mesh | PortKind::Density => 0,
             _ => 1,
         }
     }
@@ -546,6 +551,8 @@ pub struct NodeSpec {
     /// tile from its geometry (see [`crate::kernel::RasterizeFn`]); its
     /// geometry outputs come first.
     pub rasterize: Option<crate::kernel::RasterizeFn>,
+    /// New and still changing: the node menu says so.
+    pub experimental: bool,
 }
 
 impl NodeSpec {
@@ -571,6 +578,7 @@ impl NodeSpec {
         refine: None,
         refines: None,
         rasterize: None,
+        experimental: false,
     };
 
     /// Whether this node refines its result window by window over tiles

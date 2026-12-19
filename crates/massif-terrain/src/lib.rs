@@ -34,6 +34,7 @@ pub mod group;
 pub mod kernel;
 pub mod live;
 pub mod lower;
+pub mod mesh;
 pub mod migrate;
 pub mod model;
 pub mod mscript;
@@ -51,6 +52,8 @@ pub mod world;
 pub use space::TILE;
 /// SatMap's palettes: their colours, blocks, swatches and previews.
 pub use nodes::satmap;
+/// The mesh nodes: Mesh Sculpt's strokes, as the Graph Viewport writes them.
+pub use nodes::mesh as mesh_nodes;
 /// The Forest's species and trees, which Apply grows.
 pub use nodes::forest;
 /// The Region mask's basin and what it keeps, for the viewer's outline.

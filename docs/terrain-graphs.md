@@ -651,6 +651,18 @@ same) to 1 (far) for each, and a board of hillshades side by side
 `massif_terrain::bench`, so that work on erosion and shapes is judged by
 numbers.
 
+### Meshes: shaping the relief by hand
+
+The **Geometry** family has three mesh nodes, marked **Experimental** in the node menu while they settle, for shaping a relief by hand where no node makes the shape you want: an overhang leaning out from a cliff, an arch, a ridge pulled into place.
+
+- **Mesh from Height** turns a height into a mesh: a sheet of vertices over the relief, one every few blocks (at most 1,024 a side, whatever the map's size).
+- **Mesh Sculpt** shapes it. Select it with the Generator Viewer in 3D: a toolbar at the view's top left offers **Orbit** (the left button turns the view, as usual), **Grab** and **Smooth**. With **Grab**, drag the surface under the pointer: it follows the pointer in the plane facing you, so dragging a cliff's top sideways leans it out over the void. **Smooth** evens the surface out where you paint. `[` and `]` make the brush smaller and larger; its circle follows the pointer on the relief. The right and middle buttons and the wheel still move the view.
+- **Mesh to Height** brings the mesh back: **Height** is the ground, and where the mesh folds over itself the rock above the void comes out as **Level top** and **Level bottom**, to wire into the Map Output's **Level 1 top** and **Level 1 bottom**. Wire the relief the mesh came from into **Detail**: the sculpt's change is added to it, so untouched land keeps every block of its detail on a large map.
+
+In 3D the viewer draws a mesh, and the Height of a Mesh to Height, with the mesh's own triangles, so that an overhang shows as it is; Apply writes the ground and the level as the Map Output takes them.
+
+Every stroke is kept in the Mesh Sculpt, in order, and played again each time the graph is evaluated. Change a node before it, a noise's height, an erosion, and your strokes stay where you made them, on the new relief; the graph gives the same result each time, saved and loaded. A stroke grabs the surface within its radius of where you pressed, measured in 3D, so grabbing a cliff's top leaves the ground at its foot where it is. Each stroke is one step to undo.
+
 ### Underground
 
 A **Cave layer** node is one of the map's cave layers

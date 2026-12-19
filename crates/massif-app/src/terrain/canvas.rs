@@ -2687,7 +2687,8 @@ impl Entry {
         if let Some(o) = s.open_inputs {
             takes.push(o.kind);
         }
-        Entry { id: s.id.to_owned(), label: super::text::name(s.label).to_owned(), summary: super::text::name(s.summary).to_owned(), family: s.family, keywords: s.keywords.iter().map(|k| (*k).to_owned()).collect(), spec: Some(s), takes, category: String::new(), custom: false }
+        let label = if s.experimental { format!("{} · {}", super::text::name(s.label), t!("Experimental")) } else { super::text::name(s.label).to_owned() };
+        Entry { id: s.id.to_owned(), label, summary: super::text::name(s.summary).to_owned(), family: s.family, keywords: s.keywords.iter().map(|k| (*k).to_owned()).collect(), spec: Some(s), takes, category: String::new(), custom: false }
     }
 
     fn composite(doc: &massif_terrain::model::Graph, kind: &str) -> Option<Self> {

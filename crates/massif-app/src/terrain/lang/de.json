@@ -434,5 +434,20 @@
   "Save the picture as an image, at the resolution it was made": "Das Bild speichern, in der Auflösung, in der es erstellt wurde",
   "Save the view as an image, at full quality ({w} × {h})": "Die Ansicht als Bild speichern, in voller Qualität ({w} × {h})",
   "Climate and forest": "Klima und Wald",
-  "A relief through one Climate node to a Forest: wind, temperature, humidity and biomes made inside, trees where they grow.": "Ein Relief durch einen einzigen Klima-Knoten zu einem Wald: Wind, Temperatur, Feuchtigkeit und Biome darin berechnet, Bäume, wo sie wachsen."
+  "A relief through one Climate node to a Forest: wind, temperature, humidity and biomes made inside, trees where they grow.": "Ein Relief durch einen einzigen Klima-Knoten zu einem Wald: Wind, Temperatur, Feuchtigkeit und Biome darin berechnet, Bäume, wo sie wachsen.",
+  "Orbit": "Orbit",
+  "Grab": "Greifen",
+  "Mesh": "Netz",
+  "Left drag turns the view.": "Linkes Ziehen dreht die Ansicht.",
+  "Drag the surface to pull it; [ and ] change the radius.": "Ziehen Sie die Oberfläche, um sie zu verformen; [ und ] ändern den Radius.",
+  "Paint to smooth the surface; [ and ] change the radius.": "Malen Sie, um die Oberfläche zu glätten; [ und ] ändern den Radius.",
+  "Mesh from Height": "Netz aus Höhe",
+  "Mesh Sculpt": "Netz formen",
+  "Mesh to Height": "Netz zu Höhe",
+  "The relief as a mesh: a sheet of vertices over it, to sculpt by hand.": "Das Relief als Netz: eine Fläche aus Eckpunkten darüber, von Hand zu formen.",
+  "A mesh shaped by hand in the Graph Viewport: grab, smooth, inflate.": "Ein von Hand im Graph-Viewport geformtes Netz: greifen, glätten, aufblähen.",
+  "A mesh back as heights: the ground, and the rock it holds over the ground.": "Ein Netz zurück als Höhen: der Boden und der Fels, den es über dem Boden hält.",
+  "Level top": "Ebene oben",
+  "Level bottom": "Ebene unten",
+  "Strokes": "Striche"
 }

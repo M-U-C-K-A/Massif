@@ -100,6 +100,7 @@ fn kind_words(kind: PortKind) -> &'static str {
         PortKind::Splines => "Lines through the terrain: roads, rivers, walls, each with a width and a kind.",
         PortKind::Footprints => "The ground things take: rectangles of columns, with the side they face and their entrance.",
         PortKind::Instances => "What stands there: a pack's building, a structure of the game, an object, each placed and turned.",
+        PortKind::Mesh => "Geometry shaped by hand: a sheet of vertices over the relief, moved in 3D to make overhangs and arches.",
         PortKind::Density => "A field over the volume, negative inside matter: caves, arches, overhangs.",
     }
 }
@@ -771,6 +772,7 @@ fn feeder(g: &mut Graph, kind: PortKind) -> String {
             ("houses", Node::new("village.buildings").input("height", "relief").input("squares", &places).input("roads", &streets).input("plots", &lots))
         }
         PortKind::Density => ("ground", fed("volume.from_height")),
+        PortKind::Mesh => ("sheet", fed("mesh.from_height")),
         PortKind::Layer => ("caves", Node::new("caves.layer")),
         _ => return "relief".into(),
     };

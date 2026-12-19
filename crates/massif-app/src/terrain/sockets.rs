@@ -22,6 +22,7 @@ pub fn color(kind: PortKind) -> Color32 {
         PortKind::Splines => Color32::from_rgb(240, 120, 70),
         PortKind::Footprints => Color32::from_rgb(186, 150, 110),
         PortKind::Instances => Color32::from_rgb(120, 186, 255),
+        PortKind::Mesh => Color32::from_rgb(214, 170, 120),
         PortKind::Density => Color32::from_rgb(180, 120, 220),
     }
 }
@@ -143,6 +144,7 @@ pub fn kind_label(kind: PortKind) -> &'static str {
         PortKind::Splines => t!("Lines"),
         PortKind::Footprints => t!("Footprints"),
         PortKind::Instances => t!("Instances"),
+        PortKind::Mesh => t!("Mesh"),
         PortKind::Density => t!("Volume"),
     }
 }

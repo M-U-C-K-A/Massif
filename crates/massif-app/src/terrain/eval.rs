@@ -644,6 +644,20 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
         },
     };
     let main = eval(src)?;
+    // A mesh: the ground it makes, and the rock it holds over the ground.
+    let (main, mesh_level) = match shown_kind {
+        PortKind::Mesh => {
+            let g = engine.geometry(c, geo.unwrap_or(src), cancel).map_err(|e| e.to_string())?;
+            match g.mesh() {
+                Some(m) => {
+                    let (ground, top, bottom) = mesh_grids(&m.columns(), &main);
+                    (ground, Some((top, bottom)))
+                }
+                None => (main, None),
+            }
+        }
+        _ => (main, None),
+    };
     // Without a sea, none is drawn: its level under the lowest ground.
     let sea = if c.space.has_sea() { c.space.sea_level } else { main.range().0 - 1.0 };
     let cut = match volume {
@@ -699,7 +713,7 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
             let tint = super::sockets::color(PortKind::Layer).to_array();
             (h, None, Some((strength, [tint[0], tint[1], tint[2]])))
         }
-        PortKind::Points | PortKind::Splines | PortKind::Footprints | PortKind::Instances | PortKind::Density => unreachable!("shown above"),
+        PortKind::Points | PortKind::Splines | PortKind::Footprints | PortKind::Instances | PortKind::Mesh | PortKind::Density => unreachable!("shown above"),
         PortKind::Terrain | PortKind::Biome => {
             let h = relief_of(c, src).map(eval).transpose()?.unwrap_or_else(|| shade::flat_like(&main, sea));
             let table = if kind == PortKind::Terrain { &cats.terrains } else { &cats.biomes };
@@ -739,6 +753,9 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
         // The map's whole result: its rivers and lakes, and its layers of
         // rock over the ground, as the map will have them.
         let mut extra = Extra::default();
+        if let Some((top, bottom)) = mesh_level {
+            extra.layers.push((top, bottom, None));
+        }
         if whole_map && !field {
             extra.water = c.output("water").map(eval).transpose()?;
             for k in 1..=crate::terrain_view::MAX_SLABS + 2 {
@@ -749,6 +766,21 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
             }
         }
         let mut data = relief_3d(&heights, colors.as_ref(), ov, surface, sea, c.space.size as f32, exaggeration, &extra);
+        // A mesh, or the ground a Mesh to Height makes of one: its triangles.
+        data.mesh = mesh_view(engine, c, if shown_kind == PortKind::Mesh { geo.unwrap_or(src) } else { src }, cancel);
+        // Drawn as triangles, the mesh casts its shadows and is picked by
+        // its outer surface: the relief's heights take its rock's top, so
+        // that the ground's step where an overhang's void closes casts no
+        // stairs of shadow.
+        if data.mesh.is_some() {
+            for slab in &data.slabs {
+                for (h, &[t, b]) in data.heights.iter_mut().zip(&slab.top_bottom) {
+                    if t - b > 0.5 {
+                        *h = h.max(t);
+                    }
+                }
+            }
+        }
         // What the view works out as it shows it, here rather than on the
         // app's thread.
         data.prepare();
@@ -811,6 +843,35 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
 struct Extra {
     water: Option<Grid>,
     layers: Vec<(Grid, Grid, Option<Grid>)>,
+}
+
+/// The mesh the 3D view draws as triangles for `src`: a Mesh output, or the
+/// Height of a Mesh to Height (its mesh as it is, before Detail).
+fn mesh_view(engine: &Engine, c: &Compiled, src: (usize, u8), cancel: &(dyn Fn() -> bool + Sync)) -> Option<Arc<crate::terrain_view::MeshView>> {
+    let (n, port) = massif_terrain::engine::resolve(c, src);
+    let geo = match c.kind((n, port)) {
+        PortKind::Mesh => (n, port),
+        PortKind::Height if port == 0 && c.nodes[n].spec.id == massif_terrain::mesh_nodes::TO_HEIGHT.id => c.nodes[n].inputs.first().copied().flatten()?,
+        _ => return None,
+    };
+    let g = engine.geometry(c, geo, cancel).ok()?;
+    let sheet = g.mesh()?.sheets.first()?;
+    // At most 768 vertices a side on the graphics card.
+    let stride = sheet.m.div_ceil(768).max(1);
+    let m = sheet.m.div_ceil(stride);
+    let pos: Vec<[f32; 3]> = (0..m * m).map(|k| sheet.pos[((k / m) * stride).min(sheet.m - 1) * sheet.m + ((k % m) * stride).min(sheet.m - 1)]).collect();
+    Some(Arc::new(crate::terrain_view::MeshView::of(m, &pos)))
+}
+
+/// A mesh's ground, level top and level bottom at `like`'s samples.
+fn mesh_grids(cols: &massif_terrain::mesh::Columns, like: &Grid) -> (Grid, Grid, Grid) {
+    let s = massif_terrain::space::Space::spacing(like.lod);
+    let r = like.rect;
+    let plane = |p: &[f32]| -> Grid {
+        let data = (0..r.area()).map(|k| cols.sample(p, (r.x as f64 + (k % r.w as usize) as f64) * s, (r.z as f64 + (k / r.w as usize) as f64) * s)).collect();
+        Grid::new(like.lod, r, data)
+    };
+    (plane(&cols.ground), plane(&cols.top), plane(&cols.bottom))
 }
 
 /// sRGB, 0 to 255, of a linear value.
@@ -925,6 +986,7 @@ fn relief_3d(heights: &Grid, colors: Option<&Grid>, overlay: Option<Overlay>, su
             .unwrap_or_default(),
         coarse: Vec::new(),
         extent: None,
+        mesh: None,
     }
 }
 
@@ -1061,6 +1123,8 @@ fn draw_geometry(rgba: &mut [u8], size: [usize; 2], geo: &massif_terrain::kernel
                 rect(px(q.bbox.0[0] as f64, q.bbox.0[2] as f64), px(q.bbox.1[0] as f64 + 1.0, q.bbox.1[2] as f64 + 1.0), &mut plot);
             }
         }
+        // A mesh is shown as the relief it makes, not drawn over one.
+        Geo::Mesh(_) => {}
     }
 }
 

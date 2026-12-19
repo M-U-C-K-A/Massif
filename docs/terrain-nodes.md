@@ -35,6 +35,7 @@ Every type of node a terrain graph of Massif can use, with its inputs, outputs, 
 | `splines` | Lines through the terrain: roads, rivers, walls, each with a width and a kind. | `splines` |
 | `footprints` | The ground things take: rectangles of columns, with the side they face and their entrance. | `footprints` |
 | `instances` | What stands there: a pack's building, a structure of the game, an object, each placed and turned. | `instances` |
+| `mesh` | Geometry shaped by hand: a sheet of vertices over the relief, moved in 3D to make overhangs and arches. | `mesh` |
 | `density` | A field over the volume, negative inside matter: caves, arches, overhangs. | `density` |
 
 ## Inputs
@@ -3017,6 +3018,85 @@ Outputs:
     "out": { "type": "output.map", "inputs": { "height": "relief", "mask.mask": "mask" } },
     "places": { "type": "points.scatter", "inputs": { "height": "relief" }, "params": { "spacing": 256 } },
     "relief": { "type": "noise.fbm", "params": { "height": 250, "scale": 1500 } }
+  }
+}
+```
+
+### Mesh from Height — `mesh.from_height`
+
+The relief as a mesh: a sheet of vertices over it, to sculpt by hand. Turns a height into a mesh a Mesh Sculpt can shape: grab a cliff's top and pull it out into an overhang, smooth a ridge. The sheet has a vertex every few blocks (at most 1024 a side), whatever the map's size; Mesh to Height brings the change back onto the full relief.
+
+It makes geometry over the whole terrain at once, reading reliefs and masks at the simulations' resolution.
+
+Inputs:
+
+- `height` (height) — The relief the sheet rests on.
+
+Outputs:
+
+- `mesh` (mesh) — The sheet, resting on the relief.
+
+```json
+{
+  "nodes": {
+    "from_height": { "type": "mesh.from_height", "inputs": { "height": "relief" } },
+    "out": { "type": "output.map", "inputs": { "height": "relief" } },
+    "relief": { "type": "noise.fbm", "params": { "height": 250, "scale": 1500 } }
+  }
+}
+```
+
+### Mesh Sculpt — `mesh.sculpt`
+
+A mesh shaped by hand in the Graph Viewport: grab, smooth, inflate. Select it and sculpt on the Graph Viewport: Grab pulls the surface under the pointer where you drag it (sideways off a cliff, an overhang), Smooth evens it out. Each stroke is kept in the node and played again over the mesh coming in, so changing the nodes before it keeps your strokes where you made them.
+
+It makes geometry over the whole terrain at once, reading reliefs and masks at the simulations' resolution.
+
+Inputs:
+
+- `mesh` (mesh) — The mesh to shape.
+
+Outputs:
+
+- `mesh` (mesh) — The mesh, shaped.
+
+| Setting | Kind | Default | Range | What it does |
+|---|---|---|---|---|
+| `strokes` | points | none | up to 20000; each `x`, `z`, `tool`, `radius`, `dx`, `dy`, `dz`, `strength` | The strokes made on the viewer, played in order. |
+
+```json
+{
+  "nodes": {
+    "out": { "type": "output.map", "inputs": { "height": "relief" } },
+    "relief": { "type": "noise.fbm", "params": { "height": 250, "scale": 1500 } },
+    "sculpt": { "type": "mesh.sculpt", "inputs": { "mesh": "sheet" }, "params": { "strokes": [{ "x": 0.35, "z": 0.4 }, { "x": 0.65, "z": 0.6 }] } },
+    "sheet": { "type": "mesh.from_height", "inputs": { "height": "relief" } }
+  }
+}
+```
+
+### Mesh to Height — `mesh.to_height`
+
+A mesh back as heights: the ground, and the rock it holds over the ground. The ground is the mesh's lowest surface; where the mesh folds over itself (an overhang, an arch) the rock above the void comes out as Level top and Level bottom, for the Map Output's levels. Give it Detail, the full relief the mesh came from, to keep every block of its detail: the mesh's change is added to it.
+
+Inputs:
+
+- `mesh` (mesh) — The mesh.
+- `detail` (height, optional) — The full relief the mesh came from: the mesh's change is added to it. Left empty: the mesh's own heights.
+
+Outputs:
+
+- `height` (height) — The ground: the mesh's lowest surface.
+- `top` (height) — The top of the rock the mesh holds over the ground (the ground where there is none).
+- `bottom` (height) — Its underside: the void lies between it and the ground.
+
+```json
+{
+  "nodes": {
+    "out": { "type": "output.map", "inputs": { "height": "to_height" } },
+    "relief": { "type": "noise.fbm", "params": { "height": 250, "scale": 1500 } },
+    "sheet": { "type": "mesh.from_height", "inputs": { "height": "relief" } },
+    "to_height": { "type": "mesh.to_height", "inputs": { "mesh": "sheet" } }
   }
 }
 ```

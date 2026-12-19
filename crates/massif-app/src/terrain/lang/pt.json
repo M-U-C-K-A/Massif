@@ -434,5 +434,20 @@
   "Save the picture as an image, at the resolution it was made": "Guardar a imagem, na resolução em que foi feita",
   "Save the view as an image, at full quality ({w} × {h})": "Guardar a vista como imagem, em qualidade máxima ({w} × {h})",
   "Climate and forest": "Clima e floresta",
-  "A relief through one Climate node to a Forest: wind, temperature, humidity and biomes made inside, trees where they grow.": "Um relevo através de um único nó Clima até uma Floresta: vento, temperatura, humidade e biomas feitos dentro, árvores onde crescem."
+  "A relief through one Climate node to a Forest: wind, temperature, humidity and biomes made inside, trees where they grow.": "Um relevo através de um único nó Clima até uma Floresta: vento, temperatura, humidade e biomas feitos dentro, árvores onde crescem.",
+  "Orbit": "Órbita",
+  "Grab": "Agarrar",
+  "Mesh": "Malha",
+  "Left drag turns the view.": "Arrastar com o botão esquerdo gira a vista.",
+  "Drag the surface to pull it; [ and ] change the radius.": "Arraste a superfície para puxá-la; [ e ] mudam o raio.",
+  "Paint to smooth the surface; [ and ] change the radius.": "Pinte para suavizar a superfície; [ e ] mudam o raio.",
+  "Mesh from Height": "Malha a partir da altura",
+  "Mesh Sculpt": "Esculpir malha",
+  "Mesh to Height": "Malha para altura",
+  "The relief as a mesh: a sheet of vertices over it, to sculpt by hand.": "O relevo como malha: uma folha de vértices sobre ele, para esculpir à mão.",
+  "A mesh shaped by hand in the Graph Viewport: grab, smooth, inflate.": "Uma malha moldada à mão na vista do grafo: agarrar, suavizar, inflar.",
+  "A mesh back as heights: the ground, and the rock it holds over the ground.": "Uma malha de volta como alturas: o solo e a rocha que ela mantém sobre o solo.",
+  "Level top": "Topo do nível",
+  "Level bottom": "Base do nível",
+  "Strokes": "Traços"
 }

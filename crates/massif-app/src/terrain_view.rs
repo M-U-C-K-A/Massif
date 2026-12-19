@@ -152,6 +152,41 @@ pub struct ViewData {
     /// and highest rock.
     pub coarse: Vec<f32>,
     pub extent: Option<(f32, f32)>,
+    /// A mesh drawn as its triangles in place of the relief's top and the
+    /// slabs (a Mesh node's output): overhangs and arches as they are.
+    pub mesh: Option<Arc<MeshView>>,
+}
+
+/// A mesh as the viewport draws it: a grid of `m`² vertices, each its place
+/// (x and z in blocks from the terrain's corner, y in heights) and its
+/// normal, worked out in the same units.
+#[derive(Debug, Clone, Default)]
+pub struct MeshView {
+    pub m: usize,
+    pub vertices: Vec<[f32; 6]>,
+}
+
+impl MeshView {
+    /// The view of a grid of places, its normals from the vertices around.
+    pub fn of(m: usize, pos: &[[f32; 3]]) -> Self {
+        let at = |i: usize, j: usize| pos[j.min(m - 1) * m + i.min(m - 1)];
+        let vertices = (0..m * m)
+            .into_par_iter()
+            .map(|k| {
+                let (i, j) = (k % m, k / m);
+                let (a, b) = (at(i.saturating_sub(1), j), at(i + 1, j));
+                let (c, d) = (at(i, j.saturating_sub(1)), at(i, j + 1));
+                let du = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let dv = [d[0] - c[0], d[1] - c[1], d[2] - c[2]];
+                // dv × du points up on a flat grid (x east, z south).
+                let n = [dv[1] * du[2] - dv[2] * du[1], dv[2] * du[0] - dv[0] * du[2], dv[0] * du[1] - dv[1] * du[0]];
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-9);
+                let p = pos[k];
+                [p[0], p[1], p[2], n[0] / len, n[1] / len, n[2] / len]
+            })
+            .collect();
+        Self { m, vertices }
+    }
 }
 
 impl ViewData {
@@ -1150,6 +1185,70 @@ fn fs_slab(in: SlabIn) -> @location(0) vec4<f32> {
     return vec4<f32>(aces(c * u.horizon.w), 1.0);
 }
 
+// A mesh's vertex: its place (x and z in blocks from the terrain's
+// corner, y in heights) and its normal in the same units.
+struct MeshVertex {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+};
+
+@vertex
+fn vs_mesh(v: MeshVertex) -> SlabOut {
+    let n = u.grid.x;
+    let spacing = u.grid.y / n;
+    let half = u.grid.y * 0.5;
+    // Sample i of the relief is drawn at (i + 0.5) · spacing.
+    let p = vec3<f32>(v.pos.x + 0.5 * spacing - half, v.pos.y * u.grid.z, v.pos.z + 0.5 * spacing - half);
+    var out: SlabOut;
+    out.clip = u.view_proj * vec4<f32>(p, 1.0);
+    out.world = p;
+    out.uv = (v.pos.xz + 0.5 * spacing) / u.grid.y;
+    // Heights drawn e times as high: the normal's height e times smaller.
+    out.normal = normalize(vec3<f32>(v.normal.x, v.normal.y / max(u.grid.z, 1e-3), v.normal.z));
+    out.thick = 1.0;
+    out.under = 0.0;
+    out.layer = 0u;
+    return out;
+}
+
+@fragment
+fn fs_mesh(in: SlabIn) -> @location(0) vec4<f32> {
+    let footprint = length(fwidth(in.world));
+    let base = textureSample(colors, smooth_sampler, in.uv).rgb;
+    // Seen from its back (under an overhang): the other way.
+    var n = normalize(in.normal);
+    if (dot(n, u.eye.xyz - in.world) < 0.0) {
+        n = -n;
+    }
+    let s = surface(base, wide_color(colors, in.uv), in.world, n, footprint);
+    let spacing = u.grid.y / u.grid.x;
+    // The relief's heights are the mesh's outer surface: under it (an
+    // overhang's underside, the slope beneath) the sun is hidden and the
+    // light comes from the ground around.
+    let g = (in.uv * u.grid.x) - 0.5;
+    // How far under: fading in over a few samples, so that the line where
+    // the outer surface's steps cross the mesh draws no teeth.
+    let under = smoothstep(0.5, 4.0, (height_lerp(g.x, g.y) - in.world.y) / spacing);
+    // Four rays a little apart: the outer surface's steps, a sample wide
+    // where an overhang's edge crosses the grid, cast no stairs.
+    let o = n * spacing * 0.8;
+    let d = spacing * 0.7;
+    var sun_seen = 0.25 * (relief_shadow(in.world + o + vec3<f32>(d, 0.0, 0.0)) + relief_shadow(in.world + o - vec3<f32>(d, 0.0, 0.0))
+        + relief_shadow(in.world + o + vec3<f32>(0.0, 0.0, d)) + relief_shadow(in.world + o - vec3<f32>(0.0, 0.0, d)));
+    // Facing down, it sees the ground rather than the sky.
+    var open = sky_seen(in.world + n * spacing * 0.5, n) * mix(0.45, 1.0, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+    sun_seen = mix(sun_seen, 0.0, under);
+    open = mix(open, 0.4, under);
+    sun_seen *= cloud_shadow(in.world);
+    var c = lighting(s.albedo, s.n, sun_seen, open);
+    // Sunlight thrown back up by the ground below.
+    c += s.albedo * u.sun_color.rgb * max(u.sun.y, 0.0) * 0.22 * max(-n.y, 0.0);
+    let v = in.world - u.eye.xyz;
+    let dist = length(v);
+    c = atmosphere(c, v / dist, dist, in.clip.xy);
+    return vec4<f32>(aces(c * u.horizon.w), 1.0);
+}
+
 struct SkyOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) ndc: vec2<f32>,
@@ -1397,10 +1496,16 @@ struct Relief {
     slabs: u32,
     /// Whether rivers and lakes are drawn (over the slab's top triangles).
     water: bool,
+    /// A mesh's vertices and triangles, drawn in place of the relief's top
+    /// and the slabs.
+    mesh: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
 }
 
 /// GPU side of the viewport.
 pub struct TerrainRenderer {
+    /// A mesh's triangles: their depth, then their colours.
+    mesh_depth: wgpu::RenderPipeline,
+    mesh_pipeline: wgpu::RenderPipeline,
     device: wgpu::Device,
     queue: wgpu::Queue,
     /// Samples a pixel: 4 with edges smoothed, else 1.
@@ -1480,7 +1585,12 @@ impl TerrainRenderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |label: &str, vs: &str, fs: &str, blend: wgpu::BlendState, depth_write: bool, compare: wgpu::CompareFunction, color: bool| {
+        let mesh_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: 24,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        })];
+        let pipeline_with = |label: &str, vs: &str, fs: &str, blend: wgpu::BlendState, depth_write: bool, compare: wgpu::CompareFunction, color: bool, buffers: &[Option<wgpu::VertexBufferLayout>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -1488,7 +1598,7 @@ impl TerrainRenderer {
                     module: &shader,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: &[],
+                    buffers,
                 },
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -1516,6 +1626,7 @@ impl TerrainRenderer {
                 cache: None,
             })
         };
+        let pipeline = |label: &str, vs: &str, fs: &str, blend: wgpu::BlendState, depth_write: bool, compare: wgpu::CompareFunction, color: bool| pipeline_with(label, vs, fs, blend, depth_write, compare, color, &[]);
         // The relief and the slabs in two passes: their depth, then their
         // colours where they are seen.
         let replace = wgpu::BlendState::REPLACE;
@@ -1525,6 +1636,8 @@ impl TerrainRenderer {
         let shaded = if prepass { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Less };
         let relief_pipeline = pipeline("massif graph relief", "vs_main", "fs_main", replace, !prepass, shaded, true);
         let slab_pipeline = pipeline("massif graph slabs", "vs_slab", "fs_slab", replace, !prepass, shaded, true);
+        let mesh_depth = pipeline_with("massif graph mesh depth", "vs_mesh", "fs_depth", replace, true, wgpu::CompareFunction::Less, false, &mesh_layout);
+        let mesh_pipeline = pipeline_with("massif graph mesh", "vs_mesh", "fs_mesh", replace, !prepass, shaded, true, &mesh_layout);
         let sky_pipeline = pipeline("massif graph sky", "vs_sky", "fs_sky", replace, false, wgpu::CompareFunction::LessEqual, true);
         let sea_pipeline = pipeline("massif graph sea", "vs_sea", "fs_sea", wgpu::BlendState::ALPHA_BLENDING, false, wgpu::CompareFunction::Less, true);
         let water_pipeline = pipeline("massif graph water", "vs_water", "fs_water", wgpu::BlendState::ALPHA_BLENDING, false, wgpu::CompareFunction::Less, true);
@@ -1551,6 +1664,8 @@ impl TerrainRenderer {
             slab_depth,
             relief_pipeline,
             slab_pipeline,
+            mesh_depth,
+            mesh_pipeline,
             sky_pipeline,
             sea_pipeline,
             water_pipeline,
@@ -1697,7 +1812,16 @@ impl TerrainRenderer {
                 )
             }
         };
+        let mesh = data.mesh.as_ref().filter(|v| v.m >= 2).map(|v| {
+            let vertices = wgpu::util::DeviceExt::create_buffer_init(
+                &self.device,
+                &wgpu::util::BufferInitDescriptor { label: Some("massif graph mesh"), contents: bytemuck::cast_slice(&v.vertices), usage: wgpu::BufferUsages::VERTEX },
+            );
+            let idx = mesh_indices(v.m);
+            (vertices, buffer("massif graph mesh triangles", &idx), idx.len() as u32)
+        });
         self.relief = Some(Relief {
+            mesh,
             n: data.n,
             group,
             indices,
@@ -1821,9 +1945,21 @@ impl TerrainRenderer {
                 // Apple's GPUs leave out what is hidden by themselves: the
                 // pass of depth first would only cost them.
                 let passes = [(&self.relief_depth, &self.slab_depth), (&self.relief_pipeline, &self.slab_pipeline)];
-                for (relief_pipeline, slab_pipeline) in passes.into_iter().skip(if cfg!(target_os = "macos") { 1 } else { 0 }) {
+                let mesh_passes = [&self.mesh_depth, &self.mesh_pipeline];
+                for (k, (relief_pipeline, slab_pipeline)) in passes.into_iter().enumerate().skip(if cfg!(target_os = "macos") { 1 } else { 0 }) {
                     pass.set_pipeline(relief_pipeline);
                     pass.set_index_buffer(relief.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    if let Some((vertices, indices, count)) = &relief.mesh {
+                        // The relief's sides alone, the mesh for its top.
+                        if u.clouds2[3] > 0.5 {
+                            pass.draw_indexed(relief.top..relief.count, 0, 0..1);
+                        }
+                        pass.set_pipeline(mesh_passes[k]);
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..*count, 0, 0..1);
+                        continue;
+                    }
                     pass.draw_indexed(0..if u.clouds2[3] > 0.5 { relief.count } else { relief.top }, 0, 0..1);
                     if relief.slabs > 0 {
                         pass.set_pipeline(slab_pipeline);
@@ -1977,6 +2113,19 @@ const MESH_MAX: usize = 2048;
 
 /// Triangles of an `n` × `n` grid, then of its four sides (see the vertex
 /// shader for how side vertices are numbered).
+/// The triangles of a mesh's grid of `m`² vertices, two a cell.
+fn mesh_indices(m: usize) -> Vec<u32> {
+    let m32 = m as u32;
+    let mut idx = Vec::with_capacity((m - 1) * (m - 1) * 6);
+    for j in 0..m32 - 1 {
+        for i in 0..m32 - 1 {
+            let a = j * m32 + i;
+            idx.extend_from_slice(&[a, a + m32, a + 1, a + 1, a + m32, a + m32 + 1]);
+        }
+    }
+    idx
+}
+
 fn grid_indices(n: usize) -> Vec<u32> {
     let n32 = n as u32;
     let mut idx = Vec::with_capacity((n - 1) * (n - 1) * 6 + 4 * (n - 1) * 6);
@@ -2062,6 +2211,9 @@ pub struct TerrainView {
     /// The sides of the relief, down to its base (else its top alone, a
     /// sheet).
     pub sides: bool,
+    /// The left button sculpts a mesh (a Mesh Sculpt's tool is on): it no
+    /// longer turns the view.
+    pub sculpting: bool,
 }
 
 impl Default for TerrainView {
@@ -2083,6 +2235,7 @@ impl Default for TerrainView {
             clicked: None,
             backdrop: None,
             sides: true,
+            sculpting: false,
         }
     }
 }
@@ -2229,7 +2382,7 @@ impl TerrainView {
         // or middle drag moves, the wheel or a pinch comes closer.
         let mut moving = false;
         let shift = ui.input(|i| i.modifiers.shift);
-        if response.dragged_by(PointerButton::Primary) {
+        if response.dragged_by(PointerButton::Primary) && !self.sculpting {
             let d = response.drag_delta();
             if shift {
                 self.render.sun_azimuth = (self.render.sun_azimuth - d.x * 0.4).rem_euclid(360.0);
@@ -2419,6 +2572,35 @@ impl TerrainView {
         None
     }
 
+    /// How high the surface at `(u, v)` is drawn, exaggerated.
+    pub fn drawn_at(&self, u: f32, v: f32) -> Option<f32> {
+        self.data.as_deref().map(|d| self.drawn_height(d, u, v))
+    }
+
+    /// Where the point at `(u, v)`, drawn at height `y` (see
+    /// [`Self::drawn_at`]), moves when dragged to `to` on the view: the ray
+    /// through `to` met in the plane through the point that faces the eye. In blocks east, graph heights up (the view's
+    /// exaggeration undone) and blocks south; `None` behind the eye.
+    pub fn drag_to(&self, u: f32, v: f32, y: f32, to: egui::Pos2) -> Option<[f32; 3]> {
+        let data = self.data.as_deref()?;
+        let rect = self.rect;
+        let uni = self.uniforms(data, rect.width() / rect.height().max(1.0), Quality::Still);
+        let size = data.size.max(1.0);
+        let v3 = |a: [f32; 4]| Vec3::new(a[0], a[1], a[2]);
+        let p = Vec3::new(u * size - size * 0.5, y, v * size - size * 0.5);
+        let (nx, ny) = ((to.x - rect.left()) / rect.width().max(1.0) * 2.0 - 1.0, 1.0 - (to.y - rect.top()) / rect.height().max(1.0) * 2.0);
+        let f = v3(uni.cam_f);
+        let d = (f + v3(uni.cam_s) * nx * uni.cam[0] + v3(uni.cam_u) * ny * uni.cam[1]).normalize();
+        let eye = v3(uni.eye);
+        let along = d.dot(f);
+        if along <= 1e-4 {
+            return None;
+        }
+        let hit = eye + d * ((p - eye).dot(f) / along);
+        let m = hit - p;
+        Some([m.x, m.y / self.render.exaggeration.max(1e-3), m.z])
+    }
+
     /// Render the view at `size` pixels, at full quality, as RGBA.
     pub fn render_image(&mut self, size: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
         self.render_at(size, Quality::Final)
@@ -2528,7 +2710,7 @@ mod tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
         let n = 64;
         let centre = |water: Vec<f32>| {
-            let data = Arc::new(ViewData { n, heights: vec![40.0; n * n], colors: vec![[90, 140, 60, 255]; n * n], light: vec![[255, 255]; n * n], size: n as f32, exaggeration: 1.0, slabs: Vec::new(), water, coarse: Vec::new(), extent: None });
+            let data = Arc::new(ViewData { n, heights: vec![40.0; n * n], colors: vec![[90, 140, 60, 255]; n * n], light: vec![[255, 255]; n * n], size: n as f32, exaggeration: 1.0, slabs: Vec::new(), water, coarse: Vec::new(), extent: None, mesh: None });
             let mut v = TerrainView { renderer: Some(TerrainRenderer::with_samples(&device, &queue, 1)), ..Default::default() };
             v.set(data);
             v.camera = OrbitCamera { yaw: std::f32::consts::FRAC_PI_2, pitch: 0.0, distance: 1.6, target: [0.0, 0.0, 0.0] };
@@ -2561,7 +2743,7 @@ mod tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })).unwrap();
         for n in [2048usize, 4096, 8192] {
             let heights: Vec<f32> = (0..n * n).into_par_iter().map(|k| { let (x, z) = ((k % n) as f32 / n as f32, (k / n) as f32 / n as f32); 120.0 + 80.0 * (x * 9.0).sin() * (z * 7.0).cos() + 20.0 * (x * 61.0).sin() * (z * 53.0).sin() }).collect();
-            let data = Arc::new(ViewData { n, heights, colors: vec![[150, 140, 120, 255]; n * n], light: vec![[255, 255]; n * n], size: n as f32, exaggeration: 1.0, slabs: Vec::new(), water: Vec::new(), coarse: Vec::new(), extent: None });
+            let data = Arc::new(ViewData { n, heights, colors: vec![[150, 140, 120, 255]; n * n], light: vec![[255, 255]; n * n], size: n as f32, exaggeration: 1.0, slabs: Vec::new(), water: Vec::new(), coarse: Vec::new(), extent: None, mesh: None });
             let mut v = TerrainView { renderer: Some(TerrainRenderer::with_samples(&device, &queue, 1)), ..Default::default() };
             let t = Instant::now();
             v.set(data.clone());

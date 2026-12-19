@@ -130,6 +130,7 @@ fn every_node_evaluates_with_its_defaults() {
                     registry::PortKind::Footprints => "lt",
                     registry::PortKind::Instances => "bd",
                     registry::PortKind::Density => "vol",
+                    registry::PortKind::Mesh => "msh",
                     registry::PortKind::Layer => "cav",
                     _ => "feed",
                 };
@@ -137,7 +138,7 @@ fn every_node_evaluates_with_its_defaults() {
             }
         }
         let json = format!(
-            r#"{{ "nodes": {{ "feed": {{ "type": "noise.fbm" }}, "paint": {{ "type": "color.ramp", "inputs": {{ "height": "feed" }} }}, "lay": {{ "type": "terrain.layers" }}, "pts": {{ "type": "points.scatter", "params": {{ "spacing": 256 }} }}, "rd": {{ "type": "village.roads", "inputs": {{ "squares": "pts" }} }}, "lt": {{ "type": "village.plots", "inputs": {{ "squares": "pts", "roads": "rd" }} }}, "bd": {{ "type": "village.buildings", "inputs": {{ "squares": "pts", "roads": "rd", "plots": "lt" }} }}, "vol": {{ "type": "volume.from_height", "inputs": {{ "height": "feed" }} }}, "cav": {{ "type": "caves.layer" }}, "n": {{ "type": "{}", "inputs": {{ {inputs} }} }} }} }}"#,
+            r#"{{ "nodes": {{ "feed": {{ "type": "noise.fbm" }}, "paint": {{ "type": "color.ramp", "inputs": {{ "height": "feed" }} }}, "lay": {{ "type": "terrain.layers" }}, "pts": {{ "type": "points.scatter", "params": {{ "spacing": 256 }} }}, "rd": {{ "type": "village.roads", "inputs": {{ "squares": "pts" }} }}, "lt": {{ "type": "village.plots", "inputs": {{ "squares": "pts", "roads": "rd" }} }}, "bd": {{ "type": "village.buildings", "inputs": {{ "squares": "pts", "roads": "rd", "plots": "lt" }} }}, "vol": {{ "type": "volume.from_height", "inputs": {{ "height": "feed" }} }}, "msh": {{ "type": "mesh.from_height", "inputs": {{ "height": "feed" }} }}, "cav": {{ "type": "caves.layer" }}, "n": {{ "type": "{}", "inputs": {{ {inputs} }} }} }} }}"#,
             spec.type_name()
         );
         let c = compiled(&json);

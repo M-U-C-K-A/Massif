@@ -1291,6 +1291,7 @@ fn geo_bytes(g: &Geo) -> usize {
         Geo::Splines(s) => 64 + s.lines.iter().map(|l| 96 + l.points.len() * 24).sum::<usize>(),
         Geo::Footprints(f) => 64 + f.items.len() * 96,
         Geo::Instances(i) => 64 + i.items.iter().map(|x| 128 + x.asset.len()).sum::<usize>(),
+        Geo::Mesh(m) => 64 + m.sheets.iter().map(|s| s.pos.len() * 16).sum::<usize>(),
     }
 }
 

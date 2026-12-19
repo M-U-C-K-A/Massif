@@ -220,6 +220,7 @@ pub enum Geo {
     Splines(massif_core::geometry::Splines),
     Footprints(massif_core::geometry::Footprints),
     Instances(massif_core::geometry::Instances),
+    Mesh(Arc<crate::mesh::Mesh>),
 }
 
 impl Geo {
@@ -231,6 +232,7 @@ impl Geo {
             Geo::Splines(_) => PortKind::Splines,
             Geo::Footprints(_) => PortKind::Footprints,
             Geo::Instances(_) => PortKind::Instances,
+            Geo::Mesh(_) => PortKind::Mesh,
         }
     }
 
@@ -242,6 +244,7 @@ impl Geo {
             PortKind::Splines => Geo::Splines(Default::default()),
             PortKind::Footprints => Geo::Footprints(Default::default()),
             PortKind::Instances => Geo::Instances(Default::default()),
+            PortKind::Mesh => Geo::Mesh(Default::default()),
             _ => return None,
         })
     }
@@ -256,6 +259,10 @@ impl Geo {
 
     pub fn footprints(&self) -> Option<&massif_core::geometry::Footprints> {
         if let Geo::Footprints(p) = self { Some(p) } else { None }
+    }
+
+    pub fn mesh(&self) -> Option<&crate::mesh::Mesh> {
+        if let Geo::Mesh(p) = self { Some(p) } else { None }
     }
 
     pub fn instances(&self) -> Option<&massif_core::geometry::Instances> {
