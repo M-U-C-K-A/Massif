@@ -211,6 +211,7 @@ const nav = [
   ['Guide', '/guide/'],
   ["What's new", '/whats-new/'],
   ['FAQ', '/faq/'],
+  ['Mascots', '/avatars/'],
 ];
 
 function shell({ title, description, active = '', body, wide = false, route = '/' }) {
@@ -492,6 +493,8 @@ function copyAssets() {
   fs.copyFileSync(path.join(root, 'crates/massif-app/assets/icon.png'), path.join(a, 'icon.png'));
   fs.copyFileSync(path.join(here, 'src/style.css'), path.join(a, 'style.css'));
   fs.copyFileSync(path.join(here, 'src/main.js'), path.join(a, 'main.js'));
+  // The Avatar Lab: the mascots' editor, a page of its own served as it is.
+  fs.cpSync(path.join(here, 'avatars'), path.join(out, 'avatars'), { recursive: true });
 }
 
 async function build() {
