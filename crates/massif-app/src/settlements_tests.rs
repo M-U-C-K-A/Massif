@@ -1650,3 +1650,45 @@ fn village_controls_round_trip_and_move_a_single_point() {
     h.run_steps(3);
     assert!(!crate::settlements_ui::laying(&h.state().tools));
 }
+
+/// Enlarging the plan on a negative side keeps the old bays at their map coordinates.
+#[test]
+fn the_building_designer_grows_round_its_rooms() {
+    use massif_core::settlements::{Cell, CellKind};
+    let mut h = app(Tool::BuildingPlace);
+    h.set_size(egui::vec2(1520.0, 960.0));
+    click(&mut h, 200.0, 200.0);
+    let initial = settlements(&h).buildings[0].clone();
+    assert_eq!(initial.size(), [9, 5, 5]);
+    for t in 0..4 {
+        let mut b = initial.clone();
+        b.turns = t;
+        let mut s = settlements(&h);
+        *s.building_mut(b.id).unwrap() = b.clone();
+        crate::settlements_ui::commit(&mut h.state_mut().doc, "Orientation", s);
+        let mut d = crate::settlements_ui::Designer::new(b.clone());
+        d.building.cells.push(Cell { at: [-1, 0, 0], kind: CellKind::Room });
+        d.building.cells.push(Cell { at: [0, 0, -1], kind: CellKind::Room });
+        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d);
+        let new = settlements(&h).buildings[0].clone();
+        assert_eq!(new.to_world(4, 4), b.to_world(0, 0));
+    }
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
+        let previous = crate::i18n::chosen();
+        crate::i18n::set_language(crate::i18n::Language::French);
+        let mut d = crate::settlements_ui::Designer::new(initial);
+        d.building.seed = 2;
+        d.building.params.insert("wealth".into(), 3.0);
+        h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(d.clone())));
+        h.run_steps(5);
+        save(&mut h, "designer-grow-1");
+        d.building.cells.push(Cell { at: [1, 1, 0], kind: CellKind::Room });
+        d.building.cells.push(Cell { at: [0, 1, 0], kind: CellKind::Terrace });
+        d.floor = 1;
+        d.selected = Some([1, 1, 0]);
+        h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(d)));
+        h.run_steps(5);
+        save(&mut h, "designer-grow-2");
+        crate::i18n::set_language(previous);
+    }
+}

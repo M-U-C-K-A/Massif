@@ -190,15 +190,30 @@ Every change is one step of World's history: **⌘Z** takes it back.
 
 ## The Building Designer
 
-**Building Designer…** opens a window on one building. On the left, the
-building's cells floor by floor: pick a **Floor** and a kind of cell
-(**Room**, **Canopy**, **Arch**, **Garden**, **Terrace**), click an empty
-square to add one, a cell to take it away; the squares under which a
-cell stands below are shaded. Under them its **Wealth** and **Seed**. On
-the right, the building's blocks on a plate of grass, seen from above at an
-angle. **Undo** takes back the window's last change; **Apply to the
-building** puts it on the map as one step of World's history; **Close**
-leaves the map as it was.
+**Building Designer…** opens a window on a copy of one building, its seed,
+wealth, turn and settings kept. On the left, the building's cells floor by
+floor, the plan as large as the building: pick a **Floor**; a **+** beside
+a cell (or over one below) adds a cell there, a click on a cell selects it
+and the right button takes it away (never the last, one that carries
+another, nor one that would cut the house in two). The kinds of cell
+(**Room**, **Covered area**, **Arch**, **Garden**, **Terrace**) turn the
+selected one into another; for each room its **Wall** (Auto, Oak,
+Calcite, Stone), its **Windows** (Auto, none, short, tall), its **Roof**
+(Auto, a ridge along X or Z, a **Half hip**) and its use (Kitchen,
+Bedroom); **Remove cell** takes it away. For the whole house, the **Cell
+width** (5 × 5 to 8 × 8: two cells of 5 make 9 × 5 on the ground, two of
+8 make 15 × 8), a **Jetty** (the top storey a block out front and back,
+over a storey of the same plan) and a **Dormer** (on its own for rich
+houses on a wide enough slope), then its **Type**, **Wealth** and
+**Seed**. On the right, the building's blocks (slabs, stairs, shutters and
+lanterns as they are) turned with the arrows, its size **Floor plan** and
+**With roof** (porch, chimney and what hangs on it included), width ×
+depth × height. A cell added on the left or at the back keeps the others
+where they stand on the map, turned or not. **Undo** takes back the
+window's last change; **Apply to the building** puts it on the map as one
+step of World's history; **Close** leaves the map as it was. A terrace
+over a room takes the roof's place there, with a door from the room
+beside it; every storey under the top one is of stone.
 
 The rooms are laid as a timber-framed house. Cells side by side share the
 wall between them, so that a house of n cells is 4n + 1 blocks across (5,

@@ -626,8 +626,17 @@ impl Building {
     /// their state: its rooms a timber-framed house under a pitched roof
     /// (see [`crate::house`]), its other cells a few plain blocks each.
     pub fn blocks(&self) -> Vec<([i32; 3], String)> {
-        let mut out = crate::house::rooms(self);
-        out.extend(self.other_cells().into_iter().map(|(p, s)| (p, s.to_owned())));
+        let mut blocks: std::collections::HashMap<_, _> = crate::house::rooms(self).into_iter().collect();
+        // Architectural walls win shared columns. An open deck cannot
+        // overwrite a window or close the front door with a fence.
+        let mut extra = self.other_cells();
+        extra.sort_by_key(|(p, s)| (*p, *s));
+        for (p, s) in extra {
+            blocks.entry(p).or_insert_with(|| s.to_owned());
+        }
+        crate::connect::connect(&mut blocks);
+        let mut out: Vec<_> = blocks.into_iter().collect();
+        out.sort_by_key(|(p, _)| *p);
         out
     }
 
@@ -686,7 +695,7 @@ impl Building {
                             }
                         }
                         CellKind::Terrace => {
-                            out.push((p(0), "minecraft:smooth_stone_slab"));
+                            out.push((p(0), "minecraft:spruce_planks"));
                             if edge_w || edge_e || edge_n || edge_s {
                                 out.push((p(1), "minecraft:oak_fence"));
                             }
