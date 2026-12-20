@@ -53,6 +53,28 @@ pub fn place(space: &mut Space, x0: i32, z0: i32, x1: i32, z1: i32, at_scale: bo
     }
 }
 
+/// The Alpine range sample a new map starts from, for a map `side` blocks
+/// wide: Massif's Alpine Range composite (its spine and spurs cut by rivers
+/// and glacial troughs, scree under its cliffs, snow on its summits),
+/// coloured and laid by a SatMap after pictures of the Alps, on the
+/// terrain of 4,096 blocks the composite is made for, its Map Output laying
+/// its heights in the world's blocks (World range, 0 to 320), so that its
+/// peaks stand some 200 blocks high on a map of any size. Three nodes, at
+/// the composite's latest version.
+pub fn alpine_sample() -> Graph {
+    let mut g = Graph::from_json(
+        r#"{ "nodes": {
+            "range": { "type": "massif:alpine-range" },
+            "sat": { "type": "color.satmap", "params": { "palette": "alpine" },
+                "inputs": { "height": "range.height", "flow": "range.flow", "wear": "range.wear", "deposition": "range.deposition", "scree": "range.scree" } },
+            "out": { "type": "output.map", "params": { "heights": "range" }, "inputs": { "height": "range.height", "albedo": "sat", "mask.snow": "range.snow", "mask.flow": "range.flow" } } },
+          "ui": { "range": { "pos": [40, 120] }, "sat": { "pos": [320, 220] }, "out": { "pos": [600, 120] } } }"#,
+    )
+    .expect("the Alpine range sample reads");
+    crate::update::all(&mut g);
+    g
+}
+
 /// The terrain graph `world` keeps, or its graph of 1.2 migrated, with
 /// what the migration said; `None` when it has neither.
 pub fn graph_of(world: &World) -> Option<(Graph, Vec<Diagnostic>)> {

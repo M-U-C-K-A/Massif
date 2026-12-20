@@ -5719,3 +5719,24 @@ fn connect_matching_renders() {
     h.run_steps(6);
     h.render().unwrap().save(dir.join("connect-matching-after.png")).unwrap();
 }
+
+/// Every sample of the home screen still has a relief once its nodes are
+/// brought up to date, as opening it in the Generator does: its heights span
+/// at least 15 % of the graph's height range (the Alpine range sample came
+/// out a sheet two thirds of a block high in 1.6.0).
+#[test]
+fn the_samples_keep_their_relief_once_updated() {
+    let engine = Engine::new(Default::default());
+    for t in crate::home::SAMPLES {
+        let mut world = massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 4, tiles_z: 4, landform: massif_core::generate::Landform::Flat, ..Default::default() });
+        crate::app::sample_terrain(&mut world, t);
+        let (mut graph, _) = massif_terrain::world::graph_of(&world).expect("a graph");
+        massif_terrain::update::all(&mut graph);
+        let (c, errors) = compile(&graph, Space::new(graph.terrain.size), 256);
+        assert!(errors.iter().all(|d| d.severity != massif_terrain::compile::Severity::Error), "{}: {errors:?}", t.label());
+        let grid = engine.whole(&c, c.output("height").expect("a height"), 5, &massif_terrain::engine::never).expect("builds");
+        let (lo, hi) = grid.data.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        println!("{}: {} nodes, heights {lo:.0} to {hi:.0}", t.label(), graph.nodes.len());
+        assert!(hi - lo >= 0.15 * massif_terrain::compile::HEIGHT_RANGE, "{}: heights {lo} to {hi}", t.label());
+    }
+}

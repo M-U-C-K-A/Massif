@@ -1423,12 +1423,7 @@ impl MassifApp {
         // converted from the template's), applied to the map at the next
         // frame (`frame_ui`).
         self.layout.show_generator();
-        let world = &mut self.doc.world;
-        let rect = massif_terrain::world::map_rect(&world.dims[0]);
-        let side = rect.width().max(rect.depth()).max(1) as f32;
-        world.meta.graph = Some(t.graph(&world.registry, world.meta.sea_level as f32, side));
-        world.meta.terrain_graph = None;
-        massif_terrain::world::absorb_classic(world);
+        sample_terrain(&mut self.doc.world, t);
         self.template_apply = Some(t);
     }
 
@@ -10821,6 +10816,22 @@ mod ui_audit_tests;
 #[cfg(test)]
 #[path = "zones_save_tests.rs"]
 mod zones_save_tests;
+
+/// Makes template `t` the Terrain Generator's graph of `world`: the Alpine
+/// range sample of the generator's own nodes, the other templates' nodes
+/// converted from the classic graph, at the map's side.
+pub(crate) fn sample_terrain(world: &mut World, t: massif_core::graph::Template) {
+    if t == massif_core::graph::Template::Alpine {
+        world.meta.graph = None;
+        world.meta.terrain_graph = serde_json::to_value(massif_terrain::world::alpine_sample()).ok();
+    } else {
+        let rect = massif_terrain::world::map_rect(&world.dims[0]);
+        let side = rect.width().max(rect.depth()).max(1) as f32;
+        world.meta.graph = Some(t.graph(&world.registry, world.meta.sea_level as f32, side));
+        world.meta.terrain_graph = None;
+        massif_terrain::world::absorb_classic(world);
+    }
+}
 
 #[cfg(test)]
 mod tests {
