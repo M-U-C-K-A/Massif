@@ -1419,7 +1419,8 @@ fn the_camera_slides_along_a_village_s_walls_and_roofs() {
         let eyes = hold(&mut h, &[Key::W, Key::D], ((run1 - run0 - 1) as f64 / 4.2 * 60.0) as usize, "slide at 6 b/s");
         let last = eyes[eyes.len() - 1];
         assert!(last[0] > run0 as f64 + 2.0, "slid along the wall: {:?} to {last:?}", eyes[0]);
-        assert!(eyes.iter().all(|e| e[2] >= front + 0.19), "kept out of the wall while sliding");
+        // (Along its closed stretch: past its end, the eyes round its corner.)
+        assert!(eyes.iter().filter(|e| e[0] <= run1 as f64 - 0.5).all(|e| e[2] >= front + 0.19), "kept out of the wall while sliding");
         for w in eyes.windows(2) {
             assert!((w[1][1] - w[0][1]).abs() < 0.05, "{speed} b/s: jumped while sliding: {:?} then {:?}", w[0], w[1]);
         }

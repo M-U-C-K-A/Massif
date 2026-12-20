@@ -590,11 +590,14 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         if theme.paving.is_some() && edge && kind != RoadKind::Square {
             // Ragged edges: the grass takes a block in now and then, and a
             // main road's dirt spills out.
-            // (A main street of the Settlements tool keeps its full width.)
-            if h.below(5) == 0 && !(kind == RoadKind::Main && params.spacing != 0) {
+            // (A main street of the Settlements tool keeps its full width,
+            // and its footpaths and the corners of its junctions are
+            // whole, no earth spilt round them.)
+            let thin = params.spacing != 0 && out.len() >= 2;
+            if h.below(5) == 0 && !(kind == RoadKind::Main && params.spacing != 0) && !thin {
                 continue;
             }
-            if kind == RoadKind::Main && !paving {
+            if kind == RoadKind::Main && !paving && !thin {
                 spills.extend(out.iter().filter(|_| h.below(6) == 0));
             }
         }

@@ -266,68 +266,6 @@ pub fn side_roads(ground: &dyn Ground, area: &Area, blocked: &Cells, lines: &[Ro
     out
 }
 
-/// Open a few new frontages if the requested number did not fit. Try
-/// long dry strips first. Each must start on an existing street and lead
-/// away from it, leaving room for a building on either side. Work on
-/// sparse axis samples, so cost depends on road length, not map area.
-pub fn extend_fronts(ground: &dyn Ground, area: &Area, blocked: &Cells, lines: &mut Vec<Road>, width: i32, pass: i32) {
-    let (lo, hi) = (-(width - 1) / 2, width / 2);
-    let mut axes: Vec<_> = lines.iter().flat_map(|r| r.points.iter().step_by(4).copied()).collect();
-    let mut candidates = Vec::new();
-    for road in lines.iter().filter(|r| r.kind != RoadKind::Square) {
-        for run in road.points.windows(5).step_by(8) {
-            let [x, z] = run[2];
-            let across = (run[4][0] - run[0][0]).abs() >= (run[4][1] - run[0][1]).abs();
-            for s in [-1, 1] {
-                let (dx, dz) = if across { (0, s) } else { (s, 0) };
-                let mut points = vec![[x, z]];
-                let mut y = ground.floor(x, z);
-                for i in 1..=64 {
-                    let (u, v) = (x + i * dx, z + i * dz);
-                    let free = |a, b| area.contains(a, b) && !blocked.contains(&(a, b)) && !height(ground, a, b).1;
-                    if !(lo..=hi).all(|a| (lo..=hi).all(|b| free(u + a, v + b))) {
-                        break;
-                    }
-                    let h = ground.floor(u, v);
-                    if (h - y).abs() > 2 {
-                        break;
-                    }
-                    y = h;
-                    points.push([u, v]);
-                }
-                if points.len() >= 26 {
-                    candidates.push(points);
-                }
-            }
-        }
-    }
-    candidates.sort_by_key(|line| std::cmp::Reverse(line.len()));
-    let gap = 26 - pass * 3;
-    let mut left = 2 + 2 * pass;
-    for mut line in candidates {
-        let near = |p, d| axes.iter().any(|q| super::dist2(p, *q) < d * d);
-        let mut open = 0;
-        for i in (12..line.len()).step_by(4) {
-            if near(line[i], 11) {
-                line.truncate(i);
-                break;
-            }
-            if !near(line[i], gap as i64) {
-                open += 1;
-            }
-        }
-        if open < 3 {
-            continue;
-        }
-        axes.extend(line.iter().step_by(4).copied());
-        lines.push(Road { points: line, kind: RoadKind::Side, width });
-        left -= 1;
-        if left == 0 {
-            break;
-        }
-    }
-}
-
 /// The side roads cut after their last building: a side road no door
 /// opens on goes, one that has some ends a few blocks past the last.
 /// `doors`: the columns in front of the buildings' doors.

@@ -232,123 +232,6 @@ pub fn fit_centre(ground: &dyn Ground, area: &Area, theme: &super::pack::Theme, 
     best
 }
 
-/// Streets first, for a village grown round its square at `centre`: a main
-/// street straight through it along the axis the land climbs least, out to
-/// `reach` blocks each way, then streets across it every 28 to 40 blocks
-/// (room for a house and its garden on each side), out to either side. The
-/// buildings, which turn only a quarter at a time, stand in rows along
-/// straight streets, where they stood askew on winding lanes. Each street
-/// steps a block aside where the land climbs more than a block in two
-/// (once in 12 blocks at most, a gentle bend), and stops at water, at the
-/// area's edge, where it still climbs so, or at `blocked` (the centre's buildings): a half of the
-/// main street that would cross them runs beside them instead, up to 14
-/// blocks aside. `width` wide.
-#[allow(clippy::too_many_arguments)]
-pub fn street_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, centre: [i32; 2], reach: i32, width: i32, square: i32, seed: u64) -> Vec<Road> {
-    let mut rng = crate::rng::Rng::new(seed ^ 0x7374_7265);
-    let at = |p: [i32; 2]| super::height(ground, p[0], p[1]);
-    // A straight run from `from` along `d`, `len` at most, its first `skip`
-    // blocks allowed on `blocked` (the square).
-    let run = |from: [i32; 2], d: [i32; 2], len: i32, skip: i32| -> Vec<[i32; 2]> {
-        let mut out: Vec<[i32; 2]> = Vec::new();
-        let mut last: Option<i32> = None;
-        // Where the land climbs, a block aside (no more than once in 12):
-        // a gentle bend, each stretch straight.
-        let side = [d[1].abs(), d[0].abs()];
-        let (mut aside, mut bent_at) = (0i32, -12i32);
-        // A block of climb in two at most, the doors along it pinning the
-        // path at their floors.
-        let mut before: Option<i32> = None;
-        let ok = |p: [i32; 2], t: i32, last: Option<i32>, before: Option<i32>| {
-            let (h, wet) = at(p);
-            (area.contains(p[0], p[1]) && !wet && !(t >= skip && blocked.contains(&(p[0], p[1]))) && !last.is_some_and(|l| (h - l).abs() > 1) && !before.is_some_and(|l| (h - l).abs() > 1)).then_some(h)
-        };
-        for t in 0..=len {
-            let p = |a: i32| [from[0] + d[0] * t + side[0] * a, from[1] + d[1] * t + side[1] * a];
-            let mut h = ok(p(aside), t, last, before);
-            if h.is_none() && t > 0 && t - bent_at >= 12 {
-                for a in [aside + 1, aside - 1] {
-                    if let Some(v) = ok(p(a), t, last, before) {
-                        // The corner between the two stretches.
-                        out.push([from[0] + d[0] * (t - 1) + side[0] * a, from[1] + d[1] * (t - 1) + side[1] * a]);
-                        (aside, bent_at, h) = (a, t, Some(v));
-                        break;
-                    }
-                }
-            }
-            let Some(h) = h else { break };
-            before = last;
-            last = Some(h);
-            out.push(p(aside));
-        }
-        out
-    };
-    // The axis the land climbs least along, through the square.
-    let climb = |d: [i32; 2]| -> i64 {
-        (-reach..reach).step_by(2).map(|t| {
-            let (p, q) = ([centre[0] + d[0] * t, centre[1] + d[1] * t], [centre[0] + d[0] * (t + 2), centre[1] + d[1] * (t + 2)]);
-            let ((a, wa), (b, wb)) = (at(p), at(q));
-            if wa || wb || !area.contains(q[0], q[1]) { 6 } else { (a - b).abs() as i64 }
-        }).sum()
-    };
-    let axis = if climb([1, 0]) <= climb([0, 1]) { [1, 0] } else { [0, 1] };
-    let across = [axis[1], axis[0]];
-    let mut out = Vec::new();
-    for dir in [1, -1] {
-        let d = [axis[0] * dir, axis[1] * dir];
-        // Straight out of the square if it can, else beside the centre's
-        // buildings: the nearest line aside that runs furthest.
-        let mut best: Vec<[i32; 2]> = Vec::new();
-        for o in (0..=14).flat_map(|o| if o == 0 { vec![0] } else { vec![o, -o] }) {
-            let from = [centre[0] + across[0] * o, centre[1] + across[1] * o];
-            let line = run(from, d, reach, if o == 0 { 8 } else { 0 });
-            if line.len() as i32 >= reach * 6 / 10 {
-                best = line;
-                break;
-            }
-            if line.len() > best.len() {
-                best = line;
-            }
-        }
-        if best.len() < 12 {
-            continue;
-        }
-        // A half run aside joins the square: across to it from the middle,
-        // where that crosses none of the centre's buildings.
-        if let Some(&head) = best.first() {
-            let o = (head[0] - centre[0]) * across[0] + (head[1] - centre[1]) * across[1];
-            let link: Vec<[i32; 2]> = (0..o.abs()).map(|j| [centre[0] + across[0] * j * o.signum(), centre[1] + across[1] * j * o.signum()]).collect();
-            if !link.is_empty() && link.iter().enumerate().all(|(j, p)| j < 8 || !blocked.contains(&(p[0], p[1]))) {
-                best.splice(0..0, link);
-            } else if o != 0 {
-                // Else a way round them, out of the square's own ground.
-                let h = square / 2 + 1;
-                let open: Cells = blocked.iter().copied().filter(|c| (c.0 - centre[0]).abs() > h || (c.1 - centre[1]).abs() > h).collect();
-                let way = route(ground, area, &open, centre, head, 1);
-                if way.len() >= 2 {
-                    out.push(Road { points: way, kind: RoadKind::Main, width: (width - 1).max(2) });
-                }
-            }
-        }
-        // Streets across it, to either side.
-        let mut t = 28 + rng.below(13) as i32;
-        while (t as usize) + 10 < best.len() {
-            let m = best[t as usize];
-            for side in [1, -1] {
-                let line = run(m, [across[0] * side, across[1] * side], reach * 55 / 100, 0);
-                if line.len() >= 12 {
-                    // Streets of the main road's style, not lanes: houses
-                    // stand along them as along it.
-                    out.push(Road { points: line, kind: RoadKind::Main, width: (width - 1).max(2) });
-                }
-            }
-            t += 28 + rng.below(13) as i32;
-        }
-        out.insert(0, Road { points: best, kind: RoadKind::Main, width });
-    }
-    out
-}
-
 /// Lanes that wind out of the square at `centre` to `reach` blocks: five
 /// to seven, leaving it between the sides `taken` by the buildings of the
 /// centre, each bent through a point off its straight line and routed
@@ -537,6 +420,535 @@ fn rounded(line: &[[i32; 2]], area: &Area, blocked: &Cells) -> Vec<[i32; 2]> {
 }
 
 
+/// A home a village's growth placed (see [`traffic_plan`]): the column of
+/// its door, the side of its path its lot is on (its door faces the other
+/// way), and whether its path leaves a main road.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Home {
+    pub door: [i32; 2],
+    pub side: super::Side,
+    pub main: bool,
+}
+
+/// The roads and the homes of a village grown round its square at
+/// `centre` from the trips of its people (see the design note). Its 2 or
+/// 3 ways out come first, where the land climbs least out to `reach`, each
+/// walked to the square. Then its homes, `homes` at most, one at a time:
+/// each on the best free lot of a few drawn, most by a road (the busier
+/// the likelier), some farther out where a new lane will lead, the nearer
+/// the square the better; its lot (the house and the garden behind it)
+/// kept from the paths that come after, which go round it, and its path
+/// walked from its door to the nearest road on a cost grid (roads cheap,
+/// grass dearer, climbing dearer still, beside a road dearest: a path near
+/// a road takes it). Every trip goes on along the roads to the square, and
+/// each cell's traffic ranks its road: the main road (`width` wide), the
+/// streets, the lanes, the footpaths to single homes. The roads come as runs of one rank over the cells no
+/// trip before laid, each starting on a road before it; the homes in the
+/// order they were placed.
+#[allow(clippy::too_many_arguments)]
+pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[[i32; 2]], centre: [i32; 2], reach: i32, width: i32, square: i32, homes: usize, max_slope: i32, seed: u64) -> (Vec<Road>, Vec<Home>) {
+    use super::Side;
+    use std::collections::{BinaryHeap, HashMap};
+    // A lot: its half width, its house's depth, its depth with the garden.
+    const HALF: i32 = 5;
+    const HOUSE: i32 = 11;
+    const DEEP: i32 = 17;
+    const NONE: u32 = u32::MAX;
+    let mut rng = crate::rng::Rng::new(seed ^ 0x7472_6166);
+    let at = |p: [i32; 2]| super::height(ground, p[0], p[1]);
+    let half = square / 2;
+    let in_square = |x: i32, z: i32| (x - centre[0]).abs() <= half && (z - centre[1]).abs() <= half;
+    let lo = [centre[0] - reach - 8, centre[1] - reach - 8];
+    let side = (2 * (reach + 8) + 1) as usize;
+    let n = side * side;
+    let idx = |x: i32, z: i32| -> Option<usize> {
+        let (i, j) = (x - lo[0], z - lo[1]);
+        (i >= 0 && j >= 0 && (i as usize) < side && (j as usize) < side).then(|| j as usize * side + i as usize)
+    };
+    let cell = |k: usize| [lo[0] + (k % side) as i32, lo[1] + (k / side) as i32];
+    // The land: each column's height, or none where no road may run.
+    let land: Vec<Option<i32>> = (0..n)
+        .map(|k| {
+            let [x, z] = cell(k);
+            let (h, wet) = at([x, z]);
+            (area.contains(x, z) && !wet && (in_square(x, z) || !blocked.contains(&(x, z)))).then_some(h)
+        })
+        .collect();
+    let mut road = vec![false; n];
+    let mut near = vec![false; n];
+    // Within 4 of a road: a path there would run beside it.
+    let mut beside = vec![false; n];
+    let mut traffic = vec![0u32; n];
+    // Each road cell's next one on the way to the square.
+    let mut next = vec![NONE; n];
+    // The lots, and the room kept round them.
+    let mut lot = vec![false; n];
+    let mut halo = vec![false; n];
+    // The road cells out of the square, where homes may stand by.
+    let mut list: Vec<usize> = Vec::new();
+    let widen = |k: usize, near: &mut [bool], beside: &mut [bool]| {
+        let [x, z] = cell(k);
+        for dz in -4..=4 {
+            for dx in -4..=4 {
+                if let Some(j) = idx(x + dx, z + dz) {
+                    beside[j] = true;
+                    if dx.abs() <= 2 && dz.abs() <= 2 {
+                        near[j] = true;
+                    }
+                }
+            }
+        }
+    };
+    for x in centre[0] - half..=centre[0] + half {
+        for z in centre[1] - half..=centre[1] + half {
+            if let Some(k) = idx(x, z) {
+                road[k] = true;
+                widen(k, &mut near, &mut beside);
+            }
+        }
+    }
+    // The roads there already (a main road drawn, the way from the square
+    // to it), their middle lines: a street's traffic, homes by them, each
+    // cell's way to the square along them.
+    let mut given_k: Vec<usize> = given.iter().filter_map(|c| idx(c[0], c[1])).filter(|&k| land[k].is_some() && !road[k]).collect();
+    given_k.sort_unstable();
+    given_k.dedup();
+    for &k in &given_k {
+        road[k] = true;
+        traffic[k] = 3;
+        list.push(k);
+        widen(k, &mut near, &mut beside);
+    }
+    let mut queue: std::collections::VecDeque<usize> = (0..n).filter(|&k| road[k] && {
+        let [x, z] = cell(k);
+        in_square(x, z)
+    }).collect();
+    let mut seen = vec![false; n];
+    for &k in &queue {
+        seen[k] = true;
+    }
+    while let Some(k) = queue.pop_front() {
+        let [x, z] = cell(k);
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            if let Some(m) = idx(x + dx, z + dz).filter(|&m| road[m] && !seen[m]) {
+                seen[m] = true;
+                next[m] = k as u32;
+                queue.push_back(m);
+            }
+        }
+    }
+    for x in centre[0] - half..=centre[0] + half {
+        for z in centre[1] - half..=centre[1] + half {
+            if let Some(k) = idx(x, z) {
+                next[k] = NONE;
+            }
+        }
+    }
+    // The cheapest way from `s` to the first cell `goal` accepts, there
+    // first: no lot crossed, no climb of 3 blocks.
+    let find = |road: &[bool], near: &[bool], beside: &[bool], lot: &[bool], s: usize, goal: &dyn Fn(usize) -> bool, aim: [i32; 2]| -> Vec<usize> {
+        if land[s].is_none() || lot[s] {
+            return Vec::new();
+        }
+        if goal(s) {
+            return vec![s];
+        }
+        let h = |k: usize| {
+            let c = cell(k);
+            ((c[0] - aim[0]).abs().max((c[1] - aim[1]).abs()) * 10) as u32
+        };
+        let mut best: HashMap<usize, u32> = HashMap::new();
+        let mut back: HashMap<usize, usize> = HashMap::new();
+        let mut open = BinaryHeap::new();
+        best.insert(s, 0);
+        open.push(std::cmp::Reverse((h(s), 0u32, s)));
+        let mut end = None;
+        let mut steps = 0;
+        while let Some(std::cmp::Reverse((_, g, k))) = open.pop() {
+            if best.get(&k).is_some_and(|&b| b < g) {
+                continue;
+            }
+            if goal(k) {
+                end = Some(k);
+                break;
+            }
+            steps += 1;
+            if steps > 60_000 {
+                break;
+            }
+            let [x, z] = cell(k);
+            let here = land[k].unwrap_or(0);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                let Some(m) = idx(x + dx, z + dz) else { continue };
+                let Some(hm) = land[m] else { continue };
+                let climb = (hm - here).abs();
+                if lot[m] || climb >= 3 {
+                    continue;
+                }
+                let base = if road[m] { 10 } else { 30 + if near[m] { 150 } else if beside[m] { 40 } else { 0 } } + climb as u32 * 60;
+                let g2 = g + if dx != 0 && dz != 0 { base * 14 / 10 } else { base };
+                if best.get(&m).is_none_or(|&b| g2 < b) {
+                    best.insert(m, g2);
+                    back.insert(m, k);
+                    open.push(std::cmp::Reverse((g2 + h(m), g2, m)));
+                }
+            }
+        }
+        let Some(mut k) = end else { return Vec::new() };
+        let mut out = vec![k];
+        while let Some(&p) = back.get(&k) {
+            k = p;
+            out.push(k);
+        }
+        out
+    };
+    // A trip laid: its path (from the road it leaves to its far end) made
+    // road, and `weight` on each cell of it and on along the roads to the
+    // square.
+    let lay = |path: &[usize], weight: u32, tail: usize, road: &mut [bool], near: &mut [bool], beside: &mut [bool], traffic: &mut [u32], next: &mut [u32], list: &mut Vec<usize>| {
+        for (i, &k) in path.iter().enumerate() {
+            if !road[k] {
+                road[k] = true;
+                // The last cells of a home's path lead to its door alone:
+                // no one else's lot by them.
+                if i + tail < path.len() {
+                    list.push(k);
+                }
+                if i > 0 {
+                    next[k] = path[i - 1] as u32;
+                }
+                widen(k, near, beside);
+            }
+            traffic[k] += weight;
+        }
+        let mut k = path.first().map_or(NONE, |&f| next[f]);
+        let mut guard = 0;
+        while k != NONE && guard < n {
+            traffic[k as usize] += weight;
+            k = next[k as usize];
+            guard += 1;
+        }
+    };
+    // The columns of a straight line from `a` to `b`, `b` included.
+    let line = |a: [i32; 2], b: [i32; 2]| -> Vec<[i32; 2]> {
+        let (dx, dz) = ((b[0] - a[0]).abs(), -(b[1] - a[1]).abs());
+        let (sx, sz) = ((b[0] - a[0]).signum(), (b[1] - a[1]).signum());
+        let mut err = dx + dz;
+        let [mut x, mut z] = a;
+        let mut out = Vec::new();
+        while [x, z] != b {
+            let e2 = 2 * err;
+            if e2 >= dz {
+                err += dz;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                z += sz;
+            }
+            out.push([x, z]);
+        }
+        out
+    };
+    // A path drawn straight where it can: from each of its cells on to the
+    // farthest a straight line reaches over land a path may take (no lot,
+    // no climb of 3, no road crossed, none run beside but by its ends), so
+    // that it runs in straight stretches and meets the roads cleanly.
+    let straighten = |path: &[usize], near: &[bool], lot: &[bool], road: &[bool]| -> Vec<usize> {
+        let (Some(&first), Some(&last)) = (path.first(), path.last()) else { return Vec::new() };
+        if path.len() < 3 {
+            return path.to_vec();
+        }
+        let ends = [cell(first), cell(last)];
+        let clear = |a: usize, b: usize| -> Option<Vec<usize>> {
+            let mut h = land[a]?;
+            let mut out = Vec::new();
+            for c in line(cell(a), cell(b)) {
+                let k = idx(c[0], c[1])?;
+                let hk = land[k]?;
+                let by_end = ends.iter().any(|e| (e[0] - c[0]).abs().max((e[1] - c[1]).abs()) <= 3);
+                if lot[k] || (hk - h).abs() >= 3 || (k != b && (road[k] || (near[k] && !by_end))) {
+                    return None;
+                }
+                h = hk;
+                out.push(k);
+            }
+            Some(out)
+        };
+        let mut out = vec![first];
+        let mut i = 0;
+        while i + 1 < path.len() {
+            // (Never off a road it takes, to a line beside it.)
+            let mut j = (path.len() - 1).min(i + 40);
+            if let Some(m) = (i + 1..j).find(|&m| road[path[m]]) {
+                j = m.max(i + 1);
+            }
+            let step = loop {
+                if j == i + 1 {
+                    break vec![path[j]];
+                }
+                if let Some(s) = clear(path[i], path[j]) {
+                    break s;
+                }
+                j -= 1;
+            };
+            out.extend(step);
+            i = j;
+        }
+        out
+    };
+    let mut trips: Vec<Vec<usize>> = Vec::new();
+    // Exits: the 2 or 3 ways out where the land climbs least.
+    let mut dirs: Vec<(i64, f32)> = (0..16)
+        .map(|i| {
+            let a = i as f32 * std::f32::consts::TAU / 16.0;
+            let mut cost = 0i64;
+            let mut last = at(centre).0;
+            for t in (6..reach).step_by(3) {
+                let p = [centre[0] + (a.cos() * t as f32).round() as i32, centre[1] + (a.sin() * t as f32).round() as i32];
+                let (hh, wet) = at(p);
+                cost += if wet || !area.contains(p[0], p[1]) { 20 } else { (hh - last).abs() as i64 };
+                last = hh;
+            }
+            (cost * 100 + rng.below(50) as i64, a)
+        })
+        .collect();
+    dirs.sort_by_key(|d| d.0);
+    let mut exits: Vec<f32> = Vec::new();
+    for (_, a) in &dirs {
+        let far = |b: &f32| ((a - b).rem_euclid(std::f32::consts::TAU)).min((b - a).rem_euclid(std::f32::consts::TAU)) > 1.75;
+        if exits.iter().all(far) {
+            exits.push(*a);
+        }
+        if exits.len() == 3 || (exits.len() == 2 && rng.chance(0.4)) {
+            break;
+        }
+    }
+    for a in exits {
+        let mut t = reach;
+        let mut to = None;
+        while t > reach / 2 {
+            let p = [centre[0] + (a.cos() * t as f32).round() as i32, centre[1] + (a.sin() * t as f32).round() as i32];
+            if let Some(k) = idx(p[0], p[1]).filter(|&k| land[k].is_some()) {
+                to = Some(k);
+                break;
+            }
+            t -= 4;
+        }
+        let Some(to) = to else { continue };
+        // The square's side first, out to the exit; a street's traffic at
+        // least, whoever lives along it.
+        let path = find(&road, &near, &beside, &lot, to, &|k| {
+            let [x, z] = cell(k);
+            in_square(x, z)
+        }, centre);
+        if path.len() >= 2 {
+            let path = straighten(&path, &near, &lot, &road);
+            lay(&path, 3, 0, &mut road, &mut near, &mut beside, &mut traffic, &mut next, &mut list);
+            trips.push(path);
+        }
+    }
+    // The cells of a lot at `s` that way, its garden's included.
+    let lot_cells = |s: [i32; 2], d: Side, deep: i32| {
+        let f = d.step();
+        let l = [f[1].abs(), f[0].abs()];
+        (0..deep).flat_map(move |t| (-HALF..=HALF).map(move |u| [s[0] + f[0] * t + l[0] * u, s[1] + f[1] * t + l[1] * u]))
+    };
+    // A lot at `s` that way: its house's rows on dry land of the village,
+    // clear of the roads and of the other lots, not too steep; its
+    // garden's as many as are so. Its depth, if it fits.
+    let fits = |s: [i32; 2], d: Side, near: &[bool], halo: &[bool]| -> Option<i32> {
+        let f = d.step();
+        let l = [f[1].abs(), f[0].abs()];
+        let (mut lo_h, mut hi_h) = (i32::MAX, i32::MIN);
+        for t in 0..DEEP {
+            for u in -HALF..=HALF {
+                let c = [s[0] + f[0] * t + l[0] * u, s[1] + f[1] * t + l[1] * u];
+                let ok = idx(c[0], c[1]).and_then(|k| land[k].filter(|_| !near[k] && !halo[k]));
+                match ok {
+                    Some(h) if t < HOUSE => (lo_h, hi_h) = (lo_h.min(h), hi_h.max(h)),
+                    Some(_) => {}
+                    None if t < HOUSE => return None,
+                    None => return (hi_h - lo_h <= max_slope.max(1)).then_some(t),
+                }
+            }
+        }
+        (hi_h - lo_h <= max_slope.max(1)).then_some(DEEP)
+    };
+    // The homes, one at a time.
+    let mut placed: Vec<(Home, usize)> = Vec::new();
+    let mut misses = 0;
+    while placed.len() < homes && misses < 10 && !list.is_empty() {
+        let top = list.iter().map(|&k| traffic[k]).max().unwrap_or(1);
+        let norm = ((2 + top) as f32).ln();
+        let mut cum: Vec<f32> = Vec::with_capacity(list.len());
+        let mut sum = 0.0;
+        for &k in &list {
+            sum += ((traffic[k] + 1) as f32).sqrt();
+            cum.push(sum);
+        }
+        let mut best: Option<(f32, [i32; 2], Side, usize, i32)> = None;
+        for _ in 0..if misses > 0 { 60 } else { 40 } {
+            // Most by a road, the busier the likelier; some farther out,
+            // where a lane of their own will lead.
+            // (more of those once the roads' sides are full).
+            let branch = rng.chance(if misses > 2 { 0.7 } else { 0.3 });
+            let a = if branch {
+                list[rng.below(list.len() as u32) as usize]
+            } else {
+                let pick = rng.float() * sum;
+                list[cum.partition_point(|&c| c < pick).min(list.len() - 1)]
+            };
+            let ac = cell(a);
+            // Off the road across it: the way it runs there, a few cells
+            // on to the square.
+            let mut b = a;
+            for _ in 0..3 {
+                if next[b] != NONE {
+                    b = next[b] as usize;
+                }
+            }
+            let bc = cell(b);
+            let across = match ((bc[0] - ac[0]).abs() >= (bc[1] - ac[1]).abs(), rng.chance(0.5)) {
+                _ if b == a => Side::ALL[rng.below(4) as usize],
+                (true, true) => Side::North,
+                (true, false) => Side::South,
+                (false, true) => Side::East,
+                (false, false) => Side::West,
+            };
+            let d = if !branch || rng.chance(0.5) { across } else { Side::ALL[rng.below(4) as usize] };
+            let (off, facing) = if branch {
+                (9 + rng.below(if misses > 2 { 48 } else { 32 }) as i32, d)
+            } else if rng.chance(0.22) {
+                // Turned, its gable to the road, its path beside it.
+                let t = match (d, rng.chance(0.5)) {
+                    (Side::North | Side::South, true) => Side::East,
+                    (Side::North | Side::South, false) => Side::West,
+                    (_, true) => Side::North,
+                    (_, false) => Side::South,
+                };
+                (HALF + 3 + rng.below(3) as i32, t)
+            } else {
+                (3 + rng.below(4) as i32, d)
+            };
+            let st = d.step();
+            let s = [ac[0] + st[0] * off, ac[1] + st[1] * off];
+            let fs = facing.step();
+            let Some(fk) = idx(s[0] - fs[0], s[1] - fs[1]) else { continue };
+            if land[fk].is_none() || lot[fk] {
+                continue;
+            }
+            let Some(deep) = fits(s, facing, &near, &halo) else { continue };
+            let dc = (((s[0] - centre[0]).pow(2) + (s[1] - centre[1]).pow(2)) as f32).sqrt() / reach.max(1) as f32;
+            let busy = if branch { 0.0 } else { 0.6 * ((1 + traffic[a]) as f32).ln() / norm };
+            let score = busy - 1.6 * dc + 0.9 * rng.float();
+            if best.as_ref().is_none_or(|b| score > b.0) {
+                best = Some((score, s, facing, a, deep));
+            }
+        }
+        let Some((_, s, d, a, deep)) = best else {
+            misses += 1;
+            continue;
+        };
+        let fs = d.step();
+        let Some(fk) = idx(s[0] - fs[0], s[1] - fs[1]) else { continue };
+        let path = find(&road, &near, &beside, &lot, fk, &|k| road[k], cell(a));
+        // (Not down a long winding way of its own.)
+        if path.is_empty() || path.len() > 48 {
+            misses += 1;
+            continue;
+        }
+        let path = straighten(&path, &near, &lot, &road);
+        lay(&path, 1, 6, &mut road, &mut near, &mut beside, &mut traffic, &mut next, &mut list);
+        for c in lot_cells(s, d, deep) {
+            if let Some(k) = idx(c[0], c[1]) {
+                lot[k] = true;
+            }
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if let Some(k) = idx(c[0] + dx, c[1] + dz) {
+                        halo[k] = true;
+                    }
+                }
+            }
+        }
+        placed.push((Home { door: s, side: d, main: false }, path[0]));
+        trips.push(path);
+        misses = 0;
+    }
+    // Ranks from traffic; each trip as runs of one rank over new cells.
+    let top = traffic.iter().copied().max().unwrap_or(0);
+    let main_at = (top / 3).max(6);
+    // (A path one home alone takes, a footpath; two, a lane.)
+    let rank = |k: usize| -> u8 {
+        let t = traffic[k];
+        if t >= main_at { 3 } else if t >= 3 { 2 } else if t >= 2 { 1 } else { 0 }
+    };
+    let mut emitted = vec![false; n];
+    for &k in &given_k {
+        emitted[k] = true;
+    }
+    for x in centre[0] - half..=centre[0] + half {
+        for z in centre[1] - half..=centre[1] + half {
+            if let Some(k) = idx(x, z) {
+                emitted[k] = true;
+            }
+        }
+    }
+    let mut out: Vec<Road> = Vec::new();
+    let flush = |run: &mut Vec<[i32; 2]>, r: u8, out: &mut Vec<Road>| {
+        if run.len() >= 2 {
+            let (kind, w) = match r {
+                3 => (RoadKind::Main, width),
+                2 => (RoadKind::Main, (width - 1).max(2)),
+                1 => (RoadKind::Side, 2),
+                _ => (RoadKind::Side, 1),
+            };
+            out.push(Road { points: std::mem::take(run), kind, width: w });
+        } else {
+            run.clear();
+        }
+    };
+    for path in &trips {
+        let mut run: Vec<[i32; 2]> = Vec::new();
+        let mut run_rank = 0u8;
+        for (i, &k) in path.iter().enumerate() {
+            if emitted[k] {
+                if !run.is_empty() {
+                    run.push(cell(k));
+                    flush(&mut run, run_rank, &mut out);
+                }
+                continue;
+            }
+            let r = rank(k);
+            if run.is_empty() {
+                // Start on the road before it.
+                if i > 0 {
+                    run.push(cell(path[i - 1]));
+                }
+                run_rank = r;
+            } else if r != run_rank && run.len() >= 6 {
+                let last = *run.last().unwrap();
+                flush(&mut run, run_rank, &mut out);
+                run.push(last);
+                run_rank = r;
+            }
+            run.push(cell(k));
+            emitted[k] = true;
+        }
+        flush(&mut run, run_rank, &mut out);
+    }
+    // The main roads first, then the streets, then the lanes, each still
+    // after the one it starts on (a stable sort keeps trips in order).
+    out.sort_by_key(|r| match (r.kind, r.width == width) {
+        (RoadKind::Main, true) => 0,
+        (RoadKind::Main, false) => 1,
+        _ => 2,
+    });
+    let homes = placed.into_iter().map(|(h, a)| Home { main: rank(a) == 3, ..h }).collect();
+    (out, homes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,3 +977,4 @@ mod tests {
         assert!(w.gates.iter().any(|g| g[0] == 10 && (48..=52).contains(&g[1])) && w.gates.iter().any(|g| g[0] == 100 && (48..=52).contains(&g[1])), "{:?}", w.gates);
     }
 }
+

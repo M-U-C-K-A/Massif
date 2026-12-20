@@ -518,6 +518,8 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             let recent = |v: &Variant| !legacy && t.name == "house" && out.placed.iter().rev().take(7).any(|p| {
                 p.file == v.file && dist2([p.door[0], p.door[2]], plot.door) < 30 * 30
             });
+            // Never the same house twice in a row.
+            let last_house = out.placed.iter().rev().find(|p| p.kind == "house").map(|p| p.file.clone());
             let variants: Vec<(&Variant, f32)> = t
                 .variants
                 .iter()
@@ -533,7 +535,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
                         }
                 })
                 .filter(|v| !(v.unique && used.contains(&v.file)))
-                .map(|v| (v, v.weight * (if recent(v) { 0.12 } else { 1.0 }) * (if legacy { 1.0 } else { prosperity(v, wealth) }) * class_weight(v.class, bias) * (if v.class == plot.size { 3.0 } else { 1.0 }) * (if zone.is_some_and(|z| v.zones.contains(&z.tag)) { 8.0 } else { 1.0 })))
+                .map(|v| (v, v.weight * (if !legacy && t.name == "house" && last_house.as_ref() == Some(&v.file) { 0.0 } else if recent(v) { 0.06 } else { 1.0 }) * (if legacy { 1.0 } else { prosperity(v, wealth) }) * class_weight(v.class, bias) * (if v.class == plot.size { 3.0 } else { 1.0 }) * (if zone.is_some_and(|z| v.zones.contains(&z.tag)) { 8.0 } else { 1.0 })))
                 .collect();
             let Some(k) = draw(&mut rng, &variants) else { continue 'plots };
             // The variant drawn, else the type's smaller ones in turn: a plot

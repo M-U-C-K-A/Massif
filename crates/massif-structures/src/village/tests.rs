@@ -822,17 +822,22 @@ fn a_village_grows_round_a_rallying_point_alone() {
     assert!(near(church) <= 18 && near(hall) <= 18, "church {:?} hall {:?}", church.door, hall.door);
     assert_ne!(church.facing, hall.facing);
     assert_ne!(church.facing, hall.facing.opposite(), "side by side, not across");
-    // Streets first: a main street through it and streets across it,
-    // four or more, each straight but for a gentle bend.
+    // Roads from the trips of its people: a main road, the busiest, and
+    // narrower ones; every lane leads to a door; none runs beside another
+    // road.
     let lanes: Vec<_> = st.roads.lines.iter().filter(|r| r.kind != super::roads::RoadKind::Square).collect();
     assert!(lanes.len() >= 4, "{} lanes", lanes.len());
-    let straight = |pts: &[[i32; 2]]| {
-        let (a, b) = (pts[0], pts[pts.len() - 1]);
-        let len = (dist2(a, b) as f32).sqrt().max(1.0);
-        pts.iter().all(|p| (((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) as f32).abs() / len < 6.0)
-    };
-    let long: Vec<_> = lanes.iter().filter(|r| r.points.len() > 40).collect();
-    assert!(!long.is_empty() && long.iter().filter(|r| straight(&r.points)).count() * 4 >= long.len() * 3, "straight streets");
+    let widest = lanes.iter().filter(|r| r.kind == super::roads::RoadKind::Main).map(|r| r.width).max().unwrap_or(0);
+    assert!(widest >= 3 && lanes.iter().any(|r| r.width < widest), "a main road and narrower ones");
+    let doors: Vec<[i32; 2]> = placed.iter().map(|b| [b.door[0], b.door[2]]).collect();
+    let astray = lanes.iter().filter(|l| l.kind == super::roads::RoadKind::Side && l.points.len() >= 4).filter(|l| !doors.iter().any(|d| dist2(*d, *l.points.last().unwrap()) <= 64)).count();
+    assert!(astray <= 2, "{astray} lanes lead to no door");
+    let beside = lanes.iter().enumerate().filter(|(_, l)| l.kind == super::roads::RoadKind::Side && l.points.len() >= 10).filter(|(i, l)| {
+        let mid = &l.points[3..l.points.len() - 3];
+        let close = mid.iter().filter(|p| lanes.iter().enumerate().any(|(j, m)| j != *i && m.points.iter().any(|q| dist2(**p, *q) <= 4))).count();
+        close * 2 > mid.len()
+    }).count();
+    assert!(beside <= 1, "{beside} lanes beside another road");
     let houses = placed.iter().filter(|b| !b.kind.starts_with("prop:")).count();
     assert!(houses >= 25, "{houses} buildings");
     eprintln!("{houses} buildings round the square, {} lanes; church faces {:?}, town hall {:?}", lanes.len(), church.facing, hall.facing);
@@ -1187,8 +1192,11 @@ impl Ground for Banks {
     }
 }
 
+/// A village grown from its rallying point, with or without a main road
+/// drawn, on flat land and on hills: its homes on both sides of their
+/// roads, each door facing the path it is reached by.
 #[test]
-fn street_frontage_on_both_banks() {
+fn homes_stand_on_both_sides_of_their_roads() {
     use massif_core::settlements::{Mark, Shape};
     let dir = Temp::new("frontage");
     let themes = read_pack(&medieval::write_medieval_pack(&dir.0).unwrap()).unwrap();
@@ -1250,38 +1258,37 @@ fn street_frontage_on_both_banks() {
                     .map(|(i, a, c)| (a * a + c * c, i)).min().map(|(_, i)| i)
             };
             let lanes: Vec<_> = houses.iter().map(|b| lane(b)).collect();
-            let mut gaps = Vec::new();
-            for (i, b) in houses.iter().enumerate() {
-                let cross = if b.facing.step()[0] == 0 { 0 } else { 2 };
-                let along = 2 - cross;
-                if lanes[i].is_none() {
-                    continue;
-                }
-                if let Some(gap) = houses.iter().enumerate().filter(|(j, c)| {
-                    lanes[i] == lanes[*j] && c.facing == b.facing && c.min[cross] > b.max[cross]
-                        && c.min[along] <= b.max[along] && c.max[along] >= b.min[along]
-                }).map(|(_, c)| c.min[cross] - b.max[cross] - 1).min() {
-                    let front = if b.facing.step()[along / 2] > 0 { b.max[along] } else { b.min[along] };
-                    let interrupted = (1..=gap).any(|k| {
-                        let pt = if cross == 0 { (b.max[0] + k, front) } else { (front, b.max[2] + k) };
-                        built.contains(&pt) || streets.contains_key(&pt)
-                    });
-                    if !interrupted {
-                        gaps.push(gap);
+            // Homes on both sides of their roads: by one street, houses on
+            // either side of it.
+            let _ = &lanes;
+            let both = st.roads.lines.iter().filter(|l| l.kind == roads::RoadKind::Main && l.points.len() >= 8).any(|l| {
+                let mut sides = [false; 2];
+                for b in &houses {
+                    let c = [(b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2];
+                    let Some((i, d)) = l.points.iter().enumerate().map(|(i, p)| (i, dist2(*p, c))).min_by_key(|x| x.1) else { continue };
+                    if d > 14 * 14 {
+                        continue;
+                    }
+                    let (p, q) = (l.points[i.saturating_sub(2)], l.points[(i + 2).min(l.points.len() - 1)]);
+                    let cross = (q[0] - p[0]) * (c[1] - p[1]) - (q[1] - p[1]) * (c[0] - p[0]);
+                    if cross != 0 {
+                        sides[(cross > 0) as usize] = true;
                     }
                 }
-            }
-            let mean = gaps.iter().sum::<i32>() as f64 / gaps.len().max(1) as f64;
+                sides[0] && sides[1]
+            });
             let share = 100.0 * built.len() as f64 / area as f64;
             let facing = 100.0 * faces as f64 / houses.len().max(1) as f64;
-            println!("hill={hill} road={main} buildings={} houses={} built={share:.2}% pairs={} gap={mean:.2} faces={faces}/{} ({facing:.1}%) outside={outside} wet={wet} direct={direct}", all.len(), houses.len(), gaps.len(), houses.len());
+            println!("hill={hill} road={main} buildings={} houses={} built={share:.2}% faces={faces}/{} ({facing:.1}%) outside={outside} wet={wet} direct={direct} both={both}", all.len(), houses.len(), houses.len());
             if let Some(dir) = std::env::var_os("MASSIF_FRONTAGE_DIR") {
                 let path = PathBuf::from(dir).join(format!("village-{hill}-{main}.json"));
                 std::fs::write(path, serde_json::to_vec(&(all, &st.roads)).unwrap()).unwrap();
             }
             assert!(share >= 8.0 && houses.len() >= 20);
-            assert!(gaps.len() >= 3 && (1.0..=3.0).contains(&mean));
-            assert!(direct * 5 >= houses.len() * 4);
+            assert!(both, "doors face each other across a road");
+            // (Most doors at the end of their own path, the others reached
+            // by the paths laid to the doors.)
+            assert!(direct * 2 >= houses.len());
             assert_eq!(faces, houses.len());
             assert_eq!((outside, wet), (0, 0));
         }

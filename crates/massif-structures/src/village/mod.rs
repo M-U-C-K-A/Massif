@@ -381,6 +381,8 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
     let mut k = 0;
     let mut best = None;
     let mut most = 0;
+    // Grown from the trips of its people (plan::traffic_plan).
+    let mut grew = false;
     let (site, roads, walls, plots, buildings) = loop {
         let mut site = first.clone();
         site.reach = (site.reach as f32 * 1.4f32.powi(k)) as i32;
@@ -388,6 +390,8 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         // The room of the square's market rows, which the houses keep out
         // of too.
         let mut market_room = roads::Cells::default();
+        // The homes a village grown from its trips placed, if it was.
+        let mut grown: Vec<plan::Home> = Vec::new();
         let mut roads = match plan {
             Some(pl) => {
                 if pl.squares.iter().any(|&[x, z]| !area.contains(x, z) || height(ground, x, z).1) {
@@ -451,32 +455,26 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                         }
                     }
                     // Streets first: houses stand in rows along straight streets.
-                    let mut lanes = plan::street_plan(ground, &area, &kept, c, pl.reach.max(40), main_w, theme.square_width(), seed);
-                    // Preserve authored streets. Open primary fronts before
-                    // branches, retry with more frontage only on a shortfall.
-                    let mut budget = p.houses.map_or(usize::MAX, |n| {
-                        let frontage = n.clamp(3, 120) as f32 * (7.0 + 5.0 * (1.0 - p.density.clamp(0.0, 1.0)));
-                        (frontage * 1.8f32.powi(k)) as usize
-                    }).saturating_sub(mains.len());
-                    lanes.sort_by_key(|l| l.kind == roads::RoadKind::Side);
+                    // Roads from the trips of its people, and the homes they
+                    // lead to (see plan::traffic_plan): a few more than the
+                    // houses asked for, some lots going to its other
+                    // buildings; a lane no door opens on goes below.
+                    let asked = p.houses.unwrap_or(30) as usize;
+                    let given: Vec<[i32; 2]> = r.lines.iter().filter(|l| l.kind != roads::RoadKind::Square).flat_map(|l| l.points.iter().copied()).collect();
+                    let (lanes, homes) = plan::traffic_plan(ground, &area, &kept, &given, c, (pl.reach.max(40) as f32 * 1.15f32.powi(k)) as i32, main_w, theme.square_width(), asked + asked * (3 + k as usize) / 10 + 6, p.max_slope, seed.wrapping_add(k as u64 * 0x9e37_79b9));
+                    grown = homes;
+                    grew = true;
                     for mut lane in lanes {
-                        if budget == 0 && k < 3 {
-                            break;
-                        }
                         if lane.kind == roads::RoadKind::Side {
-                            lane.width = side_w.min((main_w - 1).max(1));
+                            lane.width = lane.width.min(side_w).min((main_w - 1).max(1));
                             if lane.points.first().is_none_or(|a| !r.lines.iter().any(|l| l.points.contains(a))) {
                                 continue;
                             }
                         }
-                        budget = budget.saturating_sub(lane.points.len());
                         r.lines.push(lane);
                     }
                     // Lanes running beside another end where they meet it.
                     roads::merge_side_by_side(&mut r.lines, drawn, 4);
-                    if k > 0 && p.houses.is_some() {
-                        roads::extend_fronts(ground, &area, &kept, &mut r.lines, side_w, k);
-                    }
                 } else if pl.side.iter().all(|l| l.len() < 2) {
                     let lanes = roads::side_roads(ground, &area, &blocked, &r.lines, p.spread.clamp(0.0, 1.0), side_w, seed);
                     r.lines.extend(lanes);
@@ -497,7 +495,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         if let Some(w) = &walls {
             walls::trim(&mut roads, w);
         }
-        let mut plots = if theme.vanilla.is_some() { Vec::new() } else { plots::plots(&roads, &site, p, seed) };
+        let mut plots = if theme.vanilla.is_some() { Vec::new() } else if !grown.is_empty() { plots::grown(&grown, &site, p, seed) } else { plots::plots(&roads, &site, p, seed) };
         // The buildings of the centre first, each on its side of the
         // first square, its door to it.
         if !civic.is_empty() {
@@ -558,7 +556,12 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
     }
     // Side roads no door opens on go (the game's villages keep their own).
     if theme.vanilla.is_none() {
-        let doors: Vec<[i32; 2]> = buildings.placed.iter().map(|b| [b.door[0], b.door[2]]).collect();
+        let mut doors: Vec<[i32; 2]> = buildings.placed.iter().map(|b| [b.door[0], b.door[2]]).collect();
+        // (A grown village's paths end at their houses' lots, before a
+        // door set back or recessed.)
+        if grew {
+            doors.extend(plots.iter().filter(|p| p.kind.is_none()).map(|p| p.door).filter(|d| buildings.placed.iter().any(|b| d[0] >= b.min[0] - 2 && d[0] <= b.max[0] + 2 && d[1] >= b.min[2] - 2 && d[1] <= b.max[2] + 2)));
+        }
         // Those drawn stay as drawn.
         let kept: Vec<roads::Road> = roads.lines.drain(..drawn.min(roads.lines.len())).collect();
         roads::prune(&mut roads, &doors);
@@ -588,7 +591,9 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         // inside another street's frontage no longer serves a new block.
         // Leave authored strokes intact and reconnect doors below.
         for (i, mut lane) in cut.into_iter().enumerate() {
-            if i >= drawn && lane.kind != roads::RoadKind::Square && lane.points.len() < 15 {
+            // (A grown village's path to a door serves it, however short.)
+            let serves = grew && lane.points.last().is_some_and(|e| buildings.placed.iter().any(|b| (b.door[0] - e[0]).abs().max((b.door[2] - e[1]).abs()) <= 6));
+            if i >= drawn && lane.kind != roads::RoadKind::Square && lane.points.len() < 15 && !serves {
                 let parallel = roads.lines.iter().filter(|l| l.kind != roads::RoadKind::Square).any(|l| {
                     let close = lane.points.iter().filter(|p| l.points.iter().any(|q| dist2(**p, *q) <= 25)).count();
                     close * 3 >= lane.points.len()
@@ -708,6 +713,31 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                 roads.lines.push(roads::Road { points: path, kind: roads::RoadKind::Main, width: 3 });
                 break;
             }
+        }
+        // Roads that come within two blocks of each other meet in one
+        // junction: no sliver of grass between them.
+        if plan.is_some() {
+            let cells = roads.cells(&area);
+            let road = |x: i32, z: i32| cells.contains_key(&(x, z));
+            let mut fill: Vec<(i32, i32)> = Vec::new();
+            for &(x, z) in cells.keys() {
+                for (dx, dz) in [(1, 0), (0, 1)] {
+                    for gap in 1..=2 {
+                        let (ex, ez) = (x + dx * (gap + 1), z + dz * (gap + 1));
+                        if road(ex, ez) && (1..=gap).all(|g| !road(x + dx * g, z + dz * g)) {
+                            for g in 1..=gap {
+                                let c = (x + dx * g, z + dz * g);
+                                if area.contains(c.0, c.1) && !taken.contains(&c) && !height(ground, c.0, c.1).1 {
+                                    fill.push(c);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            fill.sort_unstable();
+            fill.dedup();
+            roads.extra.extend(fill);
         }
         // Every piece of road joined to the rest: a lane cut where buildings
         // stand, a doorstep's path, each led to the nearest other piece.

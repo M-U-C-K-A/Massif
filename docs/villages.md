@@ -82,15 +82,25 @@ tool in hand, or of what is selected.
   there, as tight or airy as it asks, and lanes into the parts of it no
   road comes near. A pack that asks only for a rallying point grows the
   village round it, as far as the pack says: its centre first (a church
-  facing the square, a town hall beside it), then its streets: a main
-  street straight through the square along the way the land climbs
-  least, a block aside here and there where it climbs (a gentle bend),
-  and streets across it every 28 to 40 blocks. The houses fill every
-  street outward together, in rows facing it, each on the street line or
-  a block back, with a fenced garden behind: a yard against the house,
-  rows of one crop (wheat, carrots, potatoes or beetroots), a composter
-  or a barrel in a corner, a gate at the back, as a terrace 2 blocks at
-  most off the house's floor. The church and the town hall always stand
+  facing the square, a town hall beside it), then the rest as its people
+  would walk it. Its 2 or 3 roads out come first, where the land climbs
+  least, each from the square. Then its houses, one at a time: each on
+  the best free lot by a road (the busier the road and the nearer the
+  square, the likelier), turned now and then with its gable to the road,
+  or farther out where a new lane will lead; its lot keeps room for the
+  house and its garden, and its own path runs from its door to the
+  nearest road, straight where it can, going round the houses and
+  gardens already there rather than across them. Each road takes its
+  rank from the trips that use it, every trip going on to the square:
+  the busiest is the main road (wide, of solid gravel, lanterns along
+  it), then the streets, the lanes, and footpaths a block wide to the
+  houses only one family uses; a path near a road takes that road
+  rather than run beside it. So the village is dense along its busy
+  roads and thins out at its edges, its roads out narrowing as they
+  leave it. Each house has a fenced garden behind: a yard against the
+  house, rows of one crop (wheat, carrots, potatoes or beetroots), a
+  composter or a barrel in a corner, a gate at the back, as a terrace 2
+  blocks at most off the house's floor. The church and the town hall always stand
   on the square, facing it, even on steep land or over a lane, which
   then goes round them. The square, its corners rounded and its rim
   ragged, lies at the height of the land, graded smoothly, its stalls on

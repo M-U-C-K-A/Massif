@@ -107,6 +107,34 @@ pub fn plots(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot
     out
 }
 
+/// Plots on the lots a village's growth chose (`plan::traffic_plan`), in
+/// the order it chose them: each one's door at the end of its own path.
+pub fn grown(homes: &[super::plan::Home], site: &Site, params: &Params, seed: u64) -> Vec<Plot> {
+    let mut rng = Rng::new(seed ^ 0x706c_6f74);
+    let radius = params.plan.as_ref().map_or(site.reach, |p| p.reach).max(1) as f32;
+    homes
+        .iter()
+        .map(|h| {
+            let (district, c) = site.centres.iter().enumerate().min_by_key(|(_, c)| dist2(h.door, **c)).map(|(i, c)| (i, *c)).unwrap_or((0, h.door));
+            let from_centre = (dist2(h.door, c) as f32).sqrt();
+            let edge = (from_centre / radius).clamp(0.0, 1.0);
+            let bias = (params.size_bias + (params.wealth - 0.5) * 0.8 + (0.5 - edge) * 0.5).clamp(-1.0, 1.0);
+            let total: f32 = SizeClass::ALL.iter().map(|c| class_weight(*c, bias)).sum();
+            let mut pick = rng.float() * total;
+            let size = *SizeClass::ALL.iter().find(|c| {
+                let w = class_weight(**c, bias);
+                if pick < w {
+                    true
+                } else {
+                    pick -= w;
+                    false
+                }
+            }).unwrap_or(&SizeClass::Small);
+            Plot { door: h.door, side: h.side, size, district: district as u16, from_centre, main: h.main, kind: None }
+        })
+        .collect()
+}
+
 /// The released village nodes' plots (`Params::spacing` 0): one every
 /// 9–15 blocks (fewer as the density falls) along each side of every road.
 fn spaced(roads: &Roads, site: &Site, params: &Params, seed: u64) -> Vec<Plot> {
