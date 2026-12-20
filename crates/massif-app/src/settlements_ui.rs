@@ -2845,17 +2845,55 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
 
 // ------------------------------------------------- Building Designer --
 
-/// The Building Designer: one building's cells and settings, edited apart
-/// from the map until Apply.
-#[derive(Debug, Clone)]
+/// What a click in the Building Designer's view does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignTool {
+    /// A click on a face of the house adds a cell there (on a roof, a
+    /// storey), a right-click takes the cell away, a roof dragged up
+    /// raises its column storey by storey.
+    Build,
+    /// A click picks a cell, its settings beside the view.
+    Select,
+}
+
+/// The Building Designer: one building's cells and settings, edited in a
+/// view of its blocks apart from the map until Apply (see [`DesignTool`]).
+/// With no cell picked, the settings beside the view are the house's:
+/// where to start from, its style, a new roof, facade or interior.
 pub struct Designer {
     pub building: Building,
-    pub floor: i32,
+    /// What Build adds beside the house (a storey takes after the room
+    /// under it).
     pub kind: CellKind,
-    /// What it was before each change, to undo in the window.
+    pub tool: DesignTool,
+    /// What it was before each change, to undo, and what was undone.
     pub undo: Vec<Building>,
+    pub redo: Vec<Building>,
     pub selected: Option<[i32; 3]>,
-    pub view: u8,
+    pub view: crate::tree_view::View,
+    /// The cell at the view's origin: the house stays where it is in the
+    /// view as it grows west or north.
+    home: [i32; 3],
+    preview: Option<Preview>,
+    raise: Option<Raise>,
+    /// Where the view was last drawn (for the tests to click in it).
+    #[cfg(test)]
+    shown: Rect,
+}
+
+/// The house's blocks as the view draws them, and the building they are of.
+struct Preview {
+    of: Building,
+    model: crate::tree_view::Model,
+}
+
+/// A roof dragged up: the building before, the top cell of the column, the
+/// pointer's height when the drag began and the points a storey takes.
+struct Raise {
+    before: Building,
+    column: [i32; 3],
+    from: f32,
+    step: f32,
 }
 
 /// What the Designer's buttons asked for.
@@ -2865,10 +2903,60 @@ pub enum DesignerAction {
     Apply,
 }
 
+/// The settings of a room of its own, each kept under [`massif_core::house::rule_key`].
+const RULES: [&str; 4] = ["wall", "windows", "roof", "use"];
+
+/// The highest storey (the ground's is 0).
+const TOP_STOREY: i32 = 7;
+
+/// The houses to start from: their cells, rooms all (see [`preset_name`]).
+const PRESETS: [&[[i32; 3]]; 6] = [
+    &[[0, 0, 0], [1, 0, 0]],
+    &[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
+    &[[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]],
+    &[[0, 0, 0], [1, 0, 0], [0, 0, 1], [0, 1, 0], [1, 1, 0], [0, 1, 1]],
+    &[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 2, 0], [1, 2, 0]],
+    &[[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1], [0, 1, 0], [1, 1, 0], [0, 1, 1], [1, 1, 1]],
+];
+
+fn preset_name(k: usize) -> &'static str {
+    [tr!("Small"), tr!("Medium"), tr!("Long"), tr!("Corner"), tr!("Tall"), tr!("Large")][k]
+}
+
+/// A number mixed from `x`: a new draw.
+fn scramble(x: u64) -> u64 {
+    let x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn add3(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// The settings `keys` of the room at `from` given to the cell at `at`.
+fn inherit(b: &mut Building, at: [i32; 3], from: [i32; 3], keys: &[&str]) {
+    for key in keys {
+        if let Some(v) = b.params.get(&massif_core::house::rule_key(from, key)).copied() {
+            b.params.insert(massif_core::house::rule_key(at, key), v);
+        }
+    }
+}
+
 impl Designer {
     pub fn new(b: Building) -> Self {
-        let selected = b.cells.iter().min_by_key(|c| (c.at[1], c.at[2], c.at[0])).map(|c| c.at);
-        Self { building: b, floor: selected.map_or(0, |p| p[1]), kind: CellKind::Room, undo: Vec::new(), selected, view: 2 }
+        let home = b.cell_bounds().0;
+        let view = crate::tree_view::View { yaw: 0.65, pitch: 0.42, zoom: 1.35, pan: [0.0, 0.0] };
+        Self { building: b, kind: CellKind::Room, tool: DesignTool::Build, undo: Vec::new(), redo: Vec::new(), selected: None, view, home, preview: None, raise: None, #[cfg(test)] shown: Rect::NOTHING }
+    }
+
+    fn kind_at(&self, at: [i32; 3]) -> Option<CellKind> {
+        self.building.cells.iter().find(|c| c.at == at).map(|c| c.kind)
+    }
+
+    fn has(&self, at: [i32; 3]) -> bool {
+        self.kind_at(at).is_some()
     }
 
     fn change(&mut self, f: impl FnOnce(&mut Building)) {
@@ -2876,27 +2964,74 @@ impl Designer {
         f(&mut self.building);
         if self.building != before {
             self.undo.push(before);
+            self.redo.clear();
         }
     }
 
-    fn can_add(&self, [x, y, z]: [i32; 3]) -> bool {
-        let has = |at| self.building.cells.iter().any(|c| c.at == at);
-        !has([x, y, z]) && if y > 0 { has([x, y - 1, z]) } else { [[x + 1, y, z], [x - 1, y, z], [x, y, z + 1], [x, y, z - 1]].into_iter().any(has) }
+    fn step_back(&mut self) {
+        if let Some(b) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.building, b));
+            self.forget();
+        }
     }
 
-    fn choose(&mut self, at: [i32; 3]) {
-        if let Some(c) = self.building.cells.iter().find(|c| c.at == at) {
-            self.kind = c.kind;
-        } else if self.can_add(at) {
-            let kind = self.kind;
-            self.change(|b| b.cells.push(Cell { at, kind }));
+    fn step_forward(&mut self) {
+        if let Some(b) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.building, b));
+            self.forget();
+        }
+    }
+
+    /// A cell picked that is no more is let go.
+    fn forget(&mut self) {
+        if self.selected.is_some_and(|at| !self.has(at)) {
+            self.selected = None;
+        }
+    }
+
+    /// What Build lays at `at`: on the ground what it is set to (no
+    /// terrace), over a room a room, a covered area or a terrace (a garden
+    /// up there is one).
+    fn kind_for(&self, at: [i32; 3]) -> Option<CellKind> {
+        match (at[1] > 0, self.kind) {
+            (false, CellKind::Terrace) => None,
+            (false, k) => Some(k),
+            (true, CellKind::Canopy) => Some(CellKind::Canopy),
+            (true, CellKind::Terrace | CellKind::Garden) => Some(CellKind::Terrace),
+            (true, _) => Some(CellKind::Room),
+        }
+    }
+
+    /// Whether a cell can stand at `at`: on the ground beside another, up
+    /// on what carries it (a room, a covered area, an arch).
+    fn can_add(&self, [x, y, z]: [i32; 3]) -> bool {
+        if self.has([x, y, z]) || !(0..=TOP_STOREY).contains(&y) || self.kind_for([x, y, z]).is_none() {
+            return false;
+        }
+        if y > 0 {
+            matches!(self.kind_at([x, y - 1, z]), Some(CellKind::Room | CellKind::Canopy | CellKind::Arch))
         } else {
+            [[x + 1, y, z], [x - 1, y, z], [x, y, z + 1], [x, y, z - 1]].into_iter().any(|a| self.has(a))
+        }
+    }
+
+    /// Adds a cell at `at` from `from`, the cell whose face was clicked: a
+    /// storey takes after the room under it (its walls, windows and use),
+    /// a cell beside after the one it is added to (walls and windows).
+    fn add(&mut self, at: [i32; 3], from: [i32; 3]) {
+        if !self.can_add(at) {
             return;
         }
-        self.selected = Some(at);
-        self.floor = at[1];
+        let Some(kind) = self.kind_for(at) else { return };
+        let keys: &[&str] = if at[1] > from[1] { &["wall", "windows", "use"] } else { &["wall", "windows"] };
+        self.change(|b| {
+            inherit(b, at, from, keys);
+            b.cells.push(Cell { at, kind });
+        });
     }
 
+    /// Whether the cell at `at` can go: the house stays in one piece on the
+    /// ground, nothing left over it.
     fn removable(&self, at: [i32; 3]) -> bool {
         let mut left: std::collections::BTreeSet<_> = self.building.cells.iter().filter(|c| c.at != at).map(|c| c.at).collect();
         if left.contains(&[at[0], at[1] + 1, at[2]]) {
@@ -2914,234 +3049,135 @@ impl Designer {
         left.is_empty()
     }
 
-    fn properties(&mut self, ui: &mut Ui, at: [i32; 3]) {
-        ui.horizontal_wrapped(|ui| {
-            for k in CellKind::ALL {
-                if widgets::toggle_button(ui, cell_label(k), self.kind == k).clicked() {
-                    self.kind = k;
-                    self.change(|b| {
-                        if let Some(c) = b.cells.iter_mut().find(|c| c.at == at) {
-                            c.kind = k;
-                        }
-                    });
-                }
+    fn remove(&mut self, at: [i32; 3]) {
+        if !self.has(at) || !self.removable(at) {
+            return;
+        }
+        self.change(|b| {
+            b.cells.retain(|c| c.at != at);
+            for key in RULES {
+                b.params.remove(&massif_core::house::rule_key(at, key));
             }
         });
-        if self.building.cells.iter().any(|c| c.at == at && c.kind == CellKind::Room) {
-            widgets::well(ui, |ui| {
-                for (key, label, options) in [
-                    ("wall", tr!("Wall"), vec![tr!("Auto"), tr!("Oak"), tr!("Calcite"), tr!("Stone")]),
-                    ("windows", tr!("Windows"), vec![tr!("Auto"), tr!("None"), tr!("Short"), tr!("Tall")]),
-                    ("roof", tr!("Roof"), vec![tr!("Auto"), "X", "Z", tr!("Half hip")]),
-                    ("use", tr!("Room"), vec![tr!("Auto"), tr!("Kitchen"), tr!("Bedroom")]),
-                ] {
-                    let name = massif_core::house::rule_key(at, key);
-                    let pick = self.building.params.get(&name).copied().unwrap_or_default() as usize;
-                    widgets::row(ui, label, |ui| {
-                        let on: Vec<_> = (0..options.len()).map(|i| i == pick).collect();
-                        if let Some(i) = widgets::button_group(ui, key, &options, &on) {
-                            self.change(|b| {
-                                if i == 0 {
-                                    b.params.remove(&name);
-                                } else {
-                                    b.params.insert(name, i as f32);
-                                }
-                            });
-                        }
-                    });
-                }
-            });
+        self.forget();
+    }
+
+    /// The column of the drag `n` storeys higher than it was, each a room
+    /// that takes after the one under it.
+    fn raise_to(&mut self, n: i32) {
+        let Some(r) = &self.raise else { return };
+        let mut b = r.before.clone();
+        let [x, top, z] = r.column;
+        for k in 1..=n {
+            let at = [x, top + k, z];
+            if at[1] > TOP_STOREY || b.cells.iter().any(|c| c.at == at) {
+                break;
+            }
+            inherit(&mut b, at, [x, top + k - 1, z], &["wall", "windows", "use"]);
+            b.cells.push(Cell { at, kind: CellKind::Room });
         }
-        if ui.add_enabled(self.removable(at), egui::Button::new(tr!("Remove cell"))).clicked() {
-            self.change(|b| {
-                b.cells.retain(|c| c.at != at);
-                for key in ["wall", "windows", "roof", "use"] {
-                    b.params.remove(&massif_core::house::rule_key(at, key));
-                }
-            });
-            self.selected = None;
+        self.building = b;
+    }
+
+    /// The house as preset `cells` lays it out, its style and draw kept.
+    fn preset(&mut self, cells: &[[i32; 3]]) {
+        self.change(|b| {
+            b.cells = cells.iter().map(|&at| Cell { at, kind: CellKind::Room }).collect();
+            b.params.retain(|k, _| !k.starts_with("cell."));
+        });
+        self.home = self.building.cell_bounds().0;
+        self.selected = None;
+        // (The view frames the new house.)
+        self.preview = None;
+    }
+
+    /// The house's blocks drawn again if it changed; the view stays where
+    /// it is, drawing back if the house outgrows it.
+    fn refresh(&mut self, ctx: &egui::Context, cat: Option<&massif_assets::Catalogue>) {
+        if self.preview.as_ref().is_some_and(|p| p.of == self.building) {
+            return;
+        }
+        let mut model = house_model(ctx, &self.building, self.home, cat);
+        if let Some(old) = &self.preview {
+            let (c, r, h) = old.model.framing();
+            let (c2, r2, h2) = model.framing();
+            model.frame_as((c, r.max(r2 + (c2[0] - c[0]).hypot(c2[2] - c[2])), h.max(h2 + (c2[1] - c[1]).abs())));
+        }
+        self.preview = Some(Preview { of: self.building.clone(), model });
+    }
+
+    /// Where a point of the view's space showed when the view was last
+    /// drawn (a cell's corners as [`cell_box`] gives them).
+    #[cfg(test)]
+    pub fn screen_of(&self, p: [f32; 3]) -> Option<Pos2> {
+        let preview = self.preview.as_ref()?;
+        preview.model.projector(self.shown, self.view)(p).map(|(q, _)| q)
+    }
+
+    /// The middle of the roof over cell `at`, a block and a half over its
+    /// walls, in the view's space: where a click adds a storey.
+    #[cfg(test)]
+    pub fn roof_of(&self, at: [i32; 3]) -> [f32; 3] {
+        let (lo, hi) = cell_box(&self.building, self.home, at);
+        [(lo[0] + hi[0]) / 2.0, hi[1] + 1.5, (lo[2] + hi[2]) / 2.0]
+    }
+
+    fn keys(&mut self, ui: &mut Ui) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let (back, forward) = ui.input_mut(|i| {
+            let forward = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) || i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y));
+            (i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)), forward)
+        });
+        if back {
+            self.step_back();
+        }
+        if forward {
+            self.step_forward();
         }
     }
 
     /// The window's content.
-    pub fn ui(&mut self, ui: &mut Ui) -> DesignerAction {
+    pub fn ui(&mut self, ui: &mut Ui, cat: Option<&massif_assets::Catalogue>) -> DesignerAction {
         let pal = Palette::of(ui);
         let mut action = DesignerAction::Keep;
+        self.keys(ui);
         ui.horizontal(|ui| {
             ui.label(RichText::new(theme::glyph(Icon::Building2).to_string()).size(17.0).color(pal.accent));
             ui.label(RichText::new(tr!("Building Designer")).strong().size(15.0));
             preview_chip(ui);
         });
-        hint(ui, tr!("Use + to extend the house. Select a room to change it. Right-click a cell to remove it."));
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
-            // Left: the floor's grid of cells, and the kinds.
             ui.vertical(|ui| {
-                ui.set_width(350.0);
-                let (lo, hi) = self.building.cell_bounds();
-                ui.horizontal(|ui| {
-                    ui.label(tr!("Floor"));
-                    let top = (hi[1] + 1).max(self.floor + 1).min(7);
-                    let labels: Vec<String> = (0..=top.max(0)).map(|f| f.to_string()).collect();
-                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    let on: Vec<bool> = (0..=top.max(0)).map(|f| f == self.floor).collect();
-                    if let Some(k) = widgets::button_group(ui, "designer floor", &refs, &on) {
-                        self.floor = k as i32;
-                        self.selected = None;
-                        self.kind = CellKind::Room;
-                    }
-                });
-                ui.add_space(3.0);
-                // The grid: the cells' box and one more on every side.
-                let (x0, x1, z0, z1) = (lo[0] - 1, hi[0] + 1, lo[2] - 1, hi[2] + 1);
-                let (nx, nz) = (x1 - x0 + 1, z1 - z0 + 1);
-                let cell = (310.0 / nx as f32).min(140.0 / nz as f32).min(35.0);
-                let (rect, resp) = ui.allocate_exact_size(vec2(nx as f32 * cell, nz as f32 * cell), egui::Sense::click());
-                let p = ui.painter_at(rect);
-                let mut clicked: Option<[i32; 3]> = None;
-                for ix in 0..nx {
-                    for iz in 0..nz {
-                        let at = [x0 + ix, self.floor, z0 + iz];
-                        let r = Rect::from_min_size(rect.min + vec2(ix as f32 * cell, iz as f32 * cell), vec2(cell, cell)).shrink(1.5);
-                        let here = self.building.cells.iter().find(|c| c.at == at);
-                        let below = self.building.cells.iter().any(|c| c.at == [at[0], at[1] - 1, at[2]]);
-                        let fill = match here {
-                            Some(c) => kind_colour(c.kind, &pal),
-                            None if below => pal.header,
-                            None => Color32::TRANSPARENT,
-                        };
-                        let chosen = self.selected == Some(at);
-                        let add = here.is_none() && self.can_add(at);
-                        let border = if chosen { Stroke::new(2.0, pal.accent) } else { Stroke::new(1.0, pal.border) };
-                        p.rect(r, theme::MIN_RADIUS, fill, border, StrokeKind::Inside);
-                        if add {
-                            p.text(r.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(17.0), pal.accent);
-                        }
-                        if let Some(c) = here {
-                            p.text(
-                                r.center(),
-                                egui::Align2::CENTER_CENTER,
-                                cell_label(c.kind).chars().next().unwrap_or('?').to_string(),
-                                egui::FontId::proportional(12.0),
-                                pal.text,
-                            );
-                        }
-                        if (resp.clicked() || resp.secondary_clicked()) && resp.interact_pointer_pos().is_some_and(|q| r.contains(q)) {
-                            clicked = Some(at);
-                        }
-                    }
-                }
-                if let Some(at) = clicked {
-                    if resp.secondary_clicked() {
-                        if self.removable(at) && self.building.cells.iter().any(|c| c.at == at) {
-                            self.change(|b| {
-                                b.cells.retain(|c| c.at != at);
-                                for k in ["wall", "roof", "windows", "use"] {
-                                    b.params.remove(&massif_core::house::rule_key(at, k));
-                                }
-                            });
-                            self.selected = None;
-                        }
-                    } else {
-                        self.choose(at);
-                    }
-                }
-                if let Some(at) = self.selected
-                    && self.building.cells.iter().any(|c| c.at == at)
-                {
-                    self.properties(ui, at);
-                }
+                ui.set_width(640.0);
+                self.toolbar(ui);
                 ui.add_space(4.0);
-                let locked = self.building.locked;
-                // The whole house: its cells' width, its jetty and dormer,
-                // its type, wealth and draw.
-                widgets::well(ui, |ui| {
-                    widgets::row(ui, tr!("Cell width"), |ui| {
-                        let on: Vec<_> = (5..=8).map(|n| n == self.building.cell[0]).collect();
-                        if let Some(i) = widgets::button_group(ui, "pitch", &["5 × 5", "6 × 6", "7 × 7", "8 × 8"], &on) {
-                            self.change(|b| {
-                                b.cell[0] = 5 + i as i32;
-                                b.cell[2] = b.cell[0];
-                            });
-                        }
-                    });
-                    for (key, label) in [("jetty", tr!("Jetty")), ("dormer", tr!("Dormer"))] {
-                        widgets::row(ui, label, |ui| {
-                            let mut on = self.building.params.get(key).map_or(key == "dormer" && self.building.params.get("wealth").is_some_and(|w| *w >= 2.5), |v| *v > 0.0);
-                            if widgets::switch(ui, &mut on).changed() {
-                                self.change(|b| {
-                                    b.params.insert(key.into(), if on { 1.0 } else { 0.0 });
-                                });
-                            }
-                        });
-                    }
-                    widgets::row(ui, tr!("Type"), |ui| {
-                        if let BuildingSource::Architecture { style, .. } = &self.building.source {
-                            ui.label(tr_style(style));
-                        }
-                    });
-                    widgets::row(ui, tr!("Wealth"), |ui| {
-                        let mut w = self.building.params.get("wealth").copied().unwrap_or(2.0);
-                        if ui.add(Field::new(&mut w, 1.0..=5.0).max_decimals(0)).changed() {
-                            self.change(|b| {
-                                b.params.insert("wealth".into(), w);
-                            });
-                        }
-                    });
-                    widgets::row(ui, tr!("Seed"), |ui| {
-                        let mut seed = self.building.seed as u32;
-                        if widgets::seed(ui, &mut seed, u32::MAX, 120.0) {
-                            self.change(|b| b.seed = seed as u64);
-                        }
-                    });
-                });
-                if locked {
+                self.view_ui(ui, cat);
+            });
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.set_width(320.0);
+                match self.selected.filter(|&at| self.has(at)) {
+                    Some(at) => self.cell_panel(ui, at),
+                    None => self.house_panel(ui),
+                }
+                if self.building.locked {
                     hint(ui, tr!("This building is locked: unlock it in Tool Settings to apply changes."));
                 }
-            });
-            ui.vertical(|ui| {
-                ui.set_width(428.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr!("Preview"));
-                    if button(ui, theme::with_icon(Icon::RotateCcw, "")).clicked() {
-                        self.view = (self.view + 3) % 4;
-                    }
-                    if button(ui, theme::with_icon(Icon::RotateCw, "")).clicked() {
-                        self.view = (self.view + 1) % 4;
-                    }
-                });
-                let (rect, _) = ui.allocate_exact_size(vec2(426.0, 398.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, theme::TILE_RADIUS, pal.canvas);
-                let (extent, markers) = draw_blocks(&ui.painter_at(rect), rect, &self.building, self.view, self.floor);
-                let mut visible: Vec<Pos2> = Vec::new();
-                for (at, q) in markers {
-                    if !self.can_add(at) || visible.iter().any(|o| o.distance(q) < 24.0) {
-                        continue;
-                    }
-                    visible.push(q);
-                    let r = Rect::from_center_size(q, vec2(23.0, 23.0));
-                    let resp = ui.interact(r, ui.scope_id().with(("grow", at)), egui::Sense::click());
-                    let p = ui.painter_at(rect);
-                    p.circle_filled(q, 11.0, if resp.hovered() { pal.accent } else { pal.header });
-                    p.circle_stroke(q, 10.5, Stroke::new(1.2, pal.accent));
-                    p.text(q, egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(18.0), pal.text);
-                    if resp.clicked() {
-                        self.choose(at);
-                    }
-                }
-                let [w, _, d] = self.building.size();
-                ui.label(format!("{}   {w} × {d}     ·     {}   {} × {} × {}     ·     {} {}", tr!("Floor plan"), tr!("With roof"), extent[0], extent[2], extent[1], self.building.cells.len(), tr!("cells")));
             });
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let can_undo = !self.undo.is_empty();
-            if ui.add_enabled(can_undo, egui::Button::new(theme::with_icon(Icon::Undo2, tr!("Undo")))).clicked()
-                && let Some(b) = self.undo.pop()
-            {
-                self.building = b;
-                self.selected = None;
+            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(theme::with_icon(Icon::Undo2, tr!("Undo")))).clicked() {
+                self.step_back();
             }
+            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new(theme::with_icon(Icon::Redo2, tr!("Redo")))).clicked() {
+                self.step_forward();
+            }
+            let [w, _, d] = self.building.size();
+            let storeys = self.building.cells.iter().map(|c| c.at[1] + 1).max().unwrap_or(1);
+            ui.add_space(8.0);
+            ui.label(RichText::new(trn!("{w} × {d} blocks, {n} storey", "{w} × {d} blocks, {n} storeys", n = storeys, w, d)).color(pal.weak));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(!self.building.locked, egui::Button::new(tr!("Apply to the building"))).clicked() {
                     action = DesignerAction::Apply;
@@ -3153,6 +3189,343 @@ impl Designer {
         });
         action
     }
+
+    /// Build or Select, and what Build adds.
+    fn toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let (build, select) = (theme::with_icon(Icon::Hammer, tr!("Build")), theme::with_icon(Icon::MousePointer2, tr!("Select")));
+            let on = [self.tool == DesignTool::Build, self.tool == DesignTool::Select];
+            if let Some(k) = widgets::button_group(ui, "designer tool", &[build.as_str(), select.as_str()], &on) {
+                self.tool = [DesignTool::Build, DesignTool::Select][k];
+            }
+            if self.tool == DesignTool::Build {
+                ui.add_space(10.0);
+                let names: Vec<&str> = CellKind::ALL.iter().map(|&k| kind_name(k)).collect();
+                let on: Vec<bool> = CellKind::ALL.iter().map(|&k| k == self.kind).collect();
+                if let Some(k) = widgets::button_group(ui, "designer kind", &names, &on) {
+                    self.kind = CellKind::ALL[k];
+                }
+            }
+        });
+        hint(
+            ui,
+            match self.tool {
+                DesignTool::Build => tr!("Click the house to add a room there, on a roof a storey. Right-click takes one away; drag a roof up to add several storeys."),
+                DesignTool::Select => tr!("Click a room to change it. Right-click takes one away."),
+            },
+        );
+    }
+
+    /// The house in 3D, and what the pointer does in it.
+    fn view_ui(&mut self, ui: &mut Ui, cat: Option<&massif_assets::Catalogue>) {
+        let pal = Palette::of(ui);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 470.0), egui::Sense::click_and_drag());
+        #[cfg(test)]
+        {
+            self.shown = rect;
+        }
+        ui.painter().rect_filled(rect, theme::TILE_RADIUS, pal.canvas);
+        self.refresh(ui.ctx(), cat);
+        let Some(preview) = &self.preview else { return };
+        let painter = ui.painter_at(rect);
+        preview.model.paint(&painter, rect, self.view, false);
+        let project = preview.model.projector(rect, self.view);
+        let picks = picks(&self.building, self.home);
+        let hovered = resp.hover_pos().and_then(|p| hit(&picks, &self.building, &project, p));
+        // What the pointer is over: the cell a right-click takes away, and
+        // where a click adds one; the cell picked.
+        if self.raise.is_none()
+            && let Some((k, out)) = hovered
+        {
+            let cell = picks[k].cell;
+            let (lo, hi) = cell_box(&self.building, self.home, cell);
+            outline(&painter, &project, lo, hi, Color32::TRANSPARENT, Stroke::new(1.0, pal.text.gamma_multiply(0.55)));
+            let at = add3(cell, out);
+            if self.tool == DesignTool::Build && self.can_add(at) {
+                let (lo, hi) = cell_box(&self.building, self.home, at);
+                outline(&painter, &project, lo, hi, pal.accent.gamma_multiply(0.28), Stroke::new(1.5, pal.accent));
+            }
+        }
+        if let Some(at) = self.selected.filter(|&at| self.has(at)) {
+            let (lo, hi) = cell_box(&self.building, self.home, at);
+            outline(&painter, &project, lo, hi, pal.accent.gamma_multiply(0.14), Stroke::new(2.0, pal.accent));
+        }
+        // (On a backdrop of its own, over the grass as well.)
+        let caption = painter.layout_no_wrap(tr!("Drag to turn the view, right-drag to move it, scroll to zoom.").to_owned(), egui::FontId::proportional(11.0), pal.weak);
+        let at = rect.left_bottom() + vec2(10.0, -10.0 - caption.size().y);
+        painter.rect_filled(Rect::from_min_size(at, caption.size()).expand2(vec2(6.0, 3.0)), theme::MIN_RADIUS, pal.canvas.gamma_multiply(0.85));
+        painter.galley(at, caption, pal.weak);
+        // A roof dragged up in Build raises its column.
+        let shift = ui.input(|i| i.modifiers.shift);
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && !shift
+            && self.tool == DesignTool::Build
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some((k, [0, 1, 0])) = hit(&picks, &self.building, &project, origin)
+            && matches!(self.kind_at(picks[k].cell), Some(CellKind::Room | CellKind::Canopy | CellKind::Arch))
+        {
+            let cell = picks[k].cell;
+            let (lo, hi) = cell_box(&self.building, self.home, cell);
+            let mid = [(lo[0] + hi[0]) / 2.0, hi[1], (lo[2] + hi[2]) / 2.0];
+            if let (Some((a, _)), Some((b, _))) = (project(mid), project([mid[0], mid[1] + self.building.cell[1] as f32, mid[2]])) {
+                self.raise = Some(Raise { before: self.building.clone(), column: cell, from: origin.y, step: (a.y - b.y).abs().max(8.0) });
+            }
+        }
+        if let Some(r) = &self.raise {
+            let (from, step) = (r.from, r.step);
+            if resp.dragged()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                self.raise_to(((from - p.y) / step + 0.5).floor().max(0.0) as i32);
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.any_down()) {
+                let before = self.raise.take().map(|r| r.before);
+                if let Some(b) = before.filter(|b| *b != self.building) {
+                    self.undo.push(b);
+                    self.redo.clear();
+                }
+            }
+        } else if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) || (shift && resp.dragged_by(egui::PointerButton::Primary)) {
+            self.view = self.view.panned(resp.drag_delta(), rect.height());
+        } else if resp.dragged_by(egui::PointerButton::Primary) {
+            self.view = self.view.dragged(resp.drag_delta());
+        }
+        if resp.clicked() {
+            match (self.tool, hovered) {
+                (DesignTool::Build, Some((k, out))) => self.add(add3(picks[k].cell, out), picks[k].cell),
+                (DesignTool::Select, Some((k, _))) => self.selected = Some(picks[k].cell),
+                (DesignTool::Select, None) => self.selected = None,
+                (DesignTool::Build, None) => {}
+            }
+        }
+        if resp.secondary_clicked()
+            && let Some((k, _)) = hovered
+        {
+            self.remove(picks[k].cell);
+        }
+        if resp.hovered() {
+            let scroll = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y)) + ui.input(|i| (i.zoom_delta() - 1.0) * 250.0);
+            if scroll != 0.0 {
+                self.view = self.view.scrolled(scroll);
+            }
+            if self.raise.is_none() {
+                let adds = self.tool == DesignTool::Build && hovered.is_some_and(|(k, out)| self.can_add(add3(picks[k].cell, out)));
+                ui.ctx().set_cursor_icon(if resp.dragged() {
+                    egui::CursorIcon::Grabbing
+                } else if adds || (self.tool == DesignTool::Select && hovered.is_some()) {
+                    egui::CursorIcon::PointingHand
+                } else {
+                    egui::CursorIcon::Grab
+                });
+            }
+        }
+    }
+
+    /// The settings of the cell at `at`.
+    fn cell_panel(&mut self, ui: &mut Ui, at: [i32; 3]) {
+        let pal = Palette::of(ui);
+        let Some(kind) = self.kind_at(at) else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(cell_label(kind)).strong());
+            ui.label(RichText::new(if at[1] == 0 { tr!("ground floor").to_owned() } else { tr!("floor {n}", n = at[1]) }).color(pal.weak));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, theme::glyph(Icon::X).to_string()).on_hover_text(tr!("Back to the house")).clicked() {
+                    self.selected = None;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let above = self.has([at[0], at[1] + 1, at[2]]);
+        // What the cell can be where it is: what carries a storey if it has
+        // one, a terrace only up, a garden or an arch only on the ground.
+        let kinds: Vec<CellKind> = CellKind::ALL
+            .into_iter()
+            .filter(|&k| match k {
+                CellKind::Room | CellKind::Canopy => true,
+                CellKind::Arch => at[1] == 0,
+                CellKind::Garden => at[1] == 0 && !above,
+                CellKind::Terrace => at[1] > 0 && !above,
+            })
+            .collect();
+        widgets::well(ui, |ui| {
+            widgets::row(ui, tr!("Kind"), |ui| {
+                let names: Vec<&str> = kinds.iter().map(|&k| kind_name(k)).collect();
+                let on: Vec<bool> = kinds.iter().map(|&k| k == kind).collect();
+                if let Some(i) = widgets::button_group(ui, "designer cell kind", &names, &on) {
+                    let k = kinds[i];
+                    self.change(|b| {
+                        if let Some(c) = b.cells.iter_mut().find(|c| c.at == at) {
+                            c.kind = k;
+                        }
+                    });
+                }
+            });
+            if kind == CellKind::Room {
+                for (key, label, options) in [
+                    ("wall", tr!("Wall"), vec![tr!("Auto"), tr!("Oak"), tr!("Calcite"), tr!("Stone")]),
+                    ("windows", tr!("Windows"), vec![tr!("Auto"), tr!("None"), tr!("Short"), tr!("Tall")]),
+                    ("use", tr!("Room"), vec![tr!("Auto"), tr!("Kitchen"), tr!("Bedroom")]),
+                ] {
+                    widgets::row(ui, label, |ui| self.rule_choice(ui, at, key, &options));
+                }
+            }
+        });
+        // (The roof's four choices in a row of their own: too wide beside
+        // a label.)
+        if kind == CellKind::Room && !above {
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr!("Roof")).strong());
+            ui.add_space(2.0);
+            self.rule_choice(ui, at, "roof", &[tr!("Auto"), tr!("Side gable"), tr!("Front gable"), tr!("Half hip")]);
+        }
+        ui.add_space(8.0);
+        if ui.add_enabled(self.removable(at), egui::Button::new(theme::with_icon(Icon::Trash2, tr!("Take away")))).clicked() {
+            self.remove(at);
+        }
+    }
+
+    /// The choice of the room at `at`'s setting `key` (its first option:
+    /// as the house has it).
+    fn rule_choice(&mut self, ui: &mut Ui, at: [i32; 3], key: &str, options: &[&str]) {
+        let name = massif_core::house::rule_key(at, key);
+        let pick = self.building.params.get(&name).copied().unwrap_or_default() as usize;
+        let on: Vec<_> = (0..options.len()).map(|i| i == pick).collect();
+        if let Some(i) = widgets::button_group(ui, key, options, &on) {
+            self.change(|b| {
+                if i == 0 {
+                    b.params.remove(&name);
+                } else {
+                    b.params.insert(name, i as f32);
+                }
+            });
+        }
+    }
+
+    /// The whole house's settings: where to start from, its style, a new
+    /// roof, facade or interior, its cells' size, jetty and dormer.
+    fn house_panel(&mut self, ui: &mut Ui) {
+        let pal = Palette::of(ui);
+        ui.label(RichText::new(tr!("Start from")).strong());
+        ui.add_space(2.0);
+        let mut chosen = None;
+        egui::Grid::new("designer presets").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+            for (k, cells) in PRESETS.into_iter().enumerate() {
+                if preset_tile(ui, preset_name(k), cells).clicked() {
+                    chosen = Some(cells);
+                }
+                if k % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+        if let Some(cells) = chosen {
+            self.preset(cells);
+        }
+        ui.add_space(8.0);
+        widgets::well(ui, |ui| {
+            widgets::row(ui, tr!("Wealth"), |ui| {
+                let w = self.building.params.get("wealth").copied().unwrap_or(2.0);
+                let on = [w < 1.75, (1.75..2.5).contains(&w), w >= 2.5];
+                if let Some(i) = widgets::button_group(ui, "designer style", &[tr!("Poor"), tr!("Modest"), tr!("Rich")], &on) {
+                    self.change(|b| {
+                        b.params.insert("wealth".into(), [1.0, 2.0, 3.0][i]);
+                    });
+                }
+            });
+            widgets::row(ui, tr!("New"), |ui| {
+                let dice = theme::glyph(Icon::Dices);
+                let roll = (ui.input(|i| i.time) * 1000.0) as u64;
+                // (From the right: Roof, Facade, Interior read left to right.)
+                if button(ui, format!("{dice} {}", tr!("Interior"))).on_hover_text(tr!("Its rooms given other uses")).clicked() {
+                    self.change(|b| {
+                        let rooms: Vec<[i32; 3]> = b.cells.iter().filter(|c| c.kind == CellKind::Room).map(|c| c.at).collect();
+                        for (n, at) in rooms.into_iter().enumerate() {
+                            let pick = scramble(roll ^ (n as u64).wrapping_mul(0x9e37_79b9)) % 3;
+                            let key = massif_core::house::rule_key(at, "use");
+                            if pick == 0 {
+                                b.params.remove(&key);
+                            } else {
+                                b.params.insert(key, pick as f32);
+                            }
+                        }
+                    });
+                }
+                if button(ui, format!("{dice} {}", tr!("Facade"))).on_hover_text(tr!("Other timbers, infill, stone and shutters")).clicked() {
+                    self.change(|b| b.seed = scramble(b.seed ^ roll));
+                }
+                if button(ui, format!("{dice} {}", tr!("Roof"))).on_hover_text(tr!("Another shape of roof over the whole house")).clicked() {
+                    self.change(|b| {
+                        let now = b.params.get("roof").copied().unwrap_or_default() as u64;
+                        let next = (now + 1 + roll % 3) % 4;
+                        b.params.retain(|k, _| !(k.starts_with("cell.") && k.ends_with(".roof")));
+                        if next == 0 {
+                            b.params.remove("roof");
+                        } else {
+                            b.params.insert("roof".into(), next as f32);
+                        }
+                    });
+                }
+            });
+            widgets::row(ui, tr!("Cell size"), |ui| {
+                let on: Vec<_> = (5..=8).map(|n| n == self.building.cell[0]).collect();
+                if let Some(i) = widgets::button_group(ui, "pitch", &["5", "6", "7", "8"], &on) {
+                    self.change(|b| {
+                        b.cell[0] = 5 + i as i32;
+                        b.cell[2] = b.cell[0];
+                    });
+                    self.preview = None;
+                }
+            });
+            for (key, label) in [("jetty", tr!("Jetty")), ("dormer", tr!("Dormer"))] {
+                widgets::row(ui, label, |ui| {
+                    let mut on = self.building.params.get(key).map_or(key == "dormer" && self.building.params.get("wealth").is_some_and(|w| *w >= 2.5), |v| *v > 0.0);
+                    if widgets::switch(ui, &mut on).changed() {
+                        self.change(|b| {
+                            b.params.insert(key.into(), if on { 1.0 } else { 0.0 });
+                        });
+                    }
+                });
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new(tr!("Select a room to change its walls, windows and roof.")).size(11.5).color(pal.weak));
+    }
+}
+
+/// A preset to start from: its cells drawn small in three-quarter view over
+/// its name. Clicked: lay it out.
+fn preset_tile(ui: &mut Ui, name: &str, cells: &[[i32; 3]]) -> egui::Response {
+    let pal = Palette::of(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(92.0, 70.0), egui::Sense::click());
+    let fill = if resp.hovered() { pal.header } else { pal.canvas };
+    ui.painter().rect(rect, theme::TILE_RADIUS, fill, Stroke::new(1.0, if resp.hovered() { pal.accent } else { pal.border }), StrokeKind::Inside);
+    let s = 7.0;
+    let (hx, hy) = (s * 0.866, s * 0.5);
+    let base = pos2(rect.center().x, rect.top() + 44.0);
+    let proj = |x: f32, y: f32, z: f32| pos2(base.x + (x - z) * hx, base.y + (x + z) * hy - y * s * 1.1);
+    let mut order: Vec<[i32; 3]> = cells.to_vec();
+    order.sort_by_key(|c| (c[0] + c[2], c[1]));
+    // (Centred on its middle, from the back to the front.)
+    let mx = cells.iter().map(|c| c[0]).max().unwrap_or(0) as f32 + 1.0;
+    let mz = cells.iter().map(|c| c[2]).max().unwrap_or(0) as f32 + 1.0;
+    let (ox, oz) = (mx / 2.0, mz / 2.0);
+    let has = |a: [i32; 3]| cells.contains(&a);
+    for c in order {
+        let (x, y, z) = (c[0] as f32 - ox, c[1] as f32, c[2] as f32 - oz);
+        let side = Stroke::new(1.0, pal.border);
+        if !has([c[0], c[1] + 1, c[2]]) {
+            ui.painter().add(egui::Shape::convex_polygon(vec![proj(x, y + 1.0, z), proj(x + 1.0, y + 1.0, z), proj(x + 1.0, y + 1.0, z + 1.0), proj(x, y + 1.0, z + 1.0)], pal.accent.gamma_multiply(0.75), side));
+        }
+        if !has([c[0], c[1], c[2] + 1]) {
+            ui.painter().add(egui::Shape::convex_polygon(vec![proj(x, y + 1.0, z + 1.0), proj(x + 1.0, y + 1.0, z + 1.0), proj(x + 1.0, y, z + 1.0), proj(x, y, z + 1.0)], pal.text.gamma_multiply(0.5), side));
+        }
+        if !has([c[0] + 1, c[1], c[2]]) {
+            ui.painter().add(egui::Shape::convex_polygon(vec![proj(x + 1.0, y + 1.0, z), proj(x + 1.0, y + 1.0, z + 1.0), proj(x + 1.0, y, z + 1.0), proj(x + 1.0, y, z)], pal.text.gamma_multiply(0.3), side));
+        }
+    }
+    ui.painter().text(pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, name, egui::FontId::proportional(11.5), pal.text);
+    resp
 }
 
 fn cell_label(k: CellKind) -> &'static str {
@@ -3165,128 +3538,182 @@ fn cell_label(k: CellKind) -> &'static str {
     }
 }
 
-fn kind_colour(k: CellKind, pal: &Palette) -> Color32 {
-    let a = pal.accent;
+/// A kind of cell in a row of choices.
+fn kind_name(k: CellKind) -> &'static str {
     match k {
-        CellKind::Room => a.gamma_multiply(0.55),
-        CellKind::Canopy => a.gamma_multiply(0.35),
-        CellKind::Arch => pal.weak.gamma_multiply(0.6),
-        CellKind::Garden => Color32::from_rgb(96, 150, 80),
-        CellKind::Terrace => pal.weak.gamma_multiply(0.35),
+        CellKind::Canopy => tr!("Covered"),
+        k => cell_label(k),
     }
 }
 
-/// The blocks of building `b` drawn in `rect`, seen from the south-east
-/// above (an isometric view, each block its three visible faces), on a
-/// flat stage of grass.
-type CellMarkers = Vec<([i32; 3], Pos2)>;
-fn draw_blocks(p: &egui::Painter, rect: Rect, b: &Building, turns: u8, level: i32) -> ([i32; 3], CellMarkers) {
-    let mut blocks = b.blocks();
-    let mut size = b.size();
-    let bounds = [0, 1, 2].map(|i| (blocks.iter().map(|(q, _)| q[i]).min().unwrap_or(0), blocks.iter().map(|(q, _)| q[i]).max().unwrap_or(0)));
-    let extent = bounds.map(|(l, r)| r - l + 1);
-    let mut view = b.clone();
-    view.turns = turns;
-    view.origin = [0; 3];
-    for ([x, _, z], s) in &mut blocks {
-        [*x, *z] = view.to_world(*x, *z);
-        *s = massif_core::settlements::turn_state(s, turns);
-    }
-    if turns % 2 == 1 {
-        size.swap(0, 2);
-    }
-    size[1] = extent[1];
-    // The stage: a plate of grass a block under the floor, two blocks wider.
-    for x in -2..size[0] + 2 {
-        for z in -2..size[2] + 2 {
-            blocks.push(([x, -1, z], "minecraft:grass_block".to_owned()));
+/// The box cell `at` of `b` takes in the Designer's view: its walls'
+/// blocks across, from its floor to the next, the cells of the same column
+/// of the grid as `home` at 0 across.
+fn cell_box(b: &Building, home: [i32; 3], at: [i32; 3]) -> ([f32; 3], [f32; 3]) {
+    let [cw, ch, cd] = b.cell;
+    let lo = [((at[0] - home[0]) * (cw - 1)) as f32, (at[1] * ch) as f32, ((at[2] - home[2]) * (cd - 1)) as f32];
+    (lo, [lo[0] + cw as f32, lo[1] + ch as f32, lo[2] + cd as f32])
+}
+
+/// What the pointer can be over in the view: a cell's box, or the roof's
+/// over the top of a column (`roof`: a click there adds a storey).
+#[derive(Debug, Clone, Copy)]
+struct Pick {
+    cell: [i32; 3],
+    lo: [f32; 3],
+    hi: [f32; 3],
+    roof: bool,
+}
+
+/// The boxes of `b`'s cells, and over each room or covered area with
+/// nothing on it the box its roof stands in, its eaves a block out. Cells
+/// side by side share a wall: their boxes meet in its middle.
+fn picks(b: &Building, home: [i32; 3]) -> Vec<Pick> {
+    let mut out = Vec::new();
+    let rise = (b.cell[0].min(b.cell[2]) / 2 + 1) as f32;
+    let has = |at: [i32; 3]| b.cells.iter().any(|o| o.at == at);
+    for c in &b.cells {
+        let (mut lo, mut hi) = cell_box(b, home, c.at);
+        let roofed = matches!(c.kind, CellKind::Room | CellKind::Canopy) && !has(add3(c.at, [0, 1, 0]));
+        // (Up to the shared walls' middles; out over the eaves elsewhere.)
+        let (mut rlo, mut rhi) = (lo, hi);
+        for a in [0, 2] {
+            let mut d = [0; 3];
+            d[a] = 1;
+            if has(add3(c.at, d)) {
+                hi[a] -= 0.5;
+                rhi[a] -= 0.5;
+            } else {
+                rhi[a] += 1.0;
+            }
+            d[a] = -1;
+            if has(add3(c.at, d)) {
+                lo[a] += 0.5;
+                rlo[a] += 0.5;
+            } else {
+                rlo[a] -= 1.0;
+            }
+        }
+        out.push(Pick { cell: c.at, lo, hi, roof: false });
+        if roofed {
+            out.push(Pick { cell: c.at, lo: [rlo[0], hi[1], rlo[2]], hi: [rhi[0], hi[1] + rise, rhi[2]], roof: true });
         }
     }
-    let span = (size[0] + size[2] + 4 + 2 * b.cell[0]) as f32;
-    let s = (rect.width() / (span * 0.9)).min(rect.height() / (span * 0.5 + size[1] as f32 + 1.0)).min(21.0);
-    let (hx, hy, hz) = (s * 0.866, s * 0.5, s);
-    let origin =
-        pos2(rect.center().x - (size[0] - size[2]) as f32 * hx * 0.5, rect.center().y + (size[1] as f32 * hz) * 0.45 - (size[0] + size[2]) as f32 * hy * 0.5);
-    let proj = |x: f32, y: f32, z: f32| pos2(origin.x + (x - z) * hx, origin.y + (x + z) * hy - y * hz);
-    blocks.sort_by_key(|(q, _)| (q[0] + q[2] + q[1], q[1]));
-    let solid: std::collections::HashSet<[i32; 3]> =
-        blocks.iter().filter(|(_, st)| !st.contains("pane") && !st.contains("fence") && !st.contains("poppy") && !st.contains("door")).map(|(q, _)| *q).collect();
-    for (q, state) in &blocks {
-        let [r, g, bl] = massif_core::objects::guess_color(state);
-        let base = Color32::from_rgb(r, g, bl);
-        let (x, y, z) = (q[0] as f32, q[1] as f32, q[2] as f32);
-        let thin = !solid.contains(q);
-        let shade = |c: Color32, k: f32| Color32::from_rgb((c.r() as f32 * k) as u8, (c.g() as f32 * k) as u8, (c.b() as f32 * k) as u8);
-        let base = if state.contains("lantern") {
-            Color32::from_rgb(255, 195, 96)
-        } else if state.contains("glass_pane") {
-            Color32::from_rgb(93, 126, 150)
-        } else {
-            base
-        };
-        let face = |verts: Vec<Pos2>, k| p.add(egui::Shape::convex_polygon(verts, shade(base, k), Stroke::NONE));
-        let cuboid = |a: f32, c: f32, y0: f32, y1: f32, d: f32, e: f32, full: bool| {
-            let (a, c, y0, y1, d, e) = (x + a, x + c, y + y0, y + y1, z + d, z + e);
-            if !full || !solid.contains(&[q[0], q[1] + 1, q[2]]) {
-                face(vec![proj(a, y1, d), proj(c, y1, d), proj(c, y1, e), proj(a, y1, e)], 1.0);
-            }
-            if !full || !solid.contains(&[q[0], q[1], q[2] + 1]) {
-                face(vec![proj(a, y1, e), proj(c, y1, e), proj(c, y0, e), proj(a, y0, e)], 0.82);
-            }
-            if !full || !solid.contains(&[q[0] + 1, q[1], q[2]]) {
-                face(vec![proj(c, y1, d), proj(c, y1, e), proj(c, y0, e), proj(c, y0, d)], 0.62);
-            }
-        };
-        let facing = |f: &str| state.contains(&format!("facing={f}"));
-        let top = state.contains("half=top") || state.contains("type=top");
-        let (lo, hi) = if top { (0.5, 1.0) } else { (0.0, 0.5) };
-        if state.contains("_stairs") || state.contains("_slab") {
-            cuboid(0., 1., lo, hi, 0., 1., false);
-            if state.contains("_stairs") {
-                cuboid(
-                    if facing("east") { 0.5 } else { 0. },
-                    if facing("west") { 0.5 } else { 1. },
-                    1. - hi,
-                    1. - lo,
-                    if facing("south") { 0.5 } else { 0. },
-                    if facing("north") { 0.5 } else { 1. },
-                    false,
-                );
-            }
-        } else if state.contains("_trapdoor") && state.contains("open=true") {
-            cuboid(
-                if facing("west") { 0.82 } else { 0. },
-                if facing("east") { 0.18 } else { 1. },
-                0.,
-                1.,
-                if facing("north") { 0.82 } else { 0. },
-                if facing("south") { 0.18 } else { 1. },
-                false,
-            );
-        } else if state.contains("lantern") || state.contains("_fence") {
-            cuboid(0.28, 0.72, 0., 1., 0.28, 0.72, false);
-        } else {
-            cuboid(0., 1., 0., 1., 0., 1., !thin);
+    out
+}
+
+/// The faces of a box: their corners counter-clockwise seen from outside,
+/// and the way out of each (up, down, east, west, south, north).
+fn box_faces(lo: [f32; 3], hi: [f32; 3]) -> [([[f32; 3]; 4], [i32; 3]); 6] {
+    let ([x0, y0, z0], [x1, y1, z1]) = (lo, hi);
+    [
+        ([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]], [0, 1, 0]),
+        ([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0, -1, 0]),
+        ([[x1, y1, z1], [x1, y0, z1], [x1, y0, z0], [x1, y1, z0]], [1, 0, 0]),
+        ([[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]], [-1, 0, 0]),
+        ([[x0, y1, z1], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1]], [0, 0, 1]),
+        ([[x1, y1, z0], [x1, y0, z0], [x0, y0, z0], [x0, y1, z0]], [0, 0, -1]),
+    ]
+}
+
+/// A face's corners on screen if it is turned to the eye, and how near the
+/// eye each is.
+fn facing(project: &impl Fn([f32; 3]) -> Option<(Pos2, f32)>, corners: &[[f32; 3]; 4]) -> Option<([Pos2; 4], [f32; 4])> {
+    let q = [project(corners[0])?, project(corners[1])?, project(corners[2])?, project(corners[3])?];
+    let pts = q.map(|(p, _)| p);
+    // (Counter-clockwise seen from outside: clockwise in the screen's
+    // points, y down, when it faces the eye.)
+    let area: f32 = (0..4).map(|i| pts[i].x * pts[(i + 1) % 4].y - pts[(i + 1) % 4].x * pts[i].y).sum();
+    (area < 0.0).then(|| (pts, q.map(|(_, d)| d)))
+}
+
+/// How near the eye the face `pts`, `depth` is under the point `at` on
+/// screen, if `at` is on it: read across the triangle it is in.
+fn depth_under(pts: &[Pos2; 4], depth: &[f32; 4], at: Pos2) -> Option<f32> {
+    for [i, j, k] in [[0, 1, 2], [0, 2, 3]] {
+        let (a, b, c) = (pts[i], pts[j], pts[k]);
+        let d = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if d.abs() < 1e-6 {
+            continue;
+        }
+        let u = ((b.x - at.x) * (c.y - at.y) - (c.x - at.x) * (b.y - at.y)) / d;
+        let v = ((c.x - at.x) * (a.y - at.y) - (a.x - at.x) * (c.y - at.y)) / d;
+        let w = 1.0 - u - v;
+        if u >= -1e-4 && v >= -1e-4 && w >= -1e-4 {
+            return Some(u * depth[i] + v * depth[j] + w * depth[k]);
         }
     }
-    let (lo, hi) = b.cell_bounds();
-    let mut markers = Vec::new();
-    for x in lo[0] - 1..=hi[0] + 1 {
-        for z in lo[2] - 1..=hi[2] + 1 {
-            let (px, pz) = (b.cell[0] - 1, b.cell[2] - 1);
-            let [u, v] = view.to_world((x - lo[0]) * px + px / 2, (z - lo[2]) * pz + pz / 2);
-            // A cell behind the house would sit in the air over its roof:
-            // it is added from the plan instead.
-            if u < 0 || v < 0 {
+    None
+}
+
+/// The face the pointer at `at` is over: the nearest of those turned to the
+/// eye, but for the faces between two cells. Gives the pick's index and the
+/// way out of the face (up for a roof's).
+fn hit(picks: &[Pick], b: &Building, project: &impl Fn([f32; 3]) -> Option<(Pos2, f32)>, at: Pos2) -> Option<(usize, [i32; 3])> {
+    let mut best: Option<(f32, usize, [i32; 3])> = None;
+    for (k, p) in picks.iter().enumerate() {
+        for (corners, out) in box_faces(p.lo, p.hi) {
+            if out[1] < 0 || (!p.roof && b.cells.iter().any(|c| c.at == add3(p.cell, out))) {
                 continue;
             }
-            let q = proj(u as f32 + 0.5, (level * b.cell[1] + 1) as f32, v as f32 + 0.5);
-            if rect.shrink(12.).contains(q) {
-                markers.push(([x, level, z], q));
+            let Some((pts, depths)) = facing(project, &corners) else { continue };
+            let Some(depth) = depth_under(&pts, &depths, at) else { continue };
+            if best.is_none_or(|(d, ..)| depth > d) {
+                best = Some((depth, k, if p.roof { [0, 1, 0] } else { out }));
             }
         }
     }
-    (extent, markers)
+    best.map(|(_, k, out)| (k, out))
+}
+
+/// A box drawn over the view: its faces turned to the eye.
+fn outline(painter: &egui::Painter, project: &impl Fn([f32; 3]) -> Option<(Pos2, f32)>, lo: [f32; 3], hi: [f32; 3], fill: Color32, stroke: Stroke) {
+    for (corners, _) in box_faces(lo, hi) {
+        if let Some((pts, _)) = facing(project, &corners) {
+            painter.add(egui::Shape::convex_polygon(pts.to_vec(), fill, stroke));
+        }
+    }
+}
+
+/// The blocks of `b` as the Designer's view draws them, on a plate of grass
+/// a block under its floor, in the view's space (see [`cell_box`]), their
+/// textures in `cat`.
+fn house_model(ctx: &egui::Context, b: &Building, home: [i32; 3], cat: Option<&massif_assets::Catalogue>) -> crate::tree_view::Model {
+    let blocks: Vec<([i32; 3], String)> = b.blocks().into_iter().filter(|(q, _)| q[1] >= -1).collect();
+    let (lo, _) = b.cell_bounds();
+    let [cw, ch, cd] = b.cell;
+    let (mut mn, mut mx) = ([0; 3], [0; 3]);
+    for (k, (q, _)) in blocks.iter().enumerate() {
+        for a in 0..3 {
+            mn[a] = if k == 0 { q[a] } else { mn[a].min(q[a]) };
+            mx[a] = if k == 0 { q[a] } else { mx[a].max(q[a]) };
+        }
+    }
+    // (Three blocks of grass round it.)
+    let (mn, mx) = ([mn[0] - 3, -1, mn[2] - 3], [mx[0] + 3, mx[1].max(0), mx[2] + 3]);
+    let size = [0, 1, 2].map(|a| (mx[a] - mn[a] + 1) as usize);
+    let index = |q: [i32; 3]| (q[0] - mn[0]) as usize + (q[2] - mn[2]) as usize * size[0] + (q[1] - mn[1]) as usize * size[0] * size[2];
+    let mut palette = vec!["minecraft:air".to_owned(), "minecraft:grass_block[snowy=false]".to_owned()];
+    let mut states: std::collections::HashMap<&str, u16> = std::collections::HashMap::new();
+    let mut cells = vec![0u16; size[0] * size[1] * size[2]];
+    for x in mn[0]..=mx[0] {
+        for z in mn[2]..=mx[2] {
+            cells[index([x, -1, z])] = 1;
+        }
+    }
+    for (q, state) in &blocks {
+        let k = *states.entry(state.as_str()).or_insert_with(|| {
+            palette.push(state.clone());
+            (palette.len() - 1) as u16
+        });
+        cells[index(*q)] = k;
+    }
+    let mut def = massif_core::objects::ObjectDef::new("house", size.map(|s| s as u16), palette, cells);
+    def.anchor = [0, 1, 0];
+    let mut model = crate::tree_view::blocks(ctx, &def, cat);
+    // (Its blocks from the plate's corner, the house's floor at 0.)
+    model.translate([(mn[0] + (lo[0] - home[0]) * (cw - 1)) as f32, (lo[1] * ch) as f32, (mn[2] + (lo[2] - home[2]) * (cd - 1)) as f32]);
+    model
 }
 
 /// Put the Designer's building in place of the map's, as one step to undo.
@@ -3351,21 +3778,73 @@ pub fn assets() -> Vec<(&'static str, crate::asset_library::Source, Vec<AssetEnt
 #[cfg(test)]
 mod cell_editor_tests {
     use super::*;
+
+    fn house() -> Designer {
+        Designer::new(Building::new(7, [0; 3], BuildingSource::Architecture { pack: String::new(), style: "House".into() }))
+    }
+
     #[test]
-    fn only_adjacent_or_supported_cells_and_undo() {
-        let b = Building::new(7, [0; 3], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
-        let mut d = Designer::new(b.clone());
-        d.choose([3, 0, 0]);
-        d.choose([1, 1, 0]);
+    fn cells_go_beside_on_the_ground_and_up_on_rooms_and_undo_and_redo() {
+        let mut d = house();
+        let b = d.building.clone();
+        let first = b.cells[0].at;
+        // Not apart from the house, nor in the air.
+        d.add([first[0] + 3, 0, first[2]], first);
+        d.add([first[0] + 1, 1, first[2]], first);
         assert_eq!(b, d.building);
-        d.choose([-1, 0, 0]);
+        d.add([first[0] - 1, 0, first[2]], first);
         assert_eq!(d.building.size(), [9, 5, 5]);
-        d.choose([-1, 1, 0]);
-        assert!(!d.removable([-1, 0, 0]));
-        assert!(d.removable([-1, 1, 0]));
+        // A storey takes after the room under it.
+        d.building.params.insert(massif_core::house::rule_key([first[0] - 1, 0, first[2]], "windows"), 2.0);
+        d.add([first[0] - 1, 1, first[2]], [first[0] - 1, 0, first[2]]);
+        assert_eq!(d.building.params.get(&massif_core::house::rule_key([first[0] - 1, 1, first[2]], "windows")), Some(&2.0));
+        assert!(!d.removable([first[0] - 1, 0, first[2]]));
+        assert!(d.removable([first[0] - 1, 1, first[2]]));
         assert_eq!(d.undo.len(), 2);
-        d.building = d.undo.pop().unwrap();
-        assert!(d.removable([-1, 0, 0]));
-        assert_eq!(d.undo.pop().unwrap(), b);
+        d.step_back();
+        d.step_back();
+        assert_eq!(d.building, b);
+        d.step_forward();
+        assert_eq!(d.building.size(), [9, 5, 5]);
+        // A garden carries nothing; a terrace is only up.
+        d.kind = CellKind::Garden;
+        d.add([first[0], 0, first[2] + 1], first);
+        assert_eq!(d.kind_at([first[0], 0, first[2] + 1]), Some(CellKind::Garden));
+        assert!(!d.can_add([first[0], 1, first[2] + 1]));
+        d.kind = CellKind::Terrace;
+        assert!(!d.can_add([first[0] + 1, 0, first[2]]));
+        assert!(d.can_add([first[0], 1, first[2]]));
+    }
+
+    #[test]
+    fn a_roof_dragged_up_raises_its_column_by_storeys() {
+        let mut d = house();
+        let at = d.building.cells[0].at;
+        d.raise = Some(Raise { before: d.building.clone(), column: at, from: 0.0, step: 10.0 });
+        d.raise_to(3);
+        assert_eq!(d.building.cells.len(), 4);
+        d.raise_to(1);
+        assert_eq!(d.building.cells.len(), 2, "back down");
+        d.raise_to(20);
+        assert_eq!(d.building.cells.iter().map(|c| c.at[1]).max(), Some(TOP_STOREY));
+    }
+
+    /// Seen from the south-east above (x and z towards the eye), a point
+    /// on a face picks it: the roof over a room adds a storey, a wall a
+    /// cell beside, and a wall between two cells is inside the house.
+    #[test]
+    fn the_pointer_picks_the_nearest_face_turned_to_it() {
+        let mut d = house();
+        let at = d.building.cells[0].at;
+        d.add([at[0] + 1, 0, at[2]], at);
+        let project = |p: [f32; 3]| Some((pos2((p[0] - p[2]) * 8.66 + 400.0, (p[0] + p[2]) * 5.0 - p[1] * 10.0 + 300.0), p[0] + p[1] + p[2]));
+        let picks = picks(&d.building, d.home);
+        let pick_at = |p: [f32; 3]| hit(&picks, &d.building, &project, project(p).unwrap().0).map(|(k, out)| (picks[k].cell, out));
+        let (lo, hi) = cell_box(&d.building, d.home, at);
+        let [cx, cz] = [(lo[0] + hi[0]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        assert_eq!(pick_at([lo[0] + 1.0, hi[1] + 2.0, cz]), Some((at, [0, 1, 0])), "its roof");
+        assert_eq!(pick_at([cx, 2.0, hi[2]]), Some((at, [0, 0, 1])), "its south wall");
+        let (lo2, hi2) = cell_box(&d.building, d.home, [at[0] + 1, 0, at[2]]);
+        assert_eq!(pick_at([hi2[0], 2.0, (lo2[2] + hi2[2]) / 2.0]), Some(([at[0] + 1, 0, at[2]], [1, 0, 0])), "the east wall of the cell beside");
     }
 }

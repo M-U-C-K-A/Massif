@@ -383,6 +383,62 @@ impl Model {
         painter.add(Shape::Mesh(mesh));
     }
 
+    /// Moved by `d` blocks, with what the camera centres on.
+    pub fn translate(&mut self, d: V3) {
+        for p in &mut self.pos {
+            *p = add(*p, d);
+        }
+        for b in &mut self.bands {
+            for p in &mut b.pts {
+                p.0 = add(p.0, d);
+            }
+        }
+        self.centre = add(self.centre, d);
+        self.floor_at = [self.floor_at[0] + d[0], self.floor_at[1] + d[2], self.floor_at[2]];
+        *self.last.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// What the camera centres on, and how far the model reaches from it
+    /// across and up.
+    pub fn framing(&self) -> (V3, f32, f32) {
+        (self.centre, self.radius, self.half_height)
+    }
+
+    /// Framed as `framing` says (see [`framing`](Self::framing)) rather
+    /// than as its own blocks would be: to keep the camera where it was.
+    pub fn frame_as(&mut self, (centre, radius, half_height): (V3, f32, f32)) {
+        (self.centre, self.radius, self.half_height) = (centre, radius, half_height);
+        *self.last.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Where a point of the model shows in `rect` as [`paint`](Self::paint)
+    /// lays it out for `view`, and how near the eye it is (more is nearer);
+    /// `None` when it is behind the eye. To find what the pointer is over.
+    pub fn projector(&self, rect: Rect, view: View) -> impl Fn(V3) -> Option<(Pos2, f32)> + use<> {
+        let (sy, cy) = view.yaw.sin_cos();
+        let (sp, cp) = view.pitch.sin_cos();
+        let c = self.centre;
+        let mid = rect.center();
+        let tan = (FOV * 0.5).tan();
+        let aspect = rect.width() / rect.height().max(1.0);
+        let tall = self.half_height * cp.abs() + self.radius * sp.abs();
+        let back = (tall / (0.85 * tan)).max(self.radius / (0.92 * tan * aspect)) + self.radius;
+        let distance = back / view.zoom;
+        let focal = rect.height() * 0.5 / tan;
+        let pan = [view.pan[0] * distance * tan, view.pan[1] * distance * tan];
+        let near = (distance * 0.02).max(0.05);
+        move |p: V3| {
+            let (x, y, z) = (p[0] - c[0], p[1] - c[1], p[2] - c[2]);
+            let (xr, zr) = (x * cy + z * sy, -x * sy + z * cy);
+            let v = [xr - pan[0], y * cp - zr * sp - pan[1], zr * cp + y * sp];
+            if v[2] > distance - near {
+                return None;
+            }
+            let k = focal / (distance - v[2]);
+            Some((pos2(mid.x + v[0] * k, mid.y - v[1] * k), v[2]))
+        }
+    }
+
     /// Its mesh as `turn` turns it and `to_screen` lays it out, `scale`
     /// pixels a block where the tree stands; what is turned nearer than
     /// `near_z` left out.

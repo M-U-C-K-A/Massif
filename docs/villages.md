@@ -234,27 +234,44 @@ Every change is one step of World's history: **⌘Z** takes it back.
 ## The Building Designer
 
 **Building Designer…** opens a window on a copy of one building, its seed,
-wealth, turn and settings kept. On the left, the building's cells floor by
-floor, the plan as large as the building: pick a **Floor**; a **+** beside
-a cell (or over one below) adds a cell there, a click on a cell selects it
-and the right button takes it away (never the last, one that carries
-another, nor one that would cut the house in two). The kinds of cell
-(**Room**, **Covered area**, **Arch**, **Garden**, **Terrace**) turn the
-selected one into another; for each room its **Wall** (Auto, Oak,
-Calcite, Stone), its **Windows** (Auto, none, short, tall), its **Roof**
-(Auto, a ridge along X or Z, a **Half hip**) and its use (Kitchen,
-Bedroom); **Remove cell** takes it away. For the whole house, the **Cell
-width** (5 × 5 to 8 × 8: two cells of 5 make 9 × 5 on the ground, two of
-8 make 15 × 8), a **Jetty** (the top storey a block out front and back,
-over a storey of the same plan) and a **Dormer** (on its own for rich
-houses on a wide enough slope), then its **Type**, **Wealth** and
-**Seed**. On the right, the building's blocks (slabs, stairs, shutters and
-lanterns as they are) turned with the arrows, its size **Floor plan** and
-**With roof** (porch, chimney and what hangs on it included), width ×
-depth × height. A cell added on the left or at the back keeps the others
-where they stand on the map, turned or not. **Undo** takes back the
-window's last change; **Apply to the building** puts it on the map as one
-step of World's history; **Close** leaves the map as it was. A terrace
+wealth, turn and settings kept, its blocks in 3D as the game draws them
+(slabs, stairs, shutters and lanterns as they are, in the game's textures
+when Minecraft is installed). Drag to turn the view, right-drag (or Shift
+and drag) to move it, scroll to zoom. You build on the house itself, as in
+a building game:
+
+- **Build** (the default): the pointer shows the cell it is over and,
+  in the accent colour, where a click adds one. A click on a wall adds a
+  cell beside it, on a roof a storey over it; the right button takes a
+  cell away (never the last, one that carries another, nor one that
+  would cut the house in two). A roof dragged up raises its column a
+  storey for each step of the pointer. A storey takes after the room
+  under it (its walls, windows and use), a cell beside after the one it
+  is added to; walls and roofs follow by themselves. Beside **Build**,
+  what a click adds: **Room**, **Covered** (posts and a roof), **Arch**,
+  **Garden** (on the ground) or **Terrace** (over a room; a garden up
+  there is a terrace).
+- **Select**: a click picks a cell, and only its settings show beside
+  the view: its **Kind**, and for a room its **Wall** (Auto, Oak,
+  Calcite, Stone), **Windows** (Auto, none, short, tall), use (Kitchen,
+  Bedroom) and, at the top, its **Roof** (Auto, **Side gable**: the ridge
+  along the front, **Front gable**: from the front to the back, **Half
+  hip**); **Take away** removes it. The cross goes back to the house.
+
+With no cell picked, the settings are the whole house's: **Start from**
+lays it out anew (Small, Medium, Long, Corner, Tall, Large), its
+**Wealth** (Poor, Modest, Rich: a plinth of cobblestone or a ground
+floor of stone, oak or deepslate tiles), **New** draws another **Roof**
+(its shape over the whole house), **Facade** (timbers, infill, stone,
+shutters) or **Interior** (the rooms' uses), the **Cell size** (5 to 8:
+two cells of 5 make 9 × 5 on the ground, two of 8 make 15 × 8), a
+**Jetty** (the top storey a block out front and back, over a storey of
+the same plan) and a **Dormer** (on its own for rich houses on a wide
+enough slope). A cell added on the west or the north keeps the others
+where they stand on the map, turned or not. Every change is a step:
+**Undo** and **Redo** (**⌘Z**, **⇧⌘Z**) go through the window's changes;
+**Apply to the building** puts it on the map as one step of World's
+history; **Close** leaves the map as it was. A terrace
 over a room takes the roof's place there, with a door from the room
 beside it; every storey under the top one is of stone.
 

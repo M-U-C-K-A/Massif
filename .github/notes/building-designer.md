@@ -1,0 +1,3 @@
+**A Building Designer you build on directly**
+
+The Building Designer now shows the house in 3D, in the game's textures, and you build on the house itself instead of filling in floors: a click on a wall adds a room beside it, a click on a roof adds a storey that takes after the room under it, the right button takes one away, and dragging a roof up adds several storeys at once. Walls and roofs follow by themselves. Select picks a single room to change only its walls, windows, use or roof; with nothing picked you get the whole house: six sizes to start from, a style, and buttons that draw a new roof, facade or interior. Every change can be undone and redone, with ⌘Z and ⇧⌘Z too.

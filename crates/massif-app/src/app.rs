@@ -1560,6 +1560,15 @@ impl MassifApp {
         &self.tools
     }
 
+    /// The Building Designer if it is open, for tests outside this module.
+    #[cfg(test)]
+    pub fn designer_for_tests(&mut self) -> Option<&mut crate::settlements_ui::Designer> {
+        match &mut self.dialog {
+            Some(Dialog::BuildingDesigner(d)) => Some(d),
+            _ => None,
+        }
+    }
+
     /// An app for tests: no persistence, a small world.
     #[cfg(test)]
     pub fn for_tests(world: World) -> Self {
@@ -7573,8 +7582,9 @@ impl MassifApp {
             Dialog::BuildingDesigner(mut designer) => {
                 use crate::settlements_ui::DesignerAction;
                 let mut action = DesignerAction::Keep;
+                let catalogue = self.blocks.catalogue.clone();
                 let response = modal(ctx, "building designer").show(ctx, |ui| {
-                    action = designer.ui(ui);
+                    action = designer.ui(ui, catalogue.as_deref());
                 });
                 if response.should_close() {
                     keep = false;

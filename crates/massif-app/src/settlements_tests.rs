@@ -288,7 +288,7 @@ fn the_building_designer_edits_one_building() {
     let mut d = crate::settlements_ui::Designer::new(s.buildings[0].clone());
     d.building.cells.push(massif_core::settlements::Cell { at: [0, 1, 0], kind: massif_core::settlements::CellKind::Room });
     d.building.cells.push(massif_core::settlements::Cell { at: [1, 0, 1], kind: massif_core::settlements::CellKind::Garden });
-    h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(d.clone())));
+    h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(crate::settlements_ui::Designer::new(d.building.clone()))));
     h.run_steps(4);
     save(&mut h, "building-designer");
     let steps = h.state().doc.history.undo_count();
@@ -1873,12 +1873,11 @@ fn the_building_designer_grows_round_its_rooms() {
         let mut d = crate::settlements_ui::Designer::new(initial);
         d.building.seed = 2;
         d.building.params.insert("wealth".into(), 3.0);
-        h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(d.clone())));
+        h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(crate::settlements_ui::Designer::new(d.building.clone()))));
         h.run_steps(5);
         save(&mut h, "designer-grow-1");
         d.building.cells.push(Cell { at: [1, 1, 0], kind: CellKind::Room });
         d.building.cells.push(Cell { at: [0, 1, 0], kind: CellKind::Terrace });
-        d.floor = 1;
         d.selected = Some([1, 1, 0]);
         h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(d)));
         h.run_steps(5);
@@ -3046,4 +3045,95 @@ fn an_alpine_village_in_a_forest() {
     if let Some(at) = dirt.iter().max_by_key(|p| count(&dirt, p, 5) - 3 * count(&gravel, p, 5)).copied() {
         shot3d(&mut h, [at[0] as f64, at[1] as f64 + 1.0, at[2] as f64], 20.0, 0.6, 0.5, "forest-lane");
     }
+}
+
+/// The Building Designer as the user opens it on a house of a fresh
+/// Medieval village (the Building panel's button): a click on a roof adds
+/// a storey, a room like the one under it; Select, a click on that room
+/// and its Roof's Front gable turn its ridge; Apply puts the house on the
+/// map. With MASSIF_SNAPSHOT_DIR, the window at each step (`designer-*`),
+/// in the game's textures if Minecraft is installed.
+#[test]
+fn building_designer_on_a_village_house() {
+    use massif_core::settlements::CellKind;
+    builtin_packs_dir();
+    let cat = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    let mut h = app(Tool::Structure);
+    h.state_mut().blocks.catalogue = cat;
+    h.set_size(egui::vec2(1600.0, 900.0));
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Plains, relief: 120.0, seed: 1, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+    }
+    h.run_steps(4);
+    new_village_of(&mut h, "Medieval");
+    zoom(&mut h, 1.6, [230.0, 250.0]);
+    h.run_steps(3);
+    click(&mut h, 230.0, 250.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 120);
+    let house = settlements(&h).buildings.iter().find(|b| b.village == Some(vid) && b.params.contains_key("pack house")).expect("a house of cells").clone();
+    h.state_mut().tools.select(Tool::Selection);
+    h.state_mut().tools.settle.selected = vec![Item::Building(house.id)];
+    zoom(&mut h, 6.0, house.footprint().centre());
+    h.run_steps(4);
+    // (Tool Settings scrolled down to the button, as the user would.)
+    h.get_by_label_contains("Building Designer").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label_contains("Building Designer").click();
+    h.run_steps(6);
+    assert!(h.state_mut().designer_for_tests().is_some(), "the Designer is open");
+    save(&mut h, "designer-open");
+    // Where cell `at`'s roof shows; a click there.
+    let roof = |h: &mut Harness<'_, MassifApp>, at: [i32; 3]| {
+        let d = h.state_mut().designer_for_tests().unwrap();
+        d.screen_of(d.roof_of(at)).expect("the roof on screen")
+    };
+    let click_at = |h: &mut Harness<'_, MassifApp>, p: Pos2| {
+        h.event(egui::Event::PointerMoved(p));
+        h.step();
+        super::tests::click_on(h, p, PointerButton::Primary);
+        h.run_steps(4);
+    };
+    let top = house.cells.iter().filter(|c| c.kind == CellKind::Room && !house.cells.iter().any(|o| o.at == [c.at[0], c.at[1] + 1, c.at[2]])).map(|c| c.at).max_by_key(|a| (a[1], a[0] + a[2])).unwrap();
+    let p = roof(&mut h, top);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(2);
+    save(&mut h, "designer-hover");
+    click_at(&mut h, p);
+    let d = h.state_mut().designer_for_tests().unwrap();
+    assert_eq!(d.building.cells.len(), house.cells.len() + 1, "a click on a roof adds a storey");
+    let new = *d.building.cells.iter().find(|c| !house.cells.iter().any(|o| o.at == c.at)).unwrap();
+    assert_eq!(new.kind, CellKind::Room);
+    assert!(new.at[1] > 0 && d.building.cells.iter().any(|c| c.at == [new.at[0], new.at[1] - 1, new.at[2]] && c.kind == CellKind::Room), "over a room: {new:?}");
+    save(&mut h, "designer-storey");
+    // Select, the new room, its roof.
+    h.state_mut().designer_for_tests().unwrap().tool = crate::settlements_ui::DesignTool::Select;
+    h.run_steps(2);
+    let p = roof(&mut h, new.at);
+    click_at(&mut h, p);
+    assert_eq!(h.state_mut().designer_for_tests().unwrap().selected, Some(new.at), "the room picked");
+    // Its ridge from the front to the back (Auto: along the front).
+    let before = h.state_mut().designer_for_tests().unwrap().building.blocks();
+    h.get_by_label("Front gable").click();
+    h.run_steps(4);
+    let key = massif_core::house::rule_key(new.at, "roof");
+    let d = h.state_mut().designer_for_tests().unwrap();
+    assert_eq!(d.building.params.get(&key), Some(&2.0));
+    assert_ne!(d.building.blocks(), before, "another roof");
+    save(&mut h, "designer-roof");
+    h.get_by_label("Apply to the building").click();
+    h.run_steps(4);
+    assert!(h.state_mut().designer_for_tests().is_none(), "closed");
+    let applied = settlements(&h).building(house.id).unwrap().clone();
+    assert_eq!(applied.cells.len(), house.cells.len() + 1);
+    assert_eq!(applied.params.get(&key), Some(&2.0));
+    assert!(!applied.params.contains_key("pack house"), "the user's now");
 }
