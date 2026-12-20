@@ -350,7 +350,7 @@ pub fn commit(doc: &mut Document, label: &str, s: Settlements) -> bool {
     let mut s = s;
     let before = &doc.dimension().settlements;
     let still: Vec<Id> = s.villages.iter().filter(|v| before.village(v.id).is_some_and(|b| b.outline == v.outline)).map(|v| v.id).collect();
-    for b in s.buildings.iter_mut().filter(|b| b.model.is_some() && !b.moved && b.village.is_some_and(|v| still.contains(&v))) {
+    for b in s.buildings.iter_mut().filter(|b| b.of_pack() && !b.moved && b.village.is_some_and(|v| still.contains(&v))) {
         if before.building(b.id).is_some_and(|o| o.origin != b.origin || o.turns != b.turns) {
             b.moved = true;
         }
@@ -1090,7 +1090,7 @@ pub fn build_village(doc: &Document, tools: &mut ToolState, vid: Id) -> Feedback
 /// Whether building `b` of a village is laid again when its village is
 /// built again: one it built, neither locked nor moved by hand.
 fn rebuilt(b: &Building) -> bool {
-    b.model.is_some() && !b.locked && !b.moved
+    b.of_pack() && !b.locked && !b.moved
 }
 
 /// The recipe and the mask of a part of village `v` built with `pack`:
@@ -1122,6 +1122,9 @@ fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], de
             params.street_width = Some(w);
         }
         params.gardens = v.settings.gardens;
+        // Its houses editable (of cells, the pack's grammar), built by
+        // hand (the pack's models) or both, where its pack has both.
+        params.house_kind = Some(v.settings.houses.clone().unwrap_or_else(|| "editable".into()));
         // As many houses as the outline holds, not its bounds.
         if !params.houses_by_hand {
             let area = area_of(outline) - holes.iter().map(|h| area_of(h)).sum::<f64>();
@@ -1215,6 +1218,48 @@ pub fn streets_of(st: &massif_core::structures::Structure) -> Vec<[i32; 2]> {
     massif_core::settlements::street_lines(&cells, 4)
 }
 
+/// The houses of the Medieval pack's grammar at each of their four turns:
+/// each one's name, turn, size and blocks from the corner of their box,
+/// and that corner as the house lays it from its origin.
+type Shapes = Vec<(String, u8, [i32; 3], std::collections::HashSet<[i32; 3]>, [i32; 3])>;
+
+fn grammar_shapes() -> &'static Shapes {
+    static SHAPES: std::sync::OnceLock<Shapes> = std::sync::OnceLock::new();
+    SHAPES.get_or_init(|| {
+        let mut out = Vec::new();
+        for (name, mut b) in massif_structures::village::medieval::grammar_houses() {
+            for turns in 0..4 {
+                b.turns = turns;
+                let at = b.world_blocks();
+                let lo = [0, 1, 2].map(|a| at.iter().map(|(q, _)| q[a]).min().unwrap_or(0));
+                let hi = [0, 1, 2].map(|a| at.iter().map(|(q, _)| q[a]).max().unwrap_or(0));
+                let set = at.iter().map(|(q, _)| [q[0] - lo[0], q[1] - lo[1], q[2] - lo[2]]).collect();
+                out.push((name.clone(), turns, [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1], set, lo));
+            }
+        }
+        out
+    })
+}
+
+/// Piece `p` as a house of cells, if its pack drew it from the Medieval
+/// pack's house grammar: the same blocks, which the Building Designer and
+/// Reroll then work on. The grammar's house that lays every block it has
+/// where the piece has one (a piece may hold a block of path at its door
+/// too), at one of its four turns, else it stays a model.
+fn cell_house(p: &Piece) -> Option<Building> {
+    if p.template != "house" {
+        return None;
+    }
+    let want: std::collections::HashSet<[i32; 3]> = p.model.blocks.iter().map(|k| [k[0] as i32, k[1] as i32, k[2] as i32]).collect();
+    let size = [0, 1, 2].map(|a| want.iter().map(|q| q[a]).max().unwrap_or(0) + 1);
+    let (name, turns, _, _, lo) = grammar_shapes().iter().filter(|(_, _, s, set, _)| *s == size && set.len() * 10 >= want.len() * 9).find(|(_, _, _, set, _)| set.is_subset(&want))?;
+    let mut b = massif_structures::village::medieval::grammar_house(name)?;
+    b.turns = *turns;
+    b.origin = [p.min[0] - lo[0], p.min[1] - lo[1], p.min[2] - lo[2]];
+    b.params.insert("pack house".into(), 1.0);
+    Some(b)
+}
+
 /// Make `pieces` buildings of village `vid` in `s` (each in its district),
 /// in place of those it had built before but for those locked; the village
 /// marked built, its streets' lines `streets`.
@@ -1227,10 +1272,20 @@ pub fn settle_built(s: &mut Settlements, vid: Id, district: Option<Id>, pieces: 
     s.buildings.retain(|b| b.village != Some(vid) || !rebuilt(b) || !of_part(b));
     for p in pieces {
         let id = s.take_id();
-        let mut b = Building::new(id, p.min, BuildingSource::Structure { asset: p.template.clone() });
-        b.name = piece_name(&p.template);
-        b.cells.clear();
-        b.model = Some(Box::new(p.model));
+        let b = match cell_house(&p) {
+            Some(mut c) => {
+                c.id = id;
+                c.name = tr!("House").to_owned();
+                c
+            }
+            None => {
+                let mut b = Building::new(id, p.min, BuildingSource::Structure { asset: p.template.clone() });
+                b.name = piece_name(&p.template);
+                b.cells.clear();
+                b.model = Some(Box::new(p.model));
+                b
+            }
+        };
         s.buildings.push(b);
         s.settle(id);
         if let Some(b) = s.building_mut(id)
@@ -2451,6 +2506,7 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                     }
                     if cells && button(ui, theme::with_icon(Icon::Dices, tr!("Reroll"))).clicked() && !locked {
                         b.seed = hash(b.seed as i32, 91, id as i32) as u64;
+                        b.params.remove("pack house");
                         label = Some(tr!("Reroll"));
                     }
                     if b.village.is_some() && button(ui, tr!("Leave the village")).clicked() && !locked {
@@ -2606,6 +2662,16 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                             if let Some(k) = widgets::button_group(ui, "village gardens", &[tr!("Pack"), tr!("On"), tr!("Off")], &on) {
                                 st.gardens = kinds[k];
                                 label = Some(tr!("Gardens"));
+                            }
+                        });
+                        // Houses of cells (the Building Designer's), its
+                        // pack's built by hand, or both.
+                        widgets::row(ui, tr!("Houses"), |ui| {
+                            let kinds = [None, Some("hand-built"), Some("mixed")];
+                            let on = kinds.map(|k| k == st.houses.as_deref());
+                            if let Some(k) = widgets::button_group(ui, "village houses", &[tr!("Editable"), tr!("Hand-built"), tr!("Mixed")], &on) {
+                                st.houses = kinds[k].map(str::to_owned);
+                                label = Some(tr!("Houses"));
                             }
                         });
                         widgets::row(ui, tr!("Draw"), |ui| {
@@ -3198,6 +3264,9 @@ pub fn apply_designer(doc: &mut Document, d: &Designer) -> Feedback {
     }
     *b = d.building.clone();
     b.origin = origin;
+    // Designed, a house its pack drew is the user's: kept when its village
+    // is built again.
+    b.params.remove("pack house");
     let name = b.source.label().to_owned();
     commit(doc, &tr!("Design {name}", name = name.clone()), s);
     Some(tr!("{name} changed", name))

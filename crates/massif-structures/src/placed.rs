@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 /// What was placed, where, and how.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
+// A village's parameters are much larger than the others' fields; a
+// recipe is made once per placement, so it is not boxed.
+#[allow(clippy::large_enum_variant)]
 pub enum Recipe {
     /// A village of a theme (`pack` empty for the game's own) over a
     /// rectangle round `centre`.

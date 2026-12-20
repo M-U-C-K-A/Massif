@@ -5082,7 +5082,7 @@ impl MassifApp {
                             self.tools.structure.selected = Some(id);
                         }
                         let s = &built.structure;
-                        let buildings = if let Some(v) = owner { self.doc.world.dims[dim].settlements.buildings.iter().filter(|b| b.village == Some(v) && b.model.is_some()).count() } else { s.pieces.len() };
+                        let buildings = if let Some(v) = owner { self.doc.world.dims[dim].settlements.buildings.iter().filter(|b| b.village == Some(v) && b.of_pack()).count() } else { s.pieces.len() };
                         let msg = tr!("Village built: {buildings} buildings, {blocks} blocks, {villagers} villagers, in {secs:.1} s", buildings, blocks = s.block_count(), villagers = s.entities.len(), secs);
                         self.tools.village.rt.done(Some(msg.clone()));
                         self.say(ctx, msg, false, None);

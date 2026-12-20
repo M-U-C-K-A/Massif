@@ -116,7 +116,9 @@ fn write_houses(root: &Path) -> std::io::Result<()> {
 
 /// The houses of the pack: each one's file name, size and blocks, its
 /// door on the north before it is turned.
-fn houses() -> Vec<(String, [i32; 3], super::testpack::Blocks)> {
+/// The houses of the grammar as buildings of cells: each one's file name
+/// (without its extension) and building, its door on the north.
+pub fn grammar_houses() -> Vec<(String, massif_core::settlements::Building)> {
     use massif_core::settlements::{Building, BuildingSource, Cell, CellKind};
     let mut out = Vec::new();
     for (k, (ground, upper)) in HOUSES.iter().enumerate() {
@@ -130,20 +132,34 @@ fn houses() -> Vec<(String, [i32; 3], super::testpack::Blocks)> {
             b.cells = ground.iter().map(|c| Cell { at: [c[0], 0, c[1]], kind: CellKind::Room }).chain(upper.iter().map(|c| Cell { at: [c[0], 1, c[1]], kind: CellKind::Room })).collect();
             b.params.insert("wealth".into(), wealth);
             b.seed = seed + k as u64 * 8;
-            let mut blocks = b.blocks();
-            // Two layers of foundation under the plinth's columns.
-            let plinth: Vec<[i32; 3]> = blocks.iter().filter(|(p, _)| p[1] == 0).map(|(p, _)| *p).collect();
-            for p in plinth {
-                for y in [-2, -1] {
-                    blocks.push(([p[0], y, p[2]], "minecraft:cobblestone".to_owned()));
-                }
-            }
+            // Two layers of foundation under the plinth (the pack's three).
+            b.params.insert("foundation".into(), 2.0);
+            let w = if wealth >= 2.5 { 3 } else if wealth >= 1.75 { 2 } else { 1 };
+            out.push((format!("house_{}_w{w}_{seed}", k + 1), b));
+        }
+    }
+    out
+}
+
+/// The house of the grammar written as `stem` (a file name without its
+/// extension), as a building of cells, if it is one.
+pub fn grammar_house(stem: &str) -> Option<massif_core::settlements::Building> {
+    if !stem.starts_with("house_") {
+        return None;
+    }
+    grammar_houses().into_iter().find(|(n, _)| n == stem).map(|(_, b)| b)
+}
+
+fn houses() -> Vec<(String, [i32; 3], super::testpack::Blocks)> {
+    let mut out = Vec::new();
+    for (name, b) in grammar_houses() {
+        {
+            let blocks = b.blocks();
             let lo = [0, 1, 2].map(|a| blocks.iter().map(|(p, _)| p[a]).min().unwrap_or(0));
             let hi = [0, 1, 2].map(|a| blocks.iter().map(|(p, _)| p[a]).max().unwrap_or(0));
             let size = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
             let placed: super::testpack::Blocks = blocks.into_iter().map(|(p, s)| ([p[0] - lo[0], p[1] - lo[1], p[2] - lo[2]], s, None)).collect();
-            let w = if wealth >= 2.5 { 3 } else if wealth >= 1.75 { 2 } else { 1 };
-            out.push((format!("house_{}_w{w}_{seed}", k + 1), size, placed));
+            out.push((name, size, placed));
         }
     }
     out

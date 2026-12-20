@@ -1289,6 +1289,13 @@ fn the_camera_slides_along_a_village_s_walls_and_roofs() {
     h.state_mut().tools.settle.step = Some("square".into());
     click(&mut h, mid.0, mid.1);
     h.run_steps(2);
+    // Its houses the pack's hand-built ones, whose walls it slides along.
+    {
+        let app = h.state_mut();
+        let mut st = (*app.doc.dimension().settlements).clone();
+        st.villages[0].settings.houses = Some("hand-built".into());
+        crate::settlements_ui::commit(&mut app.doc, "Settings", st);
+    }
     h.get_by_label_contains("Build the village").scroll_to_me();
     h.run_steps(3);
     h.get_by_label_contains("Build the village").click();

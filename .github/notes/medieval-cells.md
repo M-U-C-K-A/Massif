@@ -1,0 +1,3 @@
+**Medieval houses you can edit**
+
+A Medieval village's houses are now buildings of 5×5 cells by default, so Reroll and the Building Designer work on them: select a house and press Building Designer… to change its rooms, storeys and roof, or Reroll for another draw of the same plan. They keep the look they had. A new Houses setting in the village's settings picks Editable (the default), Hand-built (the pack's 27 hand-built houses, which cannot be edited) or Mixed (both, as before). A house you rerolled or designed is kept when the village is built again. The church, the town hall, the tavern, the forge and the other special buildings stay as they were.

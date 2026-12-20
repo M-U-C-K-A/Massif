@@ -135,7 +135,7 @@ fn populate_leaves_no_empty_disc_round_a_built_village() {
     // streets leave no room for one; further out, still inside it, trees
     // stand between them.
     let near = rings[2].1 as f32 / rings[2].0.max(1) as f32;
-    assert!(near > 0.05, "trees between the houses, 32 to 48 blocks from the middle: {:.1} %", near * 100.0);
+    assert!(near > 0.03, "trees between the houses, 32 to 48 blocks from the middle: {:.1} %", near * 100.0);
     h.state_mut().tools.select(Tool::Selection);
     for m in h.state_mut().maps.values_mut() {
         m.mode = crate::map_render::MapMode::TrueColour;

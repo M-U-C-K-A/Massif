@@ -99,6 +99,11 @@ pub struct Settings {
     /// Gardens behind its houses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gardens: Option<bool>,
+    /// Its houses, where its pack has both: "editable" (of cells, the
+    /// Building Designer's), "hand-built" (its pack's models) or "mixed";
+    /// none: editable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub houses: Option<String>,
 }
 
 impl Settings {
@@ -623,6 +628,13 @@ impl Building {
         [(hi[0] - lo[0] + 1) * (self.cell[0] - 1) + 1, (hi[1] - lo[1] + 1) * self.cell[1], (hi[2] - lo[2] + 1) * (self.cell[2] - 1) + 1]
     }
 
+    /// Laid by its village's pack, and laid again when its village is
+    /// built again (unless locked or moved): a model, or a house of cells
+    /// its pack drew (`params["pack house"]`).
+    pub fn of_pack(&self) -> bool {
+        self.model.is_some() || self.params.contains_key("pack house")
+    }
+
     /// The columns it stands on.
     pub fn footprint(&self) -> Footprint {
         let [w, _, d] = self.size();
@@ -655,6 +667,17 @@ impl Building {
             blocks.entry(p).or_insert_with(|| s.to_owned());
         }
         crate::connect::connect(&mut blocks);
+        // Its foundation: `params.foundation` layers of cobblestone under
+        // the plinth's columns (a village pack's house sunk in the land).
+        let found = self.params.get("foundation").copied().unwrap_or(0.0).round() as i32;
+        if found > 0 {
+            let plinth: Vec<[i32; 3]> = blocks.keys().filter(|p| p[1] == 0).copied().collect();
+            for p in plinth {
+                for y in -found..0 {
+                    blocks.entry([p[0], y, p[2]]).or_insert_with(|| "minecraft:cobblestone".to_owned());
+                }
+            }
+        }
         let mut out: Vec<_> = blocks.into_iter().collect();
         out.sort_by_key(|(p, _)| *p);
         out

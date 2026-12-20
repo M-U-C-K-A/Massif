@@ -267,6 +267,12 @@ pub struct Params {
     /// Whether `houses` was typed by hand (kept as the village is resized),
     /// rather than worked out from its area and density.
     pub houses_by_hand: bool,
+    /// Its houses, where its pack's house type has both houses of its
+    /// grammar (`house_*`, of cells) and houses built by hand: "editable"
+    /// the former, "hand-built" the latter; none or "mixed" both, as the
+    /// pack draws them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub house_kind: Option<String>,
     /// Changes made by hand to single buildings, made again each time it
     /// is built.
     pub edits: Vec<edits::BuildingEdit>,
@@ -286,7 +292,7 @@ pub fn houses_for(area: massif_core::coords::BlockRect, density: f32) -> u32 {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { seed: None, wealth: 0.5, gardens: None, houses: None, size_bias: 0.0, road: RoadType::Theme, walls: false, enclosure: walls::Enclosure::WoodenFence, density: 0.6, spread: 0.5, flat: 0.7, fields: 1.0, props: 0.5, mill: MillMode::Auto, max_slope: 10, margin: 1, street_width: None, spacing: 1, foundation: None, villagers: None, counts: Vec::new(), houses_by_hand: false, edits: Vec::new(), plan: None }
+        Params { seed: None, wealth: 0.5, gardens: None, houses: None, size_bias: 0.0, road: RoadType::Theme, walls: false, enclosure: walls::Enclosure::WoodenFence, density: 0.6, spread: 0.5, flat: 0.7, fields: 1.0, props: 0.5, mill: MillMode::Auto, max_slope: 10, margin: 1, street_width: None, spacing: 1, foundation: None, villagers: None, counts: Vec::new(), houses_by_hand: false, house_kind: None, edits: Vec::new(), plan: None }
     }
 }
 
@@ -327,8 +333,35 @@ pub(crate) fn dist2(a: [i32; 2], b: [i32; 2]) -> i64 {
 
 /// Run the six stages for `req` on `ground` (`lib`: the game's files, for
 /// the game's themes).
+/// Theme `theme` with the houses of `kind` alone ("editable": its
+/// grammar's, of cells; "hand-built": the others), where its house type
+/// has both.
+pub fn house_kind(theme: &Theme, kind: &str) -> Theme {
+    let mut t = theme.clone();
+    let grammar = |v: &pack::Variant| v.file.file_stem().is_some_and(|n| n.to_string_lossy().starts_with("house_"));
+    for ty in t.types.iter_mut().filter(|ty| ty.name == "house") {
+        let n = ty.variants.iter().filter(|v| grammar(v)).count();
+        if n == 0 || n == ty.variants.len() {
+            continue;
+        }
+        if kind == "hand-built" {
+            ty.variants.retain(|v| !grammar(v));
+        } else {
+            ty.variants.retain(grammar);
+        }
+    }
+    t
+}
+
 pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Result<(Stages, Option<buildings::Jigsaw>), String> {
-    let theme = req.theme;
+    let kept;
+    let theme = match req.params.house_kind.as_deref() {
+        Some(kind) if kind != "mixed" => {
+            kept = house_kind(req.theme, kind);
+            &kept
+        }
+        _ => req.theme,
+    };
     let seed = req.params.seed.unwrap_or(req.seed);
     let p = &req.params;
     let area = Area::new(req.rect, req.inside);

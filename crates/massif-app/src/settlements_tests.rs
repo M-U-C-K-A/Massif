@@ -1637,7 +1637,7 @@ fn village_controls_round_trip_and_move_a_single_point() {
     assert_eq!(v.marks.len(), 1);
     assert_ne!(v.marks, first);
     let mut s = settlements(&h);
-    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), gardens: Some(false) };
+    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), gardens: Some(false), houses: None };
     let text = serde_json::to_string(&s).unwrap();
     let again: massif_core::settlements::Settlements = serde_json::from_str(&text).unwrap();
     assert_eq!(s, again);
@@ -1856,7 +1856,12 @@ fn a_whole_village_moves_grows_and_turns() {
     h.run_steps(3);
     let vid = settlements(&h).villages[0].id;
     {
+        // Its houses the pack's hand-built ones, sunk in the land by their
+        // foundations (houses of cells stand on theirs where they are put).
         let app = h.state_mut();
+        let mut st = (*app.doc.dimension().settlements).clone();
+        st.villages.iter_mut().find(|v| v.id == vid).unwrap().settings.houses = Some("hand-built".into());
+        crate::settlements_ui::commit(&mut app.doc, "Settings", st);
         crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
     }
     h.run_steps(2);
@@ -2319,4 +2324,139 @@ fn an_alpine_village_grown_and_built_again_reaches_every_door() {
     }
     assert!(streets > 200, "{streets} street cells");
     assert!(off.is_empty(), "doors off the streets: {off:?}");
+}
+
+/// The Medieval pack's houses, editable by default: those of its grammar
+/// laid as houses of cells (the Building Designer opens on them), the
+/// same blocks as its models; built by hand or mixed when the village is
+/// set so. With MASSIF_SNAPSHOT_DIR, a house built by hand beside a house
+/// of cells of about its size, small, medium and large, 16:9.
+#[test]
+fn medieval_houses_are_cells_by_default() {
+    builtin_packs_dir();
+    let mut h = app(Tool::Structure);
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Flat, seed: 3, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+    }
+    h.run_steps(4);
+    new_village_of(&mut h, "Medieval");
+    zoom(&mut h, 1.6, [230.0, 250.0]);
+    h.run_steps(3);
+    click(&mut h, 230.0, 250.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    let count = |h: &Harness<'_, MassifApp>| {
+        let s = settlements(h);
+        let houses: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid) && (b.params.contains_key("pack house") || b.model.is_some() && matches!(&b.source, massif_core::settlements::BuildingSource::Structure { asset } if asset == "house"))).collect();
+        (houses.iter().filter(|b| b.model.is_none()).count(), houses.iter().filter(|b| b.model.is_some()).count())
+    };
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 120);
+    let (cells, models) = count(&h);
+    eprintln!("editable: {cells} houses of cells, {models} built by hand; {} buildings: {:?}", settlements(&h).buildings.len(), settlements(&h).buildings.iter().take(12).map(|b| (b.name.clone(), b.source.label().to_owned(), b.model.is_some())).collect::<Vec<_>>());
+    assert!(cells >= 10 && models == 0, "editable by default: {cells} of cells, {models} built by hand");
+    // Their blocks laid: each house of cells has a door and a roof.
+    assert!(settlements(&h).buildings.iter().filter(|b| b.params.contains_key("pack house")).all(|b| { let w = b.world_blocks(); w.iter().any(|(_, s)| s.contains("_door")) && w.iter().any(|(_, s)| s.contains("_stairs")) }));
+    let snap = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    // Small, medium and large: the houses of cells of fewest and most
+    // cells and one of 4 in between, then the hand-built ones smallest,
+    // middling and largest on the ground.
+    let pick = |h: &Harness<'_, MassifApp>, cells: bool| -> Vec<massif_core::settlements::Id> {
+        let s = settlements(h);
+        let area = |b: &massif_core::settlements::Building| { let f = b.footprint(); (f.max[0] - f.min[0] + 1) * (f.max[1] - f.min[1] + 1) };
+        let mut v: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid) && if cells { b.params.contains_key("pack house") } else { b.model.is_some() && matches!(&b.source, massif_core::settlements::BuildingSource::Structure { asset } if asset == "house") }).collect();
+        if cells {
+            v.sort_by_key(|b| (b.cells.len(), area(b)));
+            let mid = v.iter().position(|b| b.cells.len() == 4 && b.cells.iter().all(|c| c.at[1] == 0)).unwrap_or(v.len() / 2);
+            vec![v[0].id, v[mid].id, v[v.len() - 1].id]
+        } else {
+            v.sort_by_key(|b| area(b));
+            vec![v[0].id, v[v.len() / 2].id, v[v.len() - 1].id]
+        }
+    };
+    let alone = |h: &mut Harness<'_, MassifApp>, id: massif_core::settlements::Id| -> image::RgbaImage {
+        let kept = h.state().doc.world.dims[0].structures.clone();
+        {
+            let app = h.state_mut();
+            let b = app.doc.dimension().settlements.building(id).cloned().unwrap();
+            let streets = app.doc.dimension().settlements.village(vid).unwrap().streets.clone();
+            app.doc.world.dims[0].structures.retain(|s| s.owner == Some(Item::Building(id)));
+            app.tools.settle.selected.clear();
+            app.doc.world.meta.fly.entry("3d".into()).or_default().through = true;
+            let mid = *app.maps.keys().next().expect("a map area");
+            app.layout.current_mut().root.set_editor(mid, crate::layout::EditorKind::View3d);
+            app.layout.current_mut().maximized = Some(mid);
+            let f = b.footprint();
+            let c = f.centre();
+            // Its door's side: towards the nearest street.
+            let near = streets.iter().min_by_key(|p| ((p[0] as f64 - c[0]).powi(2) + (p[1] as f64 - c[1]).powi(2)) as i64).copied().unwrap_or([c[0] as i32, c[1] as i32 + 10]);
+            let (dx, dz) = (near[0] as f64 - c[0], near[1] as f64 - c[1]);
+            let dir = if dx.abs() > dz.abs() { [dx.signum(), 0.0] } else { [0.0, dz.signum()] };
+            let high = b.model.as_ref().map_or(16, |m| m.size[1]) as f64;
+            let r = (((f.max[0] - f.min[0]) as f64).hypot((f.max[1] - f.min[1]) as f64) / 2.0).max(high / 2.0);
+            let doc = &app.doc;
+            for v in std::iter::once(&mut app.view3d).chain(app.extra3d.iter_mut()) {
+                v.mode = crate::map_render::MapMode::TrueColour;
+                v.invalidate_all();
+                v.go_to(doc, c[0], c[1], false);
+                v.camera.target = [c[0], b.origin[1] as f64 + high * 0.35, c[1]];
+                v.camera.distance = (r * 3.0 + 6.0) as f32;
+                v.camera.pitch = 0.32;
+                // Three quarters before its front.
+                v.camera.yaw = dir[0].atan2(dir[1]) as f32 + 0.62;
+                v.through_blocks = true;
+            }
+        }
+        for _ in 0..220 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let img = h.render().unwrap();
+        let app = h.state_mut();
+        app.doc.world.dims[0].structures = kept;
+        app.view3d.invalidate_all();
+        img
+    };
+    let ours: Vec<image::RgbaImage> = if snap { pick(&h, true).into_iter().map(|id| alone(&mut h, id)).collect() } else { Vec::new() };
+    let mut theirs: Vec<image::RgbaImage> = Vec::new();
+    for (mode, want_cells, want_models) in [("hand-built", false, true), ("mixed", true, true)] {
+        {
+            let app = h.state_mut();
+            let mut st = (*app.doc.dimension().settlements).clone();
+            st.villages.iter_mut().find(|v| v.id == vid).unwrap().settings.houses = Some(mode.into());
+            crate::settlements_ui::commit(&mut app.doc, "Settings", st);
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        }
+        h.run_steps(2);
+        settle_jobs(&mut h, 120);
+        let (cells, models) = count(&h);
+        eprintln!("{mode}: {cells} houses of cells, {models} built by hand");
+        assert_eq!((cells > 0, models > 0), (want_cells, want_models), "{mode}: {cells} of cells, {models} built by hand");
+        if snap && mode == "hand-built" {
+            theirs = pick(&h, false).into_iter().map(|id| alone(&mut h, id)).collect();
+        }
+    }
+    let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(|d| PathBuf::from(d).join("villages-ui")) else { return };
+    std::fs::create_dir_all(&dir).unwrap();
+    // The hand-built house on the left, the house of cells on the right:
+    // the middle half of each, 16:9 as each was.
+    for (k, (a, b)) in theirs.iter().zip(&ours).enumerate() {
+        let (w, ht) = (a.width(), a.height());
+        let mut out = image::RgbaImage::new(w, ht);
+        for (i, img) in [a, b].iter().enumerate() {
+            for y in 0..ht {
+                for x in 0..w / 2 {
+                    out.put_pixel(i as u32 * (w / 2) + x, y, *img.get_pixel(w / 4 + x, y));
+                }
+            }
+        }
+        out.save(dir.join(format!("houses-model-vs-cells-{}.png", ["small", "medium", "large"][k]))).unwrap();
+    }
 }
