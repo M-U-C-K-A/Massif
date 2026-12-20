@@ -116,10 +116,6 @@ pub const fn part(dir: u8, eighths: u8) -> u8 {
 /// see `vs_main`) from its north-east to its south-west.
 pub const CROSS: u8 = 6;
 
-/// How far from the eyes the plants on the ground are drawn, in blocks
-/// (by the tiles they are on).
-const PLANT_REACH: f64 = 224.0;
-
 /// A face's direction marked as a part of a block (see [`fine_face`]).
 pub const FINE: u8 = 64;
 
@@ -273,7 +269,8 @@ pub struct ChunkFaces {
     /// it while the X-ray is on.
     pub xray: Vec<Face>,
     /// The plants on the ground (grass, ferns, flowers): a face each,
-    /// drawn as two crossed (see [`CROSS`]), near the eyes only.
+    /// drawn as two crossed (see [`CROSS`]), thinned with distance (see
+    /// [`PLANT_FULL`]).
     pub plants: Vec<Face>,
 }
 
@@ -2277,6 +2274,18 @@ struct VertexOut {
     @location(5) uv: vec2<f32>,
 };
 
+// Within this many blocks of the eyes every plant is drawn; beyond, a
+// share falling as the square of the distance (see `vs_main`).
+const PLANT_FULL: f32 = 160.0;
+
+// A plant's rank at world column `c`: a hash, as `plant_rank` in Rust.
+fn plant_rank(c: vec2<i32>) -> u32 {
+    var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    return h ^ (h >> 15u);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, f: FaceIn) -> VertexOut {
     // Corners (0,0) (1,0) (1,1) (0,0) (1,1) (0,1): two triangles; a
@@ -2356,7 +2365,15 @@ fn vs_main(@builtin(vertex_index) vi: u32, f: FaceIn) -> VertexOut {
             let w = vec2<f32>(f32(tile.x * 128) + x, f32(tile.y * 128) + z);
             let o = fract(sin(vec2<f32>(dot(w, vec2<f32>(12.9898, 78.233)), dot(w, vec2<f32>(39.346, 11.135)))) * 43758.547) * 0.3 - 0.15;
             let a = 0.1 + u * 0.8;
-            p = vec3<f32>(x + o.x + select(a, 1.0 - a, dir == 7u), y + v * h, z + o.y + a);
+            // Thinned with distance, as the eye sees them: all of them
+            // within PLANT_FULL blocks, then a share falling as the square
+            // of the distance, each plant sinking into the ground at its
+            // own distance (from its hash), so that no line shows.
+            let d = length(corner.xz + vec2<f32>(x, z) - g.eye.xz);
+            let keep = min(1.0, (PLANT_FULL * PLANT_FULL) / max(d * d, 1.0));
+            let mine = f32(plant_rank(vec2<i32>(tile.x * 128 + i32(f.xz_dir_len.x), tile.y * 128 + i32(f.xz_dir_len.y))) >> 8u) / 16777216.0;
+            let grown = clamp((keep - mine) / (0.25 * keep), 0.0, 1.0);
+            p = vec3<f32>(x + o.x + select(a, 1.0 - a, dir == 7u), y + v * h * grown, z + o.y + a);
             n = vec3<f32>(0.0, 1.0, 0.0);
         }
         default: {
@@ -3397,6 +3414,25 @@ struct GpuChunk {
     water: Option<Range>,
     xray: Option<Range>,
     plants: Option<Range>,
+    /// How many of its plants, in the order they lie (by [`plant_rank`]),
+    /// have a rank under each 64th: the first `plant_share[q]` are those
+    /// the eyes see where q 64ths of them are drawn.
+    plant_share: [u32; 65],
+}
+
+/// Within this many blocks of the eyes every plant is drawn; beyond, a
+/// share falling as the square of the distance, each plant sinking into
+/// the ground at its own distance (by its [`plant_rank`]), so that no line
+/// shows; `PLANT_FULL` in the mesh shader.
+const PLANT_FULL: f64 = 160.0;
+
+/// A plant's rank at world column `(x, z)`, as the mesh shader's
+/// `plant_rank`: a hash, the same on the card and here.
+fn plant_rank(x: i32, z: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (z as u32).wrapping_mul(0xd816_3841);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
+    h ^ (h >> 15)
 }
 
 /// One vertex buffer holding the faces of many chunks, each a range of it:
@@ -4684,8 +4720,17 @@ impl Renderer3d {
         let solid = self.place(0, &faces.solid, slot);
         let water = self.place(1, &faces.water, slot);
         let xray = self.place(2, &faces.xray, slot);
-        let plants = self.place(3, &faces.plants, slot);
-        self.chunks.insert(tile, GpuChunk { slot, solid, water, xray, plants });
+        // The plants by rank, so that the first of them are a share spread
+        // over the whole tile (see `render`).
+        let rank = |f: &Face| plant_rank(tile.x * TILE_SIZE + f.x as i32, tile.z * TILE_SIZE + f.z as i32);
+        let mut sorted = faces.plants.clone();
+        sorted.sort_by_key(rank);
+        let mut plant_share = [0u32; 65];
+        for (q, share) in plant_share.iter_mut().enumerate() {
+            *share = sorted.partition_point(|f| ((rank(f) >> 26) as usize) < q) as u32;
+        }
+        let plants = self.place(3, &sorted, slot);
+        self.chunks.insert(tile, GpuChunk { slot, solid, water, xray, plants, plant_share });
     }
 
     /// Forget a tile that left the map.
@@ -4791,17 +4836,32 @@ impl Renderer3d {
         }
         // The faces to draw, solid and water, in the order they lie in the
         // arenas: ranges side by side are drawn in one call.
-        // The plants only on the tiles near the eyes.
-        let near_plants = |t: &TilePos| {
+        // The plants of every tile, as far as the land is drawn: of a tile
+        // far from the eyes, only the share the eyes see there.
+        let (ex, ez) = (globals.eye[0] as f64 + origin.0 as f64, globals.eye[2] as f64 + origin.1 as f64);
+        let plant_count = |t: &TilePos, c: &GpuChunk, r: Range| -> u32 {
             let (x, z) = ((t.x * TILE_SIZE + TILE_SIZE / 2) as f64, (t.z * TILE_SIZE + TILE_SIZE / 2) as f64);
-            let (ex, ez) = (globals.eye[0] as f64 + origin.0 as f64, globals.eye[2] as f64 + origin.1 as f64);
             let half = TILE_SIZE as f64 / 2.0;
-            ((x - ex).abs() - half).max(0.0).hypot(((z - ez).abs() - half).max(0.0)) < PLANT_REACH
+            let d = ((x - ex).abs() - half).max(0.0).hypot(((z - ez).abs() - half).max(0.0));
+            let keep = (PLANT_FULL * PLANT_FULL / (d * d).max(1.0)).min(1.0);
+            let q = ((keep * 64.0).ceil() as usize).min(64);
+            c.plant_share[q].min(r.count)
         };
         #[cfg(test)]
-        let near_plants = |t: &TilePos| !NO_PLANTS.load(std::sync::atomic::Ordering::Relaxed) && near_plants(t);
+        let plant_count = |t: &TilePos, c: &GpuChunk, r: Range| if NO_PLANTS.load(std::sync::atomic::Ordering::Relaxed) { 0 } else { plant_count(t, c, r) };
         let runs = |kind: usize| -> Vec<Range> {
-            let mut ranges: Vec<Range> = tiles.iter().filter(|t| kind != 3 || near_plants(t)).filter_map(|t| self.chunks.get(t)).filter_map(|c| [c.solid, c.water, c.xray, c.plants][kind]).collect();
+            let mut ranges: Vec<Range> = tiles
+                .iter()
+                .filter_map(|t| self.chunks.get(t).map(|c| (t, c)))
+                .filter_map(|(t, c)| {
+                    let r = [c.solid, c.water, c.xray, c.plants][kind]?;
+                    if kind != 3 {
+                        return Some(r);
+                    }
+                    let count = plant_count(t, c, r);
+                    (count > 0).then_some(Range { count, ..r })
+                })
+                .collect();
             ranges.sort_unstable_by_key(|r| (r.page, r.start));
             let mut runs: Vec<Range> = Vec::with_capacity(ranges.len());
             for r in ranges {
@@ -10456,6 +10516,46 @@ mod perf {
                 image::RgbaImage::from_raw(w, h, rgba).unwrap().save(dir.join(format!("forest-{}{}{tag}.png", if game { "game" } else { "views" }, if plants { "" } else { "-no-plants" }))).unwrap();
             }
         }
+        // A meadow to the horizon: the same map without its trees, from a
+        // little over the grass, the plants of every tile drawn.
+        let meadow = Style { objects: false, ..style };
+        for &t in &tiles {
+            let b = build_tile(dim, &world.registry, world.meta.sea_level as f32, world.meta.seed, t, meadow);
+            renderer.upload_columns(t, &pairs.pack(&b));
+            renderer.upload(t, &b.faces);
+        }
+        renderer.flush();
+        renderer.set_palette(pairs.list());
+        let (mx, mz) = (lo.x * TILE_SIZE + 40, lo.z * TILE_SIZE + 40);
+        let mg = dim.ground().view(TilePos::containing(mx, mz)).map_or(70.0, |v| v.top.get(massif_core::coords::local_index(mx, mz)));
+        for plants in [true, false, true, false] {
+            NO_PLANTS.store(!plants, std::sync::atomic::Ordering::Relaxed);
+            let mut times = Vec::new();
+            for k in 0..24 {
+                let camera = Camera { target: [mx as f64 + 0.5, mg as f64 + 4.0, mz as f64 + 0.5], yaw: std::f32::consts::FRAC_PI_4 * 5.0 + k as f32 * 0.002, pitch: 0.08, distance: 1.0 };
+                let origin = (mx, mz);
+                let mut globals = camera.globals(origin, 1.6, 4096.0, Sky::GAME, size[1]);
+                globals.look = [cat.is_some() as u8 as f32, 1.0, CLOUDS_Y, materials as f32];
+                globals.fog = [192.0, 1536.0, globals.fog[2], globals.fog[3]];
+                globals.rock = [world.registry.well_known.stone.0 as f32, world.registry.well_known.deepslate.0 as f32, fluids[0] as f32, fluids[1] as f32];
+                let t = Instant::now();
+                renderer.render(&globals, origin, &tiles, dim.min_y, substrate, size);
+                renderer.wait();
+                if k >= 4 {
+                    times.push(t.elapsed().as_secs_f32() * 1000.0);
+                }
+            }
+            times.sort_by(f32::total_cmp);
+            eprintln!("meadow to the horizon, {}: best {:.1} ms, middle {:.1} ms a frame", if plants { "plants" } else { "no plants" }, times[0], times[times.len() / 2]);
+            if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from)
+                && let Some((w, h, rgba)) = renderer.read_image()
+            {
+                let dir = dir.join("view3d-structures");
+                std::fs::create_dir_all(&dir).unwrap();
+                image::RgbaImage::from_raw(w, h, rgba).unwrap().save(dir.join(format!("meadow{}{}.png", if plants { "" } else { "-no-plants" }, std::env::var("MASSIF_SHOT_TAG").unwrap_or_default()))).unwrap();
+            }
+        }
+        NO_PLANTS.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// A tile sculpted all over, rebuilt (MASSIF_PERF): its columns
