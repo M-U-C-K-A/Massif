@@ -1263,6 +1263,21 @@ fn cell_house(p: &Piece) -> Option<Building> {
     Some(b)
 }
 
+/// The first building of `after` changed from `before` (its cells, type,
+/// turn or place) so as to run into another it did not run into, and that
+/// other.
+pub fn runs_into(before: &Settlements, after: &Settlements) -> Option<(Id, Id)> {
+    after.buildings.iter().filter(|b| before.building(b.id).is_none_or(|o| o.cells != b.cells || o.turns != b.turns || o.origin[0] != b.origin[0] || o.origin[2] != b.origin[2] || o.source != b.source || o.model != b.model)).find_map(|b| {
+        let o = after.clash(b.id)?;
+        (before.clash(b.id) != Some(o)).then_some((b.id, o))
+    })
+}
+
+/// Building `id`'s name, else its type's.
+fn name_of(s: &Settlements, id: Id) -> String {
+    s.building(id).map_or_else(String::new, |b| if b.name.is_empty() { b.source.label().to_owned() } else { b.name.clone() })
+}
+
 /// Make `pieces` buildings of village `vid` in `s` (each in its district),
 /// in place of those it had built before but for those locked; the village
 /// marked built, its streets' lines `streets`.
@@ -2799,7 +2814,14 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                     b.origin[1] = ground(doc, c[0] as i32, c[1] as i32) - b.model.as_ref().map_or(0, |m| m.sunk);
                 }
             }
-            commit(doc, l, next);
+            // A building changed so as to run into another (its type, its
+            // cells, its turn) stays as it was.
+            match runs_into(&s, &next) {
+                Some((a, o)) => said = Some(tr!("No room: {a} would run into {b}", a = name_of(&next, a), b = name_of(&next, o))),
+                None => {
+                    commit(doc, l, next);
+                }
+            }
         }
         None => {}
     }

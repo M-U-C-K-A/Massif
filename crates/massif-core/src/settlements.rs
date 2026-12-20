@@ -763,6 +763,8 @@ impl Building {
             let [x, z] = self.to_world(b[0] as i32, b[2] as i32);
             ([x, self.origin[1] + b[1] as i32, z], states[b[3] as usize].as_str())
         }).collect();
+        let air = self.inside(&blocks);
+        let blocks: Vec<([i32; 3], &str)> = blocks.into_iter().chain(air.into_iter().map(|p| (p, "minecraft:air"))).collect();
         let mut s = structure_of(id, name, Item::Building(self.id), &blocks);
         s.block_entities = m.block_entities.iter().map(|e| {
             let [x, z] = self.to_world(e.pos[0], e.pos[2]);
@@ -777,6 +779,53 @@ impl Building {
             let [wx, wz] = self.to_world(x, z);
             ([wx, self.origin[1] + y, wz], turn_state(&s, self.turns))
         }).collect()
+    }
+
+    /// The height of its floor in the world: the land's top under it, its
+    /// model's layers sunk under that.
+    pub fn floor_y(&self) -> i32 {
+        self.origin[1] + self.model.as_ref().map_or(0, |m| m.sunk)
+    }
+
+    /// What it leaves empty inside, from its floor up, its `blocks` in the
+    /// world given: in each column of its floor, the gaps between its own
+    /// blocks (over its floors and furniture, under its ceilings and roof),
+    /// which the land under it, its plants and trees must not fill. Out of
+    /// its walls (under its eaves, between a flower box and a shutter) and
+    /// in its yards, the land stays.
+    pub fn inside<S: AsRef<str>>(&self, blocks: &[([i32; 3], S)]) -> Vec<[i32; 3]> {
+        let floor = self.floor_y();
+        let all: std::collections::HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
+        let mut columns: std::collections::HashMap<(i32, i32), Vec<i32>> = std::collections::HashMap::new();
+        for (p, state) in blocks {
+            if p[1] >= floor && !crate::objects::is_nothing(state.as_ref()) {
+                columns.entry((p[0], p[2])).or_default().push(p[1]);
+            }
+        }
+        let mut out = Vec::new();
+        for ((x, z), mut ys) in columns {
+            ys.sort_unstable();
+            if ys[0] != floor {
+                continue;
+            }
+            for w in ys.windows(2) {
+                out.extend((w[0] + 1..w[1]).map(|y| [x, y, z]).filter(|p| !all.contains(p)));
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// The columns its blocks stand in, its roof's eaves included: a
+    /// model's blocks, a house of cells' as it lays them.
+    pub fn columns(&self) -> std::collections::HashSet<(i32, i32)> {
+        match &self.model {
+            Some(m) => m.blocks.iter().map(|q| {
+                let [x, z] = self.to_world(q[0] as i32, q[2] as i32);
+                (x, z)
+            }).collect(),
+            None => self.world_blocks().into_iter().map(|(p, _)| (p[0], p[2])).collect(),
+        }
     }
 }
 
@@ -896,6 +945,15 @@ impl Settlements {
 
     pub fn building(&self, id: Id) -> Option<&Building> {
         self.buildings.iter().find(|b| b.id == id)
+    }
+
+    /// The first other building that building `id` runs into: a column
+    /// both stand in, their eaves included.
+    pub fn clash(&self, id: Id) -> Option<Id> {
+        let b = self.building(id)?;
+        let near = b.footprint().grown(2);
+        let mine = b.columns();
+        self.buildings.iter().filter(|o| o.id != id && o.footprint().grown(2).overlaps(&near)).find(|o| !o.columns().is_disjoint(&mine)).map(|o| o.id)
     }
 
     pub fn building_mut(&mut self, id: Id) -> Option<&mut Building> {
@@ -1230,7 +1288,15 @@ impl Settlements {
         let mut id = first_id;
         for b in &self.buildings {
             let name = if b.name.is_empty() { b.source.label().to_string() } else { b.name.clone() };
-            out.push(b.model_structure(id, &name).unwrap_or_else(|| structure_of(id, &name, Item::Building(b.id), &refs(&b.world_blocks()))));
+            // Its blocks, and air where it is empty inside: the land and
+            // its plants cleared out of its rooms.
+            out.push(b.model_structure(id, &name).unwrap_or_else(|| {
+                let blocks = b.world_blocks();
+                let air = b.inside(&blocks);
+                let mut all = refs(&blocks);
+                all.extend(air.into_iter().map(|p| (p, "minecraft:air")));
+                structure_of(id, &name, Item::Building(b.id), &all)
+            }));
             id += 1;
         }
         for w in &self.walls {
@@ -1310,6 +1376,49 @@ pub fn rebuild(structures: &mut Vec<std::sync::Arc<Structure>>, settlements: &Se
 
 #[cfg(test)]
 mod tests {
+    /// A house of cells is empty inside from its floor up, under its roof:
+    /// its structure holds air there, which clears the land and its plants
+    /// out of its rooms (and off its door's step) when it is laid.
+    #[test]
+    fn a_building_is_empty_inside() {
+        let mut b = Building::new(1, [0, 64, 0], BuildingSource::Architecture { pack: "p".into(), style: "House".into() });
+        b.cells = vec![Cell { at: [0, 0, 0], kind: CellKind::Room }, Cell { at: [1, 0, 0], kind: CellKind::Room }];
+        let blocks = b.world_blocks();
+        let air = b.inside(&blocks);
+        let f = b.footprint();
+        let mid = [(f.min[0] + f.max[0]) / 2, (f.min[1] + f.max[1]) / 2];
+        assert!(air.contains(&[mid[0], 65, mid[1]]) && air.contains(&[mid[0], 66, mid[1]]), "its room");
+        // (Its door's step too: nothing grows over it, under the eaves.)
+        assert!(air.iter().all(|p| p[1] > 64 && f.grown(1).contains(p[0], p[2])), "inside its walls, over its floor");
+        let s = Settlements { buildings: vec![b.clone()], ..Default::default() };
+        let st = &s.structures(1)[0];
+        let k = st.palette.iter().position(|p| p == "minecraft:air").expect("air in its structure") as u16;
+        let held: usize = st.sections.iter().map(|sec| sec.blocks.iter().filter(|(_, j)| *j == k).count()).sum();
+        assert_eq!(held, air.len());
+    }
+
+    /// A house of cells lays its eaves a block out from its walls: two
+    /// houses run into each other where those meet, not only where their
+    /// walls would.
+    #[test]
+    fn a_building_runs_into_another_by_its_eaves() {
+        let mut a = Building::new(1, [0, 64, 0], BuildingSource::Architecture { pack: "p".into(), style: "House".into() });
+        a.cells = vec![Cell { at: [0, 0, 0], kind: CellKind::Room }, Cell { at: [1, 0, 0], kind: CellKind::Room }];
+        let f = a.footprint();
+        assert!(a.columns().iter().any(|&(x, z)| x < f.min[0] || x > f.max[0] || z < f.min[1] || z > f.max[1]), "eaves out of its walls");
+        let mut s = Settlements::default();
+        let mut b = a.clone();
+        b.id = 2;
+        b.origin[2] = f.max[1] + 2;
+        s.buildings = vec![a.clone(), b.clone()];
+        let eaves_meet = a.columns().iter().any(|c| b.columns().contains(c));
+        assert_eq!(s.clash(1), eaves_meet.then_some(2));
+        s.buildings[1].origin[2] = f.max[1] - 1;
+        assert_eq!(s.clash(1), Some(2), "walls in one another");
+        s.buildings[1].origin[2] = f.max[1] + 12;
+        assert_eq!(s.clash(1), None);
+    }
+
     use super::*;
 
     fn town() -> Settlements {

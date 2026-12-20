@@ -1315,6 +1315,72 @@ fn medieval_village_on_steep_hills(road: bool) {
     village_on_wooded_hills("Medieval", road);
 }
 
+/// Village `vid`'s buildings as the export lays them, over land Populate
+/// covered before they were built: in each column of a floor, from the
+/// floor up to the roof, only the building's own blocks and air (no
+/// ground, grass, flower nor tree), its floor its own block; and no tree's
+/// trunk in any of its columns, its eaves' included.
+fn nothing_grows_inside(h: &mut Harness<'_, MassifApp>, vid: massif_core::settlements::Id) {
+    use massif_anvil::extract::{Bottom, ExtractOptions, extract};
+    let s = settlements(h);
+    let own: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid)).collect();
+    let feet: Vec<massif_core::settlements::Footprint> = own.iter().map(|b| b.footprint().grown(2)).collect();
+    let rect = massif_core::coords::BlockRect::new(feet.iter().map(|f| f.min[0]).min().unwrap(), feet.iter().map(|f| f.min[1]).min().unwrap(), feet.iter().map(|f| f.max[0]).max().unwrap() + 1, feet.iter().map(|f| f.max[1]).max().unwrap() + 1);
+    let selection = massif_core::selection::Selection::shape(&massif_core::selection::Shape::Rect(rect));
+    let dim = h.state().doc.dim;
+    let options = ExtractOptions { dimension: dim, target: massif_anvil::Target::release("1.21.11").unwrap(), mod_blocks: Default::default(), families: Default::default(), bottom: Bottom::BelowGround(4), objects: true, structures: true, biomes: false };
+    let world = h.state_mut().doc.world.snapshot();
+    let got = extract(&world, &selection, &options, &massif_anvil::Progress::default()).unwrap();
+    let v = &got.volume;
+    let [sw, sh, sl] = v.size.map(|n| n as i32);
+    let at = |x: i32, y: i32, z: i32| -> &str {
+        let (lx, ly, lz) = (x - got.corner[0], y - got.corner[1], z - got.corner[2]);
+        if lx < 0 || ly < 0 || lz < 0 || lx >= sw || ly >= sh || lz >= sl {
+            return "minecraft:air";
+        }
+        let state = &v.palette[v.blocks[(lx + lz * sw + ly * sw * sl) as usize] as usize];
+        state.split('[').next().unwrap_or(state)
+    };
+    let mut wrong: Vec<String> = Vec::new();
+    let mut rooms = 0;
+    for b in &own {
+        let blocks: Vec<([i32; 3], String)> = match &b.model {
+            Some(m) => m.blocks.iter().map(|q| { let [x, z] = b.to_world(q[0] as i32, q[2] as i32); ([x, b.origin[1] + q[1] as i32, z], m.palette[q[3] as usize].clone()) }).collect(),
+            None => b.world_blocks(),
+        };
+        let mine: std::collections::HashMap<[i32; 3], &str> = blocks.iter().filter(|(_, st)| !massif_core::objects::is_nothing(st)).map(|(p, st)| (*p, st.split('[').next().unwrap_or(st))).collect();
+        let floor = b.floor_y();
+        let mut tops: std::collections::HashMap<(i32, i32), i32> = std::collections::HashMap::new();
+        for p in mine.keys() {
+            let t = tops.entry((p[0], p[2])).or_insert(p[1]);
+            *t = (*t).max(p[1]);
+        }
+        let label = if b.name.is_empty() { b.source.label().to_owned() } else { b.name.clone() };
+        for (&(x, z), &top) in &tops {
+            let floored = mine.contains_key(&[x, floor, z]);
+            for y in floor..=top + 6 {
+                let here = at(x, y, z);
+                if let Some(own) = mine.get(&[x, y, z]) {
+                    if y == floor && here != *own {
+                        wrong.push(format!("{label}: floor at {:?} is {here}, not its {own}", [x, y, z]));
+                    }
+                    continue;
+                }
+                if floored && y > floor && y < top {
+                    rooms += 1;
+                    if here != "minecraft:air" && here != "minecraft:cave_air" {
+                        wrong.push(format!("{label}: {here} inside at {:?}", [x, y, z]));
+                    }
+                } else if y > floor && (here.ends_with("_log") || here.ends_with("_wood") || here.ends_with("_stem")) {
+                    wrong.push(format!("{label}: a trunk ({here}) in its columns at {:?}", [x, y, z]));
+                }
+            }
+        }
+    }
+    eprintln!("{} buildings, {rooms} blocks of their rooms looked at, {} wrong", own.len(), wrong.len());
+    assert!(rooms > 0 && wrong.is_empty(), "{} wrong: {:#?}", wrong.len(), &wrong[..wrong.len().min(30)]);
+}
+
 /// A village of pack `pack` (its name in the list) on steep wooded hills:
 /// Populate's trees laid first, as on the user's maps.
 fn village_on_wooded_hills(pack: &str, road: bool) {
@@ -1369,6 +1435,7 @@ fn village_on_wooded_hills(pack: &str, road: bool) {
     }
     let temple = if japanese { "Temple" } else { "Church" };
     assert!(names.iter().any(|n| n == temple), "{names:?}");
+    nothing_grows_inside(&mut h, vid);
     if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
         let tag = format!("{}-hills{}", pack.to_lowercase(), if road { "-road" } else { "" });
         h.state_mut().tools.select(Tool::Selection);
@@ -2469,11 +2536,33 @@ fn medieval_houses_are_cells_by_default() {
 /// Build), on as many maps: other seeds, reliefs, sizes, wealths and
 /// densities. Each one's houses are of cells (editable); with
 /// MASSIF_SNAPSHOT_DIR, each seen from above, 16:9 (`iter-<k>`).
+/// A house whose type is changed to a chapel, longer than it, next to
+/// another house: the change would run into it, and is refused.
+#[test]
+fn a_house_changed_into_a_chapel_does_not_run_into_its_neighbour() {
+    use massif_core::settlements::{Building, BuildingSource, Settlements};
+    let mut before = Settlements::default();
+    let mut a = Building::new(1, [0, 64, 0], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
+    a.cells = crate::settlements_ui::style_cells("House", 2, 2, 1);
+    let f = a.footprint();
+    let mut b = a.clone();
+    b.id = 2;
+    b.origin[2] = f.max[1] + 4;
+    before.buildings = vec![a, b];
+    assert_eq!(before.clash(1), None);
+    let mut after = before.clone();
+    let x = after.building_mut(1).unwrap();
+    x.source = BuildingSource::Architecture { pack: String::new(), style: "Chapel".into() };
+    x.cells = crate::settlements_ui::style_cells("Chapel", 2, 2, 1);
+    assert_eq!(crate::settlements_ui::runs_into(&before, &after), Some((1, 2)));
+    // Turned back, it fits again.
+    assert_eq!(crate::settlements_ui::runs_into(&before, &before.clone()), None);
+}
+
 #[test]
 fn ten_medieval_villages() {
-    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
-        return;
-    }
+    // (Their renders with MASSIF_SNAPSHOT_DIR only.)
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
     builtin_packs_dir();
     // Landform, seed, relief, buildings, wealth, density.
     type Map = (Landform, u64, f32, Option<u32>, Option<f32>, Option<f32>);
@@ -2490,8 +2579,8 @@ fn ten_medieval_villages() {
         (Landform::Hills, 10, 180.0, Some(40), Some(0.4), Some(0.9)),
     ];
     // The game's own textures, from the Minecraft on this machine.
-    let cat = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
-    if cat.is_none() {
+    let cat = if shots { massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new) } else { None };
+    if shots && cat.is_none() {
         eprintln!("Minecraft is not installed here: flat colours");
     }
     for (k, (landform, seed, relief, buildings, wealth, density)) in maps.into_iter().enumerate() {
@@ -2527,6 +2616,30 @@ fn ten_medieval_villages() {
         let models = s.buildings.iter().filter(|b| b.village == Some(vid) && b.model.is_some() && matches!(&b.source, massif_core::settlements::BuildingSource::Structure { asset } if asset == "house")).count();
         eprintln!("iter-{k} ({landform:?}, seed {seed}): {} buildings, {cells} houses of cells, {models} built by hand", s.buildings.len());
         assert!(cells > 0 && models == 0, "iter-{k}: editable houses, {cells} of cells, {models} built by hand");
+        // No building in another: the columns of their blocks (a model's,
+        // a house of cells' with its roof's eaves) apart.
+        let own: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid)).collect();
+        let columns: Vec<std::collections::HashSet<(i32, i32)>> = own
+            .iter()
+            .map(|b| match &b.model {
+                Some(m) => m.blocks.iter().map(|q| { let [x, z] = b.to_world(q[0] as i32, q[2] as i32); (x, z) }).collect(),
+                None => b.world_blocks().into_iter().map(|(p, _)| (p[0], p[2])).collect(),
+            })
+            .collect();
+        let name = |b: &massif_core::settlements::Building| if b.name.is_empty() { b.source.label().to_owned() } else { b.name.clone() };
+        let mut clashes = Vec::new();
+        for i in 0..own.len() {
+            for j in i + 1..own.len() {
+                let n = columns[i].intersection(&columns[j]).count();
+                if n > 0 {
+                    clashes.push(format!("{} at {:?} and {} at {:?}: {n} columns", name(own[i]), own[i].origin, name(own[j]), own[j].origin));
+                }
+            }
+        }
+        assert!(clashes.is_empty(), "iter-{k}: buildings in one another: {clashes:#?}");
+        if !shots {
+            continue;
+        }
         if k == 0 {
             // A house selected: the Building panel with the Designer and Reroll.
             let house = s.buildings.iter().find(|b| b.village == Some(vid) && b.params.contains_key("pack house")).unwrap();

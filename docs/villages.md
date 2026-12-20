@@ -209,6 +209,9 @@ takes it away. Selection still selects anything.
   roads. With several, what they share: **Turn**, **Spread**, **Gather**,
   **Lock all**, **Unlock all**.
 - A locked building or village is not moved, turned, changed or deleted.
+- A building's type, cells or turn changed so that it would run into its
+  neighbour (its walls or its roof's eaves) stays as it was, the panel
+  telling which building it would run into.
 - With nothing selected, Tool Settings lists the map's villages as a
   tree, village, its districts, their buildings, a row clicked selecting
   it.
@@ -264,7 +267,10 @@ The 2D map draws each village's outline and name, its districts dashed,
 each building's footprint with a dot at its door, and the walls. Each
 building and wall is built into blocks — a structure of its own — which
 the 2D map, the 3D view and the export show like any structure, and which
-follow it whenever it changes.
+follow it whenever it changes. A building is empty inside, from its floor
+up: the land under it, its grass and flowers, and the trees Populate laid
+there before it was built do not stand in its rooms, between its floors or
+under its roof, and no tree grows in its columns.
 
 A village's roads follow their traffic: its main road, the widest, is laid
 whole in its pack's main style (the Medieval pack's of gravel), with a

@@ -196,6 +196,9 @@ pub struct ExportContext<'a> {
     /// is written as (0: air; [`SKIP`]: a block the version has nothing
     /// like) and the biome it brings, if any.
     structures: Vec<(Arc<Structure>, Vec<u16>, Option<u16>)>,
+    /// The columns the settlements' buildings stand in: no tree nor other
+    /// object stands there (they may have been laid before the building).
+    built: std::collections::HashSet<(i32, i32)>,
 }
 
 /// The partial blocks of one block, as states: of each piece, dry and in
@@ -477,6 +480,7 @@ impl<'a> ExportContext<'a> {
         }
         // The structures' blocks, as they stand.
         let mut structures = Vec::with_capacity(dim.structures.len());
+        let built = dim.structures.iter().filter(|s| matches!(s.owner, Some(massif_core::settlements::Item::Building(_)))).flat_map(|s| s.tops().into_keys()).collect();
         for s in &dim.structures {
             let ids: Vec<u16> = s
                 .palette
@@ -812,6 +816,7 @@ impl<'a> ExportContext<'a> {
             pieces,
             terrain_shapes,
             structures,
+            built,
             cover_steep: world.meta.cover_steep,
             floats: reg.covers.iter().any(|c| c.on_water && !c.removed),
         })
@@ -884,6 +889,7 @@ impl<'a> ExportContext<'a> {
     /// entities are not laid.
     pub fn drop_structures(&mut self) {
         self.structures.clear();
+        self.built.clear();
     }
 
     /// The block entities of the structures whose place is in `rect`,
@@ -1449,6 +1455,9 @@ fn stand_objects(ctx: &ExportContext, objects: &[Placement], x0: i32, z0: i32, b
     // The base layers' objects first; the sub-canopy ones then grow in
     // the air they leave.
     for p in objects.iter().filter(|p| !p.under).chain(objects.iter().filter(|p| p.under)) {
+        if ctx.built.contains(&(p.x, p.z)) {
+            continue;
+        }
         let (Some(def), Some(ways)) = (ctx.reg.objects.get(p.object as usize), ctx.objects.get(p.object as usize)) else { continue };
         let def = ctx.shaped.get(p.object as usize).and_then(Option::as_ref).unwrap_or(def);
         let Some(states) = ways.get((p.turn & 3) as usize + if p.mirror { 4 } else { 0 }) else { continue };

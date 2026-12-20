@@ -1,4 +1,5 @@
 {
+ "No room: {a} would run into {b}": "Pas de place : {a} empiéterait sur {b}",
  "{blocks} blocks, as in Minecraft": "{blocks} blocs, comme dans Minecraft",
  "{blocks} blocks, the most": "{blocks} blocs, le maximum",
  "{blocks} blocks": "{blocks} blocs",
