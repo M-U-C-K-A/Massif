@@ -590,14 +590,13 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         if theme.paving.is_some() && edge && kind != RoadKind::Square {
             // Ragged edges: the grass takes a block in now and then, and a
             // main road's dirt spills out.
-            // (A main street of the Settlements tool keeps its full width,
-            // and its footpaths and the corners of its junctions are
-            // whole, no earth spilt round them.)
-            let thin = params.spacing != 0 && out.len() >= 2;
-            if h.below(5) == 0 && !(kind == RoadKind::Main && params.spacing != 0) && !thin {
+            // (The roads of the Settlements tool keep their edges whole,
+            // no earth spilt round them.)
+            let whole = params.spacing != 0;
+            if h.below(5) == 0 && !whole {
                 continue;
             }
-            if kind == RoadKind::Main && !paving && !thin {
+            if kind == RoadKind::Main && !paving && !whole {
                 spills.extend(out.iter().filter(|_| h.below(6) == 0));
             }
         }
@@ -609,11 +608,9 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
                 let (s, _) = road_blocks(theme, params.road, RoadKind::Side);
                 ([m.clone(), s.clone()].concat(), [e, s].concat())
             }
-            _ if tiered && kind == RoadKind::Side => {
-                // A lane: earth, grass in its middle here and there.
-                let (s, e) = road_blocks(theme, params.road, RoadKind::Side);
-                ([s, vec![("minecraft:grass_block[snowy=false]".to_owned(), 1)]].concat(), e)
-            }
+            // (A lane is two blocks wide at most: its middle, where it
+            // meets another road, keeps its earth.)
+            _ if tiered && kind == RoadKind::Side => road_blocks(theme, params.road, RoadKind::Side),
             _ => road_blocks(theme, params.road, kind),
         };
         let state = pick(if edge { &edges } else { &middle }, &mut h).to_owned();

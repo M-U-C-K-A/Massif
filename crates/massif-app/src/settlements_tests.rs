@@ -1315,6 +1315,65 @@ fn medieval_village_on_steep_hills(road: bool) {
     village_on_wooded_hills("Medieval", road);
 }
 
+/// A village built again through its panel's settings, as the user does:
+/// more Buildings give more buildings, and a higher Density stands them
+/// closer, a Japanese village along a sandō drawn by hand as a Medieval
+/// one grown from its rallying point alone.
+#[test]
+fn buildings_and_density_change_a_village_built_again() {
+    builtin_packs_dir();
+    for pack in ["Japanese", "Medieval"] {
+        let mut h = app(Tool::Structure);
+        h.set_size(egui::vec2(1920.0, 1080.0));
+        {
+            let app = h.state_mut();
+            let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Plains, relief: 120.0, seed: 3, ..GenParams::default() });
+            app.doc = crate::doc::Document::new(world, None, 51);
+        }
+        h.run_steps(4);
+        new_village_of(&mut h, pack);
+        zoom(&mut h, 1.6, [230.0, 250.0]);
+        h.run_steps(3);
+        click(&mut h, 230.0, 250.0);
+        h.run_steps(3);
+        let vid = settlements(&h).villages[0].id;
+        if pack == "Japanese" {
+            let app = h.state_mut();
+            let mut s = (*app.doc.dimension().settlements).clone();
+            let v = s.villages.iter_mut().find(|v| v.id == vid).expect("the village");
+            v.marks.push(massif_core::settlements::Mark { step: "main_road".into(), shape: massif_core::settlements::Shape::Line(vec![[168, 230], [205, 240], [262, 262], [292, 270]]) });
+            crate::settlements_ui::commit(&mut app.doc, "Draw the sandō", s);
+        }
+        // Its houses, and how far each stands from the nearest other
+        // building, on average.
+        let mut build = |buildings: Option<u32>, density: Option<f32>| -> (usize, f64) {
+            {
+                let app = h.state_mut();
+                let mut st = (*app.doc.dimension().settlements).clone();
+                let v = st.villages.iter_mut().find(|v| v.id == vid).unwrap();
+                (v.settings.buildings, v.settings.density) = (buildings, density);
+                crate::settlements_ui::commit(&mut app.doc, "Settings", st);
+                crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+            }
+            h.run_steps(2);
+            settle_jobs(&mut h, 120);
+            let s = settlements(&h);
+            let own: Vec<massif_core::settlements::Footprint> = s.buildings.iter().filter(|b| b.village == Some(vid)).map(|b| b.footprint()).collect();
+            let gap = |a: &massif_core::settlements::Footprint, b: &massif_core::settlements::Footprint| (a.min[0] - b.max[0]).max(b.min[0] - a.max[0]).max(a.min[1] - b.max[1]).max(b.min[1] - a.max[1]).max(0);
+            let near: Vec<i32> = own.iter().enumerate().filter_map(|(i, a)| own.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, b)| gap(a, b)).min()).collect();
+            (own.len(), near.iter().sum::<i32>() as f64 / near.len().max(1) as f64)
+        };
+        let few = build(Some(15), None);
+        let some = build(Some(40), None);
+        let many = build(Some(80), None);
+        let sparse = build(None, Some(0.25));
+        let tight = build(None, Some(1.0));
+        eprintln!("{pack}: Buildings 15 → {few:?}, 40 → {some:?}, 80 → {many:?}; Density 25 % → {sparse:?}, 100 % → {tight:?}");
+        assert!(few.0 < some.0 && some.0 < many.0 && few.0 <= 24, "{pack}: Buildings 15, 40, 80 give {}, {}, {} buildings", few.0, some.0, many.0);
+        assert!(tight.0 > sparse.0 && tight.1 + 2.5 < sparse.1, "{pack}: Density 25 % gives {sparse:?}, 100 % {tight:?} (buildings, mean gap)");
+    }
+}
+
 /// Village `vid`'s buildings as the export lays them, over land Populate
 /// covered before they were built: in each column of a floor, from the
 /// floor up to the roof, only the building's own blocks and air (no

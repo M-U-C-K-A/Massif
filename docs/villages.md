@@ -88,9 +88,12 @@ tool in hand, or of what is selected.
   the best free lot by a road (the busier the road and the nearer the
   square, the likelier), turned now and then with its gable to the road,
   or farther out where a new lane will lead; its lot keeps room for the
-  house and its garden, and its own path runs from its door to the
-  nearest road, straight where it can, going round the houses and
-  gardens already there rather than across them. Each road takes its
+  house and its garden. A house by a road has a short straight path from
+  its door to it (or none, its door on the road), never round a corner
+  nor along the road; one farther out has its own lane to the nearest
+  road, going round the houses and gardens already there rather than
+  across them, in straight runs and diagonals two blocks wide, with no
+  jog of a single block. Each road takes its
   rank from the trips that use it, every trip going on to the square:
   the busiest is the main road (wide, of solid gravel, lanterns along
   it), then the streets, the lanes, and footpaths a block wide to the
@@ -150,8 +153,12 @@ joins them, whatever joins they were saved with (none, from a script, or a
 pane turned into its wall).
 
 A village selected on the map shows its own settings, over its pack's:
-**Density** (20 % sparse to 100 % dense), **Buildings** (how many; the
-arrow puts it back to as many as its land and roads hold), **Wealth**
+**Density** (20 % sparse to 100 % dense: at 100 % the lots stand side
+by side, at 20 % with 5 blocks between them and the village spread
+farther out; with Buildings left as it comes, it also makes the village
+hold fewer or more houses), **Buildings** (how many, as far as its area
+has room; the arrow puts it back to as many as its land and roads
+hold), **Wealth**
 (Poor, Mixed or Rich: from small cottages to large houses and manors),
 **Roads** (its pack's width, or 3, 5 or 7 blocks), **Gardens** (as its
 pack says, on or off) and **Draw** with a die for another one. Changed

@@ -444,9 +444,11 @@ pub struct Home {
 /// each cell's traffic ranks its road: the main road (`width` wide), the
 /// streets, the lanes, the footpaths to single homes. The roads come as runs of one rank over the cells no
 /// trip before laid, each starting on a road before it; the homes in the
-/// order they were placed.
+/// order they were placed. `density` (0.2 sparse … 1 tight) is how close
+/// the lots stand: the room kept between them, and how near the square
+/// the homes keep.
 #[allow(clippy::too_many_arguments)]
-pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[[i32; 2]], centre: [i32; 2], reach: i32, width: i32, square: i32, homes: usize, max_slope: i32, seed: u64) -> (Vec<Road>, Vec<Home>) {
+pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[[i32; 2]], centre: [i32; 2], reach: i32, width: i32, square: i32, homes: usize, max_slope: i32, density: f32, seed: u64) -> (Vec<Road>, Vec<Home>) {
     use super::Side;
     use std::collections::{BinaryHeap, HashMap};
     // A lot: its half width, its house's depth, its depth with the garden.
@@ -454,6 +456,10 @@ pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[
     const HOUSE: i32 = 11;
     const DEEP: i32 = 17;
     const NONE: u32 = u32::MAX;
+    // The room kept round a lot: none in a tight village, the lots side
+    // by side; a block at the packs' 60 %; up to 5 in a sparse one.
+    let density = density.clamp(0.2, 1.0);
+    let gap = if density >= 0.8 { 0 } else if density >= 0.5 { 1 } else { 1 + ((0.5 - density) / 0.3 * 4.0).round() as i32 };
     let mut rng = crate::rng::Rng::new(seed ^ 0x7472_6166);
     let at = |p: [i32; 2]| super::height(ground, p[0], p[1]);
     let half = square / 2;
@@ -697,6 +703,97 @@ pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[
         }
         out
     };
+    // A home's path smoothed: in runs along the axes or the diagonals,
+    // never at an odd angle (which blocks lay as a staircase with jogs),
+    // each from a cell of it on to the farthest a run straight then
+    // diagonal (or diagonal then straight) reaches over land a path may
+    // take, by the rules of `straighten`.
+    let smooth = |path: &[usize], near: &[bool], lot: &[bool], road: &[bool]| -> Vec<usize> {
+        let (Some(&first), Some(&last)) = (path.first(), path.last()) else { return Vec::new() };
+        if path.len() < 3 {
+            return path.to_vec();
+        }
+        let ends = [cell(first), cell(last)];
+        let route = |a: [i32; 2], b: [i32; 2], diagonal_first: bool| -> Vec<[i32; 2]> {
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let m = dx.abs().min(dz.abs());
+            let diag = (dx.signum(), dz.signum());
+            let straight = if dx.abs() > dz.abs() { (dx.signum(), 0) } else { (0, dz.signum()) };
+            let rest = dx.abs().max(dz.abs()) - m;
+            let steps: Vec<(i32, i32)> = if diagonal_first {
+                std::iter::repeat_n(diag, m as usize).chain(std::iter::repeat_n(straight, rest as usize)).collect()
+            } else {
+                std::iter::repeat_n(straight, rest as usize).chain(std::iter::repeat_n(diag, m as usize)).collect()
+            };
+            let mut c = a;
+            steps.into_iter().map(|(sx, sz)| {
+                c = [c[0] + sx, c[1] + sz];
+                c
+            }).collect()
+        };
+        let clear = |a: usize, b: usize, diagonal_first: bool| -> Option<Vec<usize>> {
+            let mut h = land[a]?;
+            let mut out = Vec::new();
+            for c in route(cell(a), cell(b), diagonal_first) {
+                let k = idx(c[0], c[1])?;
+                let hk = land[k]?;
+                let by_end = ends.iter().any(|e| (e[0] - c[0]).abs().max((e[1] - c[1]).abs()) <= 3);
+                if lot[k] || (hk - h).abs() >= 3 || (k != b && (road[k] || (near[k] && !by_end))) {
+                    return None;
+                }
+                h = hk;
+                out.push(k);
+            }
+            Some(out)
+        };
+        let mut out = vec![first];
+        let mut i = 0;
+        while i + 1 < path.len() {
+            let mut j = (path.len() - 1).min(i + 40);
+            if let Some(m) = (i + 1..j).find(|&m| road[path[m]]) {
+                j = m.max(i + 1);
+            }
+            let step = loop {
+                if j == i + 1 {
+                    break vec![path[j]];
+                }
+                if let Some(s) = clear(path[i], path[j], true).or_else(|| clear(path[i], path[j], false)) {
+                    break s;
+                }
+                j -= 1;
+            };
+            out.extend(step);
+            i = j;
+        }
+        out
+    };
+    // A home by a road: the short straight way from the cell before its
+    // door, `toward` the road, to the first road cell (never round a
+    // corner nor along the road), from that road; none if it meets no road
+    // within `most` cells.
+    let spur = |road: &[bool], lot: &[bool], from: usize, toward: [i32; 2], most: i32| -> Option<Vec<usize>> {
+        let mut out = vec![from];
+        let mut k = from;
+        let mut h = land[k]?;
+        for _ in 0..most {
+            if road[k] {
+                out.reverse();
+                return Some(out);
+            }
+            let [x, z] = cell(k);
+            k = idx(x + toward[0], z + toward[1])?;
+            let hk = land[k]?;
+            if lot[k] || (hk - h).abs() >= 3 {
+                return None;
+            }
+            h = hk;
+            out.push(k);
+        }
+        road[k].then(|| {
+            out.reverse();
+            out
+        })
+    };
     let mut trips: Vec<Vec<usize>> = Vec::new();
     // Exits: the 2 or 3 ways out where the land climbs least.
     let mut dirs: Vec<(i64, f32)> = (0..16)
@@ -787,7 +884,9 @@ pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[
             sum += ((traffic[k] + 1) as f32).sqrt();
             cum.push(sum);
         }
-        let mut best: Option<(f32, [i32; 2], Side, usize, i32)> = None;
+        // (Its score, door, facing, road, depth and spur, if by a road.)
+        type Candidate = (f32, [i32; 2], Side, usize, i32, Option<Vec<usize>>);
+        let mut best: Option<Candidate> = None;
         for _ in 0..if misses > 0 { 60 } else { 40 } {
             // Most by a road, the busier the likelier; some farther out,
             // where a lane of their own will lead.
@@ -817,8 +916,10 @@ pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[
                 (false, false) => Side::West,
             };
             let d = if !branch || rng.chance(0.5) { across } else { Side::ALL[rng.below(4) as usize] };
+            // (Farther out in a sparse village, nearer in a tight one.)
+            let far = ((if misses > 2 { 48.0 } else { 32.0 }) * (1.6 - density)) as u32;
             let (off, facing) = if branch {
-                (9 + rng.below(if misses > 2 { 48 } else { 32 }) as i32, d)
+                (9 + rng.below(far.max(8)) as i32, d)
             } else if rng.chance(0.22) {
                 // Turned, its gable to the road, its path beside it.
                 let t = match (d, rng.chance(0.5)) {
@@ -839,33 +940,49 @@ pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[
                 continue;
             }
             let Some(deep) = fits(s, facing, &near, &halo) else { continue };
+            // By a road, its path a short straight spur to it, whether it
+            // faces the road or stands gable to it beside its path.
+            let own = if branch {
+                None
+            } else {
+                let back = d.opposite().step();
+                match spur(&road, &lot, fk, back, off + 2) {
+                    Some(p) => Some(p),
+                    None => continue,
+                }
+            };
             let dc = (((s[0] - centre[0]).pow(2) + (s[1] - centre[1]).pow(2)) as f32).sqrt() / reach.max(1) as f32;
             let busy = if branch { 0.0 } else { 0.6 * ((1 + traffic[a]) as f32).ln() / norm };
-            let score = busy - 1.6 * dc + 0.9 * rng.float();
+            let score = busy - 1.6 * (0.4 + density) * dc + 0.9 * rng.float();
             if best.as_ref().is_none_or(|b| score > b.0) {
-                best = Some((score, s, facing, a, deep));
+                best = Some((score, s, facing, a, deep, own));
             }
         }
-        let Some((_, s, d, a, deep)) = best else {
+        let Some((_, s, d, a, deep, own)) = best else {
             misses += 1;
             continue;
         };
         let fs = d.step();
         let Some(fk) = idx(s[0] - fs[0], s[1] - fs[1]) else { continue };
-        let path = find(&road, &near, &beside, &lot, fk, &|k| road[k], cell(a));
-        // (Not down a long winding way of its own.)
-        if path.is_empty() || path.len() > 48 {
-            misses += 1;
-            continue;
-        }
-        let path = straighten(&path, &near, &lot, &road);
+        let path = match own {
+            Some(p) => p,
+            None => {
+                let path = find(&road, &near, &beside, &lot, fk, &|k| road[k], cell(a));
+                // (Not down a long winding way of its own.)
+                if path.is_empty() || path.len() > 48 {
+                    misses += 1;
+                    continue;
+                }
+                smooth(&path, &near, &lot, &road)
+            }
+        };
         lay(&path, 1, 6, &mut road, &mut near, &mut beside, &mut traffic, &mut next, &mut list);
         for c in lot_cells(s, d, deep) {
             if let Some(k) = idx(c[0], c[1]) {
                 lot[k] = true;
             }
-            for dz in -1..=1 {
-                for dx in -1..=1 {
+            for dz in -gap..=gap {
+                for dx in -gap..=gap {
                     if let Some(k) = idx(c[0] + dx, c[1] + dz) {
                         halo[k] = true;
                     }

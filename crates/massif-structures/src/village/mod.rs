@@ -459,9 +459,11 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                     // lead to (see plan::traffic_plan): a few more than the
                     // houses asked for, some lots going to its other
                     // buildings; a lane no door opens on goes below.
-                    let asked = p.houses.unwrap_or(30) as usize;
+                    // (As many as its Density asks, unless counted: 30 at
+                    // the packs' 60 %.)
+                    let asked = p.houses.unwrap_or_else(|| (30.0 * p.density.clamp(0.2, 1.0) / 0.6).round() as u32) as usize;
                     let given: Vec<[i32; 2]> = r.lines.iter().filter(|l| l.kind != roads::RoadKind::Square).flat_map(|l| l.points.iter().copied()).collect();
-                    let (lanes, homes) = plan::traffic_plan(ground, &area, &kept, &given, c, (pl.reach.max(40) as f32 * 1.15f32.powi(k)) as i32, main_w, theme.square_width(), asked + asked * (3 + k as usize) / 10 + 6, p.max_slope, seed.wrapping_add(k as u64 * 0x9e37_79b9));
+                    let (lanes, homes) = plan::traffic_plan(ground, &area, &kept, &given, c, (pl.reach.max(40) as f32 * 1.15f32.powi(k)) as i32, main_w, theme.square_width(), asked + asked * (3 + k as usize) / 10 + 6, p.max_slope, p.density, seed.wrapping_add(k as u64 * 0x9e37_79b9));
                     grown = homes;
                     grew = true;
                     for mut lane in lanes {

@@ -68,9 +68,10 @@ impl Roads {
                 let rim = dx.abs() == h || dz.abs() == h || ax * ax + az * az > (rad - 1) * (rad - 1);
                 ax * ax + az * az <= rad * rad && !(rim && (x.wrapping_mul(73_856_093) ^ z.wrapping_mul(19_349_663)).rem_euclid(3) == 0)
             };
-            // A step across its line walked round its side: its columns
-            // side by side, never corner to corner.
-            let corners = r.points.windows(2).filter(|w| self.joined && w[0][0] != w[1][0] && w[0][1] != w[1][1]).map(|w| [w[1][0], w[0][1]]);
+            // A step across its line walked round both its sides: its
+            // columns side by side, never corner to corner, a diagonal run
+            // two wide at least, with no step of a single block.
+            let corners = r.points.windows(2).filter(|w| self.joined && w[0][0] != w[1][0] && w[0][1] != w[1][1]).flat_map(|w| [[w[1][0], w[0][1]], [w[0][0], w[1][1]]]);
             let points: Vec<[i32; 2]> = r.points.iter().copied().chain(corners).collect();
             for &[x, z] in &points {
                 for dz in lo..=hi {
@@ -84,6 +85,29 @@ impl Roads {
                             *e = (*e).max(r.kind);
                         }
                     }
+                }
+            }
+        }
+        if self.joined {
+            // Where two of its blocks meet corner to corner only (a lane
+            // joining another road on the slant), both corners between
+            // them too, of the lesser road.
+            let mut add = Vec::new();
+            for (&(x, z), &k) in &out {
+                for dz in [-1, 1] {
+                    if let Some(&j) = out.get(&(x + 1, z + dz))
+                        && !out.contains_key(&(x + 1, z))
+                        && !out.contains_key(&(x, z + dz))
+                    {
+                        add.push(((x + 1, z), k.min(j)));
+                        add.push(((x, z + dz), k.min(j)));
+                    }
+                }
+            }
+            for (c, k) in add {
+                if area.contains(c.0, c.1) {
+                    let e = out.entry(c).or_insert(k);
+                    *e = (*e).min(k);
                 }
             }
         }

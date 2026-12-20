@@ -1195,6 +1195,23 @@ impl Ground for Banks {
 /// A village grown from its rallying point, with or without a main road
 /// drawn, on flat land and on hills: its homes on both sides of their
 /// roads, each door facing the path it is reached by.
+/// The narrow roads of a village (its lanes and footpaths, two blocks wide
+/// at most), as runs along the axes and the diagonals: their jogs (a step
+/// aside of a single block between two runs the same way, as a line at an
+/// odd angle is laid), and the places where two of the roads' blocks meet
+/// corner to corner only.
+fn jogs_and_corners(roads: &super::roads::Roads, area: &Area) -> (usize, usize) {
+    let diagonal = |v: [i32; 2]| v[0] != 0 && v[1] != 0;
+    let mut jogs = 0;
+    for r in roads.lines.iter().filter(|r| r.kind != super::roads::RoadKind::Square && r.width <= 2) {
+        let d: Vec<[i32; 2]> = r.points.windows(2).map(|w| [(w[1][0] - w[0][0]).signum(), (w[1][1] - w[0][1]).signum()]).collect();
+        jogs += d.windows(3).filter(|w| !diagonal(w[0]) && w[1] != w[0] && w[2] == w[0]).count();
+    }
+    let cells = roads.cells(area);
+    let corners = cells.keys().map(|&(x, z)| [(1, 1), (1, -1)].iter().filter(|(dx, dz)| cells.contains_key(&(x + dx, z + dz)) && !cells.contains_key(&(x + dx, z)) && !cells.contains_key(&(x, z + dz))).count()).sum();
+    (jogs, corners)
+}
+
 #[test]
 fn homes_stand_on_both_sides_of_their_roads() {
     use massif_core::settlements::{Mark, Shape};
@@ -1217,6 +1234,10 @@ fn homes_stand_on_both_sides_of_their_roads() {
             let (again, _) = stages(None, &ground, &req).unwrap();
             assert_eq!(st.buildings.placed, again.buildings.placed);
             assert_eq!(st.roads, again.roads);
+            let (jogs, corners) = jogs_and_corners(&st.roads, &st.area);
+            eprintln!("hill={hill}, road={main}: {jogs} jogs, {corners} corner steps on the narrow roads");
+            assert_eq!(corners, 0, "narrow roads corner to corner on hill={hill}, road={main}");
+            assert!(jogs <= 2, "{jogs} jogs on hill={hill}, road={main}");
             for kind in ["church", "town_hall"] {
                 let p = st.buildings.placed.iter().find(|p| p.kind == kind).unwrap_or_else(|| panic!("missing {kind} on hill={hill}, road={main}"));
                 let [dx, dz] = p.facing.step();
