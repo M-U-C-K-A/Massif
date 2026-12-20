@@ -18,6 +18,11 @@ use serde::{Deserialize, Serialize};
 /// The version of the layout format this Massif reads.
 pub const VERSION: u32 = 1;
 
+/// The role (and id) of the step every layout has, whatever its pack: the
+/// area its village grows in, painted; left unpainted, the village grows
+/// in a square round what is drawn.
+pub const AREA: &str = "area";
+
 /// What a step asks the user to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -294,6 +299,20 @@ pub fn read(layout: &serde_json::Value, file: &str, problems: &mut Vec<Problem>)
     if steps.is_empty() {
         warn("its layout has no step Massif can use: it is left out".into(), true);
         return None;
+    }
+    // The village's area, painted, last: every pack's.
+    if !steps.iter().any(|s| s.role == AREA) && !steps.iter().any(|s| s.id == AREA) {
+        steps.push(Step {
+            id: AREA.into(),
+            kind: Kind::Zone,
+            role: AREA.into(),
+            name: "Area".into(),
+            help: "Where the village may grow, painted: left unpainted, it grows in a square round what is drawn.".into(),
+            need: Need::Optional,
+            color: [120, 200, 140],
+            ideal: Ideal::default(),
+            zone: None,
+        });
     }
     let reach = layout.get("reach").and_then(|r| r.as_i64()).map_or(16, |r| r.clamp(8, 512) as i32);
     let mut centre: Vec<CentreRule> = Vec::new();
@@ -598,7 +617,8 @@ pub fn plan(layout: &Layout, marks: &[Mark]) -> super::plan::Plan {
                 "gate" => out.gates.push(*p),
                 _ => out.squares.push(*p),
             },
-            (Shape::Cells { size, cells }, Kind::Zone) if !cells.is_empty() => {
+            // (The village's area bounds it: no district.)
+            (Shape::Cells { size, cells }, Kind::Zone) if !cells.is_empty() && step.role != AREA => {
                 let effect = step.zone.clone().unwrap_or_default();
                 let tag = if effect.tag.is_empty() { step.id.clone() } else { effect.tag };
                 out.zones.push(super::plan::Zone { tag, size: *size, cells: cells.iter().map(|c| [c[0] * size, c[1] * size]).collect(), density: effect.density, types: effect.types });
@@ -639,7 +659,9 @@ mod tests {
     #[test]
     fn reads_the_steps_and_their_ideal_values() {
         let l = layout();
-        assert_eq!(l.steps.len(), 5);
+        // (Its five, and the village's area every layout ends with.)
+        assert_eq!(l.steps.len(), 6);
+        assert_eq!((l.steps[5].id.as_str(), l.steps[5].kind, l.steps[5].need), (AREA, Kind::Zone, Need::Optional));
         assert_eq!(l.steps[0].need, Need::Required);
         assert_eq!(l.steps[0].ideal.count, Some([1, 3]));
         assert_eq!(l.steps[1].need, Need::Default);
@@ -666,7 +688,7 @@ mod tests {
     fn checks_what_was_drawn_against_the_pack() {
         let l = layout();
         let c = check(&l, &[], &OUTLINE);
-        assert_eq!(c.iter().map(|c| c.state).collect::<Vec<_>>(), [State::Missing, State::Done, State::Optional, State::Optional, State::Done]);
+        assert_eq!(c.iter().map(|c| c.state).collect::<Vec<_>>(), [State::Missing, State::Done, State::Optional, State::Optional, State::Done, State::Optional]);
         assert!(!buildable(&c));
         // Two parallel main roads 20 apart, no secondary road.
         let marks = vec![line("main", &[[10, 50], [190, 50]]), line("main", &[[10, 70], [190, 70]])];
@@ -701,7 +723,8 @@ mod tests {
         let theme = &r.themes[0];
         assert_eq!(theme.pack, "Hautbourg (example)");
         let l = theme.layout.as_ref().unwrap();
-        assert_eq!(l.steps.len(), 10);
+        // (Its ten, and the village's area.)
+        assert_eq!(l.steps.len(), 11);
         for k in [Kind::Road, Kind::Zone, Kind::Enclosure, Kind::Point] {
             assert!(l.steps.iter().any(|s| s.kind == k), "{k:?}");
         }

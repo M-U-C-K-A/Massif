@@ -256,6 +256,15 @@ fn laid_village(doc: &Document, tools: &mut ToolState, s: &mut Settlements) -> I
 /// A village's outline fitted round what is drawn for its steps, 16
 /// blocks out: a village spreads over its roads and zones.
 fn fit_outline(v: &mut Village, reach: i32) {
+    // Its area painted: the outline of its largest patch.
+    let painted = v.marks.iter().find(|m| m.step == massif_structures::village::layout::AREA).and_then(|m| match &m.shape {
+        massif_core::settlements::Shape::Cells { size, cells } => Some(massif_core::settlements::cells_outline(cells, *size)),
+        _ => None,
+    });
+    if let Some(outline) = painted.filter(|o| o.len() >= 4) {
+        v.outline = outline;
+        return;
+    }
     let mut lo = [i32::MAX; 2];
     let mut hi = [i32::MIN; 2];
     for (a, b) in v.marks.iter().filter_map(|m| m.shape.bounds()) {
@@ -748,7 +757,8 @@ pub fn next_step(layout: &massif_structures::village::layout::Layout, marks: &[m
         .steps
         .iter()
         .find(|st| st.need == Need::Required && count(&st.id) < least(st))
-        .or_else(|| layout.steps.iter().find(|st| st.need != Need::Required && count(&st.id) == 0))
+        // (Its area is painted when picked, never next in hand.)
+        .or_else(|| layout.steps.iter().find(|st| st.need != Need::Required && count(&st.id) == 0 && st.role != massif_structures::village::layout::AREA))
         .map(|st| st.id.clone())
 }
 

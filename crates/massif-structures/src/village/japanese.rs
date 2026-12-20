@@ -425,7 +425,7 @@ mod tests {
         assert!(!th.prop("toro").is_empty() && !th.prop("hokora").is_empty(), "the lanterns and the shrine as props");
         let layout = th.layout.as_ref().unwrap();
         assert_eq!(layout.centre.len(), 2);
-        assert_eq!(layout.steps.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Temple forecourt", "Sandō"]);
+        assert_eq!(layout.steps.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Temple forecourt", "Sandō", "Area"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

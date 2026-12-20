@@ -52,6 +52,12 @@ tool in hand, or of what is selected.
   is drawn first: the first step drawn starts a new village of the pack,
   and the village spreads over what is drawn, 16 blocks round its roads
   and zones. **New village** starts another one.
+- Every pack's checklist ends with **Area**, an optional zone: painted
+  with the Brush, it is where the village may grow, its outline following
+  the largest patch painted (a patch touching it only corner to corner
+  is apart) and the village built in it alone; rubbed out, the village
+  grows again in a square round what is drawn. Its districts are painted
+  apart from it and lie in it.
 - The checklist: red, a required step not drawn yet (**Build the village**
   waits for it); yellow, drawn but off the pack's ideal values (main roads
   too close, a district too large, a road across water), which still

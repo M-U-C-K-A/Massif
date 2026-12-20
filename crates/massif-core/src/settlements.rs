@@ -577,6 +577,78 @@ pub fn inside(outline: &[[i32; 2]], x: f64, z: f64) -> bool {
     c
 }
 
+/// The outline of the largest patch of painted `cells` (each `size` ×
+/// `size` blocks, by its corner over `size`; a patch's cells side by
+/// side; cells meeting corner to corner only are apart): the corners of
+/// the polygon round its outer edge, in blocks, clockwise on the map.
+pub fn cells_outline(cells: &[[i32; 2]], size: i32) -> Vec<[i32; 2]> {
+    use std::collections::{HashMap, HashSet};
+    let all: HashSet<[i32; 2]> = cells.iter().copied().collect();
+    let mut sorted: Vec<[i32; 2]> = all.iter().copied().collect();
+    sorted.sort_unstable();
+    let mut seen: HashSet<[i32; 2]> = HashSet::new();
+    let mut best: Vec<[i32; 2]> = Vec::new();
+    for &c in &sorted {
+        if !seen.insert(c) {
+            continue;
+        }
+        let mut patch = vec![c];
+        let mut i = 0;
+        while i < patch.len() {
+            let [x, z] = patch[i];
+            i += 1;
+            for n in [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]] {
+                if all.contains(&n) && seen.insert(n) {
+                    patch.push(n);
+                }
+            }
+        }
+        if patch.len() > best.len() {
+            best = patch;
+        }
+    }
+    let patch: HashSet<[i32; 2]> = best.into_iter().collect();
+    // Its edges, each with the patch on its right as one walks it.
+    let mut edges: HashMap<[i32; 2], Vec<[i32; 2]>> = HashMap::new();
+    for &[x, z] in &patch {
+        if !patch.contains(&[x, z - 1]) {
+            edges.entry([x, z]).or_default().push([x + 1, z]);
+        }
+        if !patch.contains(&[x + 1, z]) {
+            edges.entry([x + 1, z]).or_default().push([x + 1, z + 1]);
+        }
+        if !patch.contains(&[x, z + 1]) {
+            edges.entry([x + 1, z + 1]).or_default().push([x, z + 1]);
+        }
+        if !patch.contains(&[x - 1, z]) {
+            edges.entry([x, z + 1]).or_default().push([x, z]);
+        }
+    }
+    // From its top left corner, on to the left where two ways part (on
+    // round a corner where the patch touches itself).
+    let Some(&start) = edges.keys().min_by_key(|v| (v[1], v[0])) else { return Vec::new() };
+    let mut used: HashSet<([i32; 2], [i32; 2])> = HashSet::new();
+    let (mut at, mut dir) = (start, [0, -1]);
+    let mut corners = vec![start];
+    loop {
+        let outs = edges.get(&at).map_or(&[][..], |v| v.as_slice());
+        let left = [dir[1], -dir[0]];
+        let right = [-dir[1], dir[0]];
+        let Some(n) = [left, dir, right].into_iter().map(|d| [at[0] + d[0], at[1] + d[1]]).find(|n| outs.contains(n) && !used.contains(&(at, *n))) else { break };
+        used.insert((at, n));
+        let d = [n[0] - at[0], n[1] - at[1]];
+        // A corner where the way turns.
+        if d != dir && at != start {
+            corners.push(at);
+        }
+        (at, dir) = (n, d);
+        if at == start {
+            break;
+        }
+    }
+    corners.into_iter().map(|[x, z]| [x * size, z * size]).collect()
+}
+
 /// The box of a polygon's points.
 pub fn bounds(outline: &[[i32; 2]]) -> Option<Footprint> {
     let first = outline.first()?;
@@ -1376,6 +1448,20 @@ pub fn rebuild(structures: &mut Vec<std::sync::Arc<Structure>>, settlements: &Se
 
 #[cfg(test)]
 mod tests {
+    /// A village's area painted in an L: its outline round the L, its
+    /// corner left out; a patch apart from it left out too.
+    #[test]
+    fn painted_cells_have_an_outline() {
+        let cells = [[0, 0], [1, 0], [2, 0], [0, 1], [0, 2], [9, 9]];
+        let o = cells_outline(&cells, 4);
+        assert_eq!(o, vec![[0, 0], [12, 0], [12, 4], [4, 4], [4, 12], [0, 12]]);
+        assert!(inside(&o, 2.0, 10.0) && inside(&o, 10.0, 2.0) && !inside(&o, 10.0, 10.0) && !inside(&o, 38.0, 38.0));
+        // A ring round a hole, and cells touching it corner to corner only:
+        // apart from it.
+        let ring = [[0, 0], [1, 0], [2, 0], [2, 1], [1, 2], [0, 2], [0, 1], [3, 2], [3, 3], [2, 3]];
+        assert_eq!(cells_outline(&ring, 1), vec![[0, 0], [3, 0], [3, 2], [2, 2], [2, 3], [0, 3]]);
+    }
+
     /// A house of cells is empty inside from its floor up, under its roof:
     /// its structure holds air there, which clears the land and its plants
     /// out of its rooms (and off its door's step) when it is laid.

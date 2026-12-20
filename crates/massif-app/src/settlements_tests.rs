@@ -1374,6 +1374,72 @@ fn buildings_and_density_change_a_village_built_again() {
     }
 }
 
+/// A Japanese village whose area is painted in an L, as the user does with
+/// its Area step: its outline follows the L, and it grows in it alone,
+/// along both its arms; the square box it had before is gone.
+#[test]
+fn a_japanese_village_grows_in_its_painted_area() {
+    builtin_packs_dir();
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    let mut h = app(Tool::Structure);
+    if shots {
+        h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    }
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Plains, relief: 120.0, seed: 3, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+    }
+    h.run_steps(4);
+    new_village_of(&mut h, "Japanese");
+    zoom(&mut h, 1.2, [250.0, 280.0]);
+    h.run_steps(3);
+    click(&mut h, 230.0, 250.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    let square = settlements(&h).village(vid).unwrap().outline.clone();
+    assert_eq!(square.len(), 4, "a square box at first");
+    // Its Area painted in an L: along a row from the west, then down.
+    h.state_mut().tools.settle.step = Some(massif_structures::village::layout::AREA.into());
+    h.state_mut().tools.settle.zone_radius = 22.0;
+    let (a, b, c) = (screen_of(&h, 120.0, 250.0), screen_of(&h, 250.0, 250.0), screen_of(&h, 250.0, 400.0));
+    drag_screen(&mut h, a, b, None);
+    drag_screen(&mut h, b, c, None);
+    let outline = settlements(&h).village(vid).unwrap().outline.clone();
+    assert!(outline.len() >= 6, "its outline follows the L: {outline:?}");
+    assert!(massif_core::settlements::inside(&outline, 130.0, 250.0) && massif_core::settlements::inside(&outline, 250.0, 390.0) && !massif_core::settlements::inside(&outline, 150.0, 390.0), "{outline:?}");
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 120);
+    let s = settlements(&h);
+    let own: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid)).collect();
+    let outside: Vec<[i32; 2]> = own.iter().filter(|b| {
+        let f = b.footprint();
+        [[f.min[0], f.min[1]], [f.max[0], f.min[1]], [f.min[0], f.max[1]], [f.max[0], f.max[1]]].iter().any(|c| !massif_core::settlements::inside(&outline, c[0] as f64 + 0.5, c[1] as f64 + 0.5))
+    }).map(|b| [b.origin[0], b.origin[2]]).collect();
+    let west = own.iter().filter(|b| b.footprint().centre()[0] < 200.0).count();
+    let south = own.iter().filter(|b| b.footprint().centre()[1] > 310.0).count();
+    eprintln!("{} buildings in the L: {west} along its western arm, {south} along its southern one, {} out of it", own.len(), outside.len());
+    assert!(own.len() >= 12 && outside.is_empty() && west >= 2 && south >= 2, "{} buildings, {west} west, {south} south, out of it: {outside:?}", own.len());
+    if shots {
+        h.state_mut().tools.select(Tool::Selection);
+        h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
+        for m in h.state_mut().maps.values_mut() {
+            m.mode = crate::map_render::MapMode::TrueColour;
+        }
+        zoom(&mut h, 1.6, [215.0, 300.0]);
+        h.run_steps(6);
+        save(&mut h, "painted-area-map");
+        h.state_mut().tools.settle.selected.clear();
+        let y = own.first().map_or(64, |b| b.origin[1]) as f64;
+        shot3d(&mut h, [196.0, y, 300.0], 185.0, 1.15, 0.35, "painted-area-top");
+    }
+}
+
 /// Village `vid`'s buildings as the export lays them, over land Populate
 /// covered before they were built: in each column of a floor, from the
 /// floor up to the roof, only the building's own blocks and air (no

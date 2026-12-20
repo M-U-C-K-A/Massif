@@ -375,10 +375,14 @@ pub fn nearest(v: &Village, step: &str, p: [f64; 2], reach: f64) -> Option<usize
 
 /// Paint (or, `erase`, rub out) `cells` into zone step `step` of village
 /// `v`: one mark of cells for the step, cells painted taken from the
-/// village's other zones (the last painted wins), marks left empty gone.
+/// village's other zones (the last painted wins; its area apart), marks
+/// left empty gone.
 pub fn paint(v: &mut Village, layout: &Layout, step: &str, cells: &std::collections::BTreeSet<[i32; 2]>, erase: bool) {
     use massif_core::settlements::Mark;
-    let zones: Vec<String> = layout.steps.iter().filter(|s| s.kind == Kind::Zone).map(|s| s.id.clone()).collect();
+    // (The village's area is painted apart from its districts, which lie
+    // in it: neither takes the other's cells.)
+    let area = layout.step(step).is_some_and(|s| s.role == massif_structures::village::layout::AREA);
+    let zones: Vec<String> = layout.steps.iter().filter(|s| s.kind == Kind::Zone && (s.role == massif_structures::village::layout::AREA) == area).map(|s| s.id.clone()).collect();
     for m in v.marks.iter_mut().filter(|m| zones.contains(&m.step)) {
         if let Shape::Cells { size, cells: have } = &mut m.shape
             && *size == CELL
