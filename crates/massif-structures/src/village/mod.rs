@@ -55,7 +55,7 @@ use crate::geom::Dir;
 use crate::ground::Ground;
 use crate::library::Library;
 use crate::vanilla::{Adapted, Built};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use massif_core::coords::BlockRect;
 use serde::{Deserialize, Serialize};
 
@@ -667,24 +667,46 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                 break;
             }
         }
-        // The centre's buildings (a church, a town hall) side by side on the
-        // square: a path from each door to the next, on free, dry land.
-        let centre: Vec<[i32; 2]> = buildings.placed.iter().filter(|b| theme.kind(&b.kind).is_some_and(|t| t.centre)).map(|b| b.front()).collect();
-        for w in centre.windows(2) {
-            let path = roads::route(ground, &area, &taken, w[0], w[1], 1);
-            if path.len() < 2 || path.len() > 60 || !path.iter().all(|&[x, z]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1) {
+        // The centre's buildings (a church, a town hall): a walk three
+        // blocks wide straight out of each door to the square or the street
+        // it faces, so that one goes from one to the other on the paving.
+        let civic: Vec<String> = plan.map_or(Vec::new(), |pl| plan::centre_sides(&pl.centre, seed).into_iter().map(|c| c.0).collect());
+        let cells = roads.cells(&area);
+        // The roads joined to the square (or the first main road): a bit of
+        // path by a door is not yet the way to the rest.
+        let start = roads.lines.iter().find(|r| r.kind == roads::RoadKind::Square).or_else(|| roads.lines.iter().find(|r| r.kind == roads::RoadKind::Main)).and_then(|r| r.points.first().copied());
+        let mut joined: HashSet<(i32, i32)> = HashSet::new();
+        if let Some(st) = start.filter(|p| cells.contains_key(&(p[0], p[1]))) {
+            let mut todo = vec![(st[0], st[1])];
+            joined.insert((st[0], st[1]));
+            while let Some((x, z)) = todo.pop() {
+                for n in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+                    if cells.contains_key(&n) && joined.insert(n) {
+                        todo.push(n);
+                    }
+                }
+            }
+        }
+        let cells: HashMap<(i32, i32), roads::RoadKind> = cells.into_iter().filter(|(c, _)| joined.is_empty() || joined.contains(c)).collect();
+        for b in buildings.placed.iter().filter(|b| civic.contains(&b.kind)) {
+            let f = b.front();
+            // (Even where a lane passes its door: the lanes are narrow and
+            // worn, the way from the church to the town hall a street.)
+            if cells.get(&(f[0], f[1])) == Some(&roads::RoadKind::Square) {
                 continue;
             }
-            let mut prev: Option<[i32; 2]> = None;
-            for c in path {
-                if let Some(p) = prev
-                    && p[0] != c[0]
-                    && p[1] != c[1]
-                {
-                    roads.extra.push((c[0], p[1]));
+            // The square nearest (else the nearest road joined to it), and
+            // a street three blocks wide there, laid whole.
+            let square: Vec<(i32, i32)> = cells.iter().filter(|(_, k)| **k == roads::RoadKind::Square).map(|(c, _)| *c).collect();
+            let mut near: Vec<(i32, i32)> = if square.is_empty() { cells.keys().copied().collect() } else { square };
+            near.sort_by_key(|&(x, z)| ((x - f[0]).pow(2) + (z - f[1]).pow(2), x, z));
+            for &(x, z) in near.iter().take(6) {
+                let path = roads::route(ground, &area, &taken, f, [x, z], 1);
+                if path.len() < 2 || path.len() > 80 || !path.iter().all(|&[x, z]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1) {
+                    continue;
                 }
-                roads.extra.push((c[0], c[1]));
-                prev = Some(c);
+                roads.lines.push(roads::Road { points: path, kind: roads::RoadKind::Main, width: 3 });
+                break;
             }
         }
         // Every piece of road joined to the rest: a lane cut where buildings

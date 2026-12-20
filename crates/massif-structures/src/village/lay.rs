@@ -19,7 +19,7 @@ use crate::rng::Rng;
 use crate::vanilla::{Adapted, Built};
 use fastnbt::Value;
 use massif_core::structures::Piece;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -560,12 +560,21 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         let d = squares.iter().map(|c| ((c[0] - x) as f32).hypot((c[1] - z) as f32)).fold(f32::MAX, f32::min) - p.reach as f32;
         d <= 0.0 || (d < p.fade as f32 && h.float() > d / p.fade.max(1) as f32)
     };
+    // Roads by their traffic (a village of the Settlements tool): the main
+    // road, the widest, of its pack's main style; the streets off it worn;
+    // the lanes of earth.
+    let tiered = params.spacing != 0 && params.road == RoadType::Theme;
+    let widest = stages.roads.lines.iter().filter(|r| r.kind == RoadKind::Main).map(|r| r.width).max().unwrap_or(0);
+    let trunk: HashSet<(i32, i32)> = stages.roads.lines.iter().filter(|r| r.kind == RoadKind::Main && r.width == widest).flat_map(|r| super::roads::Roads { lines: vec![r.clone()], extra: Vec::new(), drawn: 0, joined: false }.cells(&stages.area).into_keys()).collect();
     let mut inside: Vec<((i32, i32), RoadKind)> = road.iter().map(|(k, v)| (*k, *v)).collect();
     inside.sort();
     let slab = road_slab(params.road);
     let mut spills: Vec<(i32, i32)> = Vec::new();
     for &((x, z), kind) in &inside {
-        if b.get([x, adapted.floor(x, z) - 1, z]).is_some() || built_on(x, z) {
+        // (The land levelled round a building, grass or earth, takes the
+        // road over it: its door's path reaches it.)
+        let ground_top = |s: &str| ["minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt", "minecraft:podzol"].iter().any(|g| s.starts_with(g));
+        if b.get([x, adapted.floor(x, z) - 1, z]).is_some_and(|s| !(params.spacing != 0 && ground_top(s))) || built_on(x, z) {
             continue;
         }
         let (floor, wet) = height(&adapted, x, z);
@@ -581,7 +590,8 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         if theme.paving.is_some() && edge && kind != RoadKind::Square {
             // Ragged edges: the grass takes a block in now and then, and a
             // main road's dirt spills out.
-            if h.below(5) == 0 {
+            // (A main street of the Settlements tool keeps its full width.)
+            if h.below(5) == 0 && !(kind == RoadKind::Main && params.spacing != 0) {
                 continue;
             }
             if kind == RoadKind::Main && !paving {
@@ -590,6 +600,17 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         }
         let (middle, edges) = match (&theme.paving, paving) {
             (Some(p), true) => (p.style.blocks.clone(), if p.style.edges.is_empty() { p.style.blocks.clone() } else { p.style.edges.clone() }),
+            _ if tiered && kind == RoadKind::Main && !trunk.contains(&(x, z)) => {
+                // A street off the main road: its gravel worn by the lanes' earth.
+                let (m, e) = road_blocks(theme, params.road, RoadKind::Main);
+                let (s, _) = road_blocks(theme, params.road, RoadKind::Side);
+                ([m.clone(), s.clone()].concat(), [e, s].concat())
+            }
+            _ if tiered && kind == RoadKind::Side => {
+                // A lane: earth, grass in its middle here and there.
+                let (s, e) = road_blocks(theme, params.road, RoadKind::Side);
+                ([s, vec![("minecraft:grass_block[snowy=false]".to_owned(), 1)]].concat(), e)
+            }
             _ => road_blocks(theme, params.road, kind),
         };
         let state = pick(if edge { &edges } else { &middle }, &mut h).to_owned();
@@ -626,6 +647,26 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
     }
     if params.gardens.unwrap_or(theme.gardens) {
         lay_gardens(&mut b, &adapted, &stages.area, &road, &footprints, &stages.buildings.placed, seed);
+    }
+    // A building's doorstep: where its box holds open ground before its
+    // door (a model's porch, the room round its walls), its path goes on
+    // up to the door, over the columns its blocks leave free.
+    if params.spacing != 0 {
+        let (middle, _) = road_blocks(theme, params.road, RoadKind::Side);
+        for p in &stages.buildings.placed {
+            let st = p.facing.step();
+            let mut c = [p.door[0] + st[0], p.door[2] + st[1]];
+            while c[0] >= p.min[0] && c[0] <= p.max[0] && c[1] >= p.min[2] && c[1] <= p.max[2] {
+                let (x, z) = (c[0], c[1]);
+                let floor = adapted.floor(x, z);
+                if b.get([x, floor, z]).is_none() && b.get([x, floor + 1, z]).is_none() && !height(&adapted, x, z).1 {
+                    let mut h = Rng::at(seed, [x, 7, z]);
+                    let state = if paved(x, z, RoadKind::Side, &mut h) { pick(&theme.paving.as_ref().unwrap().style.blocks, &mut h).to_owned() } else { pick(&middle, &mut h).to_owned() };
+                    b.set([x, floor - 1, z], &state, None);
+                }
+                c = [x + st[0], z + st[1]];
+            }
+        }
     }
     // Fields: farmland and crops, a row of water every nine.
     for f in &stages.buildings.fields {

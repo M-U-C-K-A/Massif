@@ -256,6 +256,17 @@ building and wall is built into blocks — a structure of its own — which
 the 2D map, the 3D view and the export show like any structure, and which
 follow it whenever it changes.
 
+A village's roads follow their traffic: its main road, the widest, is laid
+whole in its pack's main style (the Medieval pack's of gravel), with a
+lantern each side every 12 blocks; the streets off it are narrower, their
+gravel worn with earth; the lanes are of earth and coarse dirt, grass in
+their middle here and there. A street three blocks wide leads from the
+church's and the town hall's doors to the square. No tree of the map
+stands in a village's bounds, and fewer in a band of 6 blocks round them,
+so that a village built in a forest stands in a clearing with a ragged
+edge; nothing is rubbed out of the map, and the forest comes back where the
+village is moved or deleted.
+
 ## Apply
 
 Applying a terrain graph leaves placed buildings alone: the land under each

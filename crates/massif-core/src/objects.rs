@@ -1257,6 +1257,9 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
         return out;
     }
     let (ox, oz) = pos.origin();
+    // The villages standing: no tree in their bounds, fewer in a band of
+    // CLEARING blocks round them (see [`in_clearing`]).
+    let clearings: Vec<crate::BlockRect> = stack.dimension().map_or(Vec::new(), |d| d.structures.iter().filter(|s| matches!(s.owner, Some(crate::settlements::Item::Village(_)))).map(|s| s.columns()).collect());
     for (under, n) in painted {
         let Some(layer) = reg.object_layer(n) else { continue };
         let classes = layer.size_classes(reg);
@@ -1307,6 +1310,9 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
             Spacing::Canopy => canopy_spots(reg, layer, seed, n, under, stack, pos, &choose),
         };
         for (c, object, _) in spots {
+            if in_clearing(&clearings, c.x, c.z) {
+                continue;
+            }
             let cell = local_index(c.x, c.z);
             stack.spans(cell, &mut spans);
             let Some(top) = spans.last().copied() else { continue };
@@ -1501,6 +1507,19 @@ fn canopy_spots(reg: &Registry, layer: &ObjectLayerDef, seed: u64, n: u16, under
         }
     }
     out
+}
+
+/// How far round a village its trees thin out, to the forest's density.
+const CLEARING: i32 = 6;
+
+/// Whether a tree at `(x, z)` gives way to a village: inside one's bounds
+/// always, in the band of [`CLEARING`] blocks round them the fewer the
+/// nearer, so that the forest opens on a ragged edge.
+fn in_clearing(clearings: &[crate::BlockRect], x: i32, z: i32) -> bool {
+    clearings.iter().any(|r| {
+        let d = (r.x0 - x).max(x - (r.x1 - 1)).max(r.z0 - z).max(z - (r.z1 - 1)).max(0);
+        d == 0 || (d < CLEARING && (crate::compose::hash2(x, z, 0x63_6c65_6172) % CLEARING as u32) as i32 >= d)
+    })
 }
 
 /// The farthest any object of the registry reaches from its anchor.

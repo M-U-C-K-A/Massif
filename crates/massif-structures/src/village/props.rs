@@ -211,18 +211,23 @@ pub fn props(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, reser
     // (A village of the Settlements tool, its streets lined: every 10 to 24.)
     let every = if params.spacing != 0 { (24.0 - 14.0 * amount) as usize } else { (40.0 - 26.0 * amount) as usize };
     let along = &theme.prop_rules.along_roads;
+    let widest = roads.lines.iter().filter(|r| r.kind == RoadKind::Main).map(|r| r.width).max().unwrap_or(0);
     if !along.is_empty() {
         for (k, r) in roads.lines.iter().filter(|r| r.kind != RoadKind::Square).enumerate() {
+            // A main street of the Settlements tool: a lantern each side
+            // every 12 blocks, facing each other.
+            let lined = params.spacing != 0 && r.kind == RoadKind::Main && r.width >= widest;
+            let every = if lined { 12 } else { every };
             let mut i = every / 2 + k % 3;
             let mut flip = rng.chance(0.5);
             while i + 1 < r.points.len() {
                 // On a dense street a fixed sample often hits a house.
                 // Keep one prop per interval, search both banks near that
                 // sample and leave the thresholds and pavements clear.
-                let kind = if along.len() > 1 && rng.chance(0.25) { &along[1 + rng.below(along.len() as u32 - 1) as usize] } else { &along[0] };
+                let kind = if lined { &along[0] } else if along.len() > 1 && rng.chance(0.25) { &along[1 + rng.below(along.len() as u32 - 1) as usize] } else { &along[0] };
                 // (The released village nodes try the one sample, on one bank.)
                 let legacy = params.spacing == 0;
-                'slot: for j in 0..=if legacy { 0 } else { 2 * (every / 3).min(8) } {
+                'slot: for j in 0..=if legacy || lined { 0 } else { 2 * (every / 3).min(8) } {
                     let at = if j % 2 == 0 { i + j / 2 } else { i - j.div_ceil(2) };
                     if at + 1 >= r.points.len() {
                         continue;
@@ -239,7 +244,7 @@ pub fn props(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, reser
                         let s = side.step();
                         let off = (r.width - 1) / 2 + 1 + (side == Side::South || side == Side::East) as i32 * ((r.width + 1) % 2);
                         let spot = [p[0] + s[0] * off, p[1] + s[1] * off];
-                        if put(&mut out, &mut free, &mut rng, kind, spot, side.opposite()) {
+                        if put(&mut out, &mut free, &mut rng, kind, spot, side.opposite()) && !lined {
                             break 'slot;
                         }
                     }

@@ -1363,7 +1363,9 @@ fn village_on_wooded_hills(pack: &str, road: bool) {
     eprintln!("{} buildings on the hills: {names:?}", names.len());
     let japanese = pack == "Japanese";
     if !japanese {
-        assert!(names.iter().filter(|n| n.as_str() == "Market").count() >= 2, "{names:?}");
+        // (The church's and the town hall's streets to the square may take
+        // the room of a stall.)
+        assert!(names.iter().any(|n| n.as_str() == "Market"), "{names:?}");
     }
     let temple = if japanese { "Temple" } else { "Church" };
     assert!(names.iter().any(|n| n == temple), "{names:?}");
@@ -2485,8 +2487,14 @@ fn ten_medieval_villages() {
         (Landform::Plains, 9, 120.0, None, None, Some(0.3)),
         (Landform::Hills, 10, 180.0, Some(40), Some(0.4), Some(0.9)),
     ];
+    // The game's own textures, from the Minecraft on this machine.
+    let cat = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    if cat.is_none() {
+        eprintln!("Minecraft is not installed here: flat colours");
+    }
     for (k, (landform, seed, relief, buildings, wealth, density)) in maps.into_iter().enumerate() {
         let mut h = app(Tool::Structure);
+        h.state_mut().blocks.catalogue = cat.clone();
         h.set_size(egui::vec2(1920.0, 1080.0));
         {
             let app = h.state_mut();
@@ -2517,6 +2525,285 @@ fn ten_medieval_villages() {
         let models = s.buildings.iter().filter(|b| b.village == Some(vid) && b.model.is_some() && matches!(&b.source, massif_core::settlements::BuildingSource::Structure { asset } if asset == "house")).count();
         eprintln!("iter-{k} ({landform:?}, seed {seed}): {} buildings, {cells} houses of cells, {models} built by hand", s.buildings.len());
         assert!(cells > 0 && models == 0, "iter-{k}: editable houses, {cells} of cells, {models} built by hand");
+        if k == 0 {
+            // A house selected: the Building panel with the Designer and Reroll.
+            let house = s.buildings.iter().find(|b| b.village == Some(vid) && b.params.contains_key("pack house")).unwrap();
+            let c = house.footprint().centre();
+            h.state_mut().tools.select(Tool::Selection);
+            h.state_mut().tools.settle.selected = vec![Item::Building(house.id)];
+            zoom(&mut h, 6.0, c);
+            h.run_steps(4);
+            let _ = h.get_by_label_contains("Building Designer");
+            let _ = h.get_by_label_contains("Reroll");
+            save(&mut h, "close-panel");
+        }
+        if [0, 2, 5, 8].contains(&k) {
+            // The map from above: its streets and the rows along them.
+            h.state_mut().tools.settle.selected.clear();
+            let c = settlements(&h).village(vid).map(|v| v.outline.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] as f64, a[1] + p[1] as f64])).map(|[x, z]| { let n = settlements(&h).village(vid).unwrap().outline.len().max(1) as f64; [x / n, z / n] }).unwrap();
+            let y = settlements(&h).buildings.iter().find(|b| b.village == Some(vid)).map_or(64, |b| b.origin[1]) as f64;
+            shot3d(&mut h, [c[0], y, c[1]], 150.0, 1.2, 0.3, &format!("close-map-{k}"));
+            // The church and the town hall, their doors and the path.
+            let s = settlements(&h);
+            let find = |n: &str| s.buildings.iter().find(|b| b.village == Some(vid) && b.name.starts_with(n)).map(|b| b.footprint().centre());
+            if k == 0
+                && let (Some(a), Some(b)) = (find("Church"), find("Town hall"))
+            {
+                let y = settlements(&h).buildings.iter().find(|b| b.village == Some(vid)).map_or(64, |b| b.origin[1]) as f64;
+                shot3d(&mut h, [(a[0] + b[0]) / 2.0, y, (a[1] + b[1]) / 2.0], 70.0, 1.15, 0.3, "close-centre-0");
+            }
+        }
         aerial(&mut h, vid, &format!("iter-{k}"));
+        if [0, 2, 5, 8].contains(&k) {
+            // Down the main street: where gravel lies thickest, looking along it.
+            let (gravel, lights) = {
+                let doc = &h.state().doc;
+                let mut g: Vec<[i32; 3]> = Vec::new();
+                let mut l: Vec<[i32; 3]> = Vec::new();
+                for st in doc.dimension().structures.iter().filter(|s| s.owner == Some(Item::Village(vid))) {
+                    for sec in &st.sections {
+                        for &(at, b) in &sec.blocks {
+                            let name = &st.palette[b as usize];
+                            let p = [sec.pos[0] * 16 + (at & 15) as i32, sec.pos[1] * 16 + (at >> 8) as i32, sec.pos[2] * 16 + ((at >> 4) & 15) as i32];
+                            if name.starts_with("minecraft:gravel") {
+                                g.push(p);
+                            } else if name.contains("lantern") {
+                                l.push(p);
+                            }
+                        }
+                    }
+                }
+                (g, l)
+            };
+            let near = |p: &[i32; 3], r: i32| gravel.iter().filter(|q| (q[0] - p[0]).abs() <= r && (q[2] - p[2]).abs() <= r).count();
+            // A lantern on the street with the most gravel round it, else the thickest gravel.
+            let at = lights.iter().max_by_key(|p| near(p, 6)).filter(|p| near(p, 6) > 20).copied().or_else(|| gravel.iter().max_by_key(|p| near(p, 5)).copied());
+            if let Some(at) = at {
+                let around: Vec<&[i32; 3]> = gravel.iter().filter(|q| (q[0] - at[0]).abs() <= 10 && (q[2] - at[2]).abs() <= 10).collect();
+                let spread = |i: usize| { let (lo, hi) = around.iter().fold((i32::MAX, i32::MIN), |(lo, hi), q| (lo.min(q[i]), hi.max(q[i]))); hi - lo };
+                let yaw = if spread(0) > spread(2) { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+                shot3d(&mut h, [at[0] as f64, at[1] as f64 + 1.0, at[2] as f64], 24.0, 0.62, yaw + 0.2, &format!("close-street-{k}"));
+            }
+        }
+        {
+            // The church and the town hall where they stand side by side,
+            // the path between them.
+            let s = settlements(&h);
+            let find = |n: &str| s.buildings.iter().find(|b| b.village == Some(vid) && b.name.starts_with(n)).map(|b| (b.footprint(), b.origin[1]));
+            let pair = (find("Church"), find("Town hall"));
+            let gap = |a: &massif_core::settlements::Footprint, b: &massif_core::settlements::Footprint| (a.min[0] - b.max[0]).max(b.min[0] - a.max[0]).max(a.min[1] - b.max[1]).max(b.min[1] - a.max[1]);
+            if let (Some((a, _)), Some((b, _))) = &pair {
+                eprintln!("iter-{k}: church and town hall {} blocks apart", gap(a, b));
+            }
+            if let (Some((a, y)), Some((b, _))) = pair
+                && gap(&a, &b) <= 14
+            {
+                let (ca, cb) = (a.centre(), b.centre());
+                let mid = [(ca[0] + cb[0]) / 2.0, y as f64 + 3.0, (ca[1] + cb[1]) / 2.0];
+                let d = (cb[0] - ca[0]).hypot(cb[1] - ca[1]);
+                let yaw = ((cb[0] - ca[0]).atan2(cb[1] - ca[1]) + std::f64::consts::FRAC_PI_2) as f32;
+                shot3d(&mut h, mid, (d * 0.9 + 24.0) as f32, 0.95, yaw, &format!("close-church-town-hall-{k}"));
+            }
+        }
+    }
+}
+
+/// The 3D view, alone in the window, on `target` from `distance` blocks,
+/// saved as `name`.
+fn shot3d(h: &mut Harness<'_, MassifApp>, target: [f64; 3], distance: f32, pitch: f32, yaw: f32, name: &str) {
+    {
+        let app = h.state_mut();
+        app.tools.settle.selected.clear();
+        let mid = *app.maps.keys().next().expect("a map area");
+        app.layout.current_mut().root.set_editor(mid, crate::layout::EditorKind::View3d);
+        app.layout.current_mut().maximized = Some(mid);
+        let doc = &app.doc;
+        for v in std::iter::once(&mut app.view3d).chain(app.extra3d.iter_mut()) {
+            v.mode = crate::map_render::MapMode::TrueColour;
+            v.invalidate_all();
+            v.go_to(doc, target[0], target[2], false);
+            v.camera.target = target;
+            v.camera.distance = distance;
+            v.camera.pitch = pitch;
+            v.camera.yaw = yaw;
+        }
+    }
+    for _ in 0..220 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    save(h, name);
+}
+
+/// A Medieval village built on the Alpine range sample over a forest
+/// painted under it, as the user did: the forest opens round the village
+/// (no tree in its bounds, fewer at its edge), the church and the town
+/// hall reach the square. With MASSIF_SNAPSHOT_DIR, textured views:
+/// `forest-*`.
+#[test]
+fn an_alpine_village_in_a_forest() {
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
+        return;
+    }
+    builtin_packs_dir();
+    let world = {
+        let mut s = harness_with(ThemeChoice::Dark, 1.0);
+        s.run_steps(3);
+        s.state_mut().has_map = false;
+        s.state_mut().open_home(crate::home::Page::NewMap);
+        s.run_steps(3);
+        let started = std::time::Instant::now();
+        s.get_by_label("Alpine range").click();
+        s.run_steps(2);
+        while s.state().sample.is_some() || !s.state().jobs.is_empty() {
+            assert!(started.elapsed().as_secs() < 180, "the sample was not made");
+            s.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        s.state().doc.world.clone()
+    };
+    let mut h = app(Tool::Structure);
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    let at = [150.0f32, -100.0];
+    {
+        let app = h.state_mut();
+        app.doc = crate::doc::Document::new(world, None, 51);
+        let w = &mut app.doc.world;
+        let palette = vec!["minecraft:air".to_owned(), "minecraft:spruce_log[axis=y]".to_owned(), "minecraft:spruce_leaves[distance=1,persistent=true,waterlogged=false]".to_owned()];
+        let mut blocks = vec![0u16; 5 * 9 * 5];
+        for y in 0..9 {
+            for z in 0..5 {
+                for x in 0..5 {
+                    let r = (x as i32 - 2).abs() + (z as i32 - 2).abs();
+                    blocks[x + z * 5 + y * 25] = if x == 2 && z == 2 && y < 6 { 1 } else if y >= 2 && r <= (8 - y as i32) / 2 { 2 } else { 0 };
+                }
+            }
+        }
+        let k = w.registry.objects.len() as u32;
+        w.registry.objects.push(massif_core::objects::ObjectDef::new("Spruce", [5, 9, 5], palette, blocks));
+        let mut def = massif_core::objects::ObjectLayerDef::new("Forest", &[k], &w.registry);
+        def.spacing = 3;
+        def.density = 1.0;
+        def.soil_only = false;
+        let layer = w.registry.add_object_layer(def);
+        let dim = app.doc.dim;
+        app.doc.history.begin("forest", dim);
+        {
+            let brush = massif_core::Brush { radius: 200.0, ..massif_core::Brush::default() };
+            let mut e = app.doc.history.edit(&mut app.doc.world, 0);
+            massif_core::ops::paint_objects(&mut e, &brush, at[0], at[1], layer, 1);
+        }
+        app.doc.commit();
+        app.map_cache.invalidate_all();
+        app.view3d.invalidate_all();
+    }
+    h.run_steps(4);
+    new_village_of(&mut h, "Medieval");
+    zoom(&mut h, 1.6, [at[0] as f64, at[1] as f64]);
+    h.run_steps(3);
+    click(&mut h, at[0] as f64, at[1] as f64);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 120);
+    let s = settlements(&h);
+    let v = s.village(vid).unwrap();
+    let n = v.outline.len().max(1) as f64;
+    let c = v.outline.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] as f64 / n, a[1] + p[1] as f64 / n]);
+    let lo = v.outline.iter().fold([i32::MAX; 2], |a, p| [a[0].min(p[0]), a[1].min(p[1])]);
+    let y = s.buildings.iter().find(|b| b.village == Some(vid)).map_or(64, |b| b.origin[1]) as f64;
+    let find = |n: &str| s.buildings.iter().find(|b| b.village == Some(vid) && b.name.starts_with(n)).map(|b| b.footprint().centre());
+    let (church, hall) = (find("Church"), find("Town hall"));
+    eprintln!("forest village: {} buildings", s.buildings.len());
+    shot3d(&mut h, [c[0], y, c[1]], 190.0, 0.85, 0.4, "forest-aerial");
+    shot3d(&mut h, [lo[0] as f64 + 10.0, y, c[1]], 60.0, 0.55, -std::f32::consts::FRAC_PI_2 + 0.4, "forest-edge");
+    // Each one's door, and what lies out of it: the top block of every
+    // structure, for 10 blocks.
+    let door_of = |name: &str| -> Option<([i32; 3], [i32; 2])> {
+        let doc = &h.state().doc;
+        let s = &doc.dimension().settlements;
+        let b = s.buildings.iter().find(|b| b.village == Some(vid) && b.name.starts_with(name))?;
+        let st = doc.dimension().structures.iter().find(|st| st.owner == Some(Item::Building(b.id)))?;
+        let mut doors: Vec<[i32; 3]> = Vec::new();
+        for sec in &st.sections {
+            for &(at, bl) in &sec.blocks {
+                if st.palette[bl as usize].contains("_door") {
+                    doors.push([sec.pos[0] * 16 + (at & 15) as i32, sec.pos[1] * 16 + (at >> 8) as i32, sec.pos[2] * 16 + ((at >> 4) & 15) as i32]);
+                }
+            }
+        }
+        let f = b.footprint();
+        // The door on the box's edge, lowest first.
+        doors.sort_by_key(|d| (d[1], -((d[0] - f.min[0]).min(f.max[0] - d[0]).min(d[2] - f.min[1]).min(f.max[1] - d[2])).abs()));
+        let d = *doors.iter().min_by_key(|d| ((d[0] - f.min[0]).min(f.max[0] - d[0]).min(d[2] - f.min[1]).min(f.max[1] - d[2]), d[1]))?;
+        let dir = [(d[0] == f.max[0]) as i32 - (d[0] == f.min[0]) as i32, (d[2] == f.max[1]) as i32 - (d[2] == f.min[1]) as i32];
+        let dir = if dir == [0, 0] { let c = f.centre(); if (d[0] as f64 - c[0]).abs() > (d[2] as f64 - c[1]).abs() { [(d[0] as f64 - c[0]).signum() as i32, 0] } else { [0, (d[2] as f64 - c[1]).signum() as i32] } } else { dir };
+        Some((d, dir))
+    };
+    let doors: Vec<([i32; 3], [i32; 2])> = ["Church", "Town hall"].iter().filter_map(|n| door_of(n)).collect();
+    {
+        let doc = &h.state().doc;
+        for (k, (d, dir)) in doors.iter().enumerate() {
+            let line: Vec<String> = (1..=10).map(|i| {
+                let (x, z) = (d[0] + dir[0] * i, d[2] + dir[1] * i);
+                let mut best: Option<(i32, String)> = None;
+                for st in doc.dimension().structures.iter() {
+                    for sec in st.sections.iter().filter(|sec| sec.pos[0] == x >> 4 && sec.pos[2] == z >> 4) {
+                        for &(at, bl) in &sec.blocks {
+                            let (bx, by, bz) = (sec.pos[0] * 16 + (at & 15) as i32, sec.pos[1] * 16 + (at >> 8) as i32, sec.pos[2] * 16 + ((at >> 4) & 15) as i32);
+                            let name = st.palette[bl as usize].split('[').next().unwrap().replace("minecraft:", "");
+                            if bx == x && bz == z && by < d[1] + 1 && name != "air" && best.as_ref().is_none_or(|b| by > b.0) {
+                                best = Some((by, name));
+                            }
+                        }
+                    }
+                }
+                best.map_or("-".into(), |b| b.1)
+            }).collect();
+            eprintln!("{} door {:?} facing {:?}: {}", ["church", "town hall"][k], d, dir, line.join(" "));
+        }
+    }
+    if let (Some(a), Some(b)) = (church, hall) {
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let yaw = (dx.atan2(dz) + std::f64::consts::FRAC_PI_2) as f32;
+        shot3d(&mut h, [(a[0] + b[0]) / 2.0, y, (a[1] + b[1]) / 2.0], (dx.hypot(dz) * 1.2 + 20.0) as f32, 1.05, yaw, "forest-civic-above");
+    }
+    if let [(a, _), (b, _)] = doors.as_slice() {
+        let (dx, dz) = ((b[0] - a[0]) as f64, (b[2] - a[2]) as f64);
+        let yaw = (dx.atan2(dz) + std::f64::consts::FRAC_PI_2) as f32;
+        shot3d(&mut h, [(a[0] + b[0]) as f64 / 2.0, a[1] as f64, (a[2] + b[2]) as f64 / 2.0], (dx.hypot(dz) * 1.1 + 18.0) as f32, 0.95, yaw, "forest-church-town-hall");
+    }
+    // Down the main road, by its lanterns; and a lane, where earth lies thickest.
+    let (gravel, lights, dirt) = {
+        let doc = &h.state().doc;
+        let (mut g, mut l, mut d) = (Vec::new(), Vec::new(), Vec::new());
+        for st in doc.dimension().structures.iter().filter(|s| s.owner == Some(Item::Village(vid))) {
+            for sec in &st.sections {
+                for &(at, b) in &sec.blocks {
+                    let name = &st.palette[b as usize];
+                    let p = [sec.pos[0] * 16 + (at & 15) as i32, sec.pos[1] * 16 + (at >> 8) as i32, sec.pos[2] * 16 + ((at >> 4) & 15) as i32];
+                    if name.starts_with("minecraft:gravel") {
+                        g.push(p);
+                    } else if name.starts_with("minecraft:dirt_path") || name.starts_with("minecraft:coarse_dirt") {
+                        d.push(p);
+                    } else if name.contains("lantern") {
+                        l.push(p);
+                    }
+                }
+            }
+        }
+        (g, l, d)
+    };
+    let count = |v: &Vec<[i32; 3]>, p: &[i32; 3], r: i32| v.iter().filter(|q| (q[0] - p[0]).abs() <= r && (q[2] - p[2]).abs() <= r).count() as i64;
+    if let Some(at) = lights.iter().max_by_key(|p| count(&gravel, p, 6)).copied() {
+        shot3d(&mut h, [at[0] as f64, at[1] as f64 + 1.0, at[2] as f64], 24.0, 0.6, 0.2, "forest-main-road");
+    }
+    if let Some(at) = dirt.iter().max_by_key(|p| count(&dirt, p, 5) - 3 * count(&gravel, p, 5)).copied() {
+        shot3d(&mut h, [at[0] as f64, at[1] as f64 + 1.0, at[2] as f64], 20.0, 0.6, 0.5, "forest-lane");
     }
 }
