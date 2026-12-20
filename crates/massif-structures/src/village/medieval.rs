@@ -329,8 +329,8 @@ pub fn write_medieval_pack(dir: &Path) -> std::io::Result<PathBuf> {
         },
         "props": { "along_roads": ["lamppost", "bench"], "near": { "market": ["cart", "crates"] } },
         "roads": {
-            "main": { "width": 4, "blocks": { "minecraft:dirt_path": 5, "minecraft:coarse_dirt": 2, "minecraft:gravel": 1 }, "edges": { "minecraft:coarse_dirt": 3, "minecraft:dirt_path": 2, "minecraft:gravel": 1 } },
-            "side": { "width": 2, "blocks": { "minecraft:dirt_path": 4, "minecraft:coarse_dirt": 2, "minecraft:gravel": 1 } },
+            "main": { "width": 4, "blocks": { "minecraft:gravel": 4, "minecraft:dirt_path": 3, "minecraft:coarse_dirt": 2 }, "edges": { "minecraft:gravel": 3, "minecraft:coarse_dirt": 3, "minecraft:dirt_path": 1 } },
+            "side": { "width": 2, "blocks": { "minecraft:dirt_path": 3, "minecraft:gravel": 2, "minecraft:coarse_dirt": 2 } },
             "square": {
                 "width": 21,
                 "blocks": { "minecraft:cobblestone": 5, "minecraft:stone_bricks": 3, "minecraft:andesite": 3, "minecraft:mossy_cobblestone": 1, "minecraft:gravel": 1 },

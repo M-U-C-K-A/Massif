@@ -208,7 +208,8 @@ pub fn props(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, reser
     };
     // Along the roads: every 14 (many) to 40 (few) blocks, either side in
     // turn.
-    let every = (40.0 - 26.0 * amount) as usize;
+    // (A village of the Settlements tool, its streets lined: every 10 to 24.)
+    let every = if params.spacing != 0 { (24.0 - 14.0 * amount) as usize } else { (40.0 - 26.0 * amount) as usize };
     let along = &theme.prop_rules.along_roads;
     if !along.is_empty() {
         for (k, r) in roads.lines.iter().filter(|r| r.kind != RoadKind::Square).enumerate() {

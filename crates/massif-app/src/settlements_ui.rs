@@ -1122,6 +1122,9 @@ fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], de
             params.street_width = Some(w);
         }
         params.gardens = v.settings.gardens;
+        // Its pack's own roads (the Medieval pack's of gravel), not the
+        // Structures tool's road type.
+        params.road = massif_structures::village::RoadType::Theme;
         // Its houses editable (of cells, the pack's grammar), built by
         // hand (the pack's models) or both, where its pack has both.
         params.house_kind = Some(v.settings.houses.clone().unwrap_or_else(|| "editable".into()));
@@ -1834,9 +1837,19 @@ fn example_pack_root() -> std::path::PathBuf {
 }
 
 /// Where the Medieval pack's folder is, written or not (its version in
-/// the name: a new one is written when the pack changes).
+/// the name: a new one is written when the pack changes). The name holds a
+/// fingerprint of its grammar's houses too: a copy written before the
+/// house grammar changed lays houses that are not the cells' any more, and
+/// they would stay models, out of the Building Designer's reach.
 fn medieval_pack_root() -> std::path::PathBuf {
-    builtin_packs().join("medieval-9").join("Medieval")
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let name = NAME.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        massif_structures::village::medieval::house_variants().hash(&mut h);
+        format!("medieval-10-{:08x}", h.finish() as u32)
+    });
+    builtin_packs().join(name).join("Medieval")
 }
 
 /// Where the Japanese pack's folder is, written or not.

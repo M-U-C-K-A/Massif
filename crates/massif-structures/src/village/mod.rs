@@ -667,6 +667,26 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                 break;
             }
         }
+        // The centre's buildings (a church, a town hall) side by side on the
+        // square: a path from each door to the next, on free, dry land.
+        let centre: Vec<[i32; 2]> = buildings.placed.iter().filter(|b| theme.kind(&b.kind).is_some_and(|t| t.centre)).map(|b| b.front()).collect();
+        for w in centre.windows(2) {
+            let path = roads::route(ground, &area, &taken, w[0], w[1], 1);
+            if path.len() < 2 || path.len() > 60 || !path.iter().all(|&[x, z]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1) {
+                continue;
+            }
+            let mut prev: Option<[i32; 2]> = None;
+            for c in path {
+                if let Some(p) = prev
+                    && p[0] != c[0]
+                    && p[1] != c[1]
+                {
+                    roads.extra.push((c[0], p[1]));
+                }
+                roads.extra.push((c[0], c[1]));
+                prev = Some(c);
+            }
+        }
         // Every piece of road joined to the rest: a lane cut where buildings
         // stand, a doorstep's path, each led to the nearest other piece.
         for _ in 0..12 {

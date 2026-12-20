@@ -2460,3 +2460,63 @@ fn medieval_houses_are_cells_by_default() {
         out.save(dir.join(format!("houses-model-vs-cells-{}.png", ["small", "medium", "large"][k]))).unwrap();
     }
 }
+
+/// Ten Medieval villages as the user makes them (a click on the map, then
+/// Build), on as many maps: other seeds, reliefs, sizes, wealths and
+/// densities. Each one's houses are of cells (editable); with
+/// MASSIF_SNAPSHOT_DIR, each seen from above, 16:9 (`iter-<k>`).
+#[test]
+fn ten_medieval_villages() {
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
+        return;
+    }
+    builtin_packs_dir();
+    // Landform, seed, relief, buildings, wealth, density.
+    type Map = (Landform, u64, f32, Option<u32>, Option<f32>, Option<f32>);
+    let maps: [Map; 10] = [
+        (Landform::Plains, 1, 120.0, None, None, None),
+        (Landform::Plains, 2, 120.0, Some(20), None, None),
+        (Landform::Hills, 3, 150.0, None, None, None),
+        (Landform::Hills, 4, 250.0, Some(48), None, Some(1.0)),
+        (Landform::Mountains, 5, 300.0, None, None, None),
+        (Landform::Flat, 6, 0.0, Some(60), None, None),
+        (Landform::Plains, 7, 160.0, None, Some(1.0), None),
+        (Landform::Hills, 8, 200.0, Some(15), Some(-1.0), None),
+        (Landform::Plains, 9, 120.0, None, None, Some(0.3)),
+        (Landform::Hills, 10, 180.0, Some(40), Some(0.4), Some(0.9)),
+    ];
+    for (k, (landform, seed, relief, buildings, wealth, density)) in maps.into_iter().enumerate() {
+        let mut h = app(Tool::Structure);
+        h.set_size(egui::vec2(1920.0, 1080.0));
+        {
+            let app = h.state_mut();
+            let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform, relief, seed: seed as i64, ..GenParams::default() });
+            app.doc = crate::doc::Document::new(world, None, 51);
+        }
+        h.run_steps(4);
+        new_village_of(&mut h, "Medieval");
+        zoom(&mut h, 1.6, [230.0, 250.0]);
+        h.run_steps(3);
+        click(&mut h, 230.0, 250.0);
+        h.run_steps(3);
+        let vid = settlements(&h).villages[0].id;
+        {
+            let app = h.state_mut();
+            let mut st = (*app.doc.dimension().settlements).clone();
+            let v = st.villages.iter_mut().find(|v| v.id == vid).unwrap();
+            v.settings.buildings = buildings;
+            v.settings.wealth = wealth;
+            v.settings.density = density;
+            crate::settlements_ui::commit(&mut app.doc, "Settings", st);
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        }
+        h.run_steps(2);
+        settle_jobs(&mut h, 120);
+        let s = settlements(&h);
+        let cells = s.buildings.iter().filter(|b| b.village == Some(vid) && b.params.contains_key("pack house")).count();
+        let models = s.buildings.iter().filter(|b| b.village == Some(vid) && b.model.is_some() && matches!(&b.source, massif_core::settlements::BuildingSource::Structure { asset } if asset == "house")).count();
+        eprintln!("iter-{k} ({landform:?}, seed {seed}): {} buildings, {cells} houses of cells, {models} built by hand", s.buildings.len());
+        assert!(cells > 0 && models == 0, "iter-{k}: editable houses, {cells} of cells, {models} built by hand");
+        aerial(&mut h, vid, &format!("iter-{k}"));
+    }
+}

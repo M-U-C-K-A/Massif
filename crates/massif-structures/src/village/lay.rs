@@ -447,6 +447,40 @@ fn lay_plots(b: &mut Builder, ground: &dyn Ground, gardens: &[super::buildings::
     }
 }
 
+/// The verges of the main streets: a block out from their edge, on free,
+/// dry land clear of the buildings, the doors and the gardens, a bush here
+/// and there, tufts of grass and ferns, a flower.
+fn lay_verges(b: &mut Builder, ground: &dyn Ground, road: &HashMap<(i32, i32), RoadKind>, footprints: &[[i32; 4]], placed: &[Placement], gardens: &[super::buildings::Garden], seed: u64) {
+    const FLOWERS: [&str; 5] = ["poppy", "dandelion", "cornflower", "oxeye_daisy", "azure_bluet"];
+    let built = |x: i32, z: i32| footprints.iter().any(|f| x >= f[0] - 1 && x <= f[2] + 1 && z >= f[1] - 1 && z <= f[3] + 1) || gardens.iter().any(|g| x >= g.rect[0] && x <= g.rect[2] && z >= g.rect[1] && z <= g.rect[3]);
+    let door = |x: i32, z: i32| placed.iter().any(|p| (x - p.door[0]).abs() <= 2 && (z - p.door[2]).abs() <= 2);
+    let mut edge: Vec<(i32, i32)> = road.iter().filter(|(_, k)| **k == RoadKind::Main).map(|(c, _)| *c).filter(|&(x, z)| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| !road.contains_key(&(x + dx, z + dz)))).collect();
+    edge.sort_unstable();
+    for (x, z) in edge {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (vx, vz) = (x + dx, z + dz);
+            if road.contains_key(&(vx, vz)) || built(vx, vz) || door(vx, vz) {
+                continue;
+            }
+            let (floor, wet) = height(ground, vx, vz);
+            if wet || b.get([vx, floor, vz]).is_some() {
+                continue;
+            }
+            let mut h = Rng::at(seed, [vx, 53, vz]);
+            let roll = h.below(100);
+            let block = match roll {
+                0..=5 => (if h.below(3) == 0 { "minecraft:flowering_azalea_leaves" } else { "minecraft:oak_leaves" }).to_owned() + "[distance=1,persistent=true,waterlogged=false]",
+                6..=17 => "minecraft:short_grass".to_owned(),
+                18..=21 => "minecraft:fern".to_owned(),
+                22..=24 => format!("minecraft:{}", FLOWERS[h.below(FLOWERS.len() as u32) as usize]),
+                _ => continue,
+            };
+            b.set([vx, floor - 1, vz], "minecraft:grass_block[snowy=false]", None);
+            b.set([vx, floor, vz], &block, None);
+        }
+    }
+}
+
 /// Flower beds and bushes along the walls of the buildings, a block out,
 /// clear of the roads and of the doors; a few patches of moss further out.
 fn lay_gardens(b: &mut Builder, ground: &dyn Ground, area: &super::Area, road: &HashMap<(i32, i32), RoadKind>, footprints: &[[i32; 4]], placed: &[Placement], seed: u64) {
@@ -586,6 +620,10 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         }
     }
     lay_plots(&mut b, &adapted, &stages.buildings.gardens, seed);
+    // (The graph's released village nodes, spacing 0, keep their verges bare.)
+    if params.spacing != 0 {
+        lay_verges(&mut b, &adapted, &road, &footprints, &stages.buildings.placed, &stages.buildings.gardens, seed);
+    }
     if params.gardens.unwrap_or(theme.gardens) {
         lay_gardens(&mut b, &adapted, &stages.area, &road, &footprints, &stages.buildings.placed, seed);
     }
