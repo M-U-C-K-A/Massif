@@ -464,7 +464,12 @@ pub fn populate(world: &mut massif_core::world::World, dim: usize, settings: &Se
     use std::sync::atomic::Ordering;
     let sea = world.meta.sea_level;
     let area = world.dims[dim].selection.clone().filter(|_| settings.selection_only);
-    let reg = world.registry.clone();
+    let mut reg = world.registry.clone();
+    // (On a map of Conquest Reforged, its species grown in the mod's blocks,
+    // as Grow trees grows them: never the game's.)
+    if crate::grow_trees::conquest_loaded(catalogue) {
+        conquest_species(&mut reg);
+    }
     let mut history = massif_core::history::History::new(1);
     history.begin(tr!("Populate"), dim);
     // Villages: where the game would put them, built as the village brush
@@ -521,4 +526,51 @@ pub fn populate(world: &mut massif_core::world::World, dim: usize, settings: &Se
     let tiles = changed.iter().filter_map(|&pos| level.blob(pos).map(|b| (pos, b))).collect();
     let structures = (villages > 0).then(|| world.dims[dim].structures.clone());
     Some(Populated { tiles, structures, registry: laid.registry.clone(), meta, laid, villages })
+}
+
+/// Every grown species of `reg` (the built-in ones made its own) laid in
+/// Conquest Reforged's blocks.
+pub fn conquest_species(reg: &mut massif_core::registry::Registry) {
+    let set = crate::grow_trees::conquest_set();
+    use massif_core::treegen::{TreePreset as P, TreeScale};
+    use massif_core::treepack::TreeKind as K;
+    reg.species = massif_core::species::all(&reg.species);
+    for s in &mut reg.species {
+        // (The tree pack's kinds are the game's blocks, block for block:
+        // grown instead from the generator's nearest species, under their
+        // own names.)
+        if let massif_core::species::Recipe::Pack(k) = s.recipe {
+            let preset = match k {
+                K::TallSpruce | K::SlenderSpruce | K::Larch => P::Spruce,
+                K::Fir => P::Fir,
+                K::Redwood => P::GiantSequoia,
+                K::BigOak | K::Rainforest | K::Azalea | K::Bush | K::PaleOak => P::Oak,
+                K::Birch => P::Birch,
+                K::Cherry => P::Cherry,
+                K::Dead => P::Dead,
+                K::Palm => P::Palm,
+                K::Acacia => P::Acacia,
+                K::Willow => P::Willow,
+            };
+            s.recipe = massif_core::species::Recipe::Grown(preset.params_at(TreeScale::Game));
+        }
+        if let massif_core::species::Recipe::Grown(p) = &mut s.recipe {
+            p.block_set = Some(Box::new(set.clone()));
+            // (Woods and leaves of the mod's own trees for the game's, which
+            // the mod keeps; the palm's and the cherry's have none.)
+            let (wood, leaves) = match p.wood.as_str() {
+                "oak" => ("beech", "conquest:beech_tree_leaves"),
+                "dark_oak" => ("horse_chestnut", "conquest:horse_chestnut_leaves"),
+                "spruce" => ("norway_spruce", "conquest:dark_spruce_needles"),
+                "birch" => ("aspen", "conquest:aspen_leaves"),
+                "acacia" => ("olive", "conquest:cypress_leaves"),
+                "mangrove" => ("willow", "conquest:weeping_willow_leaves"),
+                _ => continue,
+            };
+            p.wood = wood.into();
+            if !matches!(p.leaves.as_str(), "azalea" | "flowering_azalea") {
+                p.leaves = leaves.into();
+            }
+        }
+    }
 }

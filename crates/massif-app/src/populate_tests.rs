@@ -301,3 +301,23 @@ fn populated_trees_have_their_leaves() {
     }
     eprintln!("{}: {:?}", out.display(), h.state().render_side.saved());
 }
+
+/// On a map of Conquest Reforged, Populate grows every tree in the mod's
+/// blocks: no species of the game's left among the map's trees.
+#[test]
+fn conquest_populate_grows_only_conquest_trees() {
+    let mut reg = massif_core::registry::Registry::vanilla();
+    crate::populate_ui::conquest_species(&mut reg);
+    assert!(!reg.species.is_empty());
+    for s in &reg.species {
+        let massif_core::species::Recipe::Grown(p) = &s.recipe else { panic!("{} is the tree pack's", s.id) };
+        assert!(p.block_set.is_some(), "{} grows in the game's blocks", s.id);
+        let tree = s.trees_and_sizes(7).swap_remove(0);
+        // (The mod has no palm or cherry of its own: those keep the game's.)
+        if matches!(p.wood.as_str(), "jungle" | "cherry" | "palm") {
+            continue;
+        }
+        let game: Vec<&String> = tree.palette.iter().filter(|b| b.contains("_log") && !b.starts_with("conquest:")).collect();
+        assert!(game.is_empty(), "{}: {game:?}", s.id);
+    }
+}
