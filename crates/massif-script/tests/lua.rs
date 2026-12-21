@@ -302,3 +302,14 @@ map:save("layers.massif")
     assert_eq!(world.meta.spawn, [10, 80, -4]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A script compiled beforehand (here a harmless `local x = 1`) is refused,
+/// where the same as text runs.
+#[test]
+fn compiled_code_is_refused() {
+    let dir = temp("compiled");
+    let compiled = String::from_utf8(mlua::chunk::Compiler::new().compile("local x = 1").unwrap()).expect("a chunk that is valid UTF-8");
+    assert!(matches!(run(&dir, "text.lua", "local x = 1", &[], None, Arc::default()).0, Ending::Done));
+    failed(run(&dir, "compiled.lua", &compiled, &[], None, Arc::default()).0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

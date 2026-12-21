@@ -125,3 +125,14 @@ end)"#);
     }
     assert!(field(&export_with(&mut dry, "dry", &[ext("Water Levels", WATER_LEVELS)]), "waterlevels:levels").is_none());
 }
+
+/// Code compiled beforehand (here a harmless `local x = 1`) is refused: it
+/// cannot be read before it runs, and Luau trusts it as it is.
+#[test]
+fn compiled_code_is_refused() {
+    let compiled = String::from_utf8(mlua::chunk::Compiler::new().compile("local x = 1").unwrap()).expect("a chunk that is valid UTF-8, as a file read as text must be");
+    assert!(!compiled.starts_with("local"), "bytecode, not text");
+    assert!(ext("text", "local x = 1").probe().is_ok());
+    assert!(ext("compiled", &compiled).probe().is_err());
+    assert!(ext("compiled", &compiled).export_hook().is_err());
+}

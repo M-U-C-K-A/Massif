@@ -94,7 +94,9 @@ fn start(ext: &Extension) -> Result<Lua, String> {
         }
     });
     install(&lua, &ext.name).and_then(|_| lua.sandbox(true)).map_err(|e| format!("Massif's scripting could not start: {e}"))?;
-    lua.load(&ext.source).set_name(format!("={}", ext.file)).exec().map_err(|e| e.to_string())?;
+    // Text alone: compiled code cannot be read before it runs, and Luau
+    // runs it unchecked, past the sandbox if it is made to.
+    lua.load(&ext.source).set_name(format!("={}", ext.file)).set_mode(mlua::chunk::ChunkMode::Text).exec().map_err(|e| e.to_string())?;
     Ok(lua)
 }
 

@@ -489,7 +489,8 @@ fn run_in(source: &str, file: &str, bindings: &Bindings, cancel: std::sync::Arc<
     if let Err(e) = install(&lua, bindings).and_then(|_| lua.sandbox(true)) {
         return End::Failed(ScriptError { message: format!("Massif's scripting could not start: {e}"), line: None, column: None, stack: String::new() });
     }
-    match lua.load(source).set_name(format!("={file}")).exec() {
+    // Text alone, never compiled code (see `extension::start`).
+    match lua.load(source).set_name(format!("={file}")).set_mode(mlua::chunk::ChunkMode::Text).exec() {
         Ok(()) => End::Done,
         Err(e) => {
             let message = message_of(&e, file);
