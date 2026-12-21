@@ -828,7 +828,12 @@ pub struct MassifApp {
     /// The window's graphics card and its queue, for pictures drawn off
     /// screen (File ▸ Share Image…).
     wgpu: Option<(wgpu::Device, wgpu::Queue)>,
-    after_save: Option<Pending>,
+    /// What to do once the map (its generation) is saved with nothing
+    /// changed since: see [`MassifApp::go_on_after_save`].
+    after_save: Option<(u64, Pending)>,
+    /// A save of the map (its generation) asked for while another was under
+    /// way: to a file of its own (Save As), or to the map's.
+    save_next: Option<(u64, Option<PathBuf>)>,
     status: Option<Status>,
     feedback: Option<String>,
     dragging_area: Option<AreaId>,
@@ -1506,6 +1511,7 @@ impl MassifApp {
             gpu: None,
             wgpu: None,
             after_save: None,
+            save_next: None,
             status: None,
             feedback: None,
             dragging_area: None,
@@ -4278,7 +4284,6 @@ impl MassifApp {
         }
     }
 
-    /// Start saving. Returns false if the user cancelled the file dialog.
     /// The map's ground covers of layer blocks, each ticked to become the
     /// ground's own: of those `only` names (an import's), or all of them.
     fn layer_covers(&self, only: Option<&[u16]>) -> Vec<(massif_core::surface_layers::SurfaceCover, bool)> {
@@ -4288,8 +4293,56 @@ impl MassifApp {
         massif_core::surface_layers::surface_covers(&self.doc.world.registry, &known).into_iter().filter(|c| only.is_none_or(|o| o.contains(&c.cover))).map(|c| (c, true)).collect()
     }
 
+    /// Whether the map is being written, by a save or as it is published.
+    fn saving(&self) -> bool {
+        self.jobs.iter().any(|j| j.kind == jobs::JobKind::Save)
+    }
+
+    /// Save the map, then do `pending`: once the map as it is now, and all
+    /// that is changed meanwhile, is in its file, and not if a save fails or
+    /// is cancelled.
+    fn save_then(&mut self, ctx: &egui::Context, pending: Pending) {
+        self.after_save = Some((self.doc.generation, pending));
+        if !self.save(ctx, false) {
+            self.after_save = None;
+        }
+    }
+
+    /// Once no save is under way: the one asked for meanwhile, then what
+    /// waits for the map to be saved, if nothing changed since; if
+    /// something did, it is saved first.
+    fn go_on_after_save(&mut self, ctx: &egui::Context) {
+        let generation = self.doc.generation;
+        self.save_next.take_if(|(g, _)| *g != generation);
+        self.after_save.take_if(|(g, _)| *g != generation);
+        if self.saving() {
+            return;
+        }
+        match self.save_next.take() {
+            Some((_, Some(path))) => self.save_to(ctx, path),
+            Some((_, None)) if self.doc.is_modified() && self.doc.path.is_some() => {
+                self.save(ctx, false);
+            }
+            _ => {}
+        }
+        if self.after_save.is_none() || self.saving() {
+            return;
+        }
+        if self.doc.is_modified() {
+            if !self.save(ctx, false) {
+                self.after_save = None;
+            }
+        } else if let Some((_, pending)) = self.after_save.take() {
+            self.run(ctx, pending);
+        }
+    }
+
+    /// Start saving; while a save is under way, once it is done. Returns
+    /// false if the user cancelled the file dialog.
     fn save(&mut self, ctx: &egui::Context, save_as: bool) -> bool {
-        if self.jobs.iter().any(|j| j.kind == jobs::JobKind::Save) {
+        if self.saving() && !save_as {
+            // A Save As that waits saves the map as it is then: enough.
+            self.save_next.get_or_insert((self.doc.generation, None));
             return true;
         }
         // The map of a shared folder is its owner's to write: a contributor
@@ -4316,12 +4369,21 @@ impl MassifApp {
         if path.extension().is_none() {
             path.set_extension(massif_format::EXTENSION);
         }
+        self.save_to(ctx, path);
+        true
+    }
+
+    /// Write the map to `path`: now, or once the save under way is done.
+    fn save_to(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.saving() {
+            self.save_next = Some((self.doc.generation, Some(path)));
+            return;
+        }
         if let Some(p) = &mut self.terrain_panel {
             p.keep_view(&mut self.doc);
         }
         let snapshot = self.doc.world.snapshot();
         self.jobs.push(Job::save(ctx, snapshot, path, self.doc.revision).on(self.doc.generation));
-        true
     }
 
     /// File ▸ Import Pack…: pack files to add to the packs.
@@ -4689,10 +4751,7 @@ impl MassifApp {
                     self.task_done(ctx, Cue::Ready, tr!("Map restored"), &name, secs);
                 }
                 Outcome::Saved { path, revision, bytes } => {
-                    if other_map {
-                        // Not this map's file, nor what to do after saving it.
-                        self.after_save = None;
-                    } else {
+                    if !other_map {
                         self.doc.mark_saved(revision, path.clone());
                         self.doc.read_only = None;
                         self.autosave.saved(self.doc.generation, revision);
@@ -4701,9 +4760,6 @@ impl MassifApp {
                     let msg = tr!("Saved {display_name} ({human}) in {secs:.1} s", display_name = jobs::display_name(&path), human = panels::human(bytes), secs);
                     self.task_done(ctx, Cue::Saved, tr!("Map saved"), &msg, secs);
                     self.say(ctx, msg, false, Some(path));
-                    if let Some(pending) = self.after_save.take() {
-                        self.run(ctx, pending);
-                    }
                 }
                 Outcome::Exported { dir, stats } => {
                     let msg = tr!("Exported {chunks} chunks in {regions} region files ({human}) in {as_secs_f32:.1} s", chunks = stats.chunks, regions = stats.regions, human = panels::human(stats.bytes), as_secs_f32 = stats.elapsed.as_secs_f32());
@@ -5101,6 +5157,7 @@ impl MassifApp {
         if !self.jobs.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        self.go_on_after_save(ctx);
     }
 
     // ---------------------------------------------------------- shortcuts --
@@ -8489,10 +8546,7 @@ impl MassifApp {
                     }
                     Some(2) => {
                         keep = false;
-                        self.after_save = Some(pending);
-                        if !self.save(ctx, false) {
-                            self.after_save = None;
-                        }
+                        self.save_then(ctx, pending);
                     }
                     Some(_) => keep = false,
                     None => {
@@ -9216,7 +9270,7 @@ impl MassifApp {
     /// Whether quitting is under way: asked about (Unsaved), or waiting for
     /// the map to be saved.
     fn quitting(&self) -> bool {
-        matches!(self.dialog, Some(Dialog::Unsaved(Pending::Quit))) || matches!(self.after_save, Some(Pending::Quit))
+        matches!(self.dialog, Some(Dialog::Unsaved(Pending::Quit))) || matches!(self.after_save, Some((_, Pending::Quit)))
     }
 
     /// The system's Quit, on macOS (the Dock's, the app switcher's, a
@@ -12446,6 +12500,71 @@ mod tests {
         h.run_steps(2);
         assert_eq!(quit::replied(), Some(true), "changes dropped: told yes");
         assert!(!h.state().allow_close && !quit::waiting());
+    }
+
+    /// What waits for the map to be saved (quitting, opening another) runs
+    /// once all its changes are in the file: those made while an older save
+    /// was being written, and those made during its own. A save that fails
+    /// runs nothing, and a Save As asked for during another save is made.
+    #[test]
+    fn what_waits_for_a_save_loses_no_change() {
+        let dir = std::env::temp_dir().join(format!("massif-after-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = harness(ThemeChoice::Dark);
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        let idle = |h: &mut egui_kittest::Harness<'static, MassifApp>| {
+            for _ in 0..2000 {
+                h.step();
+                if h.state().jobs.is_empty() && h.state().after_save.is_none() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the saves did not end");
+        };
+        let towers = |p: &std::path::Path| massif_format::load(p).unwrap().dims[0].levels.iter().filter(|l| l.name == "Tower").count();
+        let before = h.state().doc.world.dims[0].levels.iter().filter(|l| l.name == "Tower").count();
+        // ⌘S, a change, then ⌘Q and Save while the first save is written.
+        let a = dir.join("a.massif");
+        h.state_mut().doc.path = Some(a.clone());
+        add_tower(&mut h);
+        assert!(h.state_mut().save(&ctx, false));
+        add_tower(&mut h);
+        h.state_mut().save_then(&ctx, Pending::Quit);
+        idle(&mut h);
+        assert!(h.state().allow_close, "quit");
+        assert_eq!(towers(&a), before + 2, "the change made during the first save is in the file");
+        assert!(!h.state().doc.is_modified());
+        // A change made while the save of the dialog itself is written.
+        h.state_mut().allow_close = false;
+        add_tower(&mut h);
+        h.state_mut().save_then(&ctx, Pending::Quit);
+        add_tower(&mut h);
+        idle(&mut h);
+        assert!(h.state().allow_close, "quit");
+        assert_eq!(towers(&a), before + 4);
+        // Save As during a save: made after it, the map's file from then on.
+        h.state_mut().allow_close = false;
+        let b = dir.join("b.massif");
+        add_tower(&mut h);
+        assert!(h.state_mut().save(&ctx, false));
+        add_tower(&mut h);
+        h.state_mut().save_to(&ctx, b.clone());
+        idle(&mut h);
+        assert!(b.exists(), "saved as asked");
+        assert_eq!((towers(&a), towers(&b)), (before + 5, before + 6));
+        assert_eq!(h.state().doc.path, Some(b));
+        assert!(!h.state().doc.is_modified() && !h.state().allow_close);
+        // A save that fails, and another asked for meanwhile.
+        h.state_mut().doc.path = Some(dir.join("no such folder/c.massif"));
+        add_tower(&mut h);
+        assert!(h.state_mut().save(&ctx, false));
+        add_tower(&mut h);
+        h.state_mut().save_then(&ctx, Pending::Quit);
+        idle(&mut h);
+        assert!(!h.state().allow_close && h.state().doc.is_modified(), "not quit, and still to save");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The app on a small map of islands (or the .massif MASSIF_HEIGHTS_WORLD
