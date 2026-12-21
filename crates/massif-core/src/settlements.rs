@@ -1116,8 +1116,9 @@ impl Settlements {
         self.remove(&gone)
     }
 
-    /// Take items away: a village takes its districts, and its buildings
-    /// and walls leave it (they stay on their own); locked ones stay.
+    /// Take items away: a village takes its districts and the buildings its
+    /// pack laid; its other buildings and its walls leave it (they stay on
+    /// their own); locked ones stay.
     /// Returns how many were taken.
     pub fn remove(&mut self, items: &[Item]) -> usize {
         let mut n = 0;
@@ -1134,7 +1135,7 @@ impl Settlements {
                         // The buildings it built from its pack go with it
                         // (those locked stay, on their own); those placed by
                         // hand stay, on their own.
-                        self.buildings.retain(|b| b.village != Some(id) || b.model.is_none() || b.locked);
+                        self.buildings.retain(|b| b.village != Some(id) || !b.of_pack() || b.locked);
                         for b in self.buildings.iter_mut().filter(|b| b.village == Some(id)) {
                             (b.village, b.district) = (None, None);
                         }
@@ -1615,6 +1616,26 @@ mod tests {
         assert!(s.villages.is_empty());
         assert_eq!(s.buildings[0].village, None);
         assert_eq!(s.buildings[0].district, None);
+    }
+
+    /// The houses of cells its pack drew go with a village, as its models
+    /// do; those locked and those placed by hand stay, on their own.
+    #[test]
+    fn deleting_a_village_takes_the_houses_of_its_pack() {
+        let mut s = town();
+        let house = |s: &mut Settlements, locked: bool| {
+            let id = s.take_id();
+            let mut b = Building::new(id, [30, 64, 30], BuildingSource::Architecture { pack: "medieval".into(), style: "House".into() });
+            b.params.insert("pack house".into(), 1.0);
+            (b.village, b.locked) = (Some(1), locked);
+            s.buildings.push(b);
+            id
+        };
+        house(&mut s, false);
+        let locked = house(&mut s, true);
+        s.remove(&[Item::Village(1)]);
+        assert_eq!(s.buildings.iter().map(|b| b.id).collect::<Vec<_>>(), [3, locked], "the one placed by hand and the one locked");
+        assert!(s.buildings.iter().all(|b| b.village.is_none()));
     }
 
     #[test]
