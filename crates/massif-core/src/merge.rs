@@ -285,15 +285,9 @@ pub fn apply(map: &World, patch: &Patch, decision: &Decision) -> (WorldMeta, cra
             let index = match dim.levels.iter().position(|l| l.id == level.id) {
                 Some(i) if dim.levels[i].kind == level.kind => i,
                 Some(_) => continue,
-                None => {
-                    let mut levels = std::mem::take(&mut dim.levels);
-                    levels.push(Level::new(level.id, level.name.clone(), level.kind));
-                    let (voxels, selection) = (std::mem::take(&mut dim.voxels), dim.selection.take());
-                    *dim = Dimension::from_levels(dim.kind, dim.min_y, dim.max_y, levels);
-                    dim.voxels = voxels;
-                    dim.selection = selection;
-                    dim.levels.len() - 1
-                }
+                // The ground is always there: never a second one.
+                None if !level.kind.has_bottom() => continue,
+                None => dim.push_level(Level::new(level.id, level.name.clone(), level.kind)),
             };
             let target = &mut dim.levels[index];
             for t in level.tiles.iter().filter(|t| wanted(t.pos)) {
@@ -450,5 +444,48 @@ mod tests {
         assert_eq!(top(&ground, 5, 6), Some(Some(75.0)));
         assert_eq!(top(&ground, 12, 0), None);
         assert_eq!(top(&ground, 7, 7), Some(Some(64.0)));
+    }
+
+    /// A level the contributor added comes with its tiles alone: what the
+    /// owner's dimension holds beside its levels stays as it was.
+    #[test]
+    fn a_level_added_leaves_the_rest_of_the_dimension() {
+        use crate::settlements::{Building, BuildingSource, Item, structure_of};
+        use crate::level::{LevelId, LevelKind};
+        use std::sync::Arc;
+        let mut owner = flat(2);
+        let base = SavePoint::new(&mut owner, "base", 1);
+        let mut theirs = owner.snapshot();
+        let bridges = theirs.dims[0].add_level("Bridges", LevelKind::Solid);
+        theirs.dims[0].levels[bridges].insert(TilePos::new(1, 1), Tile::ground(90.0, 1, -1));
+        let patch = Patch::since(&base, &theirs.snapshot(), Kind::Contribution, "Jack", "", 2).unwrap();
+        // The owner's map: a structure, a building, caves, a graph's area,
+        // a forest and a selection.
+        let dim = &mut owner.dims[0];
+        dim.structures.push(Arc::new(structure_of(1, "Tower", Item::Building(1), &[([3, 70, 3], "minecraft:stone")])));
+        let mut town = crate::settlements::Settlements::default();
+        town.buildings.push(Building::new(1, [3, 70, 3], BuildingSource::Structure { asset: "tower".into() }));
+        dim.settlements = Arc::new(town);
+        dim.caves = crate::caves::CaveLayers::new(vec![crate::caves::CaveDef::vanilla("Deep", 1, -64, 320, 62)]);
+        dim.areas.push(Arc::new(crate::areas::GraphArea::new(1, "Hills", crate::areas::AreaShape::Rect(crate::coords::BlockRect::new(0, 0, 64, 64)))));
+        dim.forest = Arc::new(crate::forest::Forest::new([crate::forest::Tree { x: 5, z: 5, object: 0, layer: 0, turn: 0, mirror: false }]));
+        dim.selection = Some(Arc::new(crate::selection::Selection::shape(&crate::selection::Shape::Rect(crate::coords::BlockRect::new(0, 0, 64, 64)))));
+        let map = owner.snapshot();
+        let decision = Decision { take: [(0, TilePos::new(1, 1))].into(), ..Default::default() };
+        let (_, _, dims) = apply(&map, &patch, &decision);
+        assert_eq!(dims[0].levels.len(), 2);
+        assert_eq!(dims[0].levels[1].name, "Bridges");
+        assert!(dims[0].levels[1].view(TilePos::new(1, 1)).is_some());
+        // Every field but the levels, those a later version adds included.
+        let rest = |d: &Dimension| {
+            let mut d = d.clone();
+            d.replace_levels(vec![Level::new(LevelId(1), "Ground", LevelKind::Ground)]);
+            format!("{d:?}")
+        };
+        assert_eq!(rest(&dims[0]), rest(&map.dims[0]));
+        // The number of the level taken is never given again.
+        let mut dim = dims[0].clone();
+        let next = dim.add_level("Next", LevelKind::Solid);
+        assert_ne!(dim.levels[next].id, dim.levels[1].id);
     }
 }

@@ -330,6 +330,16 @@ impl Dimension {
         self.levels.len() - 1
     }
 
+    /// Put a slab level made elsewhere, with its own number, on top of the
+    /// stack and return its index: all the dimension holds beside stays.
+    pub fn push_level(&mut self, level: Level) -> usize {
+        assert!(level.kind.has_bottom(), "a dimension has exactly one ground level");
+        assert!(self.level_index(level.id).is_none(), "a level's number is its own");
+        self.next_level_id = self.next_level_id.max(level.id.0 + 1);
+        self.levels.push(level);
+        self.levels.len() - 1
+    }
+
     /// Remove a slab level. The ground cannot be removed.
     pub fn remove_level(&mut self, index: usize) -> Option<Level> {
         if index == 0 || index >= self.levels.len() {
