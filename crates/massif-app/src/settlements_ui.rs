@@ -303,6 +303,14 @@ pub fn style_cells(style: &str, across: i32, deep: i32, floors: i32) -> Vec<Cell
             put([0, 2, deep.max(3) - 1], CellKind::Room);
         }
         _ => {
+            // A house stands on two cells at least, and rises a storey
+            // above its narrow side at most.
+            let (across, floors) = if matches!(style, "House" | "Farmhouse") {
+                let across = if across * deep < 2 { 2 } else { across };
+                (across, floors.min(across.min(deep) + 1))
+            } else {
+                (across, floors)
+            };
             for y in 0..floors {
                 for x in 0..across {
                     for z in 0..deep {
@@ -1659,8 +1667,17 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
         // Its front: where the door is (the cells' north side before turning).
         let (lo, _) = b.cell_bounds();
         if let Some(c) = b.cells.iter().filter(|c| c.at[1] == lo[1] && c.kind == CellKind::Room).min_by_key(|c| (c.at[2], c.at[0])) {
-            // Cells share their walls: they are a cell less one apart.
-            let lx = (c.at[0] - lo[0]) * (b.cell[0] - 1) + (b.cell[0] - 1) / 2;
+            // Cells share their walls: they are a cell less one apart. The
+            // door in the middle of the front of its row of rooms.
+            let row = |x: i32| b.cells.iter().any(|o| o.at == [x, c.at[1], c.at[2]] && o.kind == CellKind::Room);
+            let (mut a, mut e) = (c.at[0], c.at[0]);
+            while row(a - 1) {
+                a -= 1;
+            }
+            while row(e + 1) {
+                e += 1;
+            }
+            let lx = ((a - lo[0]) * (b.cell[0] - 1) + (e + 1 - lo[0]) * (b.cell[0] - 1)) / 2;
             let lz = (c.at[2] - lo[2]) * (b.cell[2] - 1);
             let [x, z] = b.to_world(lx, lz);
             painter.circle_filled(screen(x as f64 + 0.5, z as f64 + 0.5), (r.width().min(r.height()) * 0.08).clamp(2.0, 5.0), pal.text);

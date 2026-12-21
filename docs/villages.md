@@ -278,10 +278,23 @@ beside it; every storey under the top one is of stone.
 The rooms are laid as a timber-framed house. Cells side by side share the
 wall between them, so that a house of n cells is 4n + 1 blocks across (5,
 9, 13): always odd, its door, its windows and its ridge on a middle column.
-A stone plinth, spruce posts at its corners and wherever two cells meet, a
-beam round the top of each storey and round the floor of the one above,
-white plaster (or birch) between them with a window in the middle of each
-cell's face, a door at the front. Over the top cells stands the roof by the
+A stone plinth (a storey of stone under the timber of a house of two),
+dark oak posts at its corners and where two cells meet but for the middle
+of a front, so that no post splits it, a single beam on the floor of each
+storey above, plaster of calcite or white terracotta between them, and
+windows two wide and two high: two round the middle of a bay, one in a
+narrow bay, and by the door, which stands in the middle of the front,
+out by the corners with a pier between them and it. Shutters on the outer
+sides of the windows of two houses in three, a flower box under those of
+one bay in four (coarse dirt in a box of trapdoors, flowers on it), a
+bench and a lantern on a barrel before the door, vines up a corner of one
+house in three; inside, beds with a chest at their foot, a furnace and a
+crafting table, a table with its chair, a rug. A house stands on two cells
+at least and rises a storey above its narrow side at most. A **Chapel** or
+a **Tower** is of stone throughout, with no chimney, shutters or flower
+boxes, under slate, its top under a steeple of slate stairs: the chapel's
+door on its gable end, benches down its nave and an altar at its far end,
+a bell in the open top of its tower. Over the top cells stands the roof by the
 Medieval rules: one spruce eave row a block out, then deepslate tiles up to
 a slab at the apex, over each rectangle of the top cells along its longer
 side. It runs over the gables, and a block out from each a spruce barge

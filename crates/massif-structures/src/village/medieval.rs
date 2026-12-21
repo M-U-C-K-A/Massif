@@ -456,8 +456,10 @@ mod tests {
                     // A window's wall: the side whose two neighbours are walls
                     // (not air, panes or trapdoors).
                     let wall = |dx: i32, dz: i32| w.get(&[p[0] + dx, p[1], p[2] + dz]).is_some_and(|o| !o.contains("trapdoor") && !o.contains("pane") && !o.contains("door") && !o.contains("tulip") && !o.contains("poppy") && !o.contains("cornflower") && !o.contains("bluet"));
-                    let along_x = wall(1, 0) && wall(-1, 0);
-                    let along_z = wall(0, 1) && wall(0, -1);
+                    // (Or another pane of a window two wide.)
+                    let side = |dx: i32, dz: i32| wall(dx, dz) || w.get(&[p[0] + dx, p[1], p[2] + dz]).is_some_and(|o| o.contains("glass_pane"));
+                    let along_x = side(1, 0) && side(-1, 0);
+                    let along_z = side(0, 1) && side(0, -1);
                     let ok = if along_x {
                         prop(s, "east") == Some("true") && prop(s, "west") == Some("true") && prop(s, "north") == Some("false") && prop(s, "south") == Some("false")
                     } else if along_z {

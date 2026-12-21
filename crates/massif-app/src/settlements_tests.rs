@@ -2531,6 +2531,10 @@ fn medieval_houses_are_cells_by_default() {
     builtin_packs_dir();
     let mut h = app(Tool::Structure);
     h.set_size(egui::vec2(1920.0, 1080.0));
+    // (Its renders in the game's textures.)
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
+        h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    }
     {
         let app = h.state_mut();
         let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Flat, seed: 3, ..GenParams::default() });
@@ -2660,6 +2664,82 @@ fn medieval_houses_are_cells_by_default() {
 /// Build), on as many maps: other seeds, reliefs, sizes, wealths and
 /// densities. Each one's houses are of cells (editable); with
 /// MASSIF_SNAPSHOT_DIR, each seen from above, 16:9 (`iter-<k>`).
+/// Houses of cells two storeys high as the Building tool lays them, rich
+/// and poor, one deep and two deep: one beam between their storeys, no
+/// post splitting their fronts, windows two wide. With
+/// MASSIF_SNAPSHOT_DIR, seen close in the game's textures, 16:9
+/// (`cell-houses-two-storeys`).
+#[test]
+fn cell_houses_of_two_storeys() {
+    use massif_core::settlements::{Building, BuildingSource};
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    let mut h = app(Tool::Structure);
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    if shots {
+        h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    }
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: Landform::Flat, seed: 3, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+    }
+    h.run_steps(4);
+    let y = crate::settlements_ui::ground(&h.state().doc, 64, 64);
+    let mut s = (*h.state().doc.dimension().settlements).clone();
+    for (k, (across, deep, wealth, seed)) in [(2, 2, 3.0, 4u64), (2, 1, 1.5, 7), (3, 2, 2.0, 10)].into_iter().enumerate() {
+        let mut b = Building::new(k as u32 + 1, [40 + 18 * k as i32, y, 60], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
+        b.cells = crate::settlements_ui::style_cells("House", across, deep, 2);
+        b.seed = seed;
+        b.params.insert("wealth".into(), wealth);
+        s.buildings.push(b);
+    }
+    // A chapel and a tower behind them, for their render.
+    for (k, (style, across, deep, floors, at)) in [("Chapel", 1, 3, 1, [46, 92]), ("Tower", 1, 1, 2, [64, 96])].into_iter().enumerate() {
+        let mut b = Building::new(k as u32 + 4, [at[0], y, at[1]], BuildingSource::Architecture { pack: String::new(), style: style.into() });
+        b.cells = crate::settlements_ui::style_cells(style, across, deep, floors);
+        b.params.insert("wealth".into(), 2.0);
+        s.buildings.push(b);
+    }
+    crate::settlements_ui::commit(&mut h.state_mut().doc, "Houses", s);
+    h.run_steps(2);
+    for b in &settlements(&h).buildings {
+        let w: std::collections::HashMap<[i32; 3], String> = b.world_blocks().into_iter().collect();
+        // No two rows of logs lying on top of each other in their walls.
+        let lying = |st: &str| st.contains("_log[axis=x]") || st.contains("_log[axis=z]");
+        let banded = w.iter().filter(|(p, st)| lying(st) && w.get(&[p[0], p[1] + 1, p[2]]).is_some_and(|u| lying(u))).count();
+        assert_eq!(banded, 0, "house {}: two rows of logs on top of each other", b.id);
+        assert!(w.values().any(|st| st.contains("_door[")) && !w.values().any(|st| st.contains("white_concrete") || st.contains("moss_block")), "house {}", b.id);
+    }
+    if shots {
+        shot3d(&mut h, [66.0, y as f64 + 5.0, 62.0], 46.0, 0.28, 0.5 + std::f32::consts::PI, "cell-houses-two-storeys");
+        shot3d(&mut h, [56.0, y as f64 + 6.0, 96.0], 34.0, 0.3, 0.5 + std::f32::consts::PI, "chapel-and-tower");
+    }
+}
+
+/// A chapel and a tower laid with the Building tool are built by their own
+/// grammar, not a house's: of stone, without chimney, shutters, flower
+/// boxes or beds; the chapel's door on its gable end, benches and an
+/// altar in its nave, a bell in the open top of its tower.
+#[test]
+fn a_chapel_and_a_tower_are_not_houses() {
+    use massif_core::settlements::{Building, BuildingSource};
+    for (style, across, deep, floors) in [("Chapel", 1, 3, 1), ("Tower", 1, 1, 2)] {
+        let mut b = Building::new(1, [0, 64, 0], BuildingSource::Architecture { pack: String::new(), style: style.into() });
+        b.cells = crate::settlements_ui::style_cells(style, across, deep, floors);
+        let w: std::collections::HashMap<[i32; 3], String> = b.blocks().into_iter().collect();
+        let any = |word: &str| w.values().any(|st| st.contains(word));
+        assert!(!any("bricks\"") && !any("minecraft:bricks") && !any("campfire") && !any("_trapdoor") && !any("_bed[") && !any("coarse_dirt") && !any("calcite") && !any("terracotta"), "{style}: a house's");
+        assert!(!w.iter().any(|(p, st)| p[1] > 0 && st.contains("_log")), "{style}: timber walls");
+        if style == "Chapel" {
+            let f = b.footprint();
+            let door = w.iter().find(|(_, st)| st.contains("_door[half=lower")).map(|(p, _)| *p).expect("a door");
+            // On its narrow end, its front: the nave runs away from it.
+            assert!(f.max[1] - f.min[1] > f.max[0] - f.min[0] && door[2] == 0, "{door:?} on {f:?}");
+            assert!(any("minecraft:bell[") && any("spruce_stairs[facing=north") && any("candle"), "its bell, benches and altar");
+        }
+    }
+}
+
 /// A house whose type is changed to a chapel, longer than it, next to
 /// another house: the change would run into it, and is refused.
 #[test]
@@ -2743,6 +2823,13 @@ fn ten_medieval_villages() {
         // No building in another: the columns of their blocks (a model's,
         // a house of cells' with its roof's eaves) apart.
         let own: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid)).collect();
+        // Every building but its houses stands as its own kind's model,
+        // named for it: a chapel as the pack's chapel, not as a house.
+        for b in own.iter().filter(|b| !b.params.contains_key("pack house")) {
+            let kind = b.source.label().to_owned();
+            assert!(b.model.is_some() && kind != "house", "iter-{k}: {} ({kind}) is not its kind's own model", b.name);
+            assert!(b.name.to_lowercase().replace(' ', "_").starts_with(&kind), "iter-{k}: {} built as a {kind}", b.name);
+        }
         let columns: Vec<std::collections::HashSet<(i32, i32)>> = own
             .iter()
             .map(|b| match &b.model {

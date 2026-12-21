@@ -52,8 +52,8 @@ const WALL_FOOT: &str = "minecraft:stone_brick_wall[east=none,north=none,south=n
 /// plinth of cobblestone (a little mossy cobblestone and andesite) two
 /// blocks high under the timber; wealth 2: a ground floor of stone bricks
 /// and polished andesite, chiseled stone at its corners and round the door.
-/// Spruce or stripped spruce posts; oak planks between them (calcite one
-/// house in four).
+/// Dark oak or stripped dark oak posts; plaster between them, calcite or
+/// (one house in three) white terracotta.
 pub fn style(wealth: f32, seed: u64) -> Style {
     let rich = wealth >= 2.5;
     let middle = !rich && wealth >= 1.75;
@@ -70,8 +70,8 @@ pub fn style(wealth: f32, seed: u64) -> Style {
         tiles: if rich { "minecraft:deepslate_tile_stairs" } else { "minecraft:oak_stairs" },
         apex: if rich { "minecraft:deepslate_tile_slab[type=bottom]" } else { "minecraft:oak_slab[type=bottom]" },
         tile_block: if rich { "minecraft:deepslate_tiles" } else { "minecraft:oak_planks" },
-        frame: if seed.is_multiple_of(2) { "minecraft:spruce_log" } else { "minecraft:stripped_spruce_log" },
-        infill: if seed % 4 == 3 { "minecraft:calcite" } else { "minecraft:oak_planks" },
+        frame: if seed.is_multiple_of(2) { "minecraft:dark_oak_log" } else { "minecraft:stripped_dark_oak_log" },
+        infill: if seed % 3 == 2 { "minecraft:white_terracotta" } else { "minecraft:calcite" },
         floor: "minecraft:spruce_planks",
     }
 }
@@ -116,8 +116,40 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
     let floors: std::collections::BTreeSet<i32> = room.iter().map(|c| c[1]).collect();
     // The door's column, in the middle of the front of the first room on
     // the ground; shutters on two houses in three.
-    let door_at = room.iter().filter(|c| c[1] == 0).min_by_key(|c| (c[2], c[0])).map(|c| (c[0] * px + px / 2, c[2] * pz));
-    let shutters = !(b.seed / 2).is_multiple_of(3);
+    // In the middle of the front of the row of rooms the first one stands
+    // in, its windows round it.
+    let door_at = room.iter().filter(|c| c[1] == 0).min_by_key(|c| (c[2], c[0])).map(|c| {
+        let (mut a, mut e) = (c[0], c[0]);
+        while room.contains(&[a - 1, 0, c[2]]) {
+            a -= 1;
+        }
+        while room.contains(&[e + 1, 0, c[2]]) {
+            e += 1;
+        }
+        ((a * px + (e + 1) * px) / 2, c[2] * pz)
+    });
+    // A chapel or a tower: of stone throughout, with neither chimney, nor
+    // shutters, nor flower boxes, nor a house's furniture; the top of a
+    // chapel's tower open on its four sides round its bell.
+    let kind = match &b.source {
+        crate::settlements::BuildingSource::Architecture { style, .. } => style.as_str(),
+        _ => "",
+    };
+    let (chapel, stone_only) = (kind == "Chapel", kind == "Chapel" || kind == "Tower");
+    let shutters = !(b.seed / 2).is_multiple_of(3) && !stone_only;
+    // (Its gables of stone too, round a post of basalt.)
+    let s = if stone_only {
+        Style {
+            infill: s.stone[0],
+            frame: "minecraft:polished_basalt",
+            tiles: "minecraft:deepslate_tile_stairs",
+            apex: "minecraft:deepslate_tile_slab[type=bottom]",
+            tile_block: "minecraft:deepslate_tiles",
+            ..s
+        }
+    } else {
+        s
+    };
     let highest = *floors.last().unwrap();
     let mut decor = std::collections::BTreeMap::new();
     let source = |x: i32, f: i32, z: i32| [x + lo[0], f + lo[1], z + lo[2]];
@@ -159,10 +191,65 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             let corner = (out_x && out_z) || (!edge && diag);
             let along = if out_z { x } else { z };
             let pitch = if out_z { px } else { pz };
-            let post = corner || (edge && along.rem_euclid(pitch) == 0);
+            // Its wall's run, by offsets along it from this column, and the
+            // posts on it: at its ends and where two cells meet, but for the
+            // middle of the run, so that no post splits a front in two.
+            let (step, side) = if !inside(x, z - 1) {
+                ([1, 0], [0, -1])
+            } else if !inside(x, z + 1) {
+                ([1, 0], [0, 1])
+            } else if !inside(x - 1, z) {
+                ([0, 1], [-1, 0])
+            } else {
+                ([0, 1], [1, 0])
+            };
+            let on = |k: i32| inside(x + step[0] * k, z + step[1] * k) && !inside(x + step[0] * k + side[0], z + step[1] * k + side[1]);
+            let (mut ra, mut rb) = (0, 0);
+            while edge && !corner && on(ra - 1) {
+                ra -= 1;
+            }
+            while edge && !corner && on(rb + 1) {
+                rb += 1;
+            }
+            let post_at = |k: i32| k <= ra || k >= rb || ((along + k).rem_euclid(pitch) == 0 && ra + rb != 2 * k);
+            let post = corner || (edge && post_at(0));
+            // Its bay between two posts, and the panes in it: two windows two
+            // wide round its middle, or one in the middle of a narrow bay.
+            let (mut pa, mut pb) = (0, 0);
+            while !post && !post_at(pa) {
+                pa -= 1;
+            }
+            while !post && !post_at(pb) {
+                pb += 1;
+            }
+            let (n, i) = (pb - pa - 1, -pa - 1);
+            // The door's bay, on the ground: its windows out by its posts, a
+            // pier between them and the door.
+            let door_bay = f == 0
+                && side == [0, -1]
+                && door_at.is_some_and(|(qx, qz)| qz == z && {
+                    let k = (qx - x) * step[0];
+                    pa < k && k < pb
+                });
+            let glazed = |i: i32| {
+                let d = 2 * i - (n - 1);
+                if door_bay {
+                    n >= 6 && if n % 2 == 1 { d.abs() == 4 || d.abs() == 6 } else { d.abs() == 5 || d.abs() == 7 }
+                } else if n >= 6 {
+                    if n % 2 == 1 { d.abs() == 2 || d.abs() == 4 } else { d.abs() == 3 || d.abs() == 5 }
+                } else {
+                    n >= 3 && d.abs() <= 1
+                }
+            };
+            // A shutter beside a window but between two.
+            // (Nor on the door's side of the windows by it, under a porch.)
+            let shutter_at = |k: i32| {
+                let d = (2 * (i + k) - (n - 1)).abs();
+                !glazed(i + k) && !(n >= 6 && !door_bay && d <= 1) && !(door_bay && d <= 2)
+            };
             let axis = if out_z { "x" } else { "z" };
             let beam = format!("{}[axis={axis}]", s.frame);
-            let floor = if f == 0 {
+            let floor = if f == 0 || (edge && stone_only) {
                 pick(&s.stone, x, y0, z, b.seed).to_owned()
             } else if edge {
                 beam.clone()
@@ -178,29 +265,29 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             let at = source(ix, f, iz);
             let windows = rule(b, at, "windows");
             let finish = rule(b, at, "wall");
-            let window = windows != 1 && along.rem_euclid(pitch) == pitch / 2 && !post && pitch >= 4;
+            let window = windows != 1 && edge && !post && glazed(i);
             let tall = ch >= 5 && (windows == 3 || (windows == 0 && f > 0 && s.stone_ground));
-            let head = if tall { 3 } else { 2 };
-            let masonry = f < highest || (f == 0 && s.stone_ground) || finish == 3;
+            // Two panes high (three on a tall one), from the second row.
+            let head = if tall { (ch - 2).max(3) } else { (ch - 2).clamp(2, 3) };
+            let masonry = stone_only || f < highest || (f == 0 && s.stone_ground) || finish == 3;
             for y in 1..ch {
                 // The ground floor's stone: all of it (wealth 2), its corners
                 // chiseled; or a plinth row under the timber (wealth 1).
-                let stone = y < ch - 1 && (masonry || (f == 0 && y == 1));
+                // (A storey of stone under another rises to its floor's beam:
+                // one beam between two storeys, not two.)
+                let stone = (y < ch - 1 || (masonry && (f < highest || stone_only))) && (masonry || (f == 0 && y == 1));
                 let state = if window && (2..=head).contains(&y) {
-                    pane(out_z)
+                    if chapel && f == highest && f > 0 { "minecraft:air".to_owned() } else { pane(out_z) }
                 } else if stone && post && masonry {
                     s.corner_stone.to_owned()
                 } else if stone {
                     pick(&s.stone, x, y0 + y, z, b.seed).to_owned()
                 } else if post {
                     format!("{}[axis=y]", s.frame)
-                } else if y == ch - 1 {
-                    beam.clone()
                 } else {
                     match finish {
                         1 => "minecraft:oak_planks",
                         2 => "minecraft:calcite",
-                        _ if f > 0 || (b.seed % 3 == 2 && b.params.get("wealth").copied().unwrap_or(2.0) >= 1.75) => "minecraft:white_concrete",
                         _ => s.infill,
                     }
                     .to_owned()
@@ -215,18 +302,26 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
                     [(0i32, -1i32, "north"), (1, 0, "east"), (0, 1, "south"), (-1, 0, "west")].into_iter().find(|(dx, dz, _)| !inside(x + dx, z + dz))
             {
                 if shutters && windows != 2 {
-                    for k in [-1, 1] {
+                    for k in [-1, 1].into_iter().filter(|&k| shutter_at(k)) {
                         for i in 2..=head {
                             let q = [x + dx + dz.abs() * k, y0 + i, z + dz + dx.abs() * k];
                             decor.insert(q, (dx, dz, format!("minecraft:spruce_trapdoor[facing={facing},half=bottom,open=true]")));
                         }
                     }
                 }
-                let roll = pick(&["", "", "box", ""], x, f, z, b.seed ^ 0x0062_6f78);
-                if roll == "box" {
-                    decor.insert([x + dx, y0 + 1, z + dz], (dx, dz, "minecraft:moss_block".to_owned()));
-                    decor.insert([x + dx, y0 + 2, z + dz], (dx, dz, "minecraft:poppy".to_owned()));
-                } else if head + 1 < ch - 1 && windows != 2 && f < highest {
+                // A flower box under the windows of one bay in four: coarse
+                // dirt in a box of open trapdoors, flowers on it.
+                let roll = pick(&["", "", "box", ""], x + step[0] * pa, f, z + step[1] * pa, b.seed ^ 0x0062_6f78);
+                if roll == "box" && !stone_only {
+                    let flower = pick(&["minecraft:poppy", "minecraft:cornflower", "minecraft:azure_bluet", "minecraft:allium"], x, f, z, b.seed ^ 0x666c);
+                    decor.insert([x + dx, y0 + 1, z + dz], (dx, dz, "minecraft:coarse_dirt".to_owned()));
+                    decor.insert([x + dx, y0 + 2, z + dz], (dx, dz, flower.to_owned()));
+                    decor.insert([x + 2 * dx, y0 + 1, z + 2 * dz], (dx, dz, format!("minecraft:spruce_trapdoor[facing={facing},half=bottom,open=true]")));
+                    for k in [-1, 1].into_iter().filter(|&k| !glazed(i + k)) {
+                        let face = if dz != 0 { if k < 0 { "west" } else { "east" } } else if k < 0 { "north" } else { "south" };
+                        decor.insert([x + dx + dz.abs() * k, y0 + 1, z + dz + dx.abs() * k], (dx, dz, format!("minecraft:spruce_trapdoor[facing={face},half=bottom,open=true]")));
+                    }
+                } else if head + 1 < ch - 1 && windows != 2 && f < highest && !stone_only {
                     decor.insert([x + dx, y0 + head + 1, z + dz], (dx, dz, format!("minecraft:spruce_trapdoor[facing={facing},half=top,open=false]")));
                 }
             }
@@ -387,7 +482,7 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
     // A brick chimney in the back wall of the house, beside the middle of
     // its last cell on the ground, up through the roof over it (a gable or
     // a slope), a campfire smoking on top.
-    if let Some(c) = room.iter().filter(|c| c[1] == 0).max_by_key(|c| (c[2], -c[0])) {
+    if let Some(c) = room.iter().filter(|c| c[1] == 0 && !stone_only).max_by_key(|c| (c[2], -c[0])) {
         let (x, z) = (c[0] * px + px / 2 + 1, (c[2] + 1) * pz);
         let top = out.keys().filter(|p| (p[0] - x).abs() <= 1 && (p[2] - z).abs() <= 1).map(|p| p[1]).max().unwrap_or(ch);
         for y in 0..=top + 1 {
@@ -395,16 +490,54 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         }
         out.insert([x, top + 2, z], "minecraft:campfire[lit=true,signal_fire=false]".to_owned());
     }
+    // A chapel's or a tower's top under a steeple: a pyramid of slate
+    // stairs from a row a block out, its corners whole, a rod at its tip.
+    if stone_only && let Some(&[cx, f, cz]) = room.iter().max_by_key(|c| (c[1], c[2], -c[0])) {
+        let (x0, z0, y0) = (cx * px, cz * pz, (f + 1) * ch);
+        let (x1, z1) = (x0 + px, z0 + pz);
+        out.retain(|p, _| !(p[1] >= y0 - 1 && (x0 - 1..=x1 + 1).contains(&p[0]) && (z0 - 1..=z1 + 1).contains(&p[2]) && !((x0..=x1).contains(&p[0]) && (z0..=z1).contains(&p[2]) && p[1] < y0)));
+        for k in 0.. {
+            let (a0, a1, b0, b1, y) = (x0 - 1 + k, x1 + 1 - k, z0 - 1 + k, z1 + 1 - k, y0 - 1 + k);
+            if a0 > a1 || b0 > b1 {
+                break;
+            }
+            if a0 == a1 && b0 == b1 {
+                out.insert([a0, y, b0], s.tile_block.to_owned());
+                out.insert([a0, y + 1, b0], "minecraft:lightning_rod[facing=up,powered=false,waterlogged=false]".to_owned());
+                break;
+            }
+            for x in a0..=a1 {
+                for z in b0..=b1 {
+                    let edge = [(z == b0, "south"), (z == b1, "north"), (x == a0, "east"), (x == a1, "west")];
+                    let on: Vec<&str> = edge.iter().filter(|(e, _)| *e).map(|(_, d)| *d).collect();
+                    match on.len() {
+                        0 => {}
+                        1 => {
+                            out.insert([x, y, z], format!("{}[facing={},half=bottom]", s.tiles, on[0]));
+                        }
+                        _ => {
+                            out.insert([x, y, z], s.tile_block.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
     // A window a roof runs against (a wing's roof up a wall, an eave) is
     // walled up: it would look into the roof.
     let blind: Vec<[i32; 3]> = out.iter().filter(|(p, st)| st.contains("glass_pane") && [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|d| shell.contains(&[p[0] + d[0], p[1], p[2] + d[1]]))).map(|(p, _)| *p).collect();
     for p in blind {
         out.insert(p, s.infill.to_owned());
     }
+    // (The flower boxes' dirt first, the trapdoors round it after.)
+    let mut decor: Vec<_> = decor.into_iter().collect();
+    decor.sort_by_key(|(_, (_, _, block))| !block.ends_with("coarse_dirt"));
     for (q @ [x, y, z], (dx, dz, block)) in decor {
         let behind = [x - dx, y, z - dz];
         let under = [x, y - 1, z];
-        if shell.contains(&behind) || shell.contains(&[x, y + 1, z]) || shell.contains(&under) || out.contains_key(&q) || !out.contains_key(&behind) {
+        // (Nor under a roof before it: a wing's eave running past.)
+        let before = [[x + dx, y, z + dz], [x + dx, y + 1, z + dz]];
+        if shell.contains(&behind) || shell.contains(&[x, y + 1, z]) || shell.contains(&under) || before.iter().any(|p| shell.contains(p)) || out.contains_key(&q) || !out.contains_key(&behind) {
             continue;
         }
         if block.contains("open=true") && out[&behind].contains("pane") {
@@ -413,7 +546,7 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         if block.contains("open=false") && !out.get(&[x - dx, y - 1, z - dz]).is_some_and(|s| s.contains("pane")) {
             continue;
         }
-        if block.ends_with("poppy") && !out.get(&under).is_some_and(|s| s.ends_with("moss_block")) {
+        if !block.contains("trapdoor") && !block.ends_with("coarse_dirt") && !out.get(&under).is_some_and(|s| s.ends_with("coarse_dirt")) {
             continue;
         }
         out.insert(q, block);
@@ -443,7 +576,30 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             out.remove(&[x, y, z - 1]);
         }
     }
-    if px >= 4 && pz >= 4 && ch >= 5 {
+    // A chapel's bell on a stand in the top of its tower; benches down its
+    // nave either side of an aisle, facing its altar at the far end.
+    if chapel && px >= 4 && pz >= 4 && ch >= 5 {
+        if let Some(&[cx, f, cz]) = room.iter().max_by_key(|c| (c[1], c[2], -c[0]))
+            && f > 0
+        {
+            let (x, z) = (cx * px + px / 2, cz * pz + pz / 2);
+            out.insert([x, f * ch + 1, z], "minecraft:dark_oak_planks".into());
+            out.insert([x, f * ch + 2, z], "minecraft:bell[attachment=floor,facing=north,powered=false]".into());
+        }
+        let far = room.iter().filter(|c| c[1] == 0).max_by_key(|c| (c[2], -c[0])).copied();
+        for &[cx, f, cz] in order.iter().filter(|c| c[1] == 0) {
+            let (x, z) = (cx * px, cz * pz);
+            if Some([cx, f, cz]) == far {
+                out.entry([x + px / 2, 1, z + pz - 2]).or_insert_with(|| "minecraft:chiseled_stone_bricks".into());
+                out.entry([x + px / 2, 2, z + pz - 2]).or_insert_with(|| "minecraft:candle[candles=3,lit=false,waterlogged=false]".into());
+            } else {
+                for bx in (1..px).filter(|&i| i != px / 2) {
+                    out.entry([x + bx, 1, z + pz / 2]).or_insert_with(|| "minecraft:spruce_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]".into());
+                }
+            }
+        }
+    }
+    if px >= 4 && pz >= 4 && ch >= 5 && !stone_only {
         for (i, &[cx, f, cz]) in order.iter().enumerate() {
             let (x, y, z) = (cx * px, f * ch, cz * pz);
             let at = source(cx, f, cz);
@@ -460,12 +616,35 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             out.entry([x + px - 1, y + 1, z + 1]).or_insert_with(|| "minecraft:barrel[facing=up,open=false]".into());
             out.entry([x + px - 1, y + 2, z + 1]).or_insert_with(|| "minecraft:lantern[hanging=false]".into());
             out.entry([x + px - 1, y + 1, z + 2]).or_insert_with(|| "minecraft:oak_slab[type=top]".into());
+            // A chair at the table, a chest at the foot of a bed, a rug.
+            out.entry([x + px - 1, y + 1, z + 3]).or_insert_with(|| "minecraft:spruce_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]".into());
+            if sleeping {
+                out.entry([x + 1, y + 1, z + 3]).or_insert_with(|| "minecraft:chest[facing=east,type=single,waterlogged=false]".into());
+            }
+            let rug = pick(&["minecraft:red_carpet", "minecraft:brown_carpet", "minecraft:green_carpet", "minecraft:blue_carpet"], 0, 0, 0, b.seed);
+            out.entry([x + px / 2, y + 1, z + pz / 2]).or_insert_with(|| rug.into());
             if room.contains(&[cx, f + 1, cz]) {
                 // A fixed spine carries the ladder even when there is no wall.
                 for dy in 1..=ch {
                     out.insert([x + px, y + dy, z + pz - 1], format!("{}[axis=y]", s.frame));
                     out.insert([x + px - 1, y + dy, z + pz - 1], "minecraft:ladder[facing=west]".into());
                 }
+            }
+        }
+    }
+    // Before the door, a bench on one side and a lantern on a barrel on the
+    // other; vines up a corner of one house in three.
+    if let Some((x, z)) = door_at
+        && !stone_only
+    {
+        out.entry([x - 1, 1, z - 1]).or_insert_with(|| "minecraft:spruce_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]".into());
+        if let std::collections::hash_map::Entry::Vacant(e) = out.entry([x + 1, 1, z - 1]) {
+            e.insert("minecraft:barrel[facing=up,open=false]".into());
+            out.entry([x + 1, 2, z - 1]).or_insert_with(|| "minecraft:lantern[hanging=false]".into());
+        }
+        if b.seed.is_multiple_of(3) {
+            for y in 1..=3 {
+                out.entry([-1, y, 0]).or_insert_with(|| "minecraft:vine[east=true,north=false,south=false,up=false,west=false]".into());
             }
         }
     }
@@ -650,13 +829,13 @@ mod tests {
         let blocks: HashMap<[i32; 3], String> = rooms(&b).into_iter().collect();
         let at = |x: i32, y: i32, z: i32| blocks.get(&[x, y, z]).map(String::as_str).unwrap_or("");
         assert!(at(0, 2, 0).ends_with("_log[axis=y]") && at(8, 3, 4).ends_with("_log[axis=y]"), "corner posts");
-        assert!(at(4, 2, 0).ends_with("_log[axis=y]"), "a post on the shared wall");
+        assert!(!at(4, 2, 4).contains("_log"), "no post splits a front: {}", at(4, 2, 4));
+        assert!(at(4, 1, 0).contains("_door[") && at(3, 2, 0).ends_with("terracotta") || at(3, 2, 0).ends_with("calcite"), "the door in the middle, a pier beside it");
         assert_eq!(
             at(2, 2, 4),
             "minecraft:glass_pane[east=true,north=false,south=false,waterlogged=false,west=true]",
-            "a window in the middle of each cell's face, joined to its wall"
+            "two windows two wide round the middle of the back, joined to its wall"
         );
-        assert!(at(2, 1, 0).contains("_door[half=lower"), "the door on the middle column");
         // The eave row of spruce, a block out at the walls' top; then tiles.
         assert_eq!(at(3, 4, -1), "minecraft:spruce_stairs[facing=south,half=bottom]");
         // A house of the middle: oak tiles, a plinth of stone bricks.
@@ -668,7 +847,7 @@ mod tests {
         );
         // The plinth of stone, the awnings, the chimney through the roof.
         assert!(["minecraft:stone_bricks", "minecraft:cobblestone", "minecraft:mossy_stone_bricks"].contains(&at(1, 1, 0)), "{}", at(1, 1, 0));
-        assert_eq!(at(1, 2, 0), "minecraft:oak_planks");
+        assert!(at(1, 2, 0).contains("glass_pane"), "a window by the corner post: {}", at(1, 2, 0));
         assert!(!at(6, 2, -1).contains("trapdoor"));
         assert!(!at(6, 3, -1).contains("trapdoor"));
         assert_eq!(at(3, 7, 4), "minecraft:bricks");
@@ -738,9 +917,9 @@ mod tests {
         b.params.insert("wealth".into(), 3.0);
         let blocks: HashMap<[i32; 3], String> = rooms(&b).into_iter().collect();
         let at = |x: i32, y: i32, z: i32| blocks.get(&[x, y, z]).map(String::as_str).unwrap_or("");
-        assert_eq!(at(2, 3, -2), "minecraft:spruce_slab[type=bottom]");
-        assert!(at(1, 1, -2).starts_with("minecraft:stone_brick_wall") && at(1, 2, -2).starts_with("minecraft:spruce_fence["));
-        assert!(at(4, 3, -2).starts_with("minecraft:lantern"));
+        assert_eq!(at(4, 3, -2), "minecraft:spruce_slab[type=bottom]");
+        assert!(at(3, 1, -2).starts_with("minecraft:stone_brick_wall") && at(3, 2, -2).starts_with("minecraft:spruce_fence["));
+        assert!(at(6, 3, -2).starts_with("minecraft:lantern"));
     }
 }
 
@@ -792,7 +971,8 @@ mod cell_editor_tests {
     fn terrace_cancels_the_roof_and_rules_follow_the_grid() {
         let mut b = build(&[[2, 0, 0], [2, 1, 0]]);
         b.cells[1].kind = CellKind::Terrace;
-        assert!(b.blocks().iter().all(|(_, s)| !s.contains("stairs") || s.contains("cobblestone")));
+        // No roof's stairs (the door's step and the chairs are not a roof).
+        assert!(b.blocks().iter().all(|(_, s)| !s.contains("stairs") || s.contains("shape=")));
         b.params.insert(rule_key([2, 0, 0], "windows"), 1.0);
         b.cells.push(Cell { at: [1, 0, 0], kind: CellKind::Room });
         let g = b.blocks();
