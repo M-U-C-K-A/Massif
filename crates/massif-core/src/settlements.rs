@@ -161,19 +161,31 @@ impl Shape {
         }
     }
 
-    /// Every column of it mapped by `f` (cells by their middles, to the
-    /// cell they land in).
-    pub fn map(&mut self, f: impl Fn([f64; 2]) -> [f64; 2]) {
+    /// Every column of it mapped by `f`, which `back` undoes. A cell is
+    /// painted when `back` brings its middle into a painted one, so that
+    /// cells grown leave no gap between them; one that falls between the
+    /// middles, as cells are gathered, goes to the cell it lands in.
+    pub fn map(&mut self, f: impl Fn([f64; 2]) -> [f64; 2], back: impl Fn([f64; 2]) -> [f64; 2]) {
         let round = |p: [f64; 2]| [p[0].round() as i32, p[1].round() as i32];
         match self {
             Shape::Line(points) => points.iter_mut().for_each(|p| *p = round(f([p[0] as f64, p[1] as f64]))),
             Shape::Point(p) => *p = round(f([p[0] as f64, p[1] as f64])),
             Shape::Cells { size, cells } => {
                 let s = (*size).max(1) as f64;
-                let mut out: Vec<[i32; 2]> = cells.iter().map(|c| {
-                    let q = f([(c[0] as f64 + 0.5) * s, (c[1] as f64 + 0.5) * s]);
-                    [(q[0] / s).floor() as i32, (q[1] / s).floor() as i32]
-                }).collect();
+                let cell = |p: [f64; 2]| [(p[0] / s).floor() as i32, (p[1] / s).floor() as i32];
+                let at = |x: f64, z: f64| [x * s, z * s];
+                let mut out: Vec<[i32; 2]> = Vec::with_capacity(cells.len());
+                for c in cells.iter() {
+                    let (x, z) = (c[0] as f64, c[1] as f64);
+                    // The cells its square covers once mapped.
+                    let corners = [f(at(x, z)), f(at(x + 1.0, z)), f(at(x, z + 1.0)), f(at(x + 1.0, z + 1.0))].map(cell);
+                    let (lo, hi) = corners.iter().fold(([i32::MAX; 2], [i32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+                    let before = out.len();
+                    out.extend((lo[0]..=hi[0]).flat_map(|x| (lo[1]..=hi[1]).map(move |z| [x, z])).filter(|t| cell(back(at(t[0] as f64 + 0.5, t[1] as f64 + 0.5))) == *c));
+                    if out.len() == before {
+                        out.push(cell(f(at(x + 0.5, z + 0.5))));
+                    }
+                }
                 out.sort_unstable();
                 out.dedup();
                 *cells = out;
@@ -1265,8 +1277,9 @@ impl Settlements {
     }
 
     /// Village `id`'s outline, its districts' and what was drawn for its
-    /// steps mapped by `f`, about the middle of its outline.
-    fn map_village(&mut self, id: Id, f: impl Fn([f64; 2], [f64; 2]) -> [f64; 2]) {
+    /// steps mapped by `f`, which `back` undoes, about the middle of its
+    /// outline.
+    fn map_village(&mut self, id: Id, f: impl Fn([f64; 2], [f64; 2]) -> [f64; 2], back: impl Fn([f64; 2], [f64; 2]) -> [f64; 2]) {
         let Some(v) = self.village_mut(id) else { return };
         let Some(b) = bounds(&v.outline) else { return };
         let c = b.centre();
@@ -1276,14 +1289,15 @@ impl Settlements {
             *p = round(g([p[0] as f64, p[1] as f64]));
         }
         for m in &mut v.marks {
-            m.shape.map(g);
+            m.shape.map(g, |p| back(p, c));
         }
     }
 
     /// Village `id` grown (or shrunk) by `factor` about its middle: its
     /// outline, districts and steps drawn; its buildings are built again.
     pub fn scale_village(&mut self, id: Id, factor: f64) {
-        self.map_village(id, |p, c| [c[0] + (p[0] - c[0]) * factor, c[1] + (p[1] - c[1]) * factor]);
+        let by = |k: f64| move |p: [f64; 2], c: [f64; 2]| [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k];
+        self.map_village(id, by(factor), by(1.0 / factor));
         self.release_moved(id);
     }
 
@@ -1299,7 +1313,7 @@ impl Settlements {
     /// its outline, districts, steps drawn and buildings.
     pub fn turn_village(&mut self, id: Id, turns: u8) {
         for _ in 0..turns % 4 {
-            self.map_village(id, |p, c| [c[0] - (p[1] - c[1]), c[1] + (p[0] - c[0])]);
+            self.map_village(id, |p, c| [c[0] - (p[1] - c[1]), c[1] + (p[0] - c[0])], |p, c| [c[0] + (p[1] - c[1]), c[1] - (p[0] - c[0])]);
         }
         let ids: Vec<Id> = self.buildings.iter().filter(|b| b.village == Some(id)).map(|b| b.id).collect();
         self.rotate(&ids, turns);
@@ -1636,6 +1650,38 @@ mod tests {
         s.remove(&[Item::Village(1)]);
         assert_eq!(s.buildings.iter().map(|b| b.id).collect::<Vec<_>>(), [3, locked], "the one placed by hand and the one locked");
         assert!(s.buildings.iter().all(|b| b.village.is_none()));
+    }
+
+    /// Painted cells grown with their village stay whole: no gap in them,
+    /// none of them in another zone's; gathered or turned, none is lost.
+    #[test]
+    fn a_painted_zone_spreads_without_holes() {
+        let block = |x0: i32, z0: i32, w: i32, d: i32| (x0..x0 + w).flat_map(|x| (z0..z0 + d).map(move |z| [x, z])).collect::<Vec<_>>();
+        let zone = |step: &str, cells| Mark { step: step.into(), shape: Shape::Cells { size: 4, cells } };
+        let cells = |s: &Settlements, k: usize| match &s.villages[0].marks[k].shape {
+            Shape::Cells { cells, .. } => cells.clone(),
+            _ => panic!(),
+        };
+        let mut s = town();
+        s.villages[0].marks = vec![zone("area", block(2, 3, 10, 6)), zone("homes", block(12, 3, 5, 6)), zone("lane", block(2, 20, 12, 1))];
+        let drawn = s.clone();
+        for (factor, w, d) in [(2.0, 20, 12), (1.5, 15, 9), (4.0, 40, 24)] {
+            let mut s = drawn.clone();
+            s.scale_village(1, factor);
+            let area = cells(&s, 0);
+            let (lo, hi) = (area.iter().fold([i32::MAX; 2], |a, c| [a[0].min(c[0]), a[1].min(c[1])]), area.iter().fold([i32::MIN; 2], |a, c| [a[0].max(c[0]), a[1].max(c[1])]));
+            assert_eq!(area.len() as i32, (hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1), "x{factor}: a whole rectangle");
+            assert!((area.len() as i32 - w * d).abs() <= w + d, "x{factor}: {} cells for about {}", area.len(), w * d);
+            assert!(cells(&s, 1).iter().all(|c| !area.contains(c)), "x{factor}: zones side by side stay apart");
+        }
+        let mut s = drawn.clone();
+        s.scale_village(1, 0.25);
+        assert!((0..3).all(|k| !cells(&s, k).is_empty()), "a lane one cell wide is not lost");
+        s = drawn.clone();
+        for turn in 1..=4 {
+            s.turn_village(1, 1);
+            assert_eq!((0..3).map(|k| cells(&s, k).len()).collect::<Vec<_>>(), [60, 30, 12], "turn {turn}");
+        }
     }
 
     #[test]
