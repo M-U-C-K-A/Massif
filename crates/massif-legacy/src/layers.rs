@@ -122,6 +122,10 @@ pub struct GroundCover {
     /// Block states and their counts.
     pub blocks: Vec<(String, u32)>,
     pub thickness: i32,
+    /// Laid smooth, by the ground's precise height.
+    pub smooth: bool,
+    /// The blobs its blocks are mixed in, if they are.
+    pub blobs: Option<massif_core::wp_blobs::WpBlobs>,
 }
 
 /// How a tunnel layer's floor or roof is placed (WorldPainter's
@@ -255,10 +259,10 @@ impl Converter {
             "Caves" => vec![(Conv::Caves(CaveKind::Tunnels), 1.0)],
             "River" => vec![(Conv::River, 1.0)],
             "groundcover.GroundCoverLayer" => {
-                let blocks = match arena.field(key, "mixedMaterial").filter(|m| *m != Value::Null).and_then(|m| crate::worldpainter::read_mixed(arena, m)) {
-                    Some(mixed) if !mixed.rows.is_empty() => mixed.rows,
+                let (blocks, blobs) = match arena.field(key, "mixedMaterial").filter(|m| *m != Value::Null).and_then(|m| crate::worldpainter::read_mixed(arena, m)) {
+                    Some(mixed) if !mixed.rows.is_empty() => (mixed.rows, mixed.blobs),
                     _ => match arena.field(key, "material").filter(|m| *m != Value::Null) {
-                        Some(m) => vec![(crate::worldpainter::material_state(arena, m), 1)],
+                        Some(m) => (vec![(crate::worldpainter::material_state(arena, m), 1)], None),
                         None => return Vec::new(),
                     },
                 };
@@ -281,7 +285,7 @@ impl Converter {
                     let n = thickness.unsigned_abs().min(64) as u8;
                     return vec![(if thickness < 0 { Conv::Water { sink: n, rise: 0 } } else { Conv::Water { sink: 0, rise: n } }, 1.0)];
                 }
-                let cover = GroundCover { name, blocks, thickness };
+                let cover = GroundCover { name, blocks, thickness, smooth, blobs };
                 if self.lay_covers {
                     let mut def = cover_def(&cover);
                     if let Some(c) = wp_colour(arena, key) {
@@ -291,7 +295,6 @@ impl Converter {
                         def.opacity = (o as f32).clamp(0.0, 1.0);
                     }
                     def.palette = palette_of(arena, key, &mut mapper.registry);
-                    def.smooth = smooth;
                     let sink = if thickness < 0 { def.height[0] } else { 0 };
                     self.ground_covers.push(cover);
                     let n = mapper.registry.add_cover(def);
@@ -1303,26 +1306,25 @@ pub fn cover_def(cover: &GroundCover) -> CoverDef {
     let weights: Vec<(&str, u16)> = cover.blocks.iter().map(|(s, n)| (s.as_str(), ((*n as u64 * 1000) / total).clamp(1, 1000) as u16)).collect();
     let color = cover.blocks.first().map_or([128; 3], |b| crate::terrains::block_color(&b.0));
     let mut depth = cover.thickness.unsigned_abs().clamp(1, 32) as u8;
-    // Plants that sit on layers (Conquest Reforged's grasses, with
-    // `layers`): WorldPainter needs their cover a block thicker than the
-    // plant over layers, the plant snapping down onto the layer under it
-    // (Jack). In Massif they grow on the layers under them: one block less.
-    if cover.thickness > 1 && !cover.blocks.is_empty() && cover.blocks.iter().all(|b| sits_on_layers(&b.0)) {
-        depth -= 1;
-    }
     let mut def = CoverDef::new(&cover.name, color, &weights, 1.0);
+    def.smooth = cover.smooth;
+    def.blobs = cover.blobs.clone();
+    // Plants that sit on layers (Conquest Reforged's grasses, with
+    // `layers`): WorldPainter lays its layers of plants before its layers
+    // of ground, which take the lowest block of theirs, so that maps for
+    // the mod have them a block thicker than the plant (Jack). In Massif
+    // they grow on the layers under them: one block less. So too the game's
+    // plants laid smooth, which is only of use over layers.
+    let plants = def.perches() || !cover.blocks.is_empty() && cover.blocks.iter().all(|b| sits_on_layers(&b.0)) || cover.smooth && !cover.blocks.is_empty() && cover.blocks.iter().all(|b| b.0 != "minecraft:snow" && !b.0.starts_with("minecraft:snow[") && massif_core::registry::plant_color(&b.0).is_some());
+    if cover.thickness > 1 && plants {
+        depth -= 1;
+        def.piled = depth > 1;
+    }
     (def.height, def.soil_only, def.opacity) = ([depth, depth], false, 1.0);
     def
 }
 
-/// Whether `state` is a mod's plant that sits on layers: a block with a
-/// `layers` property that is not itself a block of layers (nor a slab, nor
-/// snow), as Conquest Reforged's grasses and flowers are.
-pub fn sits_on_layers(state: &str) -> bool {
-    let Some((name, props)) = state.split_once('[') else { return false };
-    let short = name.rsplit(':').next().unwrap_or(name);
-    !name.starts_with("minecraft:") && !short.ends_with("_layer") && !short.ends_with("_layers") && !short.ends_with("_slab") && props.trim_end_matches(']').split(',').any(|kv| kv.trim().starts_with("layers="))
-}
+pub use massif_core::registry::sits_on_layers;
 
 /// The terrain of a custom ground cover over terrain `base`: the cover's
 /// blocks, as thick as it is, over the strata of `base`; made once.
@@ -1561,7 +1563,7 @@ mod tests {
     /// game's plants, of layers or of other blocks keep their thickness.
     #[test]
     fn a_cover_of_plants_that_sit_on_layers_is_a_block_thinner() {
-        let cover = |blocks: &[&str], thickness: i32| cover_def(&GroundCover { name: "Cover".into(), blocks: blocks.iter().map(|b| ((*b).to_owned(), 1)).collect(), thickness }).height;
+        let cover = |blocks: &[&str], thickness: i32| cover_def(&GroundCover { name: "Cover".into(), blocks: blocks.iter().map(|b| ((*b).to_owned(), 1)).collect(), thickness, smooth: false, blobs: None }).height;
         assert_eq!(cover(&["conquest:common_meadow_grass[layers=8]", "conquest:fescue[layers=8]"], 2), [1, 1]);
         assert_eq!(cover(&["conquest:common_meadow_grass[layers=8]"], 3), [2, 2]);
         assert_eq!(cover(&["conquest:common_meadow_grass[layers=8]"], 1), [1, 1]);
@@ -1898,7 +1900,7 @@ mod tests {
         assert_eq!((t.floor.mode, t.floor.level, t.roof.mode, t.roof.level), (Mode::Depth, 10, Mode::AboveFloor, 5));
         assert_eq!(t.span(70, -64, 320), (61.0, 66.0));
         assert_eq!(conv.parts(arena, values[1], handle(values[1]), &mut mapper), [(Conv::GroundCover(0), 1.0)]);
-        assert_eq!(conv.ground_covers[0], GroundCover { name: "Snow Block".into(), blocks: vec![("minecraft:snow_block".into(), 1)], thickness: 2 });
+        assert_eq!(conv.ground_covers[0], GroundCover { name: "Snow Block".into(), blocks: vec![("minecraft:snow_block".into(), 1)], thickness: 2, smooth: false, blobs: None });
         let parts = conv.parts(arena, values[2], handle(values[2]), &mut mapper);
         let reg = &mapper.registry;
         let frost_cover = reg.covers.iter().position(|c| c.frost).unwrap() as u16 + 1;
@@ -2080,8 +2082,8 @@ mod tests {
             }
         }
         let mut conv = Converter::default();
-        conv.ground_covers.push(GroundCover { name: "Snow Block".into(), blocks: vec![("minecraft:snow_block".into(), 1)], thickness: 2 });
-        conv.ground_covers.push(GroundCover { name: "Gravel".into(), blocks: vec![("minecraft:gravel".into(), 1)], thickness: -3 });
+        conv.ground_covers.push(GroundCover { name: "Snow Block".into(), blocks: vec![("minecraft:snow_block".into(), 1)], thickness: 2, smooth: false, blobs: None });
+        conv.ground_covers.push(GroundCover { name: "Gravel".into(), blocks: vec![("minecraft:gravel".into(), 1)], thickness: -3, smooth: false, blobs: None });
         let bound = |mode, level| Bound { mode, level, min: i32::MIN, max: i32::MAX };
         conv.tunnels.push(Tunnel { name: "Tunnels".into(), floating: false, floor: bound(Mode::Depth, 12), roof: bound(Mode::AboveFloor, 6), flood: Some(60) });
         let row = |r: usize| -> Vec<u8> { (0..massif_core::TILE_AREA).map(|i| if i >> 7 == r { 255 } else { 0 }).collect() };

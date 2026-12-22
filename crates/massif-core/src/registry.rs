@@ -301,6 +301,15 @@ pub struct CoverDef {
     /// that it follows slopes rather than stepping a block at a time.
     #[serde(default, skip_serializing_if = "crate::registry::is_false")]
     pub smooth: bool,
+    /// WorldPainter's own blobs, where the cover comes from one of its maps
+    /// with a mix of them: which of its blocks lies where, as its export
+    /// lays them, rather than one drawn for each column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blobs: Option<crate::wp_blobs::WpBlobs>,
+    /// Plants that sit on layers (see [`Self::perches`]) stand as many
+    /// blocks high as the cover is, one on the other, rather than one.
+    #[serde(default, skip_serializing_if = "crate::registry::is_false")]
+    pub piled: bool,
 }
 
 /// For `skip_serializing_if`: a flag left off is not written.
@@ -448,6 +457,15 @@ pub fn plant_color(state: &str) -> Option<[u8; 3]> {
     })
 }
 
+/// Whether `state` is a mod's plant that sits on layers: a block with a
+/// `layers` property that is not itself a block of layers (nor a slab, nor
+/// snow), as Conquest Reforged's grasses and flowers are.
+pub fn sits_on_layers(state: &str) -> bool {
+    let Some((name, props)) = state.split_once('[') else { return false };
+    let short = name.rsplit(':').next().unwrap_or(name);
+    !name.starts_with("minecraft:") && !short.ends_with("_layer") && !short.ends_with("_layers") && !short.ends_with("_slab") && props.trim_end_matches(']').split(',').any(|kv| kv.trim().starts_with("layers="))
+}
+
 /// What a cover grows at one column: its plant, how high.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Growth {
@@ -509,7 +527,17 @@ impl CoverDef {
             hidden: false,
             palette: String::new(),
             smooth: false,
+            blobs: None,
+            piled: false,
         }
+    }
+
+    /// Whether it is a smooth cover of plants that sit on layers (Conquest
+    /// Reforged's grasses, with `layers`), alone or mixed with what lies
+    /// among them (leaves, branches, nothing here and there), rather than a
+    /// cover of layers of ground: it grows on the layers under it.
+    pub fn perches(&self) -> bool {
+        self.smooth && self.plants.iter().any(|p| sits_on_layers(&p.0)) && !self.plants.iter().any(|p| crate::surface_layers::is_ground_layer(&p.0))
     }
 
     /// Frost, as WorldPainter's layer of that name: snow on the ground, ice
@@ -540,6 +568,12 @@ impl CoverDef {
     /// where the cover leaves the ground bare. The same everywhere it is
     /// asked: the map, the 3D view and the export agree.
     pub fn growth(&self, x: i32, z: i32, seed: u64) -> Option<Growth> {
+        self.growth_at(x, 64, z, seed)
+    }
+
+    /// What grows at column `(x, z)`, its block at height `y`: WorldPainter's
+    /// blobs change with the height too.
+    pub fn growth_at(&self, x: i32, y: i32, z: i32, seed: u64) -> Option<Growth> {
         use crate::compose::hash2;
         if self.removed {
             return None;
@@ -553,15 +587,19 @@ impl CoverDef {
             return None;
         }
         let mut r = hash2(x, z, seed ^ 0x636f_7665_7232) % total;
-        let plant = self.plants.iter().position(|p| {
-            let w = p.1 as u32;
-            if r < w {
-                true
-            } else {
-                r -= w;
-                false
-            }
-        })?;
+        // (A cover whose blocks were changed since has a mix of its own.)
+        let plant = match self.blobs.as_ref().filter(|b| b.counts.len() == self.plants.len()) {
+            Some(blobs) => blobs.pick(x, y, z),
+            None => self.plants.iter().position(|p| {
+                let w = p.1 as u32;
+                if r < w {
+                    true
+                } else {
+                    r -= w;
+                    false
+                }
+            })?,
+        };
         let (lo, hi) = (self.height[0].max(1), self.height[1].max(1));
         let height = if hi > lo { lo + (hash2(x, z, seed ^ 0x636f_7665_7233) % (hi - lo + 1) as u32) as u8 } else { lo };
         Some(Growth { plant, height })

@@ -127,6 +127,19 @@ pub struct ExportContext<'a> {
     /// [`massif_core::registry::CoverDef::smooth`]): of each of their
     /// states, the same with `layers` 1 to 8.
     cover_layers: HashMap<u16, [u16; 8]>,
+    /// Dirt, and the grass, mycelium, paths and farmland that become it
+    /// under an opaque block of a smooth cover, as WorldPainter's do.
+    smothered: (u16, Vec<u16>),
+    /// The blocks of the plants, and of what lies among them, of smooth
+    /// covers that sit on layers.
+    perching: std::collections::HashSet<u16>,
+    /// The snow and the water covers lay, which give way to the blocks and
+    /// the plants of others.
+    soft: std::collections::HashSet<u16>,
+    /// The objects' states that are of a trunk.
+    trunks: std::collections::HashSet<u16>,
+    /// The blocks of smooth covers that smother them.
+    smothering: std::collections::HashSet<u16>,
     /// Every state a smooth cover lays: the ground under it stays whole,
     /// its height in the cover's eighths.
     smooth_covers: std::collections::HashSet<u16>,
@@ -288,7 +301,12 @@ impl<'a> ExportContext<'a> {
         let mut cover_layers: HashMap<u16, [u16; 8]> = HashMap::new();
         let mut smooth_covers = std::collections::HashSet::new();
         let mut sitting = Vec::with_capacity(reg.covers.len());
+        let mut smothering = std::collections::HashSet::new();
+        let mut perching = std::collections::HashSet::new();
+        let mut soft = std::collections::HashSet::new();
         for def in &reg.covers {
+            // Plants that sit on layers and what lies among them.
+            let perches = def.perches();
             // A cover of blocks laid on the ground (a custom ground cover)
             // is solid, its own colour on the map.
             let laid = def.is_laid();
@@ -307,7 +325,14 @@ impl<'a> ExportContext<'a> {
                 // A tall plant is written in two halves.
                 // (A mod's tall plant is given as its lower half.)
                 let tall = is_tall_plant(name) || kept && is_tall_plant(state);
-                let props: Vec<(String, String)> = if kept { block.properties().filter(|(k, _)| !tall || *k != "half").map(|(k, v)| (k.to_owned(), v.to_owned())).collect() } else { Vec::new() };
+                let mut props: Vec<(String, String)> = if kept { block.properties().filter(|(k, _)| !tall || *k != "half").map(|(k, v)| (k.to_owned(), v.to_owned())).collect() } else { Vec::new() };
+                // Leaves laid on the ground stay, as WorldPainter writes them.
+                if perches && name.ends_with("_leaves") && !props.iter().any(|p| p.0 == "persistent") {
+                    props.push(("persistent".to_owned(), "true".to_owned()));
+                    if !props.iter().any(|p| p.0 == "distance") {
+                        props.push(("distance".to_owned(), "7".to_owned()));
+                    }
+                }
                 let mut add = |half: Option<&str>, number: Option<(u8, u8)>| {
                     let mut props = props.clone();
                     props.extend(half.map(|h| ("half".to_owned(), h.to_owned())));
@@ -343,7 +368,7 @@ impl<'a> ExportContext<'a> {
                 snowy.resize(states.len() - first_plant, short == "snow");
                 // A plant that sits on layers (not a block of layers itself):
                 // each height, for the layers under it.
-                let layer_block = short.ends_with("_layer") || short.ends_with("_layers") || short.ends_with("_slab") || short == "snow";
+                let layer_block = (short.ends_with("_layer") || short.ends_with("_layers") || short.ends_with("_slab") || short == "snow") && !perches;
                 if era != Era::Numbered && !layer_block && props.iter().any(|(k, _)| k == "layers") {
                     for (half, state) in [(tall.then_some("lower"), Some(lower)), (Some("upper"), upper)] {
                         let Some(state) = state else { continue };
@@ -360,8 +385,10 @@ impl<'a> ExportContext<'a> {
                 }
                 // A block of layers of a smooth cover: each height, for the
                 // eighths of the ground's precise height (a slab's, bottom).
-                let by_eighths = short.ends_with("_layer") || short.ends_with("_layers") || short == "snow" || short.ends_with("_slab") && props.iter().any(|(k, v)| k == "type" && v == "bottom");
-                if def.smooth && era != Era::Numbered && !tall && by_eighths && props.iter().any(|(k, _)| k == "layers") {
+                // (Conquest Reforged's slabs come with no `type` in its maps:
+                // bottom ones.)
+                let by_eighths = short.ends_with("_layer") || short.ends_with("_layers") || short == "snow" || short.ends_with("_slab") && !props.iter().any(|(k, v)| k == "type" && v != "bottom");
+                if def.smooth && !perches && era != Era::Numbered && !tall && by_eighths && props.iter().any(|(k, _)| k == "layers") {
                     let heights = std::array::from_fn(|n| {
                         let layers = (n + 1).to_string();
                         if props.iter().any(|(k, v)| k == "layers" && *v == layers) {
@@ -374,16 +401,30 @@ impl<'a> ExportContext<'a> {
                     frosted.resize(states.len() - first_plant, Frosted::Over);
                     snowy.resize(states.len() - first_plant, short == "snow");
                     cover_layers.insert(lower, heights);
+                    if short == "snow" {
+                        soft.extend(heights);
+                    }
                     smooth_covers.extend(heights);
+                    // Opaque by its name, as WorldPainter takes a mod's block.
+                    if !name.starts_with("minecraft:") && (short.ends_with("_slab") || ["block", "bricks"].iter().any(|w| short.contains(w))) {
+                        smothering.extend(heights);
+                    }
                 }
                 // (Not a plant that sits on layers or stands on them: smooth
                 // or not, the ground's layers go under it.)
-                if def.smooth && !plant_layers.contains_key(&lower) && !perched.contains(&lower) {
+                if def.smooth && !perches && !plant_layers.contains_key(&lower) && !perched.contains(&lower) {
                     smooth_covers.insert(lower);
+                }
+                if matches!(name, "minecraft:snow" | "minecraft:water" | "minecraft:lava") {
+                    soft.insert(lower);
+                }
+                if perches {
+                    perching.insert(lower);
+                    perching.extend(plant_layers.get(&lower).into_iter().flatten());
                 }
                 plants.push(Some(Plant { lower, upper }));
             }
-            sitting.push(def.is_laid() && !plants.is_empty() && plants.iter().all(|p| p.is_some_and(|p| p.upper.is_none() && plant_layers.contains_key(&p.lower))));
+            sitting.push(perches || def.is_laid() && !plants.is_empty() && plants.iter().all(|p| p.is_some_and(|p| p.upper.is_none() && plant_layers.contains_key(&p.lower))));
             covers.push(plants);
         }
         // The objects of the layers, each way they may stand.
@@ -393,6 +434,7 @@ impl<'a> ExportContext<'a> {
         let mut waterlogged: Vec<(u16, u16)> = Vec::new();
         let mut lying: std::collections::HashSet<u16> = std::collections::HashSet::new();
         let mut reaching: std::collections::HashSet<u16> = std::collections::HashSet::new();
+        let mut trunks: std::collections::HashSet<u16> = std::collections::HashSet::new();
         let lies = |state: &str| {
             let name = state.split('[').next().unwrap_or(state);
             massif_core::registry::plant_color(state).is_some() || ["leaves", "carpet", "_layer", "fallen", "branch", "twig", "moss_clump", "pebble", "small_stones"].iter().any(|w| name.contains(w))
@@ -445,6 +487,10 @@ impl<'a> ExportContext<'a> {
                                     numbered.push(number);
                                 }
                                 let id = (states.len() - 1).min(SKIP as usize - 1) as u16;
+                                let trunk = !name.contains("branch") && ["_log", "_wood", "_stem", "_hyphae", "stump", "trunk"].iter().any(|w| name.contains(w));
+                                if trunk {
+                                    trunks.insert(id);
+                                }
                                 let lie = lies(&state);
                                 if lie {
                                     lying.insert(id);
@@ -461,6 +507,9 @@ impl<'a> ExportContext<'a> {
                                     waterlogged.push((id, wet));
                                     if lie {
                                         lying.insert(wet);
+                                    }
+                                    if trunk {
+                                        trunks.insert(wet);
                                     }
                                     if reach {
                                         reaching.insert(wet);
@@ -750,6 +799,10 @@ impl<'a> ExportContext<'a> {
             w.into_bytes()
         }));
         let mat = Materializer::new(reg, world.meta.seed, dim.min_y).with_smooth(&world.meta.smooth);
+        let smothered = (
+            reg.blocks.iter().position(|b| b.name() == "minecraft:dirt").map_or(SKIP, |k| k as u16),
+            reg.blocks.iter().enumerate().filter(|(_, b)| matches!(b.name(), "minecraft:grass_block" | "minecraft:mycelium" | "minecraft:farmland" | "minecraft:dirt_path" | "minecraft:grass_path")).map(|(k, _)| k as u16).collect(),
+        );
         let bands = mat.substrate_bands().map(|(y0, y1, b)| (y0, y1, b.map(|b| b.0)));
         let eighths = states.iter().map(|(name, props)| state_eighths(name, props)).collect();
         let halves = states.iter().map(|(name, props)| {
@@ -797,6 +850,11 @@ impl<'a> ExportContext<'a> {
             perched,
             sitting,
             cover_layers,
+            smothered,
+            smothering,
+            perching,
+            trunks,
+            soft,
             smooth_covers,
             lying,
             reaching,
@@ -970,6 +1028,83 @@ struct Plant {
     upper: Option<u16>,
 }
 
+/// Lay the cover of blocks numbered `cover` on a column of a map laid
+/// smooth, as WorldPainter lays its ground covers: over what the covers
+/// before it left and the water, from `y` as many blocks high as it is, a
+/// smooth one counted from the ground's precise height, in eighths, the
+/// last block ending with those left. The block of each height is the mix's
+/// there (bare where it is air). Returns the height above the last block it
+/// put (`y` if none).
+#[allow(clippy::too_many_arguments)]
+fn lay(ctx: &ExportContext, cover: u16, x: i32, y: i32, z: i32, precise: f32, blocks: &mut [u16], column: usize) -> i32 {
+    let (Some(def), Some(plants)) = (ctx.reg.cover(cover), ctx.covers.get(cover as usize - 1)) else { return y };
+    let at = |y: i32| (((y - ctx.min_y) as usize) << 8) | column;
+    let thick = def.height[0].max(1) as i32;
+    let eighths = if def.smooth && y == massif_core::compose::block_top(precise) { (((precise + thick as f32 - y as f32) * 8.0).round() as i32).max(1) } else { thick * 8 };
+    let mut h = y;
+    for k in 0..(eighths + 7) / 8 {
+        if y + k <= ctx.min_y || y + k >= ctx.max_y {
+            break;
+        }
+        // The ground's own blocks stay (a cave's, over an overhang).
+        let here = blocks[at(y + k)];
+        let laid = here >= ctx.first_extra && here < ctx.first_object;
+        if !(here == 0 || laid || here == ctx.water && !ctx.lava) {
+            break;
+        }
+        let Some(plant) = def.growth_at(x, y + k, z, ctx.seed).and_then(|g| *plants.get(g.plant)?) else { continue };
+        // Snow and water lie in the air only.
+        if ctx.soft.contains(&plant.lower) && here != 0 && !ctx.soft.contains(&here) {
+            continue;
+        }
+        let left = (eighths - 8 * k).min(8);
+        blocks[at(y + k)] = ctx.cover_layers.get(&plant.lower).map_or(plant.lower, |heights| heights[left as usize - 1]);
+        h = y + k + 1;
+    }
+    h
+}
+
+/// Stand the plants of a smooth cover that sits on layers (see
+/// [`massif_core::registry::CoverDef::perches`]) on what the covers of
+/// ground left, at `y`, in the air, the water or the place of the plants of
+/// such covers before it: each as high as the layers under it. Covers of
+/// ground as thick as WorldPainter's own cover of plants (a block thicker
+/// than it is here) bury them, as there: `ground` is the height the land's
+/// top is under. Returns the height above the last it put (`y` if none).
+#[allow(clippy::too_many_arguments)]
+fn perch(ctx: &ExportContext, cover: u16, x: i32, y: i32, z: i32, ground: i32, precise: f32, blocks: &mut [u16], column: usize) -> i32 {
+    let (Some(def), Some(plants)) = (ctx.reg.cover(cover), ctx.covers.get(cover as usize - 1)) else { return y };
+    let at = |y: i32| (((y - ctx.min_y) as usize) << 8) | column;
+    if y <= ctx.min_y {
+        return y;
+    }
+    let below = ctx.eighths.get(blocks[at(y - 1)] as usize).copied().unwrap_or(0);
+    let thick = def.height[0].max(1) as i32;
+    let mut count = if def.piled { thick } else { 1 };
+    if y > ground && ground == massif_core::compose::block_top(precise) {
+        let eighths = ((precise + (thick + 1) as f32 - ground as f32) * 8.0).round() as i32;
+        count = count.min(ground + (eighths + 7) / 8 - y);
+    }
+    // On ground made of such layers, which Smooth terrain raises under
+    // them after, the block of the mix is the one of where they end up.
+    let raised = (y == ground && def.blobs.as_ref().is_some_and(|b| b.lowered > 0) && ((precise - ground as f32) * 8.0).round() >= 1.0) as i32;
+    let mut h = y;
+    for k in 0..count {
+        let free = |b: u16| b == 0 || b == ctx.water && !ctx.lava || ctx.perching.contains(&b);
+        if y + k >= ctx.max_y || !free(blocks[at(y + k)]) {
+            break;
+        }
+        let Some(plant) = def.growth_at(x, y + k + raised, z, ctx.seed).and_then(|g| *plants.get(g.plant)?) else { continue };
+        // Only the topmost ends with the layers' eighths.
+        blocks[at(y + k)] = match ctx.plant_layers.get(&plant.lower) {
+            Some(heights) if below > 0 && k + 1 == count => heights[below as usize - 1],
+            _ => plant.lower,
+        };
+        h = y + k + 1;
+    }
+    h
+}
+
 /// Grow the cover numbered `cover` on the column whose topmost block is at
 /// `y - 1`: in the air above it, or in the water for a cover that grows
 /// under water. Nothing grows where the whole plant has no room.
@@ -983,6 +1118,12 @@ fn grow(ctx: &ExportContext, cover: u16, x: i32, y: i32, z: i32, precise: f32, b
     // A cover that floats grows once the water has settled (see [`float`]).
     if y <= min_y || y >= max_y || def.on_water {
         return y;
+    }
+    if def.smooth && ctx.sitting.get(cover as usize - 1) == Some(&true) {
+        return perch(ctx, cover, x, y, z, y, precise, blocks, column);
+    }
+    if def.smooth && def.is_laid() {
+        return lay(ctx, cover, x, y, z, precise, blocks, column);
     }
     let at = |y: i32| (((y - min_y) as usize) << 8) | column;
     // Frost freezes the top of the water; under lava, the water is lava.
@@ -1018,10 +1159,10 @@ fn grow(ctx: &ExportContext, cover: u16, x: i32, y: i32, z: i32, precise: f32, b
     // high, as WorldPainter needs it over layers (the plant snapping down
     // onto the layer under it), grows one plant, not two stacked.
     let mut height = if plant.upper.is_some() { 2 } else if ctx.plant_layers.contains_key(&plant.lower) { 1 } else { growth.height as i32 };
-    // A smooth cover, as WorldPainter lays it: its thickness over the
-    // ground's precise height, in eighths from the top block; whole blocks
-    // under the last, which a block of layers ends with the eighths left
-    // (another block of a mix stays whole).
+    // A smooth cover of the game's plants (one of blocks is laid, see
+    // [`lay`]): its thickness over the ground's precise height, in eighths
+    // from the top block; whole blocks under the last, which a block of
+    // layers ends with the eighths left.
     let mut last = None;
     if def.smooth && plant.upper.is_none() && !ctx.plant_layers.contains_key(&plant.lower) && y == massif_core::compose::block_top(precise) {
         let eighths = (((precise + growth.height as f32 - y as f32) * 8.0).round() as i32).max(1);
@@ -1133,7 +1274,18 @@ fn grow_stack(ctx: &ExportContext, under: &[u16], top: u16, x: i32, y: i32, z: i
     // A cover of snow layers lies only where nothing solid does.
     let snow_cover = |c: u16| ctx.reg.cover(c).is_some_and(|d| !d.plants.is_empty() && d.plants.iter().all(|p| p.0.starts_with("minecraft:snow[") || p.0 == "minecraft:snow"));
     let mut h = y;
+    // A column with a smooth cover: each written over the last, as
+    // WorldPainter writes them, a thicker one showing over a thinner one.
+    let literal = all.iter().any(|&c| laid(c) && ctx.reg.cover(c).is_some_and(|d| d.smooth));
+    if literal {
+        for &c in all.iter().filter(|&&c| laid(c)) {
+            h = h.max(lay(ctx, c, x, y, z, precise, blocks, column));
+        }
+    }
     for solid in [true, false] {
+        if literal {
+            break;
+        }
         for &c in all.iter().rev().filter(|&&c| laid(c) && snow_cover(c) != solid) {
             h = grow(ctx, c, x, y, z, precise, blocks, column);
             if h > y {
@@ -1148,7 +1300,23 @@ fn grow_stack(ctx: &ExportContext, under: &[u16], top: u16, x: i32, y: i32, z: i
     // place of the plant before them: the topmost cover's, on what lies
     // under it (on a custom ground cover's blocks, only a plant that needs
     // no soil grows).
-    if let Some(&c) = all.iter().rev().find(|&&c| !laid(c)) {
+    // Smooth covers of plants that sit on layers are written each over the
+    // last too: where one is bare or lower, the one before it shows. Snow
+    // and water give their place to them.
+    let perched = |c: u16| ctx.reg.cover(c).is_some_and(|d| d.smooth) && ctx.sitting.get(c as usize - 1) == Some(&true);
+    if all.iter().any(|&c| perched(c)) {
+        let at = |y: i32| (((y - ctx.min_y) as usize) << 8) | column;
+        let ground = h;
+        for &c in all.iter().filter(|&&c| perched(c)) {
+            h = h.max(perch(ctx, c, x, ground, z, y, precise, blocks, column));
+        }
+        if h > ground && ground > y && (y..ground).all(|k| ctx.soft.contains(&blocks[at(k)])) {
+            (y..h).for_each(|k| blocks[at(k)] = 0);
+            h = all.iter().filter(|&&c| perched(c)).fold(y, |h, &c| h.max(perch(ctx, c, x, y, z, y, precise, blocks, column)));
+        }
+    }
+    let planted = h > y && ctx.perching.contains(&blocks[(((h - 1 - ctx.min_y) as usize) << 8) | column]);
+    if let Some(&c) = all.iter().rev().find(|&&c| !laid(c) && !perched(c)).filter(|_| !planted) {
         let at = |y: i32| (((y - ctx.min_y) as usize) << 8) | column;
         // A layer of snow gives its place to the plant.
         let snow = h == y + 1 && blocks[at(y)] >= ctx.first_extra && ctx.snowy.get((blocks[at(y)] - ctx.first_extra) as usize).copied().unwrap_or(false);
@@ -1531,6 +1699,12 @@ fn stand_objects(ctx: &ExportContext, objects: &[Placement], x0: i32, z0: i32, b
                     if !place {
                         continue;
                     }
+                    // Nothing but a trunk takes the place of a smooth
+                    // cover's layers and plants (nothing at all does in
+                    // WorldPainter, which stands no tree there).
+                    if !hollow && (ctx.smooth_covers.contains(&old) || ctx.perching.contains(&old)) && !ctx.trunks.contains(&state) {
+                        continue;
+                    }
                     if fallen.get(k as usize).copied().unwrap_or(false) {
                         let below = if y > min_y { blocks[i - 256] } else { 0 };
                         if below == 0 || below == ctx.water || (below >= ctx.first_extra && below < ctx.first_ore) {
@@ -1765,6 +1939,11 @@ fn fill_chunk(
                 } else {
                     top = top.max(grow_stack(ctx, &under, cover, x, surface.y1, z, precise, blocks, column));
                 }
+                // Covered grass is dirt.
+                let y = surface.y1;
+                if !ctx.smothering.is_empty() && y > min_y && y < max_y && ctx.smothering.contains(&blocks[at(y)]) && ctx.smothered.1.contains(&blocks[at(y - 1)]) && ctx.smothered.0 != SKIP {
+                    blocks[at(y - 1)] = ctx.smothered.0;
+                }
             }
             // The water as the game leaves it: flowing at the edges of its
             // steps and falls.
@@ -1772,7 +1951,8 @@ fn fill_chunk(
                 let at_cell = steady.partition_point(|s| (s.cell as usize) < cell);
                 for s in steady[at_cell..].iter().take_while(|s| s.cell as usize == cell) {
                     // Ice and lava under a cover stay as they are.
-                    if s.y < min_y || s.y >= max_y || ctx.ice.is_some_and(|ice| blocks[at(s.y)] == ice) || blocks[at(s.y)] == ctx.cave_fluids[1] {
+                    // So do the layers laid in the water.
+                    if s.y < min_y || s.y >= max_y || ctx.smooth_covers.contains(&blocks[at(s.y)]) || ctx.ice.is_some_and(|ice| blocks[at(s.y)] == ice) || blocks[at(s.y)] == ctx.cave_fluids[1] {
                         continue;
                     }
                     // The block a part of which is water, written whole for

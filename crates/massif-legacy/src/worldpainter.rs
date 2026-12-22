@@ -834,7 +834,8 @@ pub(crate) fn read_mixed(a: &Arena, v: Value) -> Option<CustomMaterial> {
         }
         _ => Mix::Grain,
     };
-    Some(CustomMaterial { name, rows, colour, mix })
+    let blobs = matches!(mix, Mix::Blobs { .. }).then(|| massif_core::wp_blobs::WpBlobs { seed: 0, scale: if float("scale") > 0.0 { float("scale") } else { 1.0 }, counts: rows.iter().map(|r| r.1).collect(), scales, lowered: 0 });
+    Some(CustomMaterial { name, rows, colour, mix, blobs })
 }
 
 /// `namespace:name[key=value,...]` of a serialized `org.pepsoft.minecraft.Material`.
@@ -863,6 +864,36 @@ pub(crate) fn material_state(a: &Arena, material: Value) -> String {
         name
     } else {
         format!("{name}[{}]", props.join(","))
+    }
+}
+
+/// The blobs of a cover grow from the seed of the dimension it is painted
+/// in, as WorldPainter's: of the first of `dims`, the surface before the
+/// others, for one painted in several.
+fn seed_blobs(dims: &[Dimension], seeds: &[(DimensionKind, i64)], covers: &mut [massif_core::registry::CoverDef]) {
+    let seed_of = |d: &Dimension| seeds.iter().find(|s| s.0 == d.kind).map_or(0, |s| s.1);
+    let Some(first) = dims.first() else { return };
+    covers.iter_mut().filter_map(|c| c.blobs.as_mut()).for_each(|b| b.seed = seed_of(first));
+    let painted = |d: &Dimension, n: u16| {
+        d.ground().positions().any(|p| {
+            d.ground().view(p).is_some_and(|t| {
+                t.stacked.holds(massif_core::layer_stack::Kind::Cover, n)
+                    || match t.cover.uniform_value() {
+                        Some(v) => v == n,
+                        None => t.cover.dense().contains(&n),
+                    }
+            })
+        })
+    };
+    // Most maps have the surface alone: nothing more is read then.
+    for (k, cover) in covers.iter_mut().enumerate().filter(|_| dims.len() > 1) {
+        let Some(blobs) = &mut cover.blobs else { continue };
+        let n = k as u16 + 1;
+        if let Some(other) = dims[1..].iter().find(|d| painted(d, n))
+            && !painted(first, n)
+        {
+            blobs.seed = seed_of(other);
+        }
     }
 }
 
@@ -994,6 +1025,7 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
     let world_min = arena.field(world2, "minHeight").and_then(|v| arena.int(v)).unwrap_or(0) as i32;
     let world_max = arena.field(world2, "maxheight").and_then(|v| arena.int(v)).unwrap_or(256) as i32;
     let mut dims = Vec::new();
+    let mut seeds = Vec::new();
     let mut overworld: Option<Value> = None;
     let mut references = Vec::new();
     for f in &found {
@@ -1073,6 +1105,7 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
             level.freeze();
         }
         dim.trim(0);
+        seeds.push((kind, int("seed").unwrap_or(0)));
         dims.push(dim);
     }
     if dims.is_empty() {
@@ -1087,6 +1120,7 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
 
     // ---- settings -----------------------------------------------------------
     let main = overworld.unwrap_or(found[0].dimension);
+    seed_blobs(&dims, &seeds, &mut mapper.registry.covers);
     let seed = arena
         .field(main, "generator")
         .and_then(|g| arena.field(g, "seed"))
@@ -1974,6 +2008,25 @@ mod tests {
         assert!(tile.has_note(100 * 128 + 7, note), "marked where it was painted");
         assert_eq!(tile.notes(10 * 128 + 7).count(), 0);
         assert_eq!(tile.cover.get(100 * 128 + 7), 0, "nothing of it grows there");
+    }
+
+    /// A cover's blobs take the seed of the dimension it is painted in, the
+    /// surface's when it is painted there too.
+    #[test]
+    fn blobs_grow_from_their_dimensions_seed() {
+        let pos = TilePos::new(0, 0);
+        let dim = |kind, covers: &[(usize, u16)]| {
+            let mut dim = Dimension::new(kind, -64, 320);
+            let mut tile = Tile::empty_slab();
+            covers.iter().for_each(|&(i, n)| tile.cover.set(i, n));
+            dim.ground_mut().insert(pos, tile);
+            dim
+        };
+        let dims = [dim(DimensionKind::Overworld, &[(5, 1), (6, 2)]), dim(DimensionKind::Nether, &[(5, 2), (7, 3)])];
+        let blobs = massif_core::wp_blobs::WpBlobs { seed: 0, scale: 1.0, counts: vec![1, 2], scales: vec![1.0; 2], lowered: 0 };
+        let mut covers: Vec<_> = (0..4).map(|_| massif_core::registry::CoverDef { blobs: Some(blobs.clone()), ..massif_core::registry::CoverDef::frost() }).collect();
+        seed_blobs(&dims, &[(DimensionKind::Overworld, 11), (DimensionKind::Nether, 22)], &mut covers);
+        assert_eq!(covers.iter().map(|c| c.blobs.as_ref().unwrap().seed).collect::<Vec<_>>(), [11, 11, 22, 11]);
     }
 
     /// A smooth cover of Conquest Reforged's layers is imported smooth, its

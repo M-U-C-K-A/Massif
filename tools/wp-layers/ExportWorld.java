@@ -12,6 +12,8 @@ import java.util.zip.GZIPInputStream;
  * Massif's export of the same world against:
  *
  *   ExportWorld <in.world> <folder>
+ *
+ * All of it, whatever tiles or dimensions the world was last exported with.
  */
 public class ExportWorld {
     public static void main(String[] args) throws Exception {
@@ -27,7 +29,7 @@ public class ExportWorld {
             Terrain.setCustomMaterial(i, world.getMixedMaterial(i));
         }
         long start = System.currentTimeMillis();
-        JavaWorldExporter exporter = new JavaWorldExporter(world, null);
+        JavaWorldExporter exporter = new JavaWorldExporter(world, new org.pepsoft.worldpainter.exporting.WorldExportSettings());
         File dir = new File(args[1]);
         exporter.export(dir, world.getName(), exporter.selectBackupDir(dir, world.getName()), null);
         System.out.println("exported in " + (System.currentTimeMillis() - start) + " ms");

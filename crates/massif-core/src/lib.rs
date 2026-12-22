@@ -96,6 +96,7 @@ pub mod versions;
 pub mod voxel;
 pub mod water;
 pub mod world;
+pub mod wp_blobs;
 pub mod package;
 pub mod zip;
 

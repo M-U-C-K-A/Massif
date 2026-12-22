@@ -374,6 +374,8 @@ pub struct CustomMaterial {
     /// How its blocks are laid out: WorldPainter's noise (each block on
     /// its own), blobs (patches) or layers (by height).
     pub mix: Mix,
+    /// WorldPainter's own blobs, when it mixes them so.
+    pub blobs: Option<massif_core::wp_blobs::WpBlobs>,
 }
 
 /// Maps WorldPainter terrain ordinals and biome numbers to Massif ids,
@@ -756,8 +758,9 @@ mod tests {
                 rows: vec![("minecraft:gray_concrete_powder".into(), 750), ("minecraft:basalt[axis=y]".into(), 250)],
                 colour: Some([70, 70, 74]),
                 mix: Mix::Grain,
+                blobs: None,
             }),
-            Some(CustomMaterial { name: "Sandy stone".into(), rows: vec![("minecraft:sand".into(), 1), ("minecraft:stone".into(), 3)], colour: None, mix: Mix::Grain }),
+            Some(CustomMaterial { name: "Sandy stone".into(), rows: vec![("minecraft:sand".into(), 1), ("minecraft:stone".into(), 3)], colour: None, mix: Mix::Grain, blobs: None }),
         ];
         assert_eq!(m.finish_custom(&materials), 2);
         let def = m.registry.terrain(TerrainId(id));

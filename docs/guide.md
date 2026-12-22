@@ -1380,7 +1380,9 @@ layers under them, whether those are the ground's own or a cover of layers
 painted under them (a WorldPainter map's: the plants no longer take the place
 of that cover's layers); a cover of them two blocks high, as WorldPainter
 needs it over layers, grows one plant. Importing a WorldPainter map makes such
-a cover a block thinner.
+a cover a block thinner, one that mixes these plants with leaves, branches
+and bare ground too ([How close the export is to
+WorldPainter's](coming-from-worldpainter.md#how-close-the-export-is-to-worldpainters)).
 
 The **Smoothing** brush (Decor group) paints over the map's setting: **On**
 here, **Off** here, or **A slab** of your choice at the steps with its

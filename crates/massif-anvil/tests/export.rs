@@ -3274,8 +3274,9 @@ fn smooth_covers_follow_the_slope_by_eighths() {
             // from intHeight + 1, at least one.
             let eighths = (((h + 1.0 - y1 as f32) * 8.0).round() as i32).max(1);
             let blocks = (eighths + 7) / 8;
-            assert_eq!(r.block(x, y1 - 1, z), "minecraft:grass_block", "the ground whole under the cover at {x}");
+            // Its grass, dirt under layers that hide it, as WorldPainter's.
             let plant = def.growth(x, z, world.meta.seed as u64).unwrap().plant;
+            assert_eq!(r.block(x, y1 - 1, z), if plant == 0 { "minecraft:dirt" } else { "minecraft:grass_block" }, "the ground whole under the cover at {x}");
             for k in 0..blocks {
                 let s = r.state(x, y1 + k, z);
                 if plant == 1 {
