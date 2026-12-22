@@ -394,10 +394,11 @@ pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, pr
     if !options.datapacks.is_empty() {
         let target = dir.join("datapacks");
         std::fs::create_dir_all(&target)?;
-        for pack in &options.datapacks {
-            let Some(name) = pack.file_name() else { continue };
-            copy_recursively(pack, &target.join(name))?;
-            packs.push(format!("file/{}", name.to_string_lossy()));
+        for (k, pack) in options.datapacks.iter().enumerate() {
+            let Some(name) = pack.file_name().filter(|_| !options.datapacks[..k].contains(pack)) else { continue };
+            let name = free_pack_name(&name.to_string_lossy(), &packs);
+            copy_recursively(pack, &target.join(&name))?;
+            packs.push(format!("file/{name}"));
         }
     }
     // Build limits past the game's own: a data pack gives the world that
@@ -577,6 +578,14 @@ pub fn strip_apple_double(dir: &Path) -> io::Result<usize> {
         }
     }
     Ok(removed)
+}
+
+/// The name data pack `name` takes beside `packs` (`file/…`): its own, or
+/// `name (2).zip` when a pack of another folder has it already.
+fn free_pack_name(name: &str, packs: &[String]) -> String {
+    let taken = |n: &str| packs.iter().any(|p| p.strip_prefix("file/").is_some_and(|p| p.to_lowercase() == n.to_lowercase()));
+    let (stem, ext) = if name.to_lowercase().ends_with(".zip") { name.split_at(name.len() - 4) } else { (name, "") };
+    std::iter::once(name.to_owned()).chain((2..).map(|k| format!("{stem} ({k}){ext}"))).find(|n| !taken(n)).expect("a name not taken")
 }
 
 /// Copy a file, or a folder and everything in it.

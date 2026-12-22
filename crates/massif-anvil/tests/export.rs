@@ -639,6 +639,27 @@ fn every_era_gets_its_own_chunks() {
     }
 }
 
+/// Two data packs of the same name, from two folders, are both in the
+/// world, each whole and enabled.
+#[test]
+fn two_data_packs_of_one_name_are_both_kept() {
+    let root = std::env::temp_dir().join(format!("massif-two-packs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let packs: Vec<_> = ["a", "b"].iter().map(|d| root.join(d).join("pack.zip")).collect();
+    for p in &packs {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, p.to_string_lossy().as_bytes()).unwrap();
+    }
+    let mut world = generate(&GenParams { tiles_x: 1, tiles_z: 1, landform: Landform::Flat, ..GenParams::default() });
+    let options = ExportOptions { datapacks: packs.clone(), ..ExportOptions::default() };
+    let dir = root.join("world");
+    export(&world.snapshot(), &dir, &options, &Progress::default()).unwrap();
+    for (p, name) in packs.iter().zip(["pack.zip", "pack (2).zip"]) {
+        assert_eq!(std::fs::read(dir.join("datapacks").join(name)).unwrap(), p.to_string_lossy().as_bytes(), "{name}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn test_exports_datapacks_and_settings() {
     let mut world = build_world();
