@@ -11,6 +11,7 @@ massif-core.workspace = true
 massif-objects.workspace = true
 rayon.workspace = true
 flate2.workspace = true
+log.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 fastanvil = { version = "0.32", default-features = false }

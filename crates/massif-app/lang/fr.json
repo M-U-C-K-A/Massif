@@ -840,6 +840,8 @@
  "Export a copy…": "Exporter une copie…",
  "Export a pack": "Exporter un pack",
  "Export done": "Export terminé",
+ "The world already there was not changed.": "Le monde déjà présent n'a pas été modifié.",
+ "The world there stays until the new one is complete: the disk needs room for both": "Le monde présent reste jusqu'à ce que le nouveau soit complet : le disque doit avoir de la place pour les deux",
  "Export failed. {why}.": "Échec de l'export. {why}.",
  "Export failed: {e}": "Échec de l'export : {e}",
  "Export for {v}": "Exporter pour {v}",

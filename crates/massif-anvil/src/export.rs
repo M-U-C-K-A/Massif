@@ -3,6 +3,7 @@
 use crate::chunk::{ExportContext, Scratch, build_chunk, tile_placements};
 use crate::level_dat::{Difficulty, GameMode, LevelSettings, Surroundings, WorldBorder, world_files};
 use crate::region::{Compressor, RegionBuilder};
+use crate::replace::Replacement;
 use crate::version::{Era, Target};
 use massif_core::TilePos;
 use massif_core::compose::TileStack;
@@ -33,6 +34,9 @@ pub enum ExportError {
     Unsupported(String),
     #[error("the map is empty: there is nothing to export")]
     Empty,
+    /// An export over a world failed, and that world is as it was.
+    #[error("{0}; the world already there was not changed")]
+    Kept(Box<ExportError>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,8 +49,10 @@ pub struct ExportOptions {
     pub allow_commands: bool,
     pub surroundings: Surroundings,
     pub generate_structures: bool,
-    /// Replace an existing export in the target folder. Region files already
-    /// there are deleted first; everything else is left alone.
+    /// Replace an existing export in the target folder: its region files go,
+    /// everything else is left alone. The world there stays as it is until
+    /// the new one is whole, so that an export cancelled or failed loses
+    /// nothing: the disk needs room for both.
     pub overwrite: bool,
     /// zlib level for chunk data (1 = fastest, 9 = smallest).
     pub compression: u32,
@@ -158,6 +164,29 @@ pub fn export(
     progress: &Progress,
 ) -> Result<ExportStats, ExportError> {
     let started = Instant::now();
+    if dir_is_empty(dir)? {
+        return write_world(world, dir, options, progress, started);
+    }
+    if !options.overwrite {
+        return Err(ExportError::Exists(dir.to_owned()));
+    }
+    // Over a world: written whole beside it, then put in its place.
+    let kept = |e: ExportError| match e {
+        ExportError::Cancelled => ExportError::Cancelled,
+        e => ExportError::Kept(Box::new(e)),
+    };
+    let replacement = Replacement::new(dir)?;
+    let new = replacement.new_world();
+    let stats = write_world(world, &new, options, progress, started).map_err(kept)?;
+    // The entities of the export before stood on its land.
+    let folders = [options.target.region_dir().into(), entity_dir(&options.target).into()];
+    replacement.finish(&folders).map_err(|f| if f.kept { kept(f.error.into()) } else { f.error.into() })?;
+    strip_apple_double(dir)?;
+    Ok(ExportStats { elapsed: started.elapsed(), ..stats })
+}
+
+/// Write the world to `dir`, new or empty.
+fn write_world(world: &World, dir: &Path, options: &ExportOptions, progress: &Progress, started: Instant) -> Result<ExportStats, ExportError> {
     // The streams painted are made into the land, its water and its bed's
     // terrain on a copy: the map keeps only their layer.
     let baked;
@@ -217,28 +246,8 @@ pub fn export(
     progress.done.store(0, Ordering::Relaxed);
     progress.total.store(total + around.len(), Ordering::Relaxed);
 
-    if !dir_is_empty(dir)? && !options.overwrite {
-        return Err(ExportError::Exists(dir.to_owned()));
-    }
     let region_dir = dir.join(options.target.region_dir());
     std::fs::create_dir_all(&region_dir)?;
-    if options.overwrite {
-        for entry in std::fs::read_dir(&region_dir)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "mca") {
-                std::fs::remove_file(path)?;
-            }
-        }
-        // The entities of the export before, which stood on its land.
-        if let Ok(read) = std::fs::read_dir(dir.join(entity_dir(&options.target))) {
-            for entry in read {
-                let path = entry?.path();
-                if path.extension().is_some_and(|e| e == "mca") {
-                    std::fs::remove_file(path)?;
-                }
-            }
-        }
-    }
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -333,9 +342,8 @@ pub fn export(
                 region.put_record(x, z, record);
             }
             let path = region_dir.join(format!("r.{rx}.{rz}.mca"));
-            // Whole or not at all: a full disk leaves a region file of the
-            // export before, never half of one. Not synced, as the
-            // export can be made again.
+            // Whole or not at all: a full disk never leaves half of one. Not
+            // synced, as the export can be made again.
             let written = massif_core::atomic::write_with(&path, false, |out| region.write(out, timestamp))?;
             bytes.fetch_add(written, Ordering::Relaxed);
             chunks.fetch_add(region.chunk_count(), Ordering::Relaxed);

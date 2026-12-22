@@ -823,6 +823,8 @@
  "Export a copy…": "Exportar una copia…",
  "Export a pack": "Exportar un pack",
  "Export done": "Exportación hecha",
+ "The world already there was not changed.": "El mundo que ya estaba ahí no se ha modificado.",
+ "The world there stays until the new one is complete: the disk needs room for both": "El mundo existente se conserva hasta que el nuevo esté completo: el disco necesita espacio para los dos",
  "Export failed. {why}.": "La exportación falló. {why}.",
  "Export failed: {e}": "La exportación falló: {e}",
  "Export for {v}": "Exportar para {v}",

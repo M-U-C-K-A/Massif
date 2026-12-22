@@ -714,6 +714,91 @@ fn export_refuses_to_clobber_and_can_be_cancelled() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// An export over a world that does not end (cancelled, an extension's
+/// error, a data pack that is gone) leaves every file of that world as it
+/// was, and none of its own; one that ends gives the files of an export into
+/// a new folder, a data pack taken from the very world replaced included.
+#[test]
+fn an_export_over_a_world_keeps_it_until_it_is_done() {
+    use massif_anvil::hooks::{ChunkHook, ChunkView, Hooks};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::AtomicUsize;
+    struct Fails(AtomicUsize);
+    impl ChunkHook for Fails {
+        fn name(&self) -> &str {
+            "Fails"
+        }
+        fn chunk(&self, _: &ChunkView) -> Result<Vec<(String, massif_anvil::hooks::Tag)>, String> {
+            // After some regions are written.
+            if self.0.fetch_add(1, Ordering::Relaxed) < 1500 { Ok(Vec::new()) } else { Err("stopped".into()) }
+        }
+    }
+    fn files(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                files(root, &path, out);
+            } else {
+                let mut bytes = std::fs::read(&path).unwrap();
+                if path.extension().is_some_and(|e| e == "mca") && bytes.len() >= 8192 {
+                    // When each chunk was written.
+                    bytes[4096..8192].fill(0);
+                }
+                out.insert(path.strip_prefix(root).unwrap().to_owned(), bytes);
+            }
+        }
+    }
+    let all = |dir: &Path| {
+        let mut out = BTreeMap::new();
+        files(dir, dir, &mut out);
+        out
+    };
+    // Region files on both sides of the axes: several are written.
+    let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, min_y: -64, max_y: 512, ..GenParams::default() }).snapshot();
+    let dir = temp_dir("keeps");
+    let pack = dir.join("datapacks/mine");
+    let put = |file: &str, text: &str| {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), text).unwrap();
+    };
+    for (file, text) in [("region/r.0.0.mca", "built in"), ("region/r.40.40.mca", "far"), ("entities/r.0.0.mca", "villagers"), ("playerdata/me.dat", "me"), ("level.dat", "level"), ("datapacks/mine/pack.mcmeta", "{}")] {
+        put(file, text);
+    }
+    let before = all(&dir);
+    let options = ExportOptions { overwrite: true, datapacks: vec![pack.clone()], ..ExportOptions::default() };
+
+    let progress = Progress::default();
+    progress.cancel.store(true, Ordering::Relaxed);
+    let err = export(&world, &dir, &options, &progress).unwrap_err();
+    assert!(matches!(err, ExportError::Cancelled), "{err}");
+    assert!(all(&dir) == before, "cancelled");
+
+    let failing = ExportOptions { hooks: Hooks(vec![std::sync::Arc::new(Fails(AtomicUsize::new(0)))]), ..options.clone() };
+    let err = export(&world, &dir, &failing, &Progress::default()).unwrap_err().to_string();
+    assert!(all(&dir) == before, "an extension's error");
+    assert!(err.contains("stopped") && err.ends_with("the world already there was not changed"), "{err}");
+
+    let gone = ExportOptions { datapacks: vec![dir.join("no such pack.zip")], ..options.clone() };
+    export(&world, &dir, &gone, &Progress::default()).unwrap_err();
+    assert!(all(&dir) == before, "a data pack that is gone");
+
+    let fresh = temp_dir("keeps-fresh");
+    export(&world, &fresh, &options, &Progress::default()).unwrap();
+    let mut expected = all(&fresh);
+    expected.insert("playerdata/me.dat".into(), b"me".to_vec());
+    export(&world, &dir, &options, &Progress::default()).unwrap();
+    let mut done = all(&dir);
+    // The time of the export is in it.
+    assert_ne!(done.remove(Path::new("level.dat")).unwrap(), b"level");
+    expected.remove(Path::new("level.dat"));
+    assert_eq!(done.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
+    assert!(done == expected, "the files of a new export");
+    assert!(done.keys().filter(|p| p.starts_with("region")).count() > 1);
+    for d in [dir, fresh] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
 /// A map taller than the game's limits: its sections go as high as it does,
 /// and a data pack gives the world that height.
 /// The world of [`build_world`] with covers painted: tall grass all over

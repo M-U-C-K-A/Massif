@@ -8618,7 +8618,7 @@ impl MassifApp {
                     if exists {
                         ui.add_space(4.0);
                         ui.colored_label(pal.danger, tr!("This folder already exists."));
-                        crate::widgets::checkbox(ui, &mut form.overwrite, tr!("Replace its region files (everything else is kept)"));
+                        crate::widgets::checkbox(ui, &mut form.overwrite, tr!("Replace its region files (everything else is kept)")).on_hover_text(tr!("The world there stays until the new one is complete: the disk needs room for both"));
                     }
                     ui.add_space(10.0);
                     // Test Export…: which part of the map, then the test.

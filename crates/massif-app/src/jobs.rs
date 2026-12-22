@@ -1227,11 +1227,16 @@ impl Job {
         let label = tr!("Exporting to {file}", file = display_name(&dir));
         let p = progress.clone();
         Job::spawn(JobKind::Export, label, Some(progress as Arc<dyn JobProgress>), ctx, move || {
+            use massif_anvil::ExportError;
+            let said = |e: &ExportError| match e {
+                ExportError::Io(e) => tr!("Export failed. {why}.", why = massif_core::atomic::cause(e, &dir)),
+                e => tr!("Export failed: {e}", e),
+            };
             match massif_anvil::export(&snapshot, &dir, &options, &p) {
                 Ok(stats) => Outcome::Exported { dir, stats },
-                Err(massif_anvil::ExportError::Cancelled) => Outcome::Cancelled,
-                Err(massif_anvil::ExportError::Io(e)) => Outcome::Failed(tr!("Export failed. {why}.", why = massif_core::atomic::cause(&e, &dir))),
-                Err(e) => Outcome::Failed(tr!("Export failed: {e}", e)),
+                Err(ExportError::Cancelled) => Outcome::Cancelled,
+                Err(ExportError::Kept(e)) => Outcome::Failed(format!("{}. {}", said(&e).trim_end_matches('.'), tr!("The world already there was not changed."))),
+                Err(e) => Outcome::Failed(said(&e)),
             }
         })
     }

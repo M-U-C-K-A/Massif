@@ -13,6 +13,7 @@ pub mod level_dat;
 pub mod nbt;
 pub mod read;
 pub mod region;
+mod replace;
 pub mod version;
 
 pub use export::{

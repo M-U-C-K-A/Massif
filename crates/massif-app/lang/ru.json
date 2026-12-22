@@ -828,6 +828,8 @@
  "Export a copy…": "Экспортировать копию…",
  "Export a pack": "Экспортировать набор",
  "Export done": "Экспорт завершён",
+ "The world already there was not changed.": "Уже существующий мир не был изменён.",
+ "The world there stays until the new one is complete: the disk needs room for both": "Существующий мир остаётся, пока новый не будет готов полностью: на диске нужно место для обоих",
  "Export failed. {why}.": "Экспорт не удался. {why}.",
  "Export failed: {e}": "Экспорт не удался: {e}",
  "Export for {v}": "Экспорт для {v}",

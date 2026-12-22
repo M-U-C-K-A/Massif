@@ -62,7 +62,7 @@ pub fn write(path: &Path, bytes: &[u8], durable: bool) -> io::Result<()> {
 
 /// Rename `from` over `to`, again for a few seconds while another program
 /// holds `to` (Windows only: elsewhere a rename never waits on a reader).
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     let mut wait = std::time::Duration::from_millis(50);
     let mut waited = std::time::Duration::ZERO;
     loop {
