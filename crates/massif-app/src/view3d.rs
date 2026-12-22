@@ -3550,6 +3550,7 @@ fn halve(level: &[u16], side: usize) -> Vec<u16> {
 /// The game's textures as made on the graphics card (see
 /// [`Renderer3d::make_atlas`]).
 struct MadeAtlas {
+    texture: wgpu::Texture,
     atlas: wgpu::TextureView,
     materials: wgpu::TextureView,
     colors: wgpu::TextureView,
@@ -3609,6 +3610,9 @@ pub struct Renderer3d {
     /// The game's look: its textures, the materials' layers, its clouds.
     look_layout: wgpu::BindGroupLayout,
     look_group: wgpu::BindGroup,
+    /// The atlas's textures, and what they are, for the next to go on from.
+    atlas: wgpu::Texture,
+    held: crate::textures::Held,
     sampler: wgpu::Sampler,
     clouds: wgpu::TextureView,
     /// Materials the atlas knows, and the layers of water and lava.
@@ -3619,6 +3623,8 @@ pub struct Renderer3d {
     pub looks_failed: Option<String>,
     /// Bytes of the graphics card's memory the atlas takes.
     look_bytes: u64,
+    /// Textures made for the last look.
+    pub layers_made: usize,
     fluid_layers: [u16; 2],
     tracer: Option<Tracer>,
     /// On a map drawn with a column every few blocks, every block around
@@ -3793,7 +3799,7 @@ impl Renderer3d {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let made = Self::make_atlas(device, queue, &crate::textures::Atlas::plain());
+        let made = Self::make_atlas(device, queue, &crate::textures::Atlas::plain(), None);
         let clouds = Self::make_clouds(device, queue, &crate::textures::clouds(None));
         let look_group = Self::make_look(device, &look_layout, &made, &sampler, &clouds);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -4010,6 +4016,9 @@ impl Renderer3d {
             material_count: made.count,
             looks_failed,
             look_bytes: made.bytes,
+            layers_made: 0,
+            atlas: made.texture,
+            held: Default::default(),
             fluid_layers: [0, 0],
             tracer: None,
             near: None,
@@ -4023,13 +4032,21 @@ impl Renderer3d {
 
     /// The game's textures on the graphics card: the layers with their
     /// levels of detail, and the materials' layers and colours (1,024 a
-    /// row).
-    fn make_atlas(device: &wgpu::Device, queue: &wgpu::Queue, atlas: &crate::textures::Atlas) -> MadeAtlas {
+    /// row). The layers the atlas says are held stay in `before`, those added
+    /// written after them, or are copied from it, on the card, when it has no
+    /// room left.
+    fn make_atlas(device: &wgpu::Device, queue: &wgpu::Queue, atlas: &crate::textures::Atlas, before: Option<&wgpu::Texture>) -> MadeAtlas {
         use crate::textures::mip_chain;
         let (side_px, mips) = (atlas.side, atlas.mips());
-        // Two layers at least, for OpenGL (see `set_grid`).
-        let layers = atlas.layers.len().max(2) as u32;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let before = before.filter(|_| atlas.held > 0);
+        let kept = before.filter(|t| t.depth_or_array_layers() as usize >= atlas.layers.len());
+        // Room for the textures of the structures met next (none for a plain
+        // look), and two layers at least, for OpenGL (see `set_grid`).
+        let layers = match atlas.layers.len() {
+            0..2 => 2,
+            n => atlas.room(n + n / 8 + 32).min(device.limits().max_texture_array_layers as usize).max(n) as u32,
+        };
+        let texture = kept.cloned().unwrap_or_else(|| device.create_texture(&wgpu::TextureDescriptor {
             label: Some("massif 3d block textures"),
             size: wgpu::Extent3d {
                 width: side_px as u32,
@@ -4040,10 +4057,19 @@ impl Renderer3d {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
-        let chains: Vec<Vec<Vec<u8>>> = atlas.layers.iter().map(|l| mip_chain(l, side_px)).collect();
+        }));
+        if let Some(before) = before.filter(|_| kept.is_none()) {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif 3d block textures kept") });
+            for mip in 0..mips {
+                let side = (side_px >> mip) as u32;
+                let from = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: mip, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
+                encoder.copy_texture_to_texture(from(before), from(&texture), wgpu::Extent3d { width: side, height: side, depth_or_array_layers: atlas.held as u32 });
+            }
+            queue.submit([encoder.finish()]);
+        }
+        let chains: Vec<Vec<Vec<u8>>> = crate::textures::many(&atlas.layers[atlas.held..], 0, |_, l| mip_chain(l, side_px));
         for mip in (0..mips).filter(|_| !chains.is_empty()) {
             let side = (side_px >> mip) as u32;
             let bytes: Vec<u8> = chains.iter().flat_map(|c| c[mip as usize].iter().copied()).collect();
@@ -4051,7 +4077,7 @@ impl Renderer3d {
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,
                     mip_level: mip,
-                    origin: wgpu::Origin3d::ZERO,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: atlas.held as u32 },
                     aspect: wgpu::TextureAspect::All,
                 },
                 &bytes,
@@ -4140,8 +4166,9 @@ impl Renderer3d {
             ..Default::default()
         });
         // Each layer and its levels of detail (a third more), the tables.
-        let bytes = atlas.layer_bytes() + (w * h * 12) as u64;
+        let bytes = crate::textures::layers_bytes(texture.depth_or_array_layers() as usize, side_px) + (w * h * 12) as u64;
         MadeAtlas {
+            texture,
             atlas: array,
             materials: materials.create_view(&wgpu::TextureViewDescriptor::default()),
             colors: colors.create_view(&wgpu::TextureViewDescriptor::default()),
@@ -4213,18 +4240,24 @@ impl Renderer3d {
     }
 
     /// The game's textures, for the player's view and the views' own look
-    /// (Settings ▸ Graphics), and its clouds.
-    pub fn set_look(&mut self, atlas: &crate::textures::Atlas, clouds: &[u8]) {
+    /// (Settings ▸ Graphics), and its clouds (`None`: those it has).
+    pub fn set_look(&mut self, atlas: &crate::textures::Atlas, clouds: Option<&[u8]>) {
         let most = self.device.limits().max_texture_array_layers as usize;
         let made = if atlas.layers.len() <= most {
-            Self::make_atlas(&self.device, &self.queue, atlas)
+            self.held = atlas.made.clone();
+            Self::make_atlas(&self.device, &self.queue, atlas, Some(&self.atlas))
         } else {
-            Self::make_atlas(&self.device, &self.queue, &crate::textures::Atlas::plain())
+            self.held = Default::default();
+            Self::make_atlas(&self.device, &self.queue, &crate::textures::Atlas::plain(), None)
         };
-        self.clouds = Self::make_clouds(&self.device, &self.queue, clouds);
+        if let Some(clouds) = clouds {
+            self.clouds = Self::make_clouds(&self.device, &self.queue, clouds);
+        }
         self.look_group = Self::make_look(&self.device, &self.look_layout, &made, &self.sampler, &self.clouds);
         self.material_count = made.count;
         self.look_bytes = made.bytes;
+        self.layers_made = atlas.layers.len() - atlas.held;
+        self.atlas = made.texture;
         self.fluid_layers = [atlas.water, atlas.lava];
     }
 
@@ -7520,7 +7553,8 @@ impl View3d {
     }
 
     /// The game's textures for the blocks of the map, made again when the
-    /// game's blocks arrive or the registry gains blocks or objects.
+    /// game's blocks arrive or the registry gains blocks or objects; only
+    /// those added when blocks of structures are met.
     fn update_look(&mut self, doc: &Document, renderer: &mut Renderer3d) {
         let cat = self.catalogue.as_ref().map_or(0, |c| std::sync::Arc::as_ptr(c) as usize);
         // The structures' blocks met while building: the atlas grows.
@@ -7538,10 +7572,12 @@ impl View3d {
         }
         let most = renderer.device.limits().max_texture_array_layers as usize;
         let atlas = match &self.catalogue {
-            Some(c) => crate::textures::atlas(&doc.world.registry, c, most),
+            Some(c) => crate::textures::atlas_after(&doc.world.registry, c, most, Some(&renderer.held)),
             None => crate::textures::Atlas::plain(),
         };
-        renderer.set_look(&atlas, &crate::textures::clouds(self.catalogue.as_deref()));
+        // The clouds are the catalogue's: as they are while it stays.
+        let clouds = self.look_key.is_none_or(|k| k.0 != cat).then(|| crate::textures::clouds(self.catalogue.as_deref()));
+        renderer.set_look(&atlas, clouds.as_deref());
         // Said once a change, in startup.log: what the textured look has.
         crate::startup::note(&match &self.catalogue {
             None => "the 3D views' game textures: the game's blocks are not read (no Minecraft jar found or chosen), the views draw each block in its colour".to_owned(),
@@ -8945,10 +8981,10 @@ impl Still3d {
         renderer.set_palette(pairs.list());
         let most = device.limits().max_texture_array_layers as usize;
         let atlas = match catalogue {
-            Some(c) => crate::textures::atlas(reg, c, most),
+            Some(c) => crate::textures::atlas_after(reg, c, most, None),
             None => crate::textures::Atlas::plain(),
         };
-        renderer.set_look(&atlas, &crate::textures::clouds(catalogue));
+        renderer.set_look(&atlas, Some(&crate::textures::clouds(catalogue)));
         let (materials, fluids) = renderer.look_info();
         let wk = reg.well_known;
         let textured = (catalogue.is_some() && materials > 0).then(|| (materials as f32, [wk.stone.0 as f32, wk.deepslate.0 as f32, fluids[0] as f32, fluids[1] as f32]));
@@ -10228,6 +10264,93 @@ mod tests {
         assert!(colours.len() > 200, "{} colours", colours.len());
         assert!(renderer.bytes() > 0);
     }
+
+    /// The pixels of every level of an array of textures, read back.
+    #[cfg(unix)]
+    fn layers_of(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<Vec<u8>> {
+        (0..texture.mip_level_count()).map(|mip| {
+            let side = texture.width() >> mip;
+            let row = (side * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let layers = texture.depth_or_array_layers();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * side * layers) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo { texture, mip_level: mip, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(side) } },
+                wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers },
+            );
+            queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            buffer.slice(..).get_mapped_range().unwrap().chunks_exact(row as usize).flat_map(|r| r[..side as usize * 4].to_vec()).collect()
+        }).collect()
+    }
+
+    /// A block met in a structure adds its own textures to the 3D view's
+    /// and makes no other again: each texture of a pack made again froze the
+    /// window as a map of villages came into view. MASSIF_PERF=1 times it,
+    /// for the game's textures and for a pack's of 128 pixels.
+    #[cfg(unix)]
+    #[test]
+    fn structures_met_make_only_their_own_textures() {
+        use massif_assets::{Block, Category, Texture, Tint};
+        let Some((device, queue)) = gpu() else { return };
+        let cpu = |clock| {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            unsafe { libc::clock_gettime(clock, &mut t) };
+            t.tv_sec as f64 * 1000.0 + t.tv_nsec as f64 / 1e6
+        };
+        let perf = std::env::var_os("MASSIF_PERF").is_some();
+        for (count, side) in if perf { vec![(1500usize, 16usize), (1500, 128)] } else { vec![(40, 32)] } {
+            let texture = |k: usize| Texture { width: side as u32, height: side as u32, rgba: (0..side * side).flat_map(|p| [(p * 7 + k) as u8, (p / side * 5 + k * 3) as u8, (k * 11) as u8, 255]).collect() };
+            let id = |k: usize| format!("looktest{side}:block{k}");
+            let more = 8;
+            let mut blocks: Vec<Block> = (0..count + more).map(|k| Block { id: id(k), name: id(k), top: Some(format!("looktest/{k}")), side: None, bottom: None, top_tint: Tint::None, side_tint: Tint::None, full_cube: true, translucent: false, tall: false, color: [k as u8; 3], side_color: [k as u8; 3], category: Category::Stone, cross: false, properties: Vec::new() }).collect();
+            blocks.sort_by(|a, b| a.id.cmp(&b.id));
+            let mut textures: std::collections::HashMap<String, std::sync::Arc<Texture>> = (0..count + more).map(|k| (format!("looktest/{k}"), std::sync::Arc::new(texture(k)))).collect();
+            textures.insert("block/stone".into(), std::sync::Arc::new(texture(0)));
+            textures.insert("block/water_still".into(), std::sync::Arc::new(texture(1)));
+            let cat = massif_assets::Catalogue { version: "1.21.1".into(), source: std::path::PathBuf::new(), blocks, textures, mods: Vec::new(), skipped: Vec::new(), definitions: Default::default(), registered: Default::default(), biomes: Vec::new(), colors: Default::default(), connected: Default::default(), stonecutting: Vec::new(), state_properties: Default::default(), turns: Default::default() };
+            let world = generate(&GenParams { tiles_x: 1, tiles_z: 1, landform: Landform::Flat, ..GenParams::default() });
+            let doc = Document::new(world, None, 1);
+            for k in 0..count {
+                crate::textures::structure_state(&id(k));
+            }
+            let mut renderer = Renderer3d::new(&device, &queue);
+            let mut view = View3d { catalogue: Some(std::sync::Arc::new(cat)), ..Default::default() };
+            let mut best = [f64::MAX; 3];
+            for k in 0..=more {
+                if k > 0 {
+                    crate::textures::structure_state(&id(count + k - 1));
+                }
+                let (wall, thread, all) = (Instant::now(), cpu(libc::CLOCK_THREAD_CPUTIME_ID), cpu(libc::CLOCK_PROCESS_CPUTIME_ID));
+                view.update_look(&doc, &mut renderer);
+                let took = [wall.elapsed().as_secs_f64() * 1000.0, cpu(libc::CLOCK_THREAD_CPUTIME_ID) - thread, cpu(libc::CLOCK_PROCESS_CPUTIME_ID) - all];
+                if k == 0 {
+                    eprintln!("{count} textures of {side}: the first look {:.1} ms, {:.1} ms of the thread's CPU, {:.1} ms of all threads' ({} made)", took[0], took[1], took[2], renderer.layers_made);
+                    assert!(renderer.layers_made >= count);
+                } else {
+                    best = std::array::from_fn(|i| best[i].min(took[i]));
+                    assert!(perf || renderer.layers_made <= 1, "{} textures made for one block met", renderer.layers_made);
+                }
+            }
+            // On the card, the same as made in one go, every level of it.
+            if !perf {
+                let whole = crate::textures::atlas(&doc.world.registry, view.catalogue.as_ref().unwrap(), 256);
+                assert!(whole.held == 0 && whole.layers.len() > count + more);
+                let mut fresh = Renderer3d::new(&device, &queue);
+                fresh.set_look(&whole, Some(&crate::textures::clouds(None)));
+                let (a, b) = (layers_of(&device, &queue, &renderer.atlas), layers_of(&device, &queue, &fresh.atlas));
+                let same = a.iter().zip(&b).enumerate().all(|(mip, (a, b))| {
+                    let n = whole.layers.len() * (side >> mip) * (side >> mip) * 4;
+                    a[..n] == b[..n]
+                });
+                assert!(same && a.len() == b.len(), "the textures added one by one are those made in one go");
+                assert!(b[0].chunks(4).any(|p| p != &b[0][..4]), "read back");
+            }
+            eprintln!("{count} textures of {side}: a block met, best of {more}: {:.2} ms, {:.2} ms of the thread's CPU, {:.2} ms of all threads' ({} made)", best[0], best[1], best[2], renderer.layers_made);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -10351,7 +10474,7 @@ mod perf {
         renderer.set_palette(pairs.list());
         let most = device.limits().max_texture_array_layers as usize;
         let atlas = cat.as_ref().map_or_else(crate::textures::Atlas::plain, |c| crate::textures::atlas(&world.registry, c, most));
-        renderer.set_look(&atlas, &crate::textures::clouds(cat.as_ref()));
+        renderer.set_look(&atlas, Some(&crate::textures::clouds(cat.as_ref())));
         let (materials, fluids) = renderer.look_info();
         let size = [1600u32, 1000];
         renderer.ensure_target(size);
@@ -10478,7 +10601,7 @@ mod perf {
         renderer.set_palette(pairs.list());
         let most = device.limits().max_texture_array_layers as usize;
         let atlas = cat.as_deref().map_or_else(crate::textures::Atlas::plain, |c| crate::textures::atlas(&world.registry, c, most));
-        renderer.set_look(&atlas, &crate::textures::clouds(cat.as_deref()));
+        renderer.set_look(&atlas, Some(&crate::textures::clouds(cat.as_deref())));
         let (materials, fluids) = renderer.look_info();
         eprintln!("forest: {:.0} MB of terrain on the card; textures {} × {} ({} layers), {:.1} MB on the card", renderer.bytes() as f64 / 1048576.0, atlas.side, atlas.side, atlas.layers.len(), renderer.look_bytes() as f64 / 1048576.0);
         let size = [1600u32, 1000];
@@ -10735,7 +10858,7 @@ mod graphics_perf {
                 renderer.set_palette(pairs.list());
                 if let Some(cat) = &cat {
                     let atlas = crate::textures::atlas(&world.registry, cat, device.limits().max_texture_array_layers as usize);
-                    renderer.set_look(&atlas, &crate::textures::clouds(Some(cat)));
+                    renderer.set_look(&atlas, Some(&crate::textures::clouds(Some(cat))));
                 }
                 renderer.ensure_target(full);
                 eprintln!("-- {samples} samples a pixel: terrain {:.0} MB on the card, textures {:.2} MB, target {:.0} MB", renderer.bytes() as f64 / 1048576.0, renderer.look_bytes() as f64 / 1048576.0, (2560.0 * 1440.0 * (4.0 * samples as f64 + 4.0 * samples as f64 + 8.0)) / 1048576.0);
@@ -11014,7 +11137,7 @@ mod gradient_shots {
             }
             renderer.flush();
             renderer.set_palette(pairs.list());
-            renderer.set_look(&atlas, &crate::textures::clouds(Some(&cat)));
+            renderer.set_look(&atlas, Some(&crate::textures::clouds(Some(&cat))));
             let (materials, _) = renderer.look_info();
             renderer.ensure_target(size);
             let wk = w.registry.well_known;
@@ -11065,7 +11188,7 @@ mod gradient_shots {
         renderer.set_palette(pairs.list());
         let most = device.limits().max_texture_array_layers as usize;
         let atlas = crate::textures::atlas(&world.registry, cat, most);
-        renderer.set_look(&atlas, &crate::textures::clouds(Some(cat)));
+        renderer.set_look(&atlas, Some(&crate::textures::clouds(Some(cat))));
         let (materials, fluids) = renderer.look_info();
         renderer.ensure_target(size);
         let substrate = Substrate { stone: [128; 3], deepslate: [80; 3], whole: false };

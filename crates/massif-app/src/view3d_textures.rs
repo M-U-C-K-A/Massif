@@ -95,7 +95,7 @@ fn scene(device: &wgpu::Device, queue: &wgpu::Queue, name: &'static str, mut wor
     renderer.set_palette(pairs.list());
     let started = Instant::now();
     let atlas = crate::textures::atlas(&world.registry, cat, device.limits().max_texture_array_layers as usize);
-    renderer.set_look(&atlas, &crate::textures::clouds(Some(cat)));
+    renderer.set_look(&atlas, Some(&crate::textures::clouds(Some(cat))));
     let atlas_ms = started.elapsed().as_secs_f32() * 1000.0;
     let (lo, hi) = dim.bounds().unwrap();
     let t = TILE_SIZE;

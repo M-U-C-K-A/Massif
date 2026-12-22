@@ -11,6 +11,7 @@
 
 use massif_assets::{Catalogue, Texture, Tint};
 use massif_core::registry::Registry;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
@@ -38,7 +39,13 @@ pub struct Atlas {
     /// (see [`BUDGET`]).
     pub capped_from: Option<usize>,
     /// Layer 0 is plain white: a material without texture keeps its colour.
+    /// The first [`Atlas::held`] are left empty.
     pub layers: Vec<Layer>,
+    /// How many layers, from the first, the graphics card has already, as
+    /// the [`Held`] given said: none of them is made again.
+    pub held: usize,
+    /// What the layers are, for the next atlas to go on from.
+    pub made: Held,
     /// For every material: the layers of its top, its sides and its
     /// bottom, and the axis a log lies along (0: y, 1: x, 2: z).
     pub materials: Vec<[u16; 4]>,
@@ -51,6 +58,19 @@ pub struct Atlas {
     pub lava: u16,
 }
 
+/// What a layer is made from: the texture's name, its tint, how its clear
+/// pixels are drawn.
+type LayerKey = (String, [u8; 3], Kind);
+
+/// The layers of an atlas on the graphics card: those of the catalogue (its
+/// address), of this side, in this order.
+#[derive(Clone, PartialEq, Default)]
+pub struct Held {
+    catalogue: usize,
+    side: usize,
+    layers: Vec<LayerKey>,
+}
+
 impl Atlas {
     /// No textures: every face keeps its colour.
     pub fn plain() -> Self {
@@ -58,6 +78,8 @@ impl Atlas {
             side: SIDE,
             capped_from: None,
             layers: vec![vec![255; SIDE * SIDE * 4]],
+            held: 0,
+            made: Held::default(),
             materials: Vec::new(),
             colors: Vec::new(),
             water: 0,
@@ -70,10 +92,9 @@ impl Atlas {
         self.side.max(1).ilog2() + 1
     }
 
-    /// Bytes its layers take on the graphics card, with their levels of
-    /// detail (a third more).
-    pub fn layer_bytes(&self) -> u64 {
-        self.layers.len().max(2) as u64 * (self.side * self.side * 4) as u64 * 4 / 3
+    /// `layers`, or as many of its side as the budget has room for.
+    pub fn room(&self, layers: usize) -> usize {
+        layers.min((BUDGET / layers_bytes(2, self.side) * 2) as usize)
     }
 }
 
@@ -86,15 +107,21 @@ pub fn capped() -> Option<(usize, usize)> {
     *CAPPED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Past `budget` bytes, every layer of `atlas` at half its side until it
-/// fits, or is of the game's size.
-fn fit(atlas: &mut Atlas, budget: u64) {
-    while atlas.side > SIDE && atlas.layer_bytes() > budget {
-        atlas.capped_from.get_or_insert(atlas.side);
-        let side = atlas.side;
-        atlas.layers = atlas.layers.iter().map(|l| mip_chain(l, side).swap_remove(1)).collect();
-        atlas.side /= 2;
+/// The side `layers` textures of `side` are drawn at within `budget`
+/// bytes: halved until they fit, or are of the game's size; and the side
+/// they had, if they were made smaller.
+fn fitted(side: usize, layers: usize, budget: u64) -> (usize, Option<usize>) {
+    let mut fits = side;
+    while fits > SIDE && layers_bytes(layers, fits) > budget {
+        fits /= 2;
     }
+    (fits, (fits < side).then_some(side))
+}
+
+/// Bytes `layers` textures of `side` take on the graphics card, with their
+/// levels of detail (a third more).
+pub fn layers_bytes(layers: usize, side: usize) -> u64 {
+    layers.max(2) as u64 * (side * side * 4) as u64 * 4 / 3
 }
 
 /// The side of the textures of `cat`'s resource pack: that of its stone
@@ -137,8 +164,8 @@ pub fn structure_state(state: &str) -> u32 {
     k
 }
 
-/// How many structures' blocks were met: when it grows, the atlas is made
-/// again (the faces' numbers stay).
+/// How many structures' blocks were met: when it grows, their textures are
+/// added to the atlas (the faces' numbers stay).
 pub fn structure_states_len() -> usize {
     STRUCTURE_STATES.read().map_or(0, |s| s.0.len())
 }
@@ -150,26 +177,34 @@ fn structure_states() -> Vec<String> {
 /// What the faces of `reg` are made of, with the game's textures from
 /// `cat`; at most `most` layers (the graphics card's limit), the materials
 /// past them keeping their colour.
+#[cfg(test)]
 pub fn atlas(reg: &Registry, cat: &Catalogue, most: usize) -> Atlas {
-    let side = pack_side(cat);
-    let mut out = Atlas { side, layers: vec![vec![255; side * side * 4]], ..Atlas::plain() };
-    let mut index: HashMap<(String, [u8; 3], u8), u16> = HashMap::new();
-    let mut layer = |out: &mut Atlas, key: &str, tint: Tint, kind: Kind| -> u16 {
-        let tint = tint.color();
-        let cut = kind as u8;
-        if let Some(&k) = index.get(&(key.to_owned(), tint, cut)) {
+    atlas_after(reg, cat, most, None)
+}
+
+/// [`atlas`], but for the layers the graphics card holds: the pixels of
+/// those that come first in both are not made again (see [`Atlas::held`]).
+pub fn atlas_after(reg: &Registry, cat: &Catalogue, most: usize, held: Option<&Held>) -> Atlas {
+    // Every layer is named first, and made once their number says at what
+    // side.
+    let mut keys: Vec<LayerKey> = vec![(String::new(), [255; 3], Kind::Solid)];
+    let mut index: HashMap<LayerKey, u16> = HashMap::new();
+    let mut layer = |key: &str, tint: Tint, kind: Kind| -> u16 {
+        let named = (key.to_owned(), tint.color(), kind);
+        if let Some(&k) = index.get(&named) {
             return k;
         }
-        let k = match cat.texture(key) {
-            Some(tex) if out.layers.len() < most.min(u16::MAX as usize) => {
-                out.layers.push(make_layer(tex, tint, kind, side));
-                (out.layers.len() - 1) as u16
-            }
-            _ => 0,
+        let k = if cat.texture(key).is_some() && keys.len() < most.min(u16::MAX as usize) {
+            keys.push(named.clone());
+            (keys.len() - 1) as u16
+        } else {
+            0
         };
-        index.insert((key.to_owned(), tint, cut), k);
+        index.insert(named, k);
         k
     };
+    // The fluids' first, so that they stay in place as blocks are added.
+    let mut out = Atlas { water: layer("block/water_still", Tint::Water, Kind::Fluid), lava: layer("block/lava_still", Tint::None, Kind::Fluid), ..Atlas::plain() };
     let structures = structure_states();
     let states = reg.blocks.iter().map(|b| b.state.as_str()).chain(reg.objects.iter().flat_map(|o| o.palette.iter().map(String::as_str))).chain(structures.iter().map(String::as_str));
     // A structure's block in its colour read from the game, as the views
@@ -204,7 +239,7 @@ pub fn atlas(reg: &Registry, cat: &Catalogue, most: usize) -> Atlas {
             };
             let water = name == "minecraft:water";
             let lava = name == "minecraft:lava";
-            let mut get = |key: &Option<String>, tint: Tint| key.as_ref().map_or(0, |k| layer(&mut out, k, tint, if water || lava { Kind::Fluid } else { kind }));
+            let mut get = |key: &Option<String>, tint: Tint| key.as_ref().map_or(0, |k| layer(k, tint, if water || lava { Kind::Fluid } else { kind }));
             // A crossed plant's faces are its sides: their tint.
             let top_tint = if kind == Kind::Cutout && block.top_tint == Tint::None { block.side_tint } else { block.top_tint };
             // The upper half of a two-block plant: its own texture
@@ -249,15 +284,37 @@ pub fn atlas(reg: &Registry, cat: &Catalogue, most: usize) -> Atlas {
         materials.push(faces);
     }
     out.materials = materials;
-    out.water = layer(&mut out, "block/water_still", Tint::Water, Kind::Fluid);
-    out.lava = layer(&mut out, "block/lava_still", Tint::None, Kind::Fluid);
-    fit(&mut out, BUDGET);
+    let pack = pack_side(cat);
+    (out.side, out.capped_from) = fitted(pack, keys.len(), BUDGET);
+    out.made = Held { catalogue: cat as *const Catalogue as usize, side: out.side, layers: keys };
+    out.held = held.filter(|h| h.catalogue == out.made.catalogue && h.side == out.side).map_or(0, |h| h.layers.iter().zip(&out.made.layers).take_while(|(a, b)| a == b).count());
+    let make = |k: usize, (key, tint, kind): &LayerKey| match cat.texture(key) {
+        _ if k < out.held => Vec::new(),
+        Some(tex) if k > 0 => {
+            let made = make_layer(tex, *tint, *kind, pack);
+            if out.side == pack { made } else { mip_chain(&made, pack).swap_remove((pack / out.side).ilog2() as usize) }
+        }
+        _ => vec![255; out.side * out.side * 4],
+    };
+    out.layers = many(&out.made.layers, out.held, make);
     *CAPPED.lock().unwrap_or_else(|e| e.into_inner()) = out.capped_from.map(|from| (from, out.side));
     out
 }
 
+/// `make` of each of `items` with its place, the first `ready` of them
+/// having next to nothing to do: on every core when there are many, on this
+/// thread alone for the few a structure brings, which would otherwise wait
+/// for the tiles being built.
+pub fn many<T: Sync, R: Send>(items: &[T], ready: usize, make: impl Fn(usize, &T) -> R + Sync) -> Vec<R> {
+    if items.len() - ready.min(items.len()) > 16 {
+        items.par_iter().enumerate().map(|(k, t)| make(k, t)).collect()
+    } else {
+        items.iter().enumerate().map(|(k, t)| make(k, t)).collect()
+    }
+}
+
 /// How a texture's clear pixels are drawn.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
     /// A whole block: what shows through is the block's own colour,
     /// darkened (glass, a few ores of mods).
@@ -322,7 +379,9 @@ fn make_layer(tex: &Texture, tint: [u8; 3], kind: Kind, side: usize) -> Layer {
 /// The levels of detail of a layer, from 16 pixels across down to 1: each
 /// pixel the mean of four, in linear light.
 pub fn mip_chain(layer: &[u8], side: usize) -> Vec<Vec<u8>> {
-    let to_lin = |c: u8| (c as f32 / 255.0).powf(2.2);
+    static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| std::array::from_fn(|c| (c as f32 / 255.0).powf(2.2)));
+    let linear = &*LINEAR;
+    let to_lin = |c: u8| linear[c as usize];
     let to_srgb = |c: f32| (c.max(0.0).powf(1.0 / 2.2) * 255.0).round().clamp(0.0, 255.0) as u8;
     let mut levels = vec![layer.to_vec()];
     let mut side = side;
@@ -808,15 +867,10 @@ mod tests {
     /// and say from what side; the game's size is never made smaller.
     #[test]
     fn large_textures_are_made_to_fit() {
-        let mut atlas = Atlas { side: 128, layers: vec![vec![200; 128 * 128 * 4]; 100], ..Atlas::plain() };
         // 100 layers of 128 take 8.5 MB with their levels; 3 MB holds 64.
-        fit(&mut atlas, 3 << 20);
-        assert_eq!((atlas.side, atlas.capped_from), (64, Some(128)));
-        assert!(atlas.layers.iter().all(|l| l.len() == 64 * 64 * 4));
-        assert_eq!(atlas.layers[7][..4], [200, 200, 200, 200]);
-        let mut small = Atlas { layers: vec![vec![9; SIDE * SIDE * 4]; 100], ..Atlas::plain() };
-        fit(&mut small, 1);
-        assert_eq!((small.side, small.capped_from), (SIDE, None));
+        assert_eq!(fitted(128, 100, 3 << 20), (64, Some(128)));
+        assert_eq!(fitted(128, 100, BUDGET), (128, None));
+        assert_eq!(fitted(SIDE, 100, 1), (SIDE, None));
     }
 
     #[test]
