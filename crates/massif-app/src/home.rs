@@ -1421,7 +1421,7 @@ fn empty_state(ui: &mut Ui) {
 }
 
 /// How long ago `t` was, shortly: 5m, 3h, 2d, 1w, 4mo, 1y.
-fn ago(t: std::time::SystemTime) -> String {
+pub(crate) fn ago(t: std::time::SystemTime) -> String {
     let s = std::time::SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs());
     match s {
         0..60 => tr!("now").into(),

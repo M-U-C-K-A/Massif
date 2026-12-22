@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod i18n;
+mod export_profiles;
 mod world_export;
 mod workshop;
 mod asset_sections;

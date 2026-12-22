@@ -138,6 +138,10 @@ pub struct ExportChoices {
     pub test_regions: Vec<(i32, i32)>,
     /// The data packs (folders or zip files) added to the world.
     pub datapacks: Vec<std::path::PathBuf>,
+    /// The export profile it was exported with, as saved: the next export
+    /// opens with it. `None`: with none, or with one changed since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// How a view flies with the keys: blocks a second, and through solid

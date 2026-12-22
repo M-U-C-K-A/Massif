@@ -279,6 +279,51 @@ fn is_blockstate(name: &str) -> bool {
     blockstate_namespace(name).is_some()
 }
 
+/// A game folder worlds can be exported to: an instance of a launcher, or the
+/// game's own, known by its launcher's files alone (no jar is opened).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameFolder {
+    /// The folder with `saves` in it, or that will have it.
+    pub dir: PathBuf,
+    pub name: String,
+    pub minecraft: Option<String>,
+}
+
+impl GameFolder {
+    /// The instance whose game folder is `dir`, when its launcher's files
+    /// say it is one.
+    pub fn instance(dir: &Path) -> Option<GameFolder> {
+        let parent = dir.parent().filter(|_| dir.file_name().is_some_and(|n| n == ".minecraft" || n == "minecraft"));
+        let root = parent.unwrap_or(dir);
+        let known = ["mmc-pack.json", "instance.cfg", "minecraftinstance.json", "profile.json", "manifest.json"].iter().any(|f| root.join(f).is_file());
+        known.then(|| GameFolder { dir: dir.to_path_buf(), name: name_of(dir), minecraft: minecraft_of(dir) })
+    }
+}
+
+/// The game folders of the instances kept in the folders `roots`, by name,
+/// with mods or without.
+pub fn games_in(roots: impl IntoIterator<Item = PathBuf>) -> Vec<GameFolder> {
+    let mut out = Vec::new();
+    for root in roots {
+        let Ok(read) = std::fs::read_dir(&root) else { continue };
+        for entry in read.flatten() {
+            let path = entry.path();
+            let played = |d: &PathBuf| ["saves", "mods", "options.txt"].iter().any(|f| d.join(f).exists());
+            if let Some(dir) = [path.join(".minecraft"), path.join("minecraft"), path].into_iter().find(played) {
+                out.push(GameFolder { name: name_of(&dir), minecraft: minecraft_of(&dir), dir });
+            }
+        }
+    }
+    out.sort_by_cached_key(|g| (g.name.to_lowercase(), g.dir.clone()));
+    out.dedup();
+    out
+}
+
+/// The game folders of the instances on this computer.
+pub fn find_games() -> Vec<GameFolder> {
+    games_in(instance_roots())
+}
+
 /// The namespaces of the block states among a jar's entries.
 fn namespaces_in<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = names.filter_map(|n| blockstate_namespace(n).map(str::to_owned)).collect();

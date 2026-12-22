@@ -4,6 +4,7 @@ use crate::access::Follow;
 use crate::blocks::BlockLibrary;
 use crate::brushes::{BrushLibrary, BrushSource};
 use crate::doc::Document;
+use crate::export_profiles::{self, ExportProfile, InstanceRef};
 use crate::home::{self, HomeAction, Page};
 use crate::jobs::{self, Job, Outcome};
 use crate::layout::{AreaId, Dir, EditorKind, Layout, Node, Zone};
@@ -452,6 +453,24 @@ struct ExportForm {
     /// changed here), and the name a new one is being given.
     presets: Vec<massif_core::rules::NamedRules>,
     preset_name: Option<String>,
+    /// The rules of a map never exported, when the user set them (from the
+    /// settings, as the presets).
+    default_rules: Option<massif_core::world::ExportRules>,
+    /// The export profiles (from the settings, as the presets), the one
+    /// chosen, and the list before it was last changed, to undo that.
+    profiles: Vec<ExportProfile>,
+    profile: Option<String>,
+    profiles_undo: Option<export_ui::ProfilesUndo>,
+    /// What of the profile chosen, or of the last export, is not here any
+    /// more: its data packs, its version, its folder.
+    notes: Vec<String>,
+    /// The instance `parent` is the saves of, and why no world can go there.
+    instance: Option<InstanceRef>,
+    missing: Option<export_profiles::Missing>,
+    /// The instances installed here, once the dialog looked for them.
+    games: Option<export_profiles::Games>,
+    /// The folder looked at and the export measured, in the background.
+    forecast: export_profiles::Forecast,
 }
 
 /// The blocks of a mod a map uses.
@@ -524,6 +543,7 @@ impl ExportForm {
             self.name = crate::world_export::free_folder(&dir, &self.stem);
             self.auto_name.clone_from(&self.name);
         }
+        self.instance = export_profiles::instance_of(&dir);
         self.parent = dir;
         if self.detect {
             self.detected = crate::world_export::detect(&self.parent, &version_list(&self.versions));
@@ -746,6 +766,8 @@ pub struct MassifApp {
     /// The export dialog set aside while its Test Export's regions are
     /// picked on the map.
     region_form: Option<ExportForm>,
+    /// The exports under way whose time was measured before they began.
+    exports_paced: Vec<export_profiles::Paced>,
     /// The settings of Export Selection as Schematic, from one opening to
     /// the next.
     schem: crate::schem_export::Remembered,
@@ -1476,6 +1498,7 @@ impl MassifApp {
             pick_shown: None,
             eyedrop_shown: None,
             region_form: None,
+            exports_paced: Vec::new(),
             schem: Default::default(),
             finding: None,
             inspected: None,
@@ -4528,7 +4551,15 @@ impl MassifApp {
             .and_then(|m| m.path.parent().filter(|d| d.file_name().is_some_and(|n| n == "mods")).and_then(|d| d.parent()).map(|d| d.join("saves")))
             .filter(|d| d.is_dir())
             .unwrap_or(parent);
-        let parent = prefs.folder.clone().filter(|d| d.is_dir()).unwrap_or(parent);
+        let mut notes = Vec::new();
+        let parent = match &prefs.folder {
+            Some(d) if d.is_dir() => d.clone(),
+            Some(d) => {
+                notes.push(tr!("The folder of your last export is not there: {dir}.", dir = d.display()));
+                parent
+            }
+            None => parent,
+        };
         // The version the folder is for, proposed over the rest.
         let detected = if prefs.detect { crate::world_export::detect(&parent, &version_list(&versions)) } else { None };
         if let Some(t) = detected.as_ref().and_then(|d| versions.iter().find(|(t, _)| t.name == d.version)) {
@@ -4537,8 +4568,16 @@ impl MassifApp {
         let size = self.doc.dimension().bounds().map(|(lo, hi)| [((hi.x - lo.x + 1) * TILE_SIZE) as u32, ((hi.z - lo.z + 1) * TILE_SIZE) as u32]);
         let stem = prefs.stem(&crate::file_names::current(), &self.doc.world.meta.name, size, crate::file_names::Moment::now());
         let name = crate::world_export::free_folder(&parent, &stem);
-        // The rules this map was last exported with.
-        let remembered = self.doc.world.meta.export_rules;
+        // The rules this map was last exported with, else one's own.
+        let remembered = self.doc.world.meta.export_rules.or(prefs.default_rules);
+        // The profile this map was last exported with, as it is now; for a
+        // map never exported, that of the last export.
+        let profile = match (&self.doc.world.meta.export_choices, self.doc.world.meta.export_rules) {
+            (Some(c), _) => c.profile.as_ref(),
+            (None, None) => prefs.profile.as_ref(),
+            (None, Some(_)) => None,
+        };
+        let profile = profile.and_then(|n| prefs.profiles.iter().find(|p| p.name == *n)).cloned();
         // And the part and the data packs (those still there).
         let choices = self.doc.world.meta.export_choices.clone().unwrap_or_default();
         let has_selection = self.doc.selection().is_some();
@@ -4550,12 +4589,13 @@ impl MassifApp {
             _ if has_selection => TestArea::Selection,
             _ => TestArea::View,
         };
-        self.dialog = Some(Dialog::Export(Box::new(ExportForm {
+        let mut form = Box::new(ExportForm {
             target,
             versions,
             heights: (self.doc.dimension().min_y, self.doc.dimension().max_y),
             mods,
             tab: ExportTab::General,
+            instance: export_profiles::instance_of(&parent),
             parent,
             auto_name: name.clone(),
             name,
@@ -4567,6 +4607,14 @@ impl MassifApp {
             rules: remembered.map_or_else(Default::default, |r| r.rules),
             presets: self.settings.rule_presets.clone(),
             preset_name: None,
+            default_rules: prefs.default_rules,
+            profiles: prefs.profiles.clone(),
+            profile: None,
+            profiles_undo: None,
+            notes,
+            missing: None,
+            games: None,
+            forecast: Default::default(),
             hardcore: false,
             allow_cheats: true,
             surroundings: Surroundings::Vanilla,
@@ -4593,7 +4641,11 @@ impl MassifApp {
                 let (x1, z1) = ((hi.x + 1) as f64 * 128.0, (hi.z + 1) as f64 * 128.0);
                 ([(x0 + x1) / 2.0, (z0 + z1) / 2.0], (x1 - x0).max(z1 - z0))
             }),
-        })));
+        });
+        if let Some(p) = profile {
+            form.use_profile(&p);
+        }
+        self.dialog = Some(Dialog::Export(form));
     }
 
     fn undo(&mut self, ctx: &egui::Context) {
@@ -4772,6 +4824,9 @@ impl MassifApp {
                     self.say(ctx, msg, false, Some(path));
                 }
                 Outcome::Exported { dir, stats } => {
+                    if let Some(k) = self.exports_paced.iter().position(|p| p.dir == dir) {
+                        export_profiles::note_pace(&mut self.settings.world_export.paces, &self.exports_paced.remove(k), stats.elapsed);
+                    }
                     let msg = tr!("Exported {chunks} chunks in {regions} region files ({human}) in {as_secs_f32:.1} s", chunks = stats.chunks, regions = stats.regions, human = panels::human(stats.bytes), as_secs_f32 = stats.elapsed.as_secs_f32());
                     self.task_done(ctx, Cue::Ready, tr!("Export done"), &msg, secs);
                     self.say(ctx, msg, false, Some(dir));
@@ -8594,16 +8649,19 @@ impl MassifApp {
             Dialog::Export(mut form) => {
                 let mut start = None;
                 let presets = self.settings.rule_presets.clone();
+                let known = self.export_forecast(ctx, &mut form);
                 let response = modal(ctx, "export").show(ctx, |ui| {
                     ui.set_width(840.0);
                     let pal = Palette::of(ui);
                     ui.label(RichText::new(tr!("Export to Minecraft")).bold().size(16.0));
                     ui.add_space(6.0);
+                    export_ui::profiles(ui, &mut form);
+                    ui.add_space(6.0);
                     // The form scrolls when the screen is short; the tabs
                     // sit beside it behind a hairline as tall as the form
                     // (a separator here would take all the height there is,
                     // and the window would grow forever).
-                    let max_height = (ctx.content_rect().height() - 200.0).max(240.0);
+                    let max_height = (ctx.content_rect().height() - 330.0).max(200.0);
                     ui.horizontal_top(|ui| {
                         let form_rect = ui
                             .vertical(|ui| {
@@ -8644,13 +8702,8 @@ impl MassifApp {
                             }
                         });
                     });
-                    let target = form.parent.join(form.name.trim());
-                    let exists = target.exists();
-                    if exists {
-                        ui.add_space(4.0);
-                        ui.colored_label(pal.danger, tr!("This folder already exists."));
-                        crate::widgets::checkbox(ui, &mut form.overwrite, tr!("Replace its region files (everything else is kept)")).on_hover_text(tr!("The world there stays until the new one is complete: the disk needs room for both"));
-                    }
+                    ui.add_space(8.0);
+                    let exists = export_ui::before(ui, &mut form, &known);
                     ui.add_space(10.0);
                     // Test Export…: which part of the map, then the test.
                     if form.testing {
@@ -8670,7 +8723,7 @@ impl MassifApp {
                             if ui.button(tr!("Cancel")).clicked() {
                                 keep = false;
                             }
-                            let ok = !form.name.trim().is_empty() && (!exists || form.overwrite);
+                            let ok = !form.name.trim().is_empty() && form.missing.is_none() && (!exists || form.overwrite);
                             if ui
                                 .add_enabled(ok, theme::primary_button(ui, tr!("Export")))
                                 .clicked()
@@ -8686,6 +8739,7 @@ impl MassifApp {
                 if form.presets != presets {
                     self.settings.rule_presets = form.presets.clone();
                 }
+                self.keep_export_profiles(&form);
                 if form.pick_regions {
                     // The map takes the clicks until the regions are picked.
                     form.pick_regions = false;
@@ -8699,41 +8753,11 @@ impl MassifApp {
                     let prefs = &mut self.settings.world_export;
                     prefs.folder = Some(form.parent.clone());
                     prefs.version = Some(form.target.name.clone());
+                    prefs.profile = form.profile.clone();
                     if !test {
                         crate::file_names::counted();
                     }
-                    let mut options = ExportOptions {
-                        level_name: Some(form.name.trim().to_owned()),
-                        game_mode: form.game_mode,
-                        allow_commands: form.allow_cheats,
-                        surroundings: form.surroundings,
-                        generate_structures: form.structures,
-                        overwrite: form.overwrite,
-                        difficulty: form.difficulty,
-                        hardcore: form.hardcore,
-                        border: form.border,
-                        datapacks: form.datapacks.clone(),
-                        rules: form.rules,
-                        spawn: Some(form.spawn),
-                        target: form.target.clone(),
-                        selection_only: form.has_selection && form.selection_only,
-                        mod_blocks: crate::blocks::mod_block_ids(self.blocks.catalogue.as_deref()),
-                        families: crate::blocks::block_families(self.blocks.catalogue.as_deref()),
-                        hooks: crate::workshop::export_hooks(&self.settings.extensions_off),
-                        ..ExportOptions::default()
-                    };
-                    // Keeping to the selection, players appear in it.
-                    if options.selection_only
-                        && let Some(sel) = self.doc.selection()
-                        && sel.tile(TilePos::containing(form.spawn[0], form.spawn[2])).is_none()
-                        && let Some(b) = sel.bounds()
-                    {
-                        let centre = ((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2);
-                        let at = (0..64 * 64).map(|k| (centre.0 + (k % 64 - 32) * 16, centre.1 + (k / 64 - 32) * 16)).filter(|&(x, z)| sel.get(x, z) == massif_core::selection::IN).min_by_key(|&(x, z)| (x - centre.0).pow(2) + (z - centre.1).pow(2));
-                        if let Some((x, z)) = at {
-                            options.spawn = Some([x, form.spawn[1], z]);
-                        }
-                    }
+                    let mut options = self.export_options(&form);
                     let mut dir = form.parent.join(form.name.trim());
                     if test {
                         // The tiles of 128 blocks the part chosen reaches.
@@ -8777,11 +8801,17 @@ impl MassifApp {
                         test_blocks: Some(form.test_blocks),
                         test_regions: form.test_regions.iter().copied().collect(),
                         datapacks: form.datapacks.clone(),
+                        profile: form.profile.clone().filter(|_| !form.profile_changed()),
                     };
                     if self.doc.world.meta.export_choices.as_ref() != Some(&choices) {
                         self.doc.world.meta.export_choices = Some(choices);
                         self.doc.mark_changed();
                     }
+                    if !test && let Some(e) = form.forecast.known() {
+                        self.exports_paced.retain(|p| p.dir != dir);
+                        self.exports_paced.push(export_profiles::Paced { dir: dir.clone(), measured: e.time });
+                    }
+                    drop(form);
                     let snapshot = self.doc.world.snapshot();
                     self.jobs.push(Job::export(ctx, snapshot, dir, options));
                 } else if keep {
@@ -10156,12 +10186,7 @@ fn export_general(ui: &mut Ui, form: &mut ExportForm) {
     let pal = Palette::of(ui);
     card(ui, tr!("Where to save it"), tr!("Its folder, and its name in Minecraft."), |ui| {
         row(ui, tr!("Saves folder"), |ui| {
-            ui.add(egui::Label::new(RichText::new(form.parent.display().to_string()).size(11.5)).truncate());
-            if ui.button(theme::glyph(Icon::FolderOpen).to_string()).on_hover_text(tr!("Choose the folder")).clicked()
-                && let Some(dir) = rfd::FileDialog::new().set_directory(&form.parent).pick_folder()
-            {
-                form.set_folder(dir);
-            }
+            export_ui::folder_row(ui, form);
         });
         row(ui, tr!("Name"), |ui| {
             ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(f32::INFINITY));
@@ -10188,15 +10213,21 @@ fn export_general(ui: &mut Ui, form: &mut ExportForm) {
             };
             ui.label(RichText::new(note).size(11.5).color(pal.weak));
         });
-        // Why the version is the one proposed for the folder.
-        if let Some(d) = form.detected.as_ref().filter(|d| d.version == form.target.name) {
+        // Why the version is the one proposed for the folder, or that it is
+        // not the one chosen.
+        if let Some(d) = form.detected.clone() {
             let why = match &d.reason {
                 crate::world_export::Reason::Instance(launcher) => tr!("the {launcher} instance this folder is in plays {version}", launcher, version = d.version),
                 crate::world_export::Reason::Launcher => tr!("Minecraft's launcher plays {version} in this folder", version = d.version),
                 crate::world_export::Reason::World(world) => tr!("“{world}”, the world last saved here, is of {version}", world, version = d.version),
             };
             row(ui, "", |ui| {
-                ui.add(egui::Label::new(RichText::new(tr!("Proposed: {why}.", why)).size(11.5).color(pal.weak)).wrap());
+                let same = d.version == form.target.name;
+                let text = if same { tr!("Proposed: {why}.", why) } else { tr!("This export is for {version}, but {why}.", version = form.target.name, why) };
+                ui.add(egui::Label::new(RichText::new(text).size(11.5).color(pal.weak)).wrap());
+                if !same && ui.button(tr!("Export for {v}", v = d.version)).clicked() {
+                    form.use_version(&d.version);
+                }
             });
         }
         let caveat = form.target.caveat(form.heights.0, form.heights.1);
@@ -10413,7 +10444,7 @@ fn export_test_area(ui: &mut Ui, form: &mut ExportForm) -> bool {
             form.testing = false;
         }
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            let ready = !form.name.trim().is_empty() && !(form.test_area == TestArea::Regions && form.test_regions.is_empty());
+            let ready = !form.name.trim().is_empty() && form.missing.is_none() && !(form.test_area == TestArea::Regions && form.test_regions.is_empty());
             if ui.add_enabled(ready, theme::primary_button(ui, tr!("Export the test"))).clicked() {
                 go = true;
             }
@@ -10547,6 +10578,7 @@ fn export_rules(ui: &mut Ui, form: &mut ExportForm) {
             });
         }
     });
+    export_ui::usual_rules(ui, form);
     let dv = form.target.data_version;
     let has = |since: i32| dv >= since || (dv == 0 && since == 0);
     let missing = std::cell::Cell::new(false);
@@ -10838,6 +10870,9 @@ fn covers_key(reg: &massif_core::Registry) -> u64 {
     }
     h.finish()
 }
+
+#[path = "export_ui.rs"]
+mod export_ui;
 
 #[cfg(test)]
 #[path = "water_ux_tests.rs"]
@@ -14379,7 +14414,7 @@ mod tests {
 
     /// Settings kept in memory, as eframe keeps them on disk.
     #[derive(Default)]
-    struct MemoryStorage(std::collections::HashMap<String, String>);
+    pub(super) struct MemoryStorage(std::collections::HashMap<String, String>);
 
     impl eframe::Storage for MemoryStorage {
         fn get_string(&self, key: &str) -> Option<String> {

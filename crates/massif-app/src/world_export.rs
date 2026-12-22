@@ -21,6 +21,15 @@ pub struct WorldExport {
     pub detect: bool,
     /// The worlds' names, of the tokens of [`crate::file_names::TOKENS`].
     pub template: String,
+    /// The export profiles saved, and the last one exported with: a map
+    /// never exported opens with it.
+    pub profiles: Vec<crate::export_profiles::ExportProfile>,
+    pub profile: Option<String>,
+    /// The game mode, difficulty and world rules a map never exported opens
+    /// with, but for a profile's (none: Creative and the game's rules).
+    pub default_rules: Option<massif_core::world::ExportRules>,
+    /// How the exports to each disk went against what was measured before.
+    pub paces: Vec<crate::export_profiles::Pace>,
 }
 
 /// The template worlds are named with first: the map's name.
@@ -31,7 +40,7 @@ pub const PRESETS: [&str; 4] = ["{name}", "{name} {date}", "{name} {counter}", "
 
 impl Default for WorldExport {
     fn default() -> Self {
-        Self { folder: None, version: None, detect: true, template: DEFAULT_TEMPLATE.to_owned() }
+        Self { folder: None, version: None, detect: true, template: DEFAULT_TEMPLATE.to_owned(), profiles: Vec::new(), profile: None, default_rules: None, paces: Vec::new() }
     }
 }
 

@@ -3612,9 +3612,20 @@ from a height map takes a height too.
 
 **File ▸ Export to Minecraft…** (⌘E) opens the export dialog. Its three tabs, down its right side, set the same export; switch between them before choosing **Export**.
 
+**Profiles**, at the top, keep a way of exporting under a name: the folder and the instance it is in, the version, the game mode, difficulty and rules, cheats, structures, what is around the map, the world border (**Fit the map** is fitted again to each map) and the data packs. **Save as profile…** keeps the dialog as it is; one click on a profile sets it all again, for any map. When you change something, **Update** keeps the change in the profile; the menu beside it renames or deletes it. **Undo** brings back what was updated, renamed or deleted. The name of the world, its spawn point, its ores and the selection are the map's own, and no profile changes them; replacing a world is asked for each time. A map opens with the profile it was last exported with, one never exported with the last profile you used.
+
+**Before exporting**, four figures above the buttons say what to expect:
+
+- **Size**: the world on the disk, its data packs included, its chunks and its region files.
+- **Duration**: from a few tiles of this map, spread over it, exported for good into a temporary folder when the dialog opens; once a world was exported to a disk, how long it took corrects the next figures there. Both stay estimates, and a computer busy with something else takes longer.
+- **Disk**: the room left where the world goes; it turns red when the world needs more.
+- **Game**: the version, and the instance or folder.
+
+Over a world that exists, a line says what is replaced: how many region files, their size, the version it was saved by and when. When the folder of a profile or of your last export is gone, its drive not connected or its instance deleted, the dialog says which, and exports nothing until it is back or you choose another. A folder is made again only if you ask.
+
 #### General
 
-- **Where to save it**: the **Saves folder** (the folder of your last export, else your Minecraft saves, found by itself; **Choose the folder** for another) and the **Name** of the world in Minecraft, made from **Settings ▸ Export ▸ World names** (the map's name by default) and free in that folder (`-2`, `-3` after it otherwise). Over a world that exists, **Replace its region files** writes the new one whole beside it first (the disk needs room for both), so that an export cancelled or failed leaves the old world as it was.
+- **Where to save it**: the **Saves folder** (the folder of your last export, else your Minecraft saves, found by itself; **Instances** lists those of your launchers and sets the version too; **Choose the folder** for another) and the **Name** of the world in Minecraft, made from **Settings ▸ Export ▸ World names** (the map's name by default) and free in that folder (`-2`, `-3` after it otherwise). Over a world that exists, **Replace its region files** writes the new one whole beside it first (the disk needs room for both), so that an export cancelled or failed leaves the old world as it was.
 - **Minecraft**: the version to write for, from 1.7.10 to 26.3 and every newer game installed (the installed ones are marked). It opens on the version of your last export. When the folder chosen is in an instance (Prism Launcher, MultiMC, CurseForge, the Modrinth app or Minecraft's own launcher), the version that instance plays is proposed, else that of the world last saved there, with a line saying why (a 1.12 instance: 1.12.2); you can still pick another. A line says what that version's chunks hold (Y −64 to 320 for today's chunks, 0 to 255 before 1.18). With mods on the map, a note says when the version does not suit them, with a button to export for theirs.
 - **Game**: **Allow cheats**, **Structures beyond the map** (Minecraft generates villages, strongholds and the like in the land it makes around the map), and **Only the selection** when there is one (only the tiles of 128 × 128 blocks it reaches are written).
 - **World border**: its **Centre** and **Size**, and **Fit the map** to centre it on the map, just large enough.
@@ -3634,7 +3645,7 @@ The map keeps, in its file, what its last export was made with: its rules, **Onl
 
 #### Rules
 
-**Game mode** (Survival, Creative, Adventure, Spectator), **Difficulty** (Peaceful, Easy, Normal, Hard), **Hardcore**, and the **World rules**: a preset or each rule (see [World rules](#world-rules)).
+**Game mode** (Survival, Creative, Adventure, Spectator), **Difficulty** (Peaceful, Easy, Normal, Hard), **Hardcore**, and the **World rules**: a preset or each rule (see [World rules](#world-rules)). **Use for new maps** keeps them as they are for every map not exported yet; a map exported before keeps its own.
 
 [![Rules tab showing Creative mode, Normal difficulty and the Vanilla world rules preset.](assets/workspaces/export-rules.webp)](assets/workspaces/export-rules.webp)
 
