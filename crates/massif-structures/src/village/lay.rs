@@ -124,6 +124,23 @@ fn lay_placement(b: &mut Builder, plans: &mut Plans, p: &Placement, villagers: u
     b.pieces.push(Piece { min: p.min, max: p.max, template: p.kind.clone(), origin: p.origin, turn: p.turn, depth: 0, ground_delta: p.door[1] - p.origin[1], rigid: true, processors: String::new(), key: p.key });
 }
 
+/// The grass a building or a prop brings with it, in the beds by its door
+/// say, is the land's own where that is a mod's earth: the game's showed as a
+/// patch of another green.
+fn keep_earth(b: &mut Builder, ground: &dyn Ground, p: &Placement) {
+    for z in p.min[2]..=p.max[2] {
+        for x in p.min[0]..=p.max[0] {
+            let y = ground.floor(x, z) - 1;
+            if b.get([x, y, z]).is_some_and(|s| s.starts_with("minecraft:grass_block")) {
+                let own = ground.block(x, y, z).state().to_owned();
+                if !own.starts_with("minecraft:") && super::land::grows(&own) {
+                    b.set([x, y, z], &own, None);
+                }
+            }
+        }
+    }
+}
+
 /// A fence's state, joined to its neighbours that way.
 fn fence(n: bool, e: bool, s: bool, w: bool) -> String {
     format!("minecraft:oak_fence[east={e},north={n},south={s},waterlogged=false,west={w}]")
@@ -652,6 +669,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
             continue;
         }
         lay_placement(&mut b, &mut plans, p, p.villagers, &mut unknown);
+        keep_earth(&mut b, &adapted, p);
     }
     for p in &stages.props.placed {
         if p.kind == "market" && plinths {
@@ -660,6 +678,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
             continue;
         }
         lay_placement(&mut b, &mut plans, p, 0, &mut unknown);
+        keep_earth(&mut b, &adapted, p);
     }
     for p in &stages.props.builtin {
         lay_builtin(&mut b, &adapted, p, seed);

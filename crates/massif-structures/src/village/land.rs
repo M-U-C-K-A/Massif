@@ -1163,7 +1163,7 @@ fn wet(state: &str) -> bool {
 
 /// Whether plants grow on `state`: grass and earth, a mod's too, not those
 /// that are worked or walked on.
-fn grows(state: &str) -> bool {
+pub(super) fn grows(state: &str) -> bool {
     is_soil(state) && !state.contains("farmland") && !state.contains("dirt_path")
 }
 
@@ -2801,10 +2801,12 @@ pub(super) mod tests {
             let count = |name: &str, within: bool| l.blocks.iter().filter(|(p, s)| s.split('[').next() == Some(name) && worked.contains(&(p[0], p[2])) == within).count();
             // (In its gardens and fields, then elsewhere.)
             let both = |name: &str| (count(name, true), count(name, false));
+            // The beds by a building's door bring their earth to the sand.
+            let beds = l.blocks.iter().filter(|(p, st)| st.starts_with("minecraft:grass_block") && !worked.contains(&(p[0], p[2])) && s.buildings.placed.iter().any(|h| (h.min[0]..=h.max[0]).contains(&p[0]) && (h.min[2]..=h.max[2]).contains(&p[2]))).count();
             let (grass, tufts, flowers) = (both("minecraft:grass_block"), both("minecraft:short_grass"), both("mod:foxglove"));
             eprintln!("{of}: {grass:?} blocks of grass, {tufts:?} tufts, {flowers:?} foxgloves in gardens and fields and elsewhere");
             assert!(tufts.0 > 0 && (tufts.1 > 0) == earth, "{of}: {tufts:?} tufts");
-            assert!((grass.0 == 0) == earth && grass.1 == 0, "{of}: {grass:?} blocks of grass");
+            assert!((grass.0 == 0) == earth && grass.1 == if earth { 0 } else { beds }, "{of}: {grass:?} blocks of grass");
             assert!((!earth || flowers.0 + flowers.1 > 0) && !l.blocks.values().any(|s| s.starts_with("minecraft:mod:")), "{of}: {flowers:?} of the mod's flowers");
         }
     }
