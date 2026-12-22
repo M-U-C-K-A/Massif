@@ -190,6 +190,49 @@ impl Chord {
     }
 }
 
+/// A text of the interface with its keys as this system writes them: they
+/// are written as on a Mac (`Save (⌘S)`), and read `Save (Ctrl+S)` elsewhere,
+/// where few know the signs and few fonts have them.
+pub fn on_this_system(text: &'static str) -> &'static str {
+    if MAC || !text.contains(['⌃', '⌥', '⇧', '⌘']) {
+        return text;
+    }
+    static SAID: std::sync::Mutex<std::collections::BTreeMap<&str, &str>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    // Each text once: they are the program's own, some thirty of them.
+    said.entry(text).or_insert_with(|| Box::leak(without_signs(text).into_boxed_str()))
+}
+
+/// `text` with the Mac's signs spelled out: `⇧⌘Z` is `Ctrl+Shift+Z`, and
+/// `⌘+wheel` is `Ctrl+wheel`.
+fn without_signs(text: &str) -> String {
+    let mut out = String::new();
+    // Where both are said, the one once.
+    let text = text.replace("⌘ (Ctrl)", "⌘");
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(['⌃', '⌥', '⇧', '⌘']) {
+        out.push_str(&rest[..at]);
+        let keys = &rest[at..];
+        let end = keys.find(|c| !matches!(c, '⌃' | '⌥' | '⇧' | '⌘')).unwrap_or(keys.len());
+        let (signs, after) = keys.split_at(end);
+        let names: Vec<&str> = [(signs.contains(['⌃', '⌘']), "Ctrl"), (signs.contains('⌥'), "Alt"), (signs.contains('⇧'), "Shift")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
+        out.push_str(&names.join("+"));
+        // A key follows, + itself among them, rather than a word.
+        let mut next = after.chars();
+        let key = match next.next() {
+            Some('+') => !next.next().is_some_and(char::is_alphanumeric),
+            Some(c) => c.is_alphanumeric() || matches!(c, ',' | '=' | '−'),
+            None => false,
+        };
+        if key {
+            out.push('+');
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A key's name as shown: a sign where it is the usual one.
 fn key_label(key: Key, mac: bool) -> String {
     match key {
@@ -1049,6 +1092,17 @@ mod tests {
     fn labels_per_system() {
         let redo = Chord::with(Mods::COMMAND_SHIFT, Key::Z);
         assert_eq!(redo.label_for(true), "⇧⌘Z");
+        for (mac, elsewhere) in [
+            ("Redo (⇧⌘Z)", "Redo (Ctrl+Shift+Z)"),
+            ("sounds… (⌘,)", "sounds… (Ctrl+,)"),
+            ("⌘+ and ⌘− change it too, ⌘0 puts it back.", "Ctrl++ and Ctrl+− change it too, Ctrl+0 puts it back."),
+            ("⌘+wheel: size", "Ctrl+wheel: size"),
+            ("Pinch or ⌘-scroll", "Pinch or Ctrl-scroll"),
+            ("Shift or ⌘ + drag", "Shift or Ctrl + drag"),
+            ("but those with ⌘ (Ctrl) that", "but those with Ctrl that"),
+        ] {
+            assert_eq!(super::without_signs(mac), elsewhere);
+        }
         assert_eq!(redo.label_for(false), "Ctrl+Shift+Z");
         assert_eq!(Chord::with(Mods::ALT, Key::H).label_for(true), "⌥H");
         assert_eq!(Chord::with(Mods::ALT, Key::H).label_for(false), "Alt+H");

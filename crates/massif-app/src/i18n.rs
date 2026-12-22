@@ -354,10 +354,10 @@ fn lookup(key: &str) -> Option<Entry> {
 
 /// The text in the language shown: its translation, or the English text.
 pub fn tr(english: &'static str) -> &'static str {
-    match lookup(english) {
+    crate::keymap::on_this_system(match lookup(english) {
         Some(Entry::One(s)) | Some(Entry::Plural { other: s, .. }) => s,
         None => english,
-    }
+    })
 }
 
 /// A name that comes from data (a terrain, a layer, a biome): its

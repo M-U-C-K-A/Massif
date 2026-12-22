@@ -12105,7 +12105,7 @@ mod tests {
                 if mac {
                     // The window's buttons as macOS puts them: centred on
                     // the bar, the New button's middle on their line.
-                    let new = h.get_by_label("New world (⌘N)").rect();
+                    let new = h.get_by_label(tr!("New world (⌘N)")).rect();
                     assert!((new.center().y - bar.center().y).abs() < 0.5, "the New button on the window buttons' line");
                     assert!((new.left() - (TRAFFIC_LEFT + TRAFFIC_WIDTH + TRAFFIC_GAP)).abs() < 0.5, "a bar's gap after the window buttons");
                     for (i, colour) in [[255, 95, 87], [254, 188, 46], [40, 200, 64]].into_iter().enumerate() {
@@ -12158,7 +12158,7 @@ mod tests {
                             app
                         });
                     h.run_steps(4);
-                    let open = h.get_by_label("Open (⌘O)").rect();
+                    let open = h.get_by_label(tr!("Open (⌘O)")).rect();
                     let layout = h.get_by_label("Layout").rect();
                     let world = h.get_by_label(&theme::with_icon(Icon::Map, "World")).rect();
                     let hint = h.query_all_by_label_contains("maximise · drag a title").count();
