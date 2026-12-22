@@ -1187,6 +1187,7 @@ pub fn new_world(name: &str, samples: &Samples, fit: &Fit, area: &Area, sea_leve
         area_graphs: Default::default(),
         ores: Default::default(),
         gradients: Vec::new(),
+        path_styles: Vec::new(),
         fill: None,
         paint_rules: None,
         palette: Default::default(),

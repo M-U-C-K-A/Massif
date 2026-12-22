@@ -2152,6 +2152,37 @@ Its settings, in Tool Settings:
   cleared.
 - **Shuffle** draws its blocks and what stands beside it anew.
 
+**A style of your own** starts from any other: pick one, then **Duplicate to
+edit**. Its settings open under its name, with a stretch of it drawn from
+above in its own blocks, laid as Build would lay it. Three things to choose:
+
+- **Surface**: the blocks it is made of, each with its share. A click on a
+  block opens the others, the mods' too: search by name, or type an id.
+- **Edge**: on or off, and its blocks.
+- **Beside it**: what stands there and how often: rocks, hedges, fences,
+  benches, crates, blocks on one another, or a small **object** of yours (16
+  blocks a side at most), from the map or from a file, its south side turned
+  to the path. A click on one opens its blocks.
+
+**Wear, plants, lamps, steps, bridge** opens the rest: how the blocks are
+laid, how far in it is worn and to what, a line down its middle, the plants,
+the lamps and how far apart, the slabs and stairs it climbs by (each block's
+own, or the ones you choose), and the blocks of its bridges.
+
+**Rename** and the menu beside it (**Duplicate**…) do the rest: **Reset** puts
+it back as the style it was made from, **Delete** takes it off the map, both
+undoable like every change to it. A style is kept with the map; **Save to my
+library** keeps it for your other maps, and **Export** writes it to a file
+(`.massifpath`) to send, which **Import a style**, at the bottom of the styles,
+reads.
+
+**A path you have built never changes with its style.** It is blocks, like any
+other: only the path you are laying out and the ones built after follow a
+change. To give a built path the new look, undo it and build it again.
+
+A block of a mod that is not there is marked, and kept: it is written as it
+is, for the game that has it.
+
 It follows the land where the land is gentle; where it is steeper than the
 limit, it cuts through the humps and fills the hollows. It climbs each block
 by a row of slabs, or by stairs where it is steep. A path that crosses

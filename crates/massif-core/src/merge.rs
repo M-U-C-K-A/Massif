@@ -100,7 +100,7 @@ impl SettingChange {
 
 /// The settings a contribution may change; the map's name, identifier and
 /// version are the owner's.
-const SETTINGS: [&str; 10] = ["seed", "spawn", "sea_level", "lava", "graph", "ores", "gradients", "fill", "palette", "smooth"];
+const SETTINGS: [&str; 11] = ["seed", "spawn", "sea_level", "lava", "graph", "ores", "gradients", "path_styles", "fill", "palette", "smooth"];
 
 /// A contribution classified against the map.
 #[derive(Debug, Clone, Default)]

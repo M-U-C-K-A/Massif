@@ -113,7 +113,7 @@ macro_rules! fields {
 }
 
 fields!(WorldMeta {
-    name, seed, spawn, sea_level, lava, graph, terrain_graph, area_graphs, ores, gradients, fill, paint_rules, palette, smooth, cover_steep, animation, render_traced, render_style, fly, cameras, references, map_id, head, region, export_rules, export_choices, import_report,
+    name, seed, spawn, sea_level, lava, graph, terrain_graph, area_graphs, ores, gradients, path_styles, fill, paint_rules, palette, smooth, cover_steep, animation, render_traced, render_style, fly, cameras, references, map_id, head, region, export_rules, export_choices, import_report,
 });
 
 /// The lists of a registry whose entries are named by their place in them.

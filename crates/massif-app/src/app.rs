@@ -9640,6 +9640,7 @@ impl MassifApp {
 
         // The path being laid out, as the map and the 3D views show it.
         let laying = self.tools.tool == Tool::Road;
+        crate::path_styles::settle(&mut self.doc, &mut self.tools, &ctx);
         let drafted = self.tools.path_preview.tick(&self.doc, self.tools.road_draft.as_mut().filter(|_| laying), &self.tools.road, &ctx);
         // What the Structures tool is about to do, the same.
         self.tools.structure.rt.end_frame(ctx.input(|i| i.pointer.latest_pos()));
@@ -10990,6 +10991,9 @@ mod structure_hand_tests;
 #[cfg(test)]
 #[path = "path_shots.rs"]
 mod path_shots;
+#[cfg(test)]
+#[path = "path_styles_tests.rs"]
+mod path_styles_tests;
 
 #[cfg(test)]
 #[path = "view3d_house_shots.rs"]

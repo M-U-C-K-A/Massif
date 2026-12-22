@@ -67,6 +67,10 @@ pub struct RoadSettings {
     /// [`DECKS`].
     pub surface: RoadSurface,
     pub deck: String,
+    /// The style in hand when it is one of the user's own (see
+    /// [`crate::path_styles::load`]).
+    #[serde(skip)]
+    pub own: crate::path_styles::InHand,
 }
 
 impl Default for RoadSettings {
@@ -85,6 +89,7 @@ impl Default for RoadSettings {
             bridges: true,
             surface: RoadSurface::Terrain(tn!("Trodden path").into()),
             deck: DECKS[0].into(),
+            own: Default::default(),
         }
     }
 }
@@ -130,6 +135,7 @@ impl From<Saved> for RoadSettings {
             bridges: s.bridges.unwrap_or(d.bridges),
             surface: s.surface.unwrap_or(d.surface),
             deck: s.deck.unwrap_or(d.deck),
+            own: d.own,
         }
     }
 }
@@ -155,29 +161,34 @@ pub fn has_block(cat: Option<&massif_assets::Catalogue>, state: &str) -> bool {
 
 impl RoadSettings {
     /// The style it is laid in; `None`: a painted road.
-    pub fn path_style(&self) -> Option<&'static Style> {
-        (self.style != PAINTED).then(|| massif_core::path::style(&self.style).unwrap_or(&massif_core::path::styles()[0]))
+    pub fn path_style(&self) -> Option<&Style> {
+        (self.style != PAINTED).then(|| massif_core::path::style(&self.style).or_else(|| self.own.of(&self.style)).unwrap_or(&massif_core::path::styles()[0]))
     }
 
     /// Take style `id`, as wide and as worn as it is meant.
     pub fn pick(&mut self, id: &str) {
         self.style = id.into();
-        if let Some(s) = self.path_style() {
-            self.width = s.width;
-            self.edges = EDGES.iter().copied().min_by(|a, b| (a - s.edges).abs().total_cmp(&(b - s.edges).abs())).unwrap_or(s.edges);
+        if let Some((width, edges)) = self.path_style().map(|s| (s.width, s.edges)) {
+            self.width = width;
+            self.edges = EDGES.iter().copied().min_by(|a, b| (a - edges).abs().total_cmp(&(b - edges).abs())).unwrap_or(edges);
         }
     }
 
     /// How the path is laid, `None` for a painted road.
     pub fn path_spec(&self, cat: Option<&massif_assets::Catalogue>) -> Option<PathSpec> {
         let style = self.path_style()?.resolved(&|b| has_block(cat, b));
+        // (Few lamps: as far apart as the style says; many, half that.)
+        let lamps = match style.lamp.as_ref().map_or(0, |l| l.every) {
+            0 => self.lamps,
+            every => (every as u32 * self.lamps as u32 / LAMPS[1] as u32) as u16,
+        };
         Some(PathSpec {
             style,
             width: self.width.max(1.0),
             curve: self.curve,
             edges: self.edges,
             decoration: self.decoration,
-            lamps: self.lamps,
+            lamps,
             bridges: self.bridges,
             avoid_trees: self.avoid_trees,
             banks: self.banks.max(0.0),
@@ -426,7 +437,8 @@ pub fn follow(doc: &mut Document, tools: &mut ToolState, at: Option<(f32, f32)>,
         }
     }
     draft.plan(doc, &tools.road);
-    if ui.ctx().egui_wants_keyboard_input() {
+    // (Escape in a menu or the blocks to pick closes that alone.)
+    if ui.ctx().egui_wants_keyboard_input() || ui.ctx().any_popup_open() || egui::Popup::is_any_open(ui.ctx()) {
         return None;
     }
     use crate::keymap::{Action, peek, take};
@@ -495,6 +507,8 @@ pub fn build(doc: &mut Document, tools: &mut ToolState) -> Feedback {
     if let Some(spec) = tools.road.path_spec(cat.as_deref()) {
         let plan = massif_core::path::plan_path(&doc.world, doc.dim, &draft.points, &spec);
         doc.history.begin(tr!("Path"), doc.dim);
+        // The map keeps the styles its paths are built in.
+        crate::path_styles::keep(doc, &tools.road);
         let report = lay(&mut doc.history, &mut doc.world, doc.dim, &plan, &spec, cat.as_deref());
         doc.commit();
         let mut note = tr!("Built a path of {length:.0} blocks", length = plan.road.length());
@@ -707,7 +721,7 @@ fn choice(ui: &mut Ui, name: &str, labels: &[&str], values: &[f32], now: f32) ->
 }
 
 /// How many blocks a style's picture shows, across and down.
-const PICTURE: (usize, usize) = (8, 6);
+pub const PICTURE: (usize, usize) = (8, 6);
 
 /// The blocks of a stretch of `style` seen from above, for its picture, a
 /// row after the other.
@@ -727,7 +741,7 @@ fn picture(style: &Style, cat: Option<&massif_assets::Catalogue>) -> Vec<String>
         String::new()
     };
     let shift = [0, 0, 0, 1, 1, 1, 0, 0];
-    let ground = match style.id.as_str() {
+    let ground = match if style.base.is_empty() { style.id.as_str() } else { style.base.as_str() } {
         "desert" => "minecraft:sand",
         "snow" => "minecraft:snow_block",
         _ => "minecraft:grass_block",
@@ -740,10 +754,10 @@ fn picture(style: &Style, cat: Option<&massif_assets::Catalogue>) -> Vec<String>
                 from(&b.blocks, x + v)
             } else {
                 match style.pattern {
-                    Pattern::Stepping if x % 3 < 2 && !rim => style.surface[0].0.clone(),
+                    Pattern::Stepping if x % 3 < 2 && !rim => from(&style.surface, x / 3),
                     Pattern::Stepping => from(&style.sides, x + v),
                     Pattern::Tiles if v == 1 && !style.middle.is_empty() => style.middle[0].0.clone(),
-                    Pattern::Tiles => style.surface[(x / 2) % style.surface.len()].0.clone(),
+                    Pattern::Tiles => style.surface.get((x / 2) % style.surface.len().max(1)).map(|b| b.0.clone()).unwrap_or_default(),
                     Pattern::Boards => from(&style.surface, x),
                     _ if rim && style.edges > 0.3 && (x * 5 + v) % 7 == 0 => String::new(),
                     _ if rim && !style.sides.is_empty() => from(&style.sides, x / 2 + v),
@@ -768,7 +782,7 @@ fn pictured(style: Option<&Style>, cat: Option<&massif_assets::Catalogue>) -> Ve
 }
 
 /// Draw the picture of a style in `rect`, its corners rounded by `round`.
-fn paint_picture(ui: &Ui, rect: Rect, round: u8, style: Option<&Style>, blocks: &mut crate::blocks::BlockLibrary) {
+pub fn paint_picture(ui: &Ui, rect: Rect, round: u8, style: Option<&Style>, blocks: &mut crate::blocks::BlockLibrary) {
     let cat = blocks.catalogue.clone();
     let cell = vec2(rect.width() / PICTURE.0 as f32, rect.height() / PICTURE.1 as f32);
     for (i, state) in pictured(style, cat.as_deref()).iter().enumerate() {
@@ -786,87 +800,15 @@ fn paint_picture(ui: &Ui, rect: Rect, round: u8, style: Option<&Style>, blocks: 
     }
 }
 
-/// The styles and their names, painted roads last.
-fn all_styles() -> impl Iterator<Item = (&'static str, &'static str, Option<&'static Style>)> {
-    massif_core::path::styles().iter().map(|s| (s.id.as_str(), s.name.as_str(), Some(s))).chain([(PAINTED, tn!("Painted ground"), None)])
-}
-
-/// The style in hand, as a button as wide as the panel: its picture, its
-/// name, a chevron. A click opens the others under it, each with its
-/// picture: the one clicked.
-fn style_button(ui: &mut Ui, now: &str, blocks: &mut crate::blocks::BlockLibrary) -> Option<String> {
-    let pal = Palette::of(ui);
-    const PAD: f32 = 4.0;
-    let (_, name, style) = all_styles().find(|s| s.0 == now).unwrap_or_else(|| {
-        let s = massif_core::path::style(now).unwrap_or(&massif_core::path::styles()[0]);
-        (s.id.as_str(), s.name.as_str(), Some(s))
-    });
-    let name = crate::i18n::tr_name(name);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("Style: {name}", name)));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let fill = if open || response.hovered() { theme::mix(pal.panel, pal.text, 0.08) } else { theme::mix(pal.panel, pal.text, 0.04) };
-    ui.painter().rect(rect, theme::TILE_RADIUS, fill, Line::new(1.0, pal.border), StrokeKind::Inside);
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let pic = Rect::from_min_size(rect.min + vec2(PAD, PAD), vec2(38.0, 28.0));
-    paint_picture(ui, pic, theme::inner_radius(theme::TILE_RADIUS, vec2(PAD, PAD), theme::TILE_RADIUS), style, blocks);
-    ui.painter().text(pos2(pic.right() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, name, FontId::proportional(13.5), pal.text);
-    ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, theme::glyph(Icon::ChevronDown), FontId::proportional(13.0), pal.weak);
-    egui::Popup::from_toggle_button_response(&response).show(|ui| {
-        ui.set_width(312.0);
-        styles(ui, now, blocks)
-    })?.inner
-}
-
-/// The styles, each with its picture: the one clicked.
-fn styles(ui: &mut Ui, now: &str, blocks: &mut crate::blocks::BlockLibrary) -> Option<String> {
-    let pal = Palette::of(ui);
-    const GAP: f32 = 6.0;
-    const PAD: f32 = 4.0;
-    const COLUMNS: usize = 3;
-    let w = ((ui.available_width() - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32).floor();
-    let pic = vec2(w - 2.0 * PAD, (w - 2.0 * PAD) * PICTURE.1 as f32 / PICTURE.0 as f32);
-    let tall = PAD + pic.y + 20.0;
-    let round = theme::inner_radius(theme::TILE_RADIUS, vec2(PAD, PAD), theme::TILE_RADIUS);
-    let mut clicked = None;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        for row in all_styles().collect::<Vec<_>>().chunks(COLUMNS) {
-            ui.horizontal(|ui| {
-                for &(id, name, style) in row {
-                    let name = crate::i18n::tr_name(name);
-                    let on = now == id;
-                    let (rect, response) = ui.allocate_exact_size(vec2(w, tall), Sense::click());
-                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
-                    let fill = if on || response.hovered() { pal.accent_soft } else { pal.well() };
-                    let line = if on { Line::new(1.5, theme::accent()) } else { Line::new(1.0, pal.border) };
-                    ui.painter().rect(rect, theme::TILE_RADIUS, fill, line, StrokeKind::Inside);
-                    paint_picture(ui, Rect::from_min_size(rect.min + vec2(PAD, PAD), pic), round, style, blocks);
-                    let color = if on { pal.text } else { pal.weak };
-                    let g = ui.painter().layout_no_wrap(name.to_owned(), FontId::proportional(11.5), color);
-                    ui.painter().with_clip_rect(rect.shrink(3.0)).galley(pos2((rect.center().x - g.size().x / 2.0).max(rect.left() + 4.0), rect.bottom() - 10.0 - g.size().y / 2.0), g, color);
-                    if response.clicked() {
-                        clicked = Some(id.to_owned());
-                    }
-                }
-            });
-        }
-    });
-    clicked
-}
-
 /// The Path tool's part of Tool Settings.
 pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: &mut crate::blocks::BlockLibrary) {
     use crate::panels::{hint, section};
     use crate::widgets::{Field, button_group, checkbox, combo, row, well};
     let pal = Palette::of(ui);
+    crate::path_styles::settings(ui, tools, doc, blocks);
     let r = &mut tools.road;
-    if let Some(id) = style_button(ui, &r.style.clone(), blocks) {
-        r.pick(&id);
-    }
     let painted = r.path_style().is_none();
+    let shape = (r.width, r.edges);
     ui.add_space(8.0);
     let field = |ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, unit: &str| {
         ui.add(Field::new(v, range).suffix(unit).max_decimals(0).width((ui.available_width() * 0.55).min(120.0)));
@@ -949,6 +891,9 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
         if crate::widgets::button(ui, theme::with_icon(Icon::Dices, tr!("Shuffle"))).on_hover_text(tr!("Its blocks and what stands beside it, drawn anew")).clicked() {
             r.seed = r.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         }
+    }
+    if (tools.road.width, tools.road.edges) != shape {
+        crate::path_styles::shaped(tools);
     }
     if doc.selection().is_some() {
         hint(ui, tr!("It changes only what is selected."));

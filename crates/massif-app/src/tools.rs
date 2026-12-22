@@ -767,6 +767,11 @@ pub struct ToolState {
     /// What the Structures tool is about to do, as it will be.
     #[serde(skip)]
     pub structure_ghost: crate::structure_ghost::StructureGhost,
+    /// The user's own styles of path, those kept from map to map, and what
+    /// is being done to the one in hand.
+    pub path_library: Vec<massif_core::path::Style>,
+    #[serde(skip)]
+    pub path_work: crate::path_styles::Work,
     /// What the last import of objects read.
     #[serde(skip)]
     pub objects_note: Option<String>,
@@ -1586,6 +1591,8 @@ impl Default for ToolState {
             road_note: None,
             path_preview: Default::default(),
             structure_ghost: Default::default(),
+            path_library: Vec::new(),
+            path_work: Default::default(),
             objects_note: None,
             pattern: PatternSettings::default(),
             gradient: Default::default(),

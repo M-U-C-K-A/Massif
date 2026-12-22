@@ -11,7 +11,7 @@ use massif_core::generate::{GenParams, Landform, generate};
 use massif_core::path::{self, CurveKind, PathPoint, PathSpec};
 
 /// Hills of grass and flowers.
-fn land() -> massif_core::World {
+pub(super) fn land() -> massif_core::World {
     let mut world = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: Landform::Hills, ..GenParams::default() });
     let cover = |name: &str| world.registry.covers.iter().position(|c| c.name == name).map_or(0, |k| k as u16 + 1);
     let kinds = [cover("Grass"), 0, 0, cover("Flowers"), 0, 0];
@@ -27,11 +27,11 @@ fn land() -> massif_core::World {
 }
 
 /// The route each style is laid along: an S of some 90 blocks.
-const ROUTE: [(f32, f32); 4] = [(0.0, 4.0), (24.0, 26.0), (48.0, 4.0), (78.0, 20.0)];
+pub(super) const ROUTE: [(f32, f32); 4] = [(0.0, 4.0), (24.0, 26.0), (48.0, 4.0), (78.0, 20.0)];
 
 /// Where to lay `route` on `world`: over dry grass, up and down a few
 /// blocks.
-fn site(world: &massif_core::World, route: &[(f32, f32)]) -> (f32, f32) {
+pub(super) fn site(world: &massif_core::World, route: &[(f32, f32)]) -> (f32, f32) {
     let grass = world.registry.terrain_by_name("Grass").map(|t| t.0);
     let at = |x: f32, z: f32| {
         let v = world.dims[0].ground().view(TilePos::containing(x as i32, z as i32))?;
@@ -150,7 +150,7 @@ fn every_style_of_path_up_close() {
 }
 
 /// Step until the path shown is the one laid out, and the views drew it.
-fn settle(h: &mut Harness<'_, MassifApp>) {
+pub(super) fn settle(h: &mut Harness<'_, MassifApp>) {
     let started = std::time::Instant::now();
     loop {
         h.step();
@@ -165,7 +165,7 @@ fn settle(h: &mut Harness<'_, MassifApp>) {
     h.run_steps(4);
 }
 
-fn key(h: &mut Harness<'_, MassifApp>, key: egui::Key) {
+pub(super) fn key(h: &mut Harness<'_, MassifApp>, key: egui::Key) {
     h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
     h.step();
 }
@@ -176,7 +176,7 @@ fn turn_wheel(h: &mut Harness<'_, MassifApp>, dy: f32) {
 }
 
 /// The blocks of the structures of a map.
-fn laid(world: &massif_core::World) -> Vec<String> {
+pub(super) fn laid(world: &massif_core::World) -> Vec<String> {
     world.dims[0].structures.iter().map(|s| format!("{s:?}")).collect()
 }
 

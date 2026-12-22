@@ -994,6 +994,7 @@ pub fn setting_name(key: &str) -> &'static str {
         "graph" => tr!("Terrain graph"),
         "ores" => tr!("Ores"),
         "gradients" => tr!("Gradients"),
+        "path_styles" => tr!("Path styles"),
         "fill" => tr!("Fill terrain"),
         "palette" => tr!("Block palette"),
         "smooth" => tr!("Smooth terrain"),

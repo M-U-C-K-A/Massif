@@ -38,6 +38,10 @@ pub struct WorldMeta {
     /// The gradients of the Gradient brush kept with the map.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gradients: Vec<crate::gradient::Gradient>,
+    /// The user's own styles of path ([`crate::path`]). A path built names
+    /// none: changing one leaves it as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_styles: Vec<crate::path::Style>,
     /// The terrain the map was filled with (a new map of one terrain), or
     /// the one chosen for it since: what Paint terrain's right button puts
     /// back. `None`: the height chose the terrains.
@@ -204,6 +208,7 @@ impl Default for WorldMeta {
             area_graphs: Default::default(),
             ores: crate::ores::OreSettings::default(),
             gradients: Vec::new(),
+            path_styles: Vec::new(),
             fill: None,
             paint_rules: None,
             palette: Default::default(),
