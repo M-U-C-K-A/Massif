@@ -363,13 +363,22 @@ pub fn commit(doc: &mut Document, label: &str, s: Settlements) -> bool {
         return false;
     }
     // A building its village built, moved or turned by hand (not with its
-    // village), is kept where it is when the village is built again.
+    // village), is kept where it is when the village is built again; a
+    // house of cells whose type, wealth, seed or rooms are changed by hand
+    // is a house of its own, kept as it is.
     let mut s = s;
     let before = &doc.dimension().settlements;
     let still: Vec<Id> = s.villages.iter().filter(|v| before.village(v.id).is_some_and(|b| b.outline == v.outline)).map(|v| v.id).collect();
-    for b in s.buildings.iter_mut().filter(|b| b.of_pack() && !b.moved && b.village.is_some_and(|v| still.contains(&v))) {
-        if before.building(b.id).is_some_and(|o| o.origin != b.origin || o.turns != b.turns) {
+    fn own(b: &Building) -> Vec<(&String, &f32)> {
+        b.params.iter().filter(|(k, _)| k.as_str() != "pack house").collect()
+    }
+    for b in s.buildings.iter_mut().filter(|b| b.of_pack() && b.village.is_some_and(|v| still.contains(&v))) {
+        let Some(o) = before.building(b.id) else { continue };
+        if !b.moved && (o.origin != b.origin || o.turns != b.turns) {
             b.moved = true;
+        }
+        if b.model.is_none() && (o.cells != b.cells || o.cell != b.cell || o.seed != b.seed || o.source != b.source || own(o) != own(b)) {
+            b.params.remove("pack house");
         }
     }
     let dim = doc.dim;

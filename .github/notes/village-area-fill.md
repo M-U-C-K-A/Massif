@@ -13,3 +13,7 @@ A room given Oak or Calcite walls in the Building Designer now has them even wit
 **A pasted copy stays**
 
 A building copied and pasted into a village now stays where it was pasted when the village is built again. Before, a copy of one of the village's own houses was taken away with them.
+
+**Houses changed by hand stay**
+
+A house of a village whose type, wealth or seed is changed in its settings now stays as it is when the village is built again, as a rerolled or designed one does. Before, it was built again like the others and the change was lost.

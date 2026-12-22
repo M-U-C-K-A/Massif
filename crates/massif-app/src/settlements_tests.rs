@@ -1517,6 +1517,67 @@ fn a_village_fills_its_whole_painted_area() {
     assert!(ok, "{n} buildings, {lobe} in the lobe, {near_sando} by its sandō, the farthest {far:.0}, {out} out");
 }
 
+/// A Medieval village of houses of cells grown round its rallying point,
+/// built: its id.
+fn a_built_medieval_village(h: &mut Harness<'_, MassifApp>) -> massif_core::settlements::Id {
+    builtin_packs_dir();
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    h.run_steps(4);
+    new_village_of(h, "Medieval");
+    zoom(h, 1.6, [230.0, 250.0]);
+    h.run_steps(3);
+    click(h, 230.0, 250.0);
+    h.run_steps(3);
+    let vid = settlements(h).villages[0].id;
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(h, 240);
+    vid
+}
+
+/// Built again, a village takes back the houses of cells it built but
+/// those changed by hand: one of another type, one of another wealth and
+/// one of another seed stay as they are.
+#[test]
+fn houses_of_a_village_changed_by_hand_are_kept_when_it_is_built_again() {
+    let mut h = app(Tool::Structure);
+    let vid = a_built_medieval_village(&mut h);
+    let s = settlements(&h);
+    let houses: Vec<massif_core::settlements::Id> = s.buildings.iter().filter(|b| b.village == Some(vid) && b.model.is_none() && b.params.contains_key("pack house")).map(|b| b.id).collect();
+    assert!(houses.len() >= 6, "{} houses of cells", houses.len());
+    let (retyped, richer, reseeded, left) = (houses[0], houses[1], houses[2], houses[3]);
+    {
+        let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        let b = s.building_mut(retyped).unwrap();
+        b.cells = crate::settlements_ui::style_cells("Tower", 1, 1, 1);
+        let w = s.building(richer).unwrap().params.get("wealth").copied().unwrap_or(2.0);
+        s.building_mut(richer).unwrap().params.insert("wealth".into(), if w >= 3.0 { 1.0 } else { 3.0 });
+        s.building_mut(reseeded).unwrap().seed ^= 0x5eed;
+        crate::settlements_ui::commit(&mut app.doc, "by hand", s);
+    }
+    let changed: Vec<massif_core::settlements::Building> = [retyped, richer, reseeded].iter().map(|id| settlements(&h).building(*id).cloned().unwrap()).collect();
+    assert!(changed.iter().all(|b| !b.params.contains_key("pack house")), "houses of their own");
+    assert!(settlements(&h).building(left).unwrap().params.contains_key("pack house"), "the others still the village's");
+    {
+        let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        s.village_mut(vid).unwrap().seed = 41;
+        crate::settlements_ui::commit(&mut app.doc, "seed", s);
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 240);
+    let s = settlements(&h);
+    for b in &changed {
+        assert_eq!(s.building(b.id), Some(b), "kept as it was changed");
+    }
+    assert!(s.building(left).is_none(), "the others built again");
+}
+
 /// The distance from `p` to the segment `a`–`b`.
 fn seg_dist(p: [f64; 2], a: [i32; 2], b: [i32; 2]) -> f64 {
     let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);
