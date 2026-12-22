@@ -10,6 +10,7 @@ use crate::coords::{BlockRect, TilePos};
 use crate::level::{Blob, Level, LevelId, LevelKind, TileRef};
 use crate::registry::Registry;
 use crate::selection::Selection;
+use crate::settlements::{Building, Item, Settlements, Village, Wall};
 use crate::tile::Tile;
 use crate::voxel::{ChunkPos, VoxelChunk};
 use crate::world::{Dimension, World, WorldMeta};
@@ -636,8 +637,9 @@ impl History {
     /// of dimension `dim` back as `point` holds them, as one step to undo
     /// labelled `label`: every column of each level (heights, water,
     /// terrain, biome, layers, caves, streams), the blocks sculpted in 3D,
-    /// and the structures standing wholly within them. The rest of the map
-    /// stays as it is. Returns whether anything changed.
+    /// and the structures, villages, buildings and walls standing wholly
+    /// within them. The rest of the map stays as it is. Returns whether
+    /// anything changed.
     pub fn restore_chunks(&mut self, world: &mut World, point: &World, dim: usize, chunks: &[(i32, i32)], label: impl Into<String>) -> bool {
         use crate::coords::TILE_SIZE;
         let (Some(then), true) = (point.dims.get(dim), dim < world.dims.len()) else { return false };
@@ -693,22 +695,38 @@ impl History {
             }
         }
         // The structures wholly within the chunks: those of the map go,
-        // those of the point come back.
-        let within = |s: &crate::structures::Structure| {
+        // those of the point come back. So do the villages, buildings and
+        // walls, which lay their own again at the next change of any of them.
+        let chosen: HashSet<(i32, i32)> = chunks.iter().copied().collect();
+        let inside = |x0: i32, z0: i32, x1: i32, z1: i32| {
             let c = |b: i32| b.div_euclid(side as i32);
-            (c(s.min[0])..=c(s.max[0])).all(|x| (c(s.min[2])..=c(s.max[2])).all(|z| chunks.contains(&(x, z))))
+            (c(x0)..=c(x1)).all(|x| (c(z0)..=c(z1)).all(|z| chosen.contains(&(x, z))))
         };
-        let now_in = edit.dim().structures.iter().any(|s| within(s));
-        let then_in: Vec<_> = then.structures.iter().filter(|s| within(s)).cloned().collect();
+        let (settlements, gone, back) = settlements_restored(edit.dim(), then, &inside);
+        let within = |s: &crate::structures::Structure, villages: &HashSet<u32>| match s.owner {
+            None => inside(s.min[0], s.min[2], s.max[0], s.max[2]),
+            Some(Item::Village(v)) => villages.contains(&v),
+            // Laid from the settlements.
+            Some(_) => false,
+        };
+        let now_in = edit.dim().structures.iter().any(|s| within(s, &gone));
+        let then_in: Vec<_> = then.structures.iter().filter(|s| within(s, &back)).cloned().collect();
         if now_in || !then_in.is_empty() {
             let placed = edit.structures_mut();
-            placed.retain(|s| !within(s));
-            for s in then_in {
-                if !placed.iter().any(|p| p.id == s.id) {
-                    placed.push(s);
+            placed.retain(|s| !within(s, &gone));
+            for mut s in then_in {
+                if let Some(other) = placed.iter().find(|p| p.id == s.id) {
+                    // The same one, standing elsewhere since: it stays there.
+                    // Another that has its number since: it takes a new one.
+                    if (&other.kind, &other.name, other.seed, other.owner) == (&s.kind, &s.name, s.seed, s.owner) {
+                        continue;
+                    }
+                    Arc::make_mut(&mut s).id = placed.iter().map(|p| p.id + 1).max().unwrap_or(1);
                 }
+                placed.push(s);
             }
         }
+        edit.set_settlements(settlements);
         self.commit()
     }
 
@@ -766,6 +784,58 @@ impl History {
         self.redo.clear();
         self.open = None;
     }
+}
+
+/// The villages, buildings and walls of `now` with those standing wholly
+/// `inside` (west, north, east, south, in blocks) put back as `then` has
+/// them, and the numbers of the villages gone and come back so. One that
+/// stands partly out of there, in either, stays as it is now.
+fn settlements_restored(now: &Dimension, then: &Dimension, inside: &dyn Fn(i32, i32, i32, i32) -> bool) -> (Settlements, HashSet<u32>, HashSet<u32>) {
+    // Where a village stands: what is built of it, else its outline.
+    let village = |dim: &Dimension, v: &Village| match dim.structures.iter().find(|s| s.owner == Some(Item::Village(v.id))) {
+        Some(s) => inside(s.min[0], s.min[2], s.max[0], s.max[2]),
+        None => crate::settlements::bounds(&v.outline).is_some_and(|f| inside(f.min[0], f.min[1], f.max[0], f.max[1])),
+    };
+    let building = |b: &Building| {
+        let f = b.footprint();
+        inside(f.min[0], f.min[1], f.max[0], f.max[1])
+    };
+    let wall = |w: &Wall| w.footprint().is_some_and(|f| inside(f.min[0], f.min[1], f.max[0], f.max[1]));
+    let mut out = (*now.settlements).clone();
+    let old = &then.settlements;
+
+    let gone: HashSet<u32> = out.villages.iter().filter(|v| village(now, v) && old.village(v.id).is_none_or(|v| village(then, v))).map(|v| v.id).collect();
+    out.villages.retain(|v| !gone.contains(&v.id));
+    let villages: Vec<Village> = old.villages.iter().filter(|v| village(then, v) && out.village(v.id).is_none()).cloned().collect();
+    let back = villages.iter().map(|v| v.id).collect();
+    out.villages.extend(villages);
+    out.buildings.retain(|b| !building(b) || old.building(b.id).is_some_and(|b| !building(b)));
+    let buildings: Vec<Building> = old.buildings.iter().filter(|b| building(b) && out.building(b.id).is_none()).cloned().collect();
+    out.buildings.extend(buildings);
+    out.walls.retain(|w| !wall(w) || old.wall(w.id).is_some_and(|w| !wall(w)));
+    let walls: Vec<Wall> = old.walls.iter().filter(|w| wall(w) && out.wall(w.id).is_none()).cloned().collect();
+    out.walls.extend(walls);
+    out.next_id = out.next_id.max(old.next_id);
+
+    // Of a village or a district that is not there: on its own.
+    let known: HashSet<u32> = out.villages.iter().map(|v| v.id).collect();
+    let districts: HashSet<u32> = out.villages.iter().flat_map(|v| v.districts.iter().map(|d| d.id)).collect();
+    for b in &mut out.buildings {
+        b.village = b.village.filter(|v| known.contains(v));
+        b.district = b.district.filter(|d| districts.contains(d));
+    }
+    for w in &mut out.walls {
+        w.village = w.village.filter(|v| known.contains(v));
+    }
+    // In the order they had: the same ones back make no change.
+    let place = |id: u32, list: &[u32]| list.iter().position(|&k| k == id).unwrap_or(usize::MAX);
+    let ids: Vec<u32> = now.settlements.villages.iter().map(|v| v.id).collect();
+    out.villages.sort_by_key(|v| place(v.id, &ids));
+    let ids: Vec<u32> = now.settlements.buildings.iter().map(|b| b.id).collect();
+    out.buildings.sort_by_key(|b| place(b.id, &ids));
+    let ids: Vec<u32> = now.settlements.walls.iter().map(|w| w.id).collect();
+    out.walls.sort_by_key(|w| place(w.id, &ids));
+    (out, gone, back)
 }
 
 /// Apply a step's pre-images and return the step that reverses it.

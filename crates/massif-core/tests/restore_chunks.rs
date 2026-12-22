@@ -67,3 +67,61 @@ fn two_chunks_come_back_and_the_rest_stays() {
     // Nothing chosen: no step.
     assert!(!history.restore_chunks(&mut world, &point, 0, &[], "Restore a zone"));
 }
+
+/// The buildings of a zone come back with it, as buildings: built again
+/// with the next change of any other, and gone when the step is undone.
+#[test]
+fn the_buildings_of_a_zone_come_back() {
+    use massif_core::settlements::{Building, BuildingSource, Cell, CellKind, Item, Settlements};
+    let house = |id: u32, x: i32| {
+        let mut b = Building::new(id, [x, 64, 4], BuildingSource::Architecture { pack: "p".into(), style: "House".into() });
+        b.cells = vec![Cell { at: [0, 0, 0], kind: CellKind::Room }];
+        b
+    };
+    let mut world = World::new(WorldMeta::default());
+    let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+    dim.ground_mut().insert(TilePos::new(0, 0), Tile::ground(64.0, 1, NO_FLUID));
+    world.dims = vec![dim];
+    let mut history = History::new(100);
+    let set = |history: &mut History, world: &mut World, f: &dyn Fn(&mut Settlements)| {
+        history.begin("Buildings", 0);
+        let mut edit = history.edit(world, 0);
+        let mut s = (*edit.dim().settlements).clone();
+        f(&mut s);
+        edit.set_settlements(s);
+        history.commit();
+    };
+    let owners = |world: &World| {
+        let mut o: Vec<Item> = world.dims[0].structures.iter().filter_map(|s| s.owner).collect();
+        o.sort();
+        o
+    };
+    let ids = |world: &World| {
+        let mut ids: Vec<u32> = world.dims[0].settlements.buildings.iter().map(|b| b.id).collect();
+        ids.sort();
+        ids
+    };
+    // One in chunk (0, 0), one far from it; the first deleted, and the
+    // other moved.
+    set(&mut history, &mut world, &|s| {
+        s.buildings = vec![house(1, 4), house(2, 68)];
+        s.next_id = 3;
+    });
+    assert_eq!(owners(&world), [Item::Building(1), Item::Building(2)]);
+    let point = SavePoint::new(&mut world, "Before", 0).world;
+    set(&mut history, &mut world, &|s| {
+        s.buildings.retain(|b| b.id == 2);
+        s.buildings[0].origin[0] = 100;
+    });
+    assert_eq!(owners(&world), [Item::Building(2)]);
+
+    assert!(history.restore_chunks(&mut world, &point, 0, &[(0, 0)], "Restore a zone"));
+    assert_eq!((ids(&world), owners(&world)), (vec![1, 2], vec![Item::Building(1), Item::Building(2)]));
+    assert_eq!(world.dims[0].settlements.building(2).unwrap().origin[0], 100, "out of the zone, as it is now");
+    // Another building set: the one restored stays.
+    set(&mut history, &mut world, &|s| s.buildings.push(house(3, 36)));
+    assert_eq!(owners(&world), [Item::Building(1), Item::Building(2), Item::Building(3)]);
+    history.undo(&mut world);
+    history.undo(&mut world);
+    assert_eq!((ids(&world), owners(&world)), (vec![2], vec![Item::Building(2)]));
+}

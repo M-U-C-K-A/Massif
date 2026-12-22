@@ -46,7 +46,8 @@ opens is its start). **Now** and **Version**, in the bar at the foot of the
 window, show the picked chunks as the map is and as the version had them,
 on the 2D map and in 3D. **Restore** puts back everything in them as the
 version holds it: heights, water, terrains, biomes, layers, caves, streams,
-the blocks sculpted in 3D, and the structures standing wholly within them,
+the blocks sculpted in 3D, and the structures, villages, buildings and walls
+standing wholly within them,
 as one step to undo. **Cancel** or **Esc** leaves the map as it was.
 
 The **Versions** button at the right of the top bar names the version the
