@@ -208,6 +208,7 @@ fn structure_of(blocks: &std::collections::BTreeMap<(i32, i32, i32), &str>) -> m
         recipe: None,
         ground: Vec::new(),
         owner: None,
+        wild: Vec::new(),
     };
     st.finish();
     st

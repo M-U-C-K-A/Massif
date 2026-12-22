@@ -50,6 +50,10 @@ The corners of the roads drawn for a village are now rounded, its houses and lan
 
 The land round a village's houses is no longer bare grass with a square plot behind each one. Every house has a garden of the shape its free land has, behind a fence, a hedge or a low wall: vegetables, flowers, an orchard, a pond, a yard. Fields stretch past the last houses, strips of wheat, vegetables and meadow round the Medieval villages, terraces of rice between their banks round the Japanese ones, each reached by a track. In between, the ground is worn by the doors and grown over along the walls, with trees, flowers and small copses. A new setting, Fields, says how much of the open land is worked. Packs can say what their land is like. A village built before keeps its land until it is built again.
 
+**The forest comes up to a village's gardens and fields**
+
+The ground a village leaves wild, between and round its houses, its gardens and its fields, now takes the map's trees: a forest goes on over it, and Populate whole map, the brushes and the Path tool work there as on any other land. Before, no tree of the map stood anywhere in the rectangle round a village. A village built before keeps its clearing until it is built again.
+
 **Crops at their age in the 3D view**
 
 The 3D view shows a structure's crops as they stand, ripe wheat gold, instead of all freshly sown, its wet farmland dark, and lily pads, petals and fallen leaves flat rather than as whole blocks.

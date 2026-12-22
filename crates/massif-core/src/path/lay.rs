@@ -294,11 +294,17 @@ fn standing(dim: &Dimension, near: &Near) -> Standing {
             out.beside.push((n, i));
             boxes.extend((p.min[2]..=p.max[2]).flat_map(|z| (p.min[0]..=p.max[0]).map(move |x| (x, z))));
         }
+        let (wild, sown) = (s.wild_in(r), s.sown());
         for sec in &s.sections {
             for &(i, k) in &sec.blocks {
                 let [x, y, z] = sec.block(i);
                 let Some(t) = near.tiles.get(&TilePos::containing(x, z)) else { continue };
                 if t[local_index(x, z)].0 > 1e4 || s.is_air(k) {
+                    continue;
+                }
+                // (What a village sows on the ground it leaves wild makes
+                // way for the path: see `build_path`.)
+                if sown.get(k as usize) == Some(&true) && wild.get((z - r.z0) as usize * r.width() as usize + (x - r.x0) as usize) == Some(&true) {
                     continue;
                 }
                 if path {
@@ -835,6 +841,19 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
         tops.keys().filter_map(|c| g.at(c.0, c.1).map(|h| (c.0, c.1, h.0))).collect()
     };
     ground.sort_by_key(|g| (g.0, g.1));
+    // Where what a village sows on the ground it leaves wild makes way, and
+    // up to what height: over the land the path moves, and where it sets a
+    // block of its own.
+    let mut cleared: HashMap<Cell, i32> = HashMap::new();
+    for &(x, z, was) in &ground {
+        let (was, now) = (block_top(was), block_top(tops[&(x, z)]));
+        if was != now {
+            cleared.insert((x, z), was.max(now) + 3);
+        }
+    }
+    for p in blocks.keys() {
+        cleared.entry((p[0], p[2])).or_insert(p[1] + 4);
+    }
     let forest = {
         let f = &world.dims[dim].forest;
         f.trees().any(|t| trees.contains(&(t.x, t.z))).then(|| {
@@ -900,6 +919,11 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
         old.finish();
         list[n] = Arc::new(old);
     }
+    for old in list.iter_mut().filter(|o| !o.wild.is_empty()) {
+        if let Some(kept) = old.without_sown(&cleared) {
+            *old = Arc::new(kept);
+        }
+    }
     list.push(Arc::new(s));
     report.id = id;
     report
@@ -944,6 +968,7 @@ fn structure(id: u32, name: &str, seed: u64, blocks: BTreeMap<[i32; 3], String>)
         recipe: None,
         ground: Vec::new(),
         owner: None,
+        wild: Vec::new(),
     };
     s.finish();
     s
@@ -1443,6 +1468,45 @@ mod tests {
         let (a, b): (HashSet<Cell>, HashSet<Cell>) = (a.tops().into_keys().collect(), b.tops().into_keys().collect());
         assert!(a.is_disjoint(&b), "{:?}", a.intersection(&b).take(5).collect::<Vec<_>>());
         assert!(way(&w) + 40 > before);
+    }
+
+    /// A path runs through what a village sows on the ground it leaves wild
+    /// as it would over bare land, and leaves none of it on the way; a lane
+    /// of the village still stops it.
+    #[test]
+    fn a_path_runs_through_what_a_village_sows() {
+        use crate::settlements::{Item, structure_of};
+        let (mut bare, mut sown) = (land(), land());
+        let mut blocks: Vec<([i32; 3], &str)> = Vec::new();
+        {
+            let mut g = Ground::new(sown.dims[0].ground());
+            for z in 30..90 {
+                for x in 20..50 {
+                    let y = block_top(g.at(x, z).expect("land").0);
+                    blocks.push(([x, y - 1, z], if x == 45 { "minecraft:gravel" } else { "minecraft:coarse_dirt" }));
+                    if x != 45 {
+                        blocks.push(([x, y, z], "minecraft:tall_grass[half=lower]"));
+                        blocks.push(([x, y + 1, z], "minecraft:tall_grass[half=upper]"));
+                    }
+                }
+            }
+        }
+        let mut village = structure_of(1, "Village", Item::Village(1), &blocks);
+        village.wild = (30..90).flat_map(|z| [[20, z, 25], [46, z, 4]]).collect();
+        sown.dims[0].structures.push(Arc::new(village));
+        let s = PathSpec { edges: 0.0, decoration: 0.0, lamps: 0, ..spec("town") };
+        let route = [(10.0, 60.0), (60.0, 60.0)];
+        lay(&mut bare, &route, &s);
+        lay(&mut sown, &route, &s);
+        let ways = |w: &World| -> HashSet<Cell> { w.dims[0].structures.last().expect("the path").tops().into_keys().collect() };
+        let (over, through) = (ways(&bare), ways(&sown));
+        assert!(over.len() > 100, "{} columns of path", over.len());
+        assert_eq!(over.iter().filter(|c| c.0 != 45).collect::<HashSet<_>>(), through.iter().collect::<HashSet<_>>());
+        // The rest of the village stays: its lane whole, its grass beside.
+        let left = sown.dims[0].structures[0].tops();
+        assert!(through.iter().all(|c| !left.contains_key(c)), "something of the village's on the way");
+        assert_eq!(left.keys().filter(|c| c.0 == 45).count(), 60);
+        assert!(left.len() > 1000, "{} columns of the village left", left.len());
     }
 
     fn heights(w: &World) -> Vec<f32> {

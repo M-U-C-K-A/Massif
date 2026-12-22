@@ -180,6 +180,7 @@ impl<'a> Builder<'a> {
             recipe: None,
             ground: Vec::new(),
             owner: None,
+            wild: Vec::new(),
         };
         s.finish();
         s

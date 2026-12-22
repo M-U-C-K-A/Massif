@@ -378,10 +378,15 @@ lantern each side every 12 blocks; the streets off it are narrower, their
 gravel worn with earth; the lanes are of earth and coarse dirt, grass in
 their middle here and there. A street three blocks wide leads from the
 church's and the town hall's doors to the square. No tree of the map
-stands in a village's bounds, and fewer in a band of 6 blocks round them,
+stands among a village's houses, within 8 blocks of one, nor within 3 of
+its roads, its gardens and its fields, and fewer over the 6 blocks after,
 so that a village built in a forest stands in a clearing with a ragged
 edge; nothing is rubbed out of the map, and the forest comes back where the
-village is moved or deleted.
+village is moved or deleted. On the ground it leaves wild the map's own
+trees stand among its flowers, and **Populate whole map** and the brushes
+lay their trees and plants there as on any other land. (The villages of the
+game's themes, and those built before they had fields, keep every tree out
+of their bounds.)
 
 ## Apply
 

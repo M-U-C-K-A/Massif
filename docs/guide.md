@@ -2129,7 +2129,9 @@ Its settings, in Tool Settings:
 It follows the land where the land is gentle; where it is steeper than the
 limit, it cuts through the humps and fills the hollows. It climbs each block
 by a row of slabs, or by stairs where it is steep. A path that crosses
-another joins it. A **selection** holds it: only what is selected changes.
+another joins it. It stops at a building, a village's road, its gardens and
+its fields, and runs through the flowers a village sows on the ground it
+leaves wild. A **selection** holds it: only what is selected changes.
 
 **Painted ground** is the road of earlier versions: graded the same way and
 painted with a terrain rather than laid in blocks. Its **Surface** is a
@@ -2507,8 +2509,9 @@ tree here and there on Grassland.
   listed, as a brush's Keep away (Any structure at first: the villages
   laid in the same run count, so their fences and paths stay clear).
   Whatever this says, nothing grows on a structure's own blocks or two
-  blocks round them; a built village's gardens and the land between its
-  lanes get their trees, and the forest comes up to its edge.
+  blocks round them. A built village keeps its houses, its roads, its
+  gardens and its fields clear; the ground it leaves wild round them gets
+  its trees and plants as the rest of the map, whatever it sowed there.
 
 The preview reads a sample of the map and says how much of the land each
 family covers, the layers it paints and how many village sites it found.

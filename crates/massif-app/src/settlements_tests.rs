@@ -3390,9 +3390,9 @@ fn shot3d(h: &mut Harness<'_, MassifApp>, target: [f64; 3], distance: f32, pitch
 
 /// A Medieval village built on the Alpine range sample over a forest
 /// painted under it, as the user did: the forest opens round the village
-/// (no tree in its bounds, fewer at its edge), the church and the town
-/// hall reach the square. With MASSIF_SNAPSHOT_DIR, textured views:
-/// `forest-*`.
+/// (no tree among its houses, its gardens and its fields, fewer at their
+/// edge), the church and the town hall reach the square. With
+/// MASSIF_SNAPSHOT_DIR, textured views: `forest-*`.
 #[test]
 fn an_alpine_village_in_a_forest() {
     if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {

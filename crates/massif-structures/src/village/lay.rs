@@ -660,14 +660,14 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         }
     }
     // Its gardens, its fields and the ground between, round all that.
-    let mut land = HashSet::new();
+    let (mut wild, mut land) = (Vec::new(), HashSet::new());
     if landed {
         // (Where the buildings' boxes hold nothing.)
         let empty: Vec<[i32; 3]> = stages.buildings.placed.iter().chain(&stages.props.placed).flat_map(|p| (p.min[1]..=p.max[1]).flat_map(move |y| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| [x, y, z])))).filter(|q| b.get(*q).is_none()).collect();
         let mut kept = stages.walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
         kept.extend(stages.props.builtin.iter().map(|b| (b.at[0], b.at[2])));
         let v = super::land::Village { area: &stages.area, placed: &stages.buildings.placed, props: &stages.props.placed, roads: &road, kept: &kept, theme, density: params.density, seed };
-        super::land::lay(&mut b, &adapted, &v, &stages.land, theme.land.as_ref().expect("landed"));
+        wild = super::land::lay(&mut b, &adapted, &v, &stages.land, theme.land.as_ref().expect("landed"));
         land = empty.into_iter().filter(|q| b.get(*q).is_some()).collect();
     }
     let name = if theme.pack.is_empty() { format!("{} village", theme.name) } else { theme.name.clone() };
@@ -676,6 +676,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         return Err("nothing could be built there: too steep, too wet, or too small".into());
     }
     s.kind = String::new();
+    s.wild = wild;
     if let Some(l) = lib {
         unknown.extend(l.unknowns());
     }

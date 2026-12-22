@@ -1,6 +1,7 @@
 //! Populate on a map with a built village, as the user does it: the trees
-//! keep a few blocks from its buildings, roads and square, and the forest
-//! comes up to the village rather than leaving a wide empty disc round it.
+//! keep a few blocks from its buildings, its roads, its gardens and its
+//! fields, and the forest fills the ground these leave rather than keeping
+//! out of a wide empty disc round the village.
 
 use super::tests::harness_with;
 use super::*;
@@ -33,9 +34,15 @@ fn save(h: &mut Harness<'_, MassifApp>, name: &str) {
     }
 }
 
-/// A built Medieval village in a forest, then Populate whole map: trees
-/// between its houses and up to its edge (with MASSIF_SNAPSHOT_DIR, the
-/// map and the 3D View from high above).
+/// A built Medieval village in a forest, then Populate whole map: in the
+/// village's Area, larger than what it builds, the ground no house, road,
+/// garden nor field uses is as wooded as the forest round it, and its trees
+/// stand there; none among the houses, the gardens and the fields (with
+/// MASSIF_SNAPSHOT_DIR, the map and the 3D View from high above).
+///
+/// (Before villages had gardens and fields of their own, the ground between
+/// the houses, 32 to 48 blocks from the middle, was bare and trees stood on
+/// it: the share of them there was the measure.)
 #[test]
 fn populate_leaves_no_empty_disc_round_a_built_village() {
     let dir = std::env::temp_dir().join(format!("massif-builtin-packs-{}", std::process::id()));
@@ -79,6 +86,9 @@ fn populate_leaves_no_empty_disc_round_a_built_village() {
     let vid = h.state().doc.dimension().settlements.villages[0].id;
     {
         let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        s.villages[0].outline = vec![[90, 110], [370, 110], [370, 390], [90, 390]];
+        crate::settlements_ui::commit(&mut app.doc, "Village area", s);
         crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
     }
     let started = std::time::Instant::now();
@@ -129,13 +139,64 @@ fn populate_leaves_no_empty_disc_round_a_built_village() {
     for (k, (n, t)) in rings.iter().enumerate() {
         eprintln!("{:>3}–{:>3}: trees painted on {:.1} %", k * 16, k * 16 + 16, 100.0 * *t as f32 / (*n).max(1) as f32);
     }
-    // The village's own structure (its roads, square and fences) spans
-    // its whole site: its bounds once kept every tree out of it. Within
-    // 32 blocks of the middle its rows of houses, their gardens and its
-    // streets leave no room for one; further out, still inside it, trees
-    // stand between them.
-    let near = rings[2].1 as f32 / rings[2].0.max(1) as f32;
-    assert!(near > 0.03, "trees between the houses, 32 to 48 blocks from the middle: {:.1} %", near * 100.0);
+    // What the village uses: every column its structures set a block in but
+    // the ground they leave wild. How far each column is from that, and from
+    // a house; where a tree is painted, and where one stands.
+    let r = massif_core::BlockRect::new(x0 - 64, z0 - 64, x1 + 65, z1 + 65);
+    let w = r.width() as usize;
+    let cell = |x: i32, z: i32| (z - r.z0) as usize * w + (x - r.x0) as usize;
+    let none = vec![false; w * r.depth() as usize];
+    let (mut used, mut house, mut painted, mut standing) = (none.clone(), none.clone(), none.clone(), none);
+    for s in &dim.structures {
+        let wild = s.wild_in(r);
+        for (x, z) in s.tops().into_keys().filter(|&(x, z)| r.contains(x, z)) {
+            let c = cell(x, z);
+            if wild.get(c) != Some(&true) {
+                used[c] = true;
+                house[c] |= matches!(s.owner, Some(massif_core::settlements::Item::Building(_)));
+            }
+        }
+    }
+    let distance = |to: &[bool]| -> Vec<f32> { massif_core::keep_away::distance_squared(to, w, to.len() / w).into_iter().map(f32::sqrt).collect() };
+    let (far, off_house) = (distance(&used), distance(&house));
+    {
+        let world = &h.state().doc.world;
+        let mat = massif_core::compose::Materializer::new(&world.registry, world.meta.seed, dim.min_y);
+        for pos in r.tiles() {
+            let (Some(tile), Some(stack)) = (dim.ground().view(pos), massif_core::TileStack::new(dim, pos, false)) else { continue };
+            let part = pos.rect().intersect(&r);
+            for (x, z) in (part.z0..part.z1).flat_map(|z| (part.x0..part.x1).map(move |x| (x, z))) {
+                painted[cell(x, z)] = tile.objects.get(massif_core::coords::local_index(x, z)) != 0;
+            }
+            for p in massif_core::objects::tile_placements(&world.registry, &mat, world.meta.seed as u64, false, &stack, pos).iter().filter(|p| !p.under && r.contains(p.x, p.z)) {
+                standing[cell(p.x, p.z)] = true;
+            }
+        }
+    }
+    // How many blocks out of the Area a column is (0 inside it).
+    let out = |x: i32, z: i32| (x0 - x).max(x - x1).max(z0 - z).max(z - z1).max(0);
+    // How many columns there are of a kind, and the share of them that `on` says.
+    let share = |on: &[bool], of: &dyn Fn(i32, usize) -> bool| -> (usize, f32) {
+        let found: Vec<bool> = (r.z0..r.z1).flat_map(|z| (r.x0..r.x1).map(move |x| (x, z))).filter(|&(x, z)| of(out(x, z), cell(x, z))).map(|(x, z)| on[cell(x, z)]).collect();
+        (found.len(), found.iter().filter(|o| **o).count() as f32 / found.len().max(1) as f32)
+    };
+    let forest = |out: i32, _: usize| (16..48).contains(&out);
+    // Populate keeps 5 blocks from what is built.
+    let (n, wooded) = share(&painted, &|out: i32, c: usize| out == 0 && far[c] > 6.0);
+    let (_, woods) = share(&painted, &forest);
+    eprintln!("{n} columns of its area left free: trees painted on {:.1} % of them, on {:.1} % of the forest round it", wooded * 100.0, woods * 100.0);
+    assert!(n > 2000, "{n} columns of its area left free");
+    // (89.6 % and 89.3 % when it was written.)
+    assert!(wooded > woods * 0.85, "trees painted on {:.1} % of the ground left free, on {:.1} % of the forest", wooded * 100.0, woods * 100.0);
+    // Its trees stand there, thinner over the last blocks before the village
+    // (0.36 and 0.48 when it was written).
+    let (n, trees) = share(&standing, &|out: i32, c: usize| out == 0 && far[c] > 9.0 && off_house[c] > 14.0);
+    let (_, wood) = share(&standing, &forest);
+    eprintln!("{n} columns of it further from the village: {:.2} trees standing per 100, {:.2} in the forest", trees * 100.0, wood * 100.0);
+    assert!(n > 1000 && trees > wood * 0.55, "{n} columns, {:.2} trees standing per 100, {:.2} in the forest", trees * 100.0, wood * 100.0);
+    // None on what the village uses, nor against it.
+    let close = |on: &[bool], room: f32, house_room: f32| (0..on.len()).filter(|&c| on[c] && (far[c] <= room || off_house[c] <= house_room)).count();
+    assert_eq!((close(&painted, 2.0, 2.0), close(&standing, 3.0, 8.0)), (0, 0), "trees painted, and standing, among the houses, the gardens and the fields");
     h.state_mut().tools.select(Tool::Selection);
     for m in h.state_mut().maps.values_mut() {
         m.mode = crate::map_render::MapMode::TrueColour;

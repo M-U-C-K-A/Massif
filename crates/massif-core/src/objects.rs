@@ -1355,9 +1355,9 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
         return out;
     }
     let (ox, oz) = pos.origin();
-    // The villages standing: no tree in their bounds, fewer in a band of
-    // CLEARING blocks round them (see [`in_clearing`]).
-    let clearings: Vec<crate::BlockRect> = stack.dimension().map_or(Vec::new(), |d| d.structures.iter().filter(|s| matches!(s.owner, Some(crate::settlements::Item::Village(_)))).map(|s| s.columns()).collect());
+    // The villages standing: no tree among their houses, their gardens and
+    // their fields, fewer round them.
+    let clearings = stack.dimension().map_or_else(Clearings::default, |d| Clearings::near(d, pos));
     for (under, n) in painted {
         let Some(layer) = reg.object_layer(n) else { continue };
         let classes = layer.size_classes(reg);
@@ -1418,7 +1418,7 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
         // Where a spot's object stands, if it may; `kept` when its share of
         // the strength painted there was drawn already.
         let mut stand = |c: &Candidate, object: u32, kept: bool| -> Option<Placement> {
-            if in_clearing(&clearings, c.x, c.z) {
+            if clearings.take(c.x, c.z) {
                 return None;
             }
             let cell = local_index(c.x, c.z);
@@ -1659,14 +1659,113 @@ fn canopy_spots(reg: &Registry, layer: &ObjectLayerDef, seed: u64, n: u16, under
 /// How far round a village its trees thin out, to the forest's density.
 const CLEARING: i32 = 6;
 
-/// Whether a tree at `(x, z)` gives way to a village: inside one's bounds
-/// always, in the band of [`CLEARING`] blocks round them the fewer the
+/// The room round what a village uses, on the ground it leaves wild, where
+/// none of the map's trees stands: round its lanes, its gardens and its
+/// fields, and round its houses.
+const ROOM: f32 = 3.0;
+const HOUSE_ROOM: f32 = 8.0;
+
+/// Whether a tree at `(x, z)`, `d` blocks out of a village's ground, gives
+/// way to it: in the band of [`CLEARING`] blocks round it the fewer the
 /// nearer, so that the forest opens on a ragged edge.
-fn in_clearing(clearings: &[crate::BlockRect], x: i32, z: i32) -> bool {
-    clearings.iter().any(|r| {
-        let d = (r.x0 - x).max(x - (r.x1 - 1)).max(r.z0 - z).max(z - (r.z1 - 1)).max(0);
-        d == 0 || (d < CLEARING && (crate::compose::hash2(x, z, 0x63_6c65_6172) % CLEARING as u32) as i32 >= d)
-    })
+fn thinned(d: i32, x: i32, z: i32) -> bool {
+    d <= 0 || (d < CLEARING && (hash2(x, z, 0x63_6c65_6172) % CLEARING as u32) as i32 >= d)
+}
+
+/// Where the map's trees give way to the villages near a tile.
+#[derive(Default)]
+struct Clearings {
+    /// The bounds of the villages that use the whole of their ground.
+    whole: Vec<BlockRect>,
+    /// The ground of those that leave some of it wild.
+    open: Option<OpenGround>,
+}
+
+impl Clearings {
+    fn near(dim: &crate::world::Dimension, pos: TilePos) -> Clearings {
+        let whole = dim.structures.iter().filter(|s| s.wild.is_empty() && matches!(s.owner, Some(crate::settlements::Item::Village(_)))).map(|s| s.columns()).collect();
+        Clearings { whole, open: OpenGround::near(dim, pos) }
+    }
+
+    fn take(&self, x: i32, z: i32) -> bool {
+        self.whole.iter().any(|r| thinned((r.x0 - x).max(x - (r.x1 - 1)).max(r.z0 - z).max(z - (r.z1 - 1)), x, z)) || self.open.as_ref().is_some_and(|o| o.take(x, z))
+    }
+}
+
+/// The ground round a tile where villages leave some wild (see
+/// [`crate::structures::Structure::wild`]): the map's trees stand there,
+/// off what the villages use and off their own trees.
+struct OpenGround {
+    rect: BlockRect,
+    /// How far each column of `rect`, row by row, is past the room kept
+    /// round what the villages use.
+    past: Vec<f32>,
+    /// Whether a tree of theirs stands over it.
+    trees: Vec<bool>,
+}
+
+impl OpenGround {
+    fn near(dim: &crate::world::Dimension, pos: TilePos) -> Option<OpenGround> {
+        use crate::settlements::Item;
+        let of = &dim.settlements;
+        let village = |s: &crate::structures::Structure| match s.owner? {
+            Item::Village(id) => Some(id),
+            Item::District(id) => of.district(id).map(|(v, _)| v.id),
+            Item::Building(id) => of.building(id).and_then(|b| b.village),
+            Item::Wall(id) => of.wall(id).and_then(|w| w.village),
+        };
+        let open: Vec<crate::settlements::Id> = dim.structures.iter().filter(|s| !s.wild.is_empty()).filter_map(|s| village(s)).collect();
+        if open.is_empty() {
+            return None;
+        }
+        let rect = pos.rect().expand(HOUSE_ROOM as i32 + CLEARING);
+        let (w, d) = (rect.width() as usize, rect.depth() as usize);
+        let (mut used, mut built, mut trees) = (vec![false; w * d], vec![false; w * d], vec![false; w * d]);
+        let mut some = false;
+        for s in dim.structures.iter().filter(|s| !s.columns().intersect(&rect).is_empty() && village(s).is_some_and(|v| open.contains(&v))) {
+            some = true;
+            let house = matches!(s.owner, Some(Item::Building(_)));
+            let wild = s.wild_in(rect);
+            let air: Vec<bool> = s.palette.iter().map(|b| is_nothing(b)).collect();
+            // (Its plants and its earth are no tree.)
+            let low: Vec<bool> = s.palette.iter().map(|b| crate::registry::plant_color(b).is_some() || is_soil(b)).collect();
+            for sec in &s.sections {
+                let (x0, z0) = (sec.pos[0] * 16, sec.pos[2] * 16);
+                if BlockRect::new(x0, z0, x0 + 16, z0 + 16).intersect(&rect).is_empty() {
+                    continue;
+                }
+                for &(i, k) in &sec.blocks {
+                    let [x, _, z] = sec.block(i);
+                    if !rect.contains(x, z) || air.get(k as usize) != Some(&false) {
+                        continue;
+                    }
+                    let c = (z - rect.z0) as usize * w + (x - rect.x0) as usize;
+                    if wild.get(c) == Some(&true) {
+                        trees[c] |= !low[k as usize];
+                    } else if house {
+                        built[c] = true;
+                    } else {
+                        used[c] = true;
+                    }
+                }
+            }
+        }
+        if !some {
+            return None;
+        }
+        let (near, house) = (crate::keep_away::distance_squared(&used, w, d), crate::keep_away::distance_squared(&built, w, d));
+        let past = near.iter().zip(&house).map(|(a, b)| (a.sqrt() - ROOM).min(b.sqrt() - HOUSE_ROOM)).collect();
+        Some(OpenGround { rect, past, trees })
+    }
+
+    fn take(&self, x: i32, z: i32) -> bool {
+        if !self.rect.expand(-1).contains(x, z) {
+            return false;
+        }
+        let w = self.rect.width() as usize;
+        let c = (z - self.rect.z0) as usize * w + (x - self.rect.x0) as usize;
+        thinned(self.past[c].ceil() as i32, x, z) || (0..3).any(|j| (0..3).any(|i| self.trees[c + j * w + i - w - 1]))
+    }
 }
 
 /// The farthest any object of the registry reaches from its anchor.
@@ -1857,6 +1956,59 @@ mod tests {
         crate::ops::set_height(&mut h.edit(&mut w, 0), &wide, 0.0, 0.0, 80.0, crate::ops::Surface::Top);
         h.commit();
         assert!(count(&w) > 100, "where there is room, they stand");
+    }
+
+    /// The map's trees stand among what a village sows on the ground it
+    /// leaves wild, off its lanes, its houses and its own trees; a village
+    /// that uses the whole of its ground has none in its bounds.
+    #[test]
+    fn trees_stand_on_the_ground_a_village_leaves_wild() {
+        use crate::settlements::{Building, BuildingSource, Item, Settlements, structure_of};
+        let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, seed: 5, ..GenParams::default() });
+        w.registry.objects.push(tree());
+        let wide = crate::Brush { radius: 60.0, profile: crate::Profile::Constant, strength: 1.0, ..crate::Brush::default() };
+        let mut layer = ObjectLayerDef::new("Oaks", &[0], &w.registry);
+        layer.soil_only = false;
+        layer.density = 1.0;
+        let n = w.registry.add_object_layer(layer);
+        let mut h = History::default();
+        h.begin("objects", 0);
+        crate::ops::set_height(&mut h.edit(&mut w, 0), &wide, 0.0, 0.0, 80.0, crate::ops::Surface::Top);
+        crate::ops::paint_objects(&mut h.edit(&mut w, 0), &wide, 0.0, 0.0, n, 1);
+        h.commit();
+        let stand = |w: &crate::world::World| -> Vec<(i32, i32)> {
+            let dim = &w.dims[0];
+            let mat = Materializer::new(&w.registry, w.meta.seed, dim.min_y);
+            [TilePos::new(-1, -1), TilePos::new(0, -1), TilePos::new(-1, 0), TilePos::new(0, 0)].iter().flat_map(|&pos| tile_placements(&w.registry, &mat, 1, false, &TileStack::from_above(dim, pos, true).unwrap(), pos)).map(|p| (p.x, p.z)).collect()
+        };
+        let before = stand(&w);
+        // A lane along x among flowers, 81 blocks a side; the crown of a tree
+        // of the village's; a house, a structure of its own.
+        let mut blocks: Vec<([i32; 3], &str)> = (-40..=40).flat_map(|z: i32| (-40..=40).map(move |x| if z.abs() <= 1 { ([x, 79, z], "minecraft:dirt_path") } else { ([x, 80, z], "minecraft:poppy") })).collect();
+        blocks.extend((-22..=-18).flat_map(|z| (-22..=-18).map(move |x| ([x, 84, z], "minecraft:oak_leaves[distance=1,persistent=true]"))));
+        let mut village = structure_of(1, "Village", Item::Village(1), &blocks);
+        village.wild = (-40..=40).filter(|z: &i32| z.abs() > 1).map(|z| [-40, z, 81]).collect();
+        let walls: Vec<([i32; 3], &str)> = (20..=28).flat_map(|z| (20..=28).map(move |x| ([x, 80, z], "minecraft:stone"))).collect();
+        let mut house = Building::new(2, [20, 80, 20], BuildingSource::Structure { asset: "house".into() });
+        house.village = Some(1);
+        let dim = &mut w.dims[0];
+        dim.settlements = std::sync::Arc::new(Settlements { buildings: vec![house], next_id: 3, ..Settlements::default() });
+        dim.structures.push(std::sync::Arc::new(village.clone()));
+        dim.structures.push(std::sync::Arc::new(structure_of(2, "House", Item::Building(2), &walls)));
+        let trees = stand(&w);
+        let off = |v: i32, lo: i32, hi: i32| (lo - v).max(v - hi).max(0);
+        let from = |(x, z): (i32, i32), lo: [i32; 2], hi: [i32; 2]| ((off(x, lo[0], hi[0]).pow(2) + off(z, lo[1], hi[1]).pow(2)) as f32).sqrt();
+        for &t in &trees {
+            assert!(before.contains(&t), "one more at {t:?}");
+            assert!(from(t, [-40, -1], [40, 1]) > ROOM, "on the lane at {t:?}");
+            assert!(from(t, [20, 20], [28, 28]) > HOUSE_ROOM, "against the house at {t:?}");
+            assert!(from(t, [-22, -22], [-18, -18]) > 1.0, "in the village's tree at {t:?}");
+        }
+        let inside = |l: &[(i32, i32)]| l.iter().filter(|t| t.0.abs() <= 40 && t.1.abs() <= 40).count();
+        assert!(inside(&trees) * 2 > inside(&before), "{} of the {} trees left in the village", inside(&trees), inside(&before));
+        village.wild.clear();
+        w.dims[0].structures[0] = std::sync::Arc::new(village);
+        assert_eq!(inside(&stand(&w)), 0, "none where the whole ground is used");
     }
 
     #[test]

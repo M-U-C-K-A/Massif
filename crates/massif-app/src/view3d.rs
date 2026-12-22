@@ -576,6 +576,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         }
         let biome = st.biome.as_deref().and_then(|b| reg.biome_by_id(b)).map_or(plains, |b| b.0);
         let mut looks: Vec<Option<StructureLook>> = vec![None; st.palette.len()];
+        let (wild, sown) = (st.wild_in(area), st.sown());
         for sec in &st.sections {
             let (sx, sz) = (sec.pos[0] * 16, sec.pos[2] * 16);
             if sx + 16 <= x0 || sx >= x0 + w as i32 || sz + 16 <= z0 || sz >= z0 + d as i32 {
@@ -591,9 +592,15 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                 if st.is_air(k) {
                     continue;
                 }
+                // On the ground it leaves wild, a tree standing there keeps
+                // its place among what it sows, as in the export.
+                let c = j as usize * w + i as usize;
+                if wild.get(c) == Some(&true) && sown.get(k as usize) == Some(&true) && blocks[c].iter().any(|b| b.0 == y) {
+                    continue;
+                }
                 let Some(look) = looks.get_mut(k as usize) else { continue };
                 let (color, mat, kind) = *look.get_or_insert_with(|| structure_look(st, k, &s, structure_base, biome, &mut out, cat.as_deref(), models.as_deref()));
-                blocks[j as usize * w + i as usize].push((y, color, mat, kind));
+                blocks[c].push((y, color, mat, kind));
             }
         }
     }

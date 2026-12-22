@@ -1605,6 +1605,7 @@ fn lay_structures(ctx: &ExportContext, x0: i32, z0: i32, blocks: &mut [u16]) -> 
     let (min_y, max_y) = (ctx.min_y, ctx.max_y);
     let mut top = min_y;
     for (s, ids, _) in ctx.structures_in(x0, z0) {
+        let (wild, sown) = (s.wild_in(BlockRect::new(x0, z0, x0 + 16, z0 + 16)), s.sown());
         for sec in s.sections_at(x0 >> 4, z0 >> 4) {
             let y0 = sec.pos[1] * 16;
             if y0 + 16 <= min_y || y0 >= max_y {
@@ -1620,6 +1621,11 @@ fn lay_structures(ctx: &ExportContext, x0: i32, z0: i32, blocks: &mut [u16]) -> 
                     continue;
                 }
                 let at = (((y - min_y) as usize) << 8) | (i & 255) as usize;
+                // On the ground it leaves wild, a tree standing there keeps
+                // its place among what it sows.
+                if wild.get((i & 255) as usize) == Some(&true) && sown.get(k as usize) == Some(&true) && (ctx.first_object..ctx.first_ore).contains(&blocks[at]) {
+                    continue;
+                }
                 // A block that can hold water does, set in still water.
                 let wet = if s.waterlog && blocks[at] == ctx.water && !ctx.lava { ctx.waterlogged.binary_search_by_key(&state, |w| w.0).ok().map(|k| ctx.waterlogged[k].1) } else { None };
                 blocks[at] = wet.unwrap_or(state);

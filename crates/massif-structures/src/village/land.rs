@@ -1936,8 +1936,10 @@ fn lay_parcel(p: &mut Pen, v: &Parcel) {
 /// The ground between: worn by the doors and where people cut across,
 /// overgrown along the fences and walls and away from the lanes, trees
 /// where they have room, what a house keeps outside against its walls; all
-/// of it thinner away from the houses.
-fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], avenue: &[ObjectDef]) {
+/// of it thinner away from the houses. Returns the ground left wild, in rows
+/// (see [`massif_core::structures::Structure::wild`]): none of the columns
+/// `laid` before the land.
+fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], avenue: &[ObjectDef], laid: &[bool]) -> Vec<[i32; 3]> {
     let g = p.c.g;
     let placed = village.placed;
     let n = g.len();
@@ -2108,7 +2110,9 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
         let y = p.c.floor[i] + up;
         (1..4).filter_map(|d| p.b.get([x - s[0] * d, y, z - s[1] * d])).find(|b| *b != "minecraft:air" && massif_core::registry::plant_color(b).is_none()).is_some_and(|b| b.contains("glass"))
     };
-    let store = |p: &mut Pen, i: usize, what: &str, axis: &str| {
+    let mut outside = vec![false; n];
+    let mut store = |p: &mut Pen, i: usize, what: &str, axis: &str| {
+        outside[i] = true;
         p.set(i, 1, "minecraft:air");
         p.soil(i, "minecraft:coarse_dirt");
         match what {
@@ -2183,6 +2187,7 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
             let spot: Vec<usize> = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().filter_map(|(a, b)| g.idx(x + dx + a, z + dz + b)).filter(|&j| ready(p, j) && !taken[j] && !p.c.is(j, VERGE) && p.c.floor[j] == p.c.floor[i]).collect();
             if spot.len() == 4 {
                 for (k, &j) in spot.iter().enumerate() {
+                    outside[j] = true;
                     p.set(j, 0, "minecraft:spruce_slab[type=top,waterlogged=false]");
                     p.set(j, 1, if k == 0 || k == 3 { "minecraft:hay_block[axis=x]" } else { "minecraft:air" });
                 }
@@ -2191,6 +2196,30 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
             }
         }
     }
+    // The ground left wild: neither built on nor worked, no way over it,
+    // nothing kept there. (A few blocks round the area too, for the
+    // branches of the trees at its rim.)
+    let wild = |x: i32, z: i32| match g.idx(x, z) {
+        Some(i) => !p.c.is(i, ROAD | DOOR | BUILT | KEPT) && !laid[i] && !taken[i] && !fence[i] && !track[i] && feet[i] == 0.0 && !outside[i],
+        None => !village.roads.contains_key(&(x, z)) && !village.kept.contains(&(x, z)),
+    };
+    const BRANCHES: i32 = 8;
+    let mut rows: Vec<[i32; 3]> = Vec::new();
+    for z in g.z0 - BRANCHES..g.z0 + g.h + BRANCHES {
+        let mut from = None;
+        for x in g.x0 - BRANCHES..=g.x0 + g.w + BRANCHES {
+            let on = x < g.x0 + g.w + BRANCHES && wild(x, z);
+            match from {
+                None if on => from = Some(x),
+                Some(x0) if !on => {
+                    rows.push([x0, z, x - x0]);
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    rows
 }
 
 /// Trees of the kinds named, a few of each, at `size` of the game's.
@@ -2210,13 +2239,17 @@ fn saplings(kinds: &[String], each: u64, size: f32) -> Vec<ObjectDef> {
 }
 
 /// Lay a village's land: once its buildings, its roads and its props are.
-pub fn lay(b: &mut Builder, ground: &dyn Ground, v: &Village, land: &Land, style: &LandStyle) {
+/// Returns the ground it leaves wild, in rows (see
+/// [`massif_core::structures::Structure::wild`]).
+pub fn lay(b: &mut Builder, ground: &dyn Ground, v: &Village, land: &Land, style: &LandStyle) -> Vec<[i32; 3]> {
     let c = Ctx::new(ground, v.area, v.placed, v.props, v.roads, v.kept, v.seed);
     let mut way: Vec<bool> = (0..c.g.len()).map(|i| c.is(i, ROAD | DOOR)).collect();
     for i in land.tracks.iter().filter_map(|q| c.g.idx(q[0], q[1])) {
         way[i] = true;
     }
     let mut p = Pen { b, c: &c, style, way: &way };
+    // (A road's shoulders, a bench, a hay bale.)
+    let laid: Vec<bool> = (0..c.g.len()).map(|i| (-1..3).any(|k| p.get(i, k).is_some())).collect();
     let fruit = saplings(&style.fruit, 3, 0.7);
     let trees = saplings(&style.trees, 3, 1.0);
     for f in &land.parcels {
@@ -2226,7 +2259,7 @@ pub fn lay(b: &mut Builder, ground: &dyn Ground, v: &Village, land: &Land, style
     for g in &land.gardens {
         lay_garden(&mut p, g, &fruit);
     }
-    lay_between(&mut p, land, v, &trees, &saplings(&style.avenue, 4, 1.0));
+    lay_between(&mut p, land, v, &trees, &saplings(&style.avenue, 4, 1.0), &laid)
 }
 
 #[cfg(test)]
@@ -2446,9 +2479,23 @@ mod tests {
                 }
             }
         }
-        for c in s.land.gardens.iter().flat_map(|g| &g.cells).chain(s.land.parcels.iter().flat_map(|p| p.cells.iter().chain(&p.balk))).chain(&s.land.tracks) {
+        let used: HashSet<[i32; 2]> = s.land.gardens.iter().flat_map(|g| &g.cells).chain(s.land.parcels.iter().flat_map(|p| p.cells.iter().chain(&p.balk))).chain(&s.land.tracks).copied().collect();
+        for c in &used {
             if !s.area.contains(c[0], c[1]) {
                 out.push(format!("out of the area at {c:?}"));
+            }
+        }
+        // The ground left wild, where the map's own trees and plants grow:
+        // none that is used, and nothing kept there.
+        let r = b.structure.columns();
+        let wild = b.structure.wild_in(r);
+        let left = |x: i32, z: i32| wild.get(((z - r.z0) * r.width() + x - r.x0) as usize) == Some(&true);
+        for (x, z) in used.iter().map(|c| (c[0], c[1])).chain(s.roads.cells(&s.area).into_keys()).filter(|c| r.contains(c.0, c.1) && left(c.0, c.1)) {
+            out.push(format!("used ground left wild at {x} {z}"));
+        }
+        for (&[x, y, z], state) in l.blocks.iter().filter(|(q, _)| left(q[0], q[2])) {
+            if ["farmland", "water[", "hay_block", "barrel", "composter", "cauldron", "_gate", "lantern", "_planks"].iter().any(|k| state.contains(k)) {
+                out.push(format!("{state} on ground left wild at {x} {y} {z}"));
             }
         }
         out
@@ -2521,6 +2568,15 @@ mod tests {
         }
     }
 
+    /// The share of its area village `b` leaves wild.
+    fn wild_share(s: &Stages, b: &crate::vanilla::Built) -> f32 {
+        let [x0, z0, x1, z1] = s.area.rect;
+        let r = BlockRect::new(x0, z0, x1, z1);
+        let wild = b.structure.wild_in(r);
+        let inside: Vec<bool> = (r.z0..r.z1).flat_map(|z| (r.x0..r.x1).map(move |x| (x, z))).map(|(x, z)| s.area.contains(x, z)).collect();
+        wild.iter().zip(&inside).filter(|(w, i)| **w && **i).count() as f32 / inside.iter().filter(|i| **i).count().max(1) as f32
+    }
+
     /// On flat land, on gentle and steep slopes and by a stream, in an Area
     /// painted or not, the land of the two packs' villages holds in the
     /// game: crops on farmland that has water within 4 blocks, no pond,
@@ -2537,8 +2593,10 @@ mod tests {
                     let (s, b) = village(theme, ground, painted, Params::default());
                     let (gardens, fields) = (s.land.gardens.len(), s.land.parcels.len());
                     let of = |c: &str| s.land.parcels.iter().filter(|p| p.crop == c).count();
-                    eprintln!("{}, {land}, painted {painted}: {} buildings, {gardens} gardens, {fields} fields ({} terraces, {} flooded), {} of track", theme.pack, s.buildings.placed.len(), s.land.parcels.iter().filter(|p| p.level.is_some()).count(), of("flooded"), s.land.tracks.len());
+                    let wild = wild_share(&s, &b);
+                    eprintln!("{}, {land}, painted {painted}: {} buildings, {gardens} gardens, {fields} fields ({} terraces, {} flooded), {} of track, {:.0} % left wild", theme.pack, s.buildings.placed.len(), s.land.parcels.iter().filter(|p| p.level.is_some()).count(), of("flooded"), s.land.tracks.len(), wild * 100.0);
                     assert!(gardens >= 8 && fields >= 6, "{}, {land}: {gardens} gardens, {fields} fields", theme.pack);
+                    assert!((0.05..0.95).contains(&wild), "{}, {land}: {:.0} % left wild", theme.pack, wild * 100.0);
                     let w = wrong(&s, &b, ground);
                     report.extend(w.iter().take(6).map(|e| format!("{}, {land}, painted {painted}: {e}", theme.pack)));
                     if w.len() > 6 {

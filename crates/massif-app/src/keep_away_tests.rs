@@ -44,6 +44,7 @@ fn fence(posts: &[(i32, i32, i32)]) -> Structure {
         recipe: None,
         ground: Vec::new(),
         owner: None,
+        wild: Vec::new(),
     }
 }
 
