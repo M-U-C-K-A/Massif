@@ -1578,17 +1578,17 @@ fn houses_of_a_village_changed_by_hand_are_kept_when_it_is_built_again() {
     assert!(s.building(left).is_none(), "the others built again");
 }
 
-/// Two built villages moved together are both built again where they now
-/// are, in the step of the move: one step to undo.
-#[test]
-fn villages_moved_together_are_all_built_again() {
-    let dir = std::env::temp_dir().join(format!("massif-village-pair-{}", std::process::id()));
+/// Two villages of the test pack side by side, the first twice as wide as
+/// deep, built (both asked for at once, built in turn): the harness, the
+/// pack's folder and their ids.
+fn two_built_villages(name: &str) -> (Harness<'static, MassifApp>, std::path::PathBuf, Vec<massif_core::settlements::Id>) {
+    let dir = std::env::temp_dir().join(format!("massif-village-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     massif_structures::village::testpack::write_pack(&dir).unwrap();
     let mut h = app(Tool::VillagePlan);
     h.state_mut().tools.settle.village_pack = format!("folder:{}", dir.display());
-    drag(&mut h, (40.0, 40.0), (160.0, 160.0));
-    drag(&mut h, (220.0, 40.0), (340.0, 160.0));
+    drag(&mut h, (100.0, 100.0), (280.0, 190.0));
+    drag(&mut h, (320.0, 100.0), (440.0, 220.0));
     let ids: Vec<massif_core::settlements::Id> = settlements(&h).villages.iter().map(|v| v.id).collect();
     assert_eq!(ids.len(), 2);
     {
@@ -1599,8 +1599,32 @@ fn villages_moved_together_are_all_built_again() {
         assert_eq!(app.tools.village.rt.queued(), ids.iter().map(|v| Some(*v)).collect::<Vec<_>>(), "both asked for, in turn");
     }
     settle_jobs(&mut h, 240);
-    let built = |h: &Harness<'_, MassifApp>, v| h.state().doc.dimension().structures.iter().find(|st| st.owner == Some(Item::Village(v))).map(|st| (**st).clone());
-    let first: Vec<u32> = ids.iter().map(|v| built(&h, *v).expect("built").id).collect();
+    (h, dir, ids)
+}
+
+/// The structure village `v` built, if any.
+fn structure_of(h: &Harness<'_, MassifApp>, v: massif_core::settlements::Id) -> Option<massif_core::structures::Structure> {
+    h.state().doc.dimension().structures.iter().find(|st| st.owner == Some(Item::Village(v))).map(|st| (**st).clone())
+}
+
+/// Each of villages `ids` built again (its structure no longer `first`)
+/// inside its outline as it now is.
+fn built_again_where_they_are(h: &Harness<'_, MassifApp>, ids: &[massif_core::settlements::Id], first: &[u32]) {
+    let s = settlements(h);
+    for (k, v) in ids.iter().enumerate() {
+        let st = structure_of(h, *v).expect("built again");
+        let inside = share_inside(&st, &s.village(*v).unwrap().outline);
+        eprintln!("village {v}: structure {} → {}, {inside:.3} inside its outline", first[k], st.id);
+        assert!(st.id != first[k] && inside > 0.97, "village {v} built again where it now is");
+    }
+}
+
+/// Two built villages moved together are both built again where they now
+/// are, in the step of the move: one step to undo.
+#[test]
+fn villages_moved_together_are_all_built_again() {
+    let (mut h, dir, ids) = two_built_villages("pair");
+    let first: Vec<u32> = ids.iter().map(|v| structure_of(&h, *v).expect("built").id).collect();
     let steps = h.state().doc.history.undo_count();
     {
         let app = h.state_mut();
@@ -1610,14 +1634,55 @@ fn villages_moved_together_are_all_built_again() {
         crate::settlements_ui::release(&mut app.doc, &mut app.tools);
     }
     settle_jobs(&mut h, 240);
-    let s = settlements(&h);
-    for (k, v) in ids.iter().enumerate() {
-        let st = built(&h, *v).expect("built again");
-        let inside = share_inside(&st, &s.village(*v).unwrap().outline);
-        eprintln!("village {v}: structure {} → {}, {inside:.3} inside its outline moved", first[k], st.id);
-        assert!(st.id != first[k] && inside > 0.97, "village {v} built again where it now is");
-    }
+    built_again_where_they_are(&h, &ids, &first);
     assert_eq!(h.state().doc.history.undo_count(), steps + 1, "one step");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A village turned with R, and villages spread with the Spread button,
+/// turn and spread as with the box's handles: their outlines and steps,
+/// built again where they now are (only their houses turned or spread
+/// before, their outlines left as they were).
+#[test]
+fn villages_turned_by_key_or_spread_by_button_are_built_again() {
+    let (mut h, dir, ids) = two_built_villages("turned");
+    let outline = |h: &Harness<'_, MassifApp>, v| settlements(h).village(v).unwrap().outline.clone();
+    let wide = |o: &[[i32; 2]]| o.iter().map(|p| p[0]).max().unwrap() - o.iter().map(|p| p[0]).min().unwrap();
+    let o0 = outline(&h, ids[0]);
+    let first: Vec<u32> = ids.iter().map(|v| structure_of(&h, *v).expect("built").id).collect();
+    // R over the map, the first selected.
+    {
+        let app = h.state_mut();
+        app.tools.select(Tool::Selection);
+        app.tools.settle.selected = vec![Item::Village(ids[0])];
+    }
+    h.run_steps(2);
+    let p = screen_of(&h, 190.0, 145.0);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(2);
+    key(&mut h, egui::Key::R);
+    h.run_steps(2);
+    settle_jobs(&mut h, 240);
+    let turned = outline(&h, ids[0]);
+    eprintln!("turned with R: {} → {} blocks across", wide(&o0), wide(&turned));
+    assert!(wide(&turned) + 60 < wide(&o0), "its outline turned");
+    built_again_where_they_are(&h, &ids[..1], &first[..1]);
+    // Both, spread with the button.
+    let first: Vec<u32> = ids.iter().map(|v| structure_of(&h, *v).expect("built").id).collect();
+    let (o0, o1) = (outline(&h, ids[0]), outline(&h, ids[1]));
+    h.state_mut().tools.settle.selected = ids.iter().map(|v| Item::Village(*v)).collect();
+    h.run_steps(3);
+    h.get_by_label_contains("Spread").scroll_to_me();
+    h.run_steps(30);
+    h.get_by_label_contains("Spread").click();
+    h.run_steps(2);
+    settle_jobs(&mut h, 240);
+    for (v, o) in ids.iter().zip([&o0, &o1]) {
+        let now = outline(&h, *v);
+        eprintln!("village {v}: {} → {} blocks across", wide(o), wide(&now));
+        assert!(wide(&now) > wide(o) + 10, "its outline spread");
+    }
+    built_again_where_they_are(&h, &ids, &first);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

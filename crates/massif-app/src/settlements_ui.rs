@@ -851,24 +851,8 @@ pub fn transformed(doc: &Document, tools: &ToolState) -> Option<Settlements> {
                 shift_mark(m, dx, dz);
             }
         }
-        // A village selected: its outline and steps, built again on
-        // release; buildings alone otherwise.
-        Gesture::Spread { from, now, .. } => {
-            let f = (now / from).clamp(0.25, 4.0);
-            for v in villages_of(sel).into_iter().filter(|v| !s.is_locked(Item::Village(*v))).collect::<Vec<_>>() {
-                s.scale_village(v, f);
-            }
-            let alone: Vec<Item> = sel.iter().copied().filter(|i| !matches!(i, Item::Village(_))).collect();
-            s.spread(&buildings_of(&s, &alone), f);
-        }
-        Gesture::Rotate { from, now, .. } => {
-            let turns = quarter_turns(*from, *now);
-            for v in villages_of(sel).into_iter().filter(|v| !s.is_locked(Item::Village(*v))).collect::<Vec<_>>() {
-                s.turn_village(v, turns);
-            }
-            let alone: Vec<Item> = sel.iter().copied().filter(|i| !matches!(i, Item::Village(_))).collect();
-            s.rotate(&buildings_of(&s, &alone), turns);
-        }
+        Gesture::Spread { from, now, .. } => turn_and_spread(&mut s, sel, 0, (now / from).clamp(0.25, 4.0)),
+        Gesture::Rotate { from, now, .. } => turn_and_spread(&mut s, sel, quarter_turns(*from, *now), 1.0),
         _ => return None,
     }
     // Moved buildings sit on the land where they land, their foundation
@@ -881,6 +865,50 @@ pub fn transformed(doc: &Document, tools: &ToolState) -> Option<Settlements> {
         }
     }
     Some(s)
+}
+
+/// The selection `sel` turned `turns` quarters about its centre and spread
+/// from it by `f` (1: as it is), by the box's handles, a key or a button
+/// alike: a village selected, its outline, steps and buildings (built
+/// again where it now is, see `commit_moved`); buildings alone otherwise.
+fn turn_and_spread(s: &mut Settlements, sel: &[Item], turns: u8, f: f64) {
+    let villages: Vec<Id> = villages_of(sel).into_iter().filter(|v| !s.is_locked(Item::Village(*v))).collect();
+    for &v in &villages {
+        if (f - 1.0).abs() > 1e-9 {
+            s.scale_village(v, f);
+        }
+        if !turns.is_multiple_of(4) {
+            s.turn_village(v, turns);
+        }
+    }
+    // (Not twice those of a village turned with it.)
+    let alone: Vec<Item> = sel.iter().copied().filter(|i| !matches!(i, Item::Village(_))).collect();
+    let ids: Vec<Id> = buildings_of(s, &alone).into_iter().filter(|id| s.building(*id).is_none_or(|b| b.village.is_none_or(|v| !villages.contains(&v)))).collect();
+    if (f - 1.0).abs() > 1e-9 {
+        s.spread(&ids, f);
+    }
+    if !turns.is_multiple_of(4) {
+        s.rotate(&ids, turns);
+    }
+}
+
+/// Make `after` the dimension's settlements, as one step to undo `label`:
+/// each village built from its pack whose outline or steps it moves is
+/// built again where it now is, its building joining that step.
+fn commit_moved(doc: &mut Document, tools: &mut ToolState, label: &str, after: Settlements) -> bool {
+    let before = doc.dimension().settlements.clone();
+    let moved: Vec<Id> = after.villages.iter().filter(|v| before.village(v.id).is_some_and(|b| b.outline != v.outline || b.marks != v.marks)).map(|v| v.id).collect();
+    let done = commit(doc, label, after);
+    for vid in moved {
+        if doc.dimension().structures.iter().any(|st| st.owner == Some(Item::Village(vid))) {
+            if let Some(step) = doc.history.last_id() {
+                tools.settle.join.retain(|(v, _)| *v != vid);
+                tools.settle.join.push((vid, step));
+            }
+            build_village(doc, tools, vid);
+        }
+    }
+    done
 }
 
 /// Mark `m` moved by `dx`, `dz` blocks.
@@ -952,19 +980,7 @@ pub fn release(doc: &mut Document, tools: &mut ToolState) -> Feedback {
             };
             // A village built from its pack and moved is built again where
             // it now is.
-            let before = doc.dimension().settlements.clone();
-            let moved: Vec<Id> = after.villages.iter().filter(|v| before.village(v.id).is_some_and(|b| b.outline != v.outline || b.marks != v.marks)).map(|v| v.id).collect();
-            let done = commit(doc, label, after);
-            for vid in moved {
-                if doc.dimension().structures.iter().any(|st| st.owner == Some(Item::Village(vid))) {
-                    if let Some(step) = doc.history.last_id() {
-                        tools.settle.join.retain(|(v, _)| *v != vid);
-                        tools.settle.join.push((vid, step));
-                    }
-                    build_village(doc, tools, vid);
-                }
-            }
-            done.then(|| label.to_owned())
+            commit_moved(doc, tools, label, after).then(|| label.to_owned())
         }
     }
 }
@@ -1500,8 +1516,9 @@ pub fn keys(ctx: &egui::Context, doc: &mut Document, tools: &mut ToolState, hove
             }
             if (turn > 0 || r_key) && !tools.settle.selected.is_empty() {
                 let mut s = current(doc);
-                s.rotate(&buildings_of(&s, &tools.settle.selected), if turn > 0 { turn } else { 1 });
-                commit(doc, tr!("Turn"), s);
+                let sel = tools.settle.selected.clone();
+                turn_and_spread(&mut s, &sel, if turn > 0 { turn } else { 1 }, 1.0);
+                commit_moved(doc, tools, tr!("Turn"), s);
                 return Some(tr!("Turned a quarter").into());
             }
             if copy || cut {
@@ -2488,6 +2505,8 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
     }
     let mut next = s.clone();
     let mut label: Option<&str> = None;
+    // (Turned or spread: its villages built again where they now are.)
+    let mut regrow = false;
     if let [item] = sel[..] {
         match item {
             Item::Building(id) => {
@@ -2772,16 +2791,16 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
         let ids = buildings_of(&next, &sel);
         ui.horizontal_wrapped(|ui| {
             if button(ui, theme::with_icon(Icon::RotateCw, tr!("Turn"))).clicked() {
-                next.rotate(&ids, 1);
-                label = Some(tr!("Turn"));
+                turn_and_spread(&mut next, &sel, 1, 1.0);
+                (label, regrow) = (Some(tr!("Turn")), true);
             }
             if button(ui, theme::with_icon(Icon::Expand, tr!("Spread"))).on_hover_text(tr!("Further apart; the box's corners spread them by hand")).clicked() {
-                next.spread(&ids, 1.25);
-                label = Some(tr!("Spread"));
+                turn_and_spread(&mut next, &sel, 0, 1.25);
+                (label, regrow) = (Some(tr!("Spread")), true);
             }
             if button(ui, theme::with_icon(Icon::Scaling, tr!("Gather"))).clicked() {
-                next.spread(&ids, 0.8);
-                label = Some(tr!("Gather"));
+                turn_and_spread(&mut next, &sel, 0, 0.8);
+                (label, regrow) = (Some(tr!("Gather")), true);
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -2858,6 +2877,9 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
             // cells, its turn) stays as it was.
             match runs_into(&s, &next) {
                 Some((a, o)) => said = Some(tr!("No room: {a} would run into {b}", a = name_of(&next, a), b = name_of(&next, o))),
+                None if regrow => {
+                    commit_moved(doc, tools, l, next);
+                }
                 None => {
                     commit(doc, l, next);
                 }

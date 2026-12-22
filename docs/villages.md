@@ -219,15 +219,18 @@ takes it away. Selection still selects anything.
   Let go, it is built again where it now is, and the gesture and the
   building again are one step to undo. Its houses moved by hand are built
   again with it when it is grown or turned (those locked stay).
-- **R** (or **Shift R**) turns the selection a quarter; **⌘C** / **⌘V**
-  copy and paste it; **Delete** deletes it; **Escape** lets it go.
+- **R** (or **Shift R**) turns the selection a quarter, a village selected
+  as the round handle does; **⌘C** / **⌘V** copy and paste it; **Delete**
+  deletes it; **Escape** lets it go.
 - With one house selected, Tool Settings shows its name, type, seed
   (**Reroll** draws another), **Locked** and **Building Designer…**; one
   building of a game village shows **Another building**, the variants of
   its pack to swap it for, and **As drawn** to put it back. A structure selected shows
   **Draw it again** and **Take it away**, a game village its size and
-  roads. With several, what they share: **Turn**, **Spread**, **Gather**,
-  **Lock all**, **Unlock all**.
+  roads. With several, what they share: **Turn**, **Spread**, **Gather**
+  (a village among them turned or grown as by the box's handles, built
+  again where it now is, several built in turn), **Lock all**, **Unlock
+  all**.
 - A locked building or village is not moved, turned, changed or deleted.
 - A building's type, cells or turn changed so that it would run into its
   neighbour (its walls or its roof's eaves) stays as it was, the panel

@@ -21,3 +21,7 @@ A house of a village whose type, wealth or seed is changed in its settings now s
 **Villages moved together are all built again**
 
 Built villages selected and moved, grown or turned together are now all built again where they stand, one after the other, and Undo takes the move and their building back in one step. Before, only the last one was built again.
+
+**R, Turn, Spread and Gather move a village whole**
+
+A village selected and turned with R, or with Turn, Spread or Gather among several, now turns or grows as with the handles of its box: its outline, rallying point, roads and zones with its houses, built again where it now is. Before, only its houses turned or moved apart, its outline left as it was.
