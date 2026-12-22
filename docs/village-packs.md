@@ -156,17 +156,53 @@ optional.
 | `types.<type>.near` | Placed near a building of that type (a forge near the market). Ignored when the pack has no such type. |
 | `types.<type>.prefer` | `"high_ground"`: on the highest plots (a manor). |
 | `types.<type>.place` | `"middle"`: in the middle of the first square, at the land's height there, rather than on a plot (a fountain); market stalls keep clear of it. |
-| `types.<type>.field` | Each keeps a field behind it, away from the road: its side from and to, in blocks, and the crops drawn from (`wheat`, `carrots`, `potatoes`, `beetroots`). |
+| `types.<type>.field` | In a village not laid out from steps, each keeps a field behind it, away from the road: its side from and to, in blocks, and the crops drawn from (`wheat`, `carrots`, `potatoes`, `beetroots`). |
 | `types.<type>.entrance` | The side its schematics' entrance is on, if not south. |
 | `types.<type>.files.<file>` | One schematic's own `entrance`, `weight` (how often it comes up, 1 by default) and, for a mill, `water`. |
 | `props.along_roads` | The props set along the roads, the first the most often (lampposts). |
 | `props.near` | The props set beside the buildings of a type. |
 | `roads.main`, `roads.side` | The blocks of the main and side roads with their weights, their `edges`' blocks if they differ, and their width. Default: the game's dirt path, 3 and 2 wide. |
 | `roads.square` | A paving: its `width` is the squares' (5 to 31 blocks, default 9; the buildings of the centre stand two blocks off its edge and the market stalls on it, in rows along one or two of its free sides: on one line, two blocks between their plinths, facing its middle, never within four blocks of a door, on a lane or in its middle, a stall left out rather than crowded; those sides keep the stalls' room, the lanes going round it; it is laid level at its middle's height and edged all round with its `edges`); its `blocks` and `edges` cover the squares, then the streets out of them for `reach` blocks from a square's middle (default 14), fading into the roads' own blocks over `fade` more (default 12). Where a paved street climbs, a slab of its block makes the step; moss grows here and there in it. With a paving, the edges of the roads are ragged and the market stalls stand on low stone-brick plinths edged with slabs. Default: none. |
-| `gardens` | `true`: flower beds and bushes along the walls of the buildings, clear of the doors and roads, and patches of moss a block further out. Default: `false`. |
+| `land` | The gardens, the fields and the ground between the houses of a village laid out from its steps (see [The land](#the-land)); `false` leaves the land as it is. |
+| `gardens` | `true`: in a village not laid out from steps, flower beds and bushes along the walls of the buildings, clear of the doors and roads, and patches of moss a block further out. Default: `false`. |
 | `foundation` | The layers under the floor of a building with no door found, if not 3. |
 | `villagers` | Villagers per house (0 for none). |
 | `walls` | Walls without pieces of their own: their height, their block, a tower every so many blocks. |
+
+## The land
+
+`"land"` says what grows round the houses of a village laid out from its
+steps. Every part is optional: one left out is Massif's own, a temperate
+country's. Weights say how often each comes up beside the others.
+
+```json
+"land": {
+  "paddies": true,
+  "petals": true,
+  "fences": { "bamboo_fence": 4, "azalea_leaves": 3, "andesite_wall": 2, "": 3 },
+  "gardens": { "beds": 6, "flowers": 2, "orchard": 3, "pond": 4, "yard": 1 },
+  "crops": { "carrots": 3, "potatoes": 2, "beetroots": 3, "herbs": 2 },
+  "fields": { "rice": 11, "flooded": 3, "ripe": 2, "stubble": 1 },
+  "last_fields": { "fallow": 5, "hay": 4, "stubble": 1 },
+  "trees": ["pine", "birch", "willow", "oak"],
+  "avenue": ["cherry"]
+}
+```
+
+| Key | What it says |
+|---|---|
+| `fences` | What closes a garden: a fence, a wall, leaves for a hedge, `""` for nothing. |
+| `gardens` | What fills one: `beds`, `flowers`, `orchard`, `pond`, `yard`. |
+| `crops` | What its beds grow: `wheat`, `carrots`, `potatoes`, `beetroots`, `pumpkins`, `melons`, `berries`, `herbs`. |
+| `flowers`, `tall_flowers` | Its flowers, and those two blocks high. |
+| `fruit`, `trees`, `avenue` | The trees of its gardens, of the ground between, and those along its main lane and round the buildings of its centre: Massif's species (`oak`, `birch`, `cherry`, `pine`, `willow`…). |
+| `petals` | `true`: pink petals under its trees. |
+| `paddies` | `true`: its fields are flooded terraces rather than strips on the land. |
+| `fields` | What its fields grow: `wheat`, `carrots`, `potatoes`, `beetroots`, `pumpkins`, `melons`, `hay`, `fallow`, `ploughed`, `stubble`; with `paddies`: `rice`, `flooded`, `ripe`, `stubble`, `fallow`, `hay`. |
+| `last_fields` | What the last ones before the open country grow, never flooded. |
+| `earth`, `tracks`, `stones` | The blocks of the ground worn by feet, of the tracks to the fields, and of the stones round ponds and under high terraces. |
+
+The village check names what Massif does not know there.
 
 ## How many of a type
 

@@ -348,6 +348,23 @@ const MANIFEST: &str = r##"{
     }
   },
   "gardens": true,
+  "land": {
+    "paddies": true,
+    "petals": true,
+    "fences": { "bamboo_fence": 4, "spruce_fence": 2, "azalea_leaves": 3, "oak_leaves": 1, "andesite_wall": 2, "": 3 },
+    "gardens": { "beds": 6, "flowers": 2, "orchard": 3, "pond": 4, "yard": 1 },
+    "crops": { "carrots": 3, "potatoes": 2, "beetroots": 3, "herbs": 2, "pumpkins": 1, "wheat": 1 },
+    "flowers": ["allium", "azure_bluet", "pink_tulip", "white_tulip", "lily_of_the_valley", "oxeye_daisy", "cornflower"],
+    "tall_flowers": ["peony", "lilac"],
+    "fruit": ["oak", "pine", "birch", "oak", "pine", "birch", "beech", "cherry"],
+    "trees": ["pine", "birch", "willow", "pine", "beech", "oak", "pine", "cherry"],
+    "avenue": ["cherry"],
+    "fields": { "rice": 11, "flooded": 3, "ripe": 2, "stubble": 1 },
+    "last_fields": { "fallow": 5, "hay": 4, "stubble": 1 },
+    "earth": { "dirt_path": 5, "coarse_dirt": 2 },
+    "tracks": { "dirt_path": 7, "coarse_dirt": 2 },
+    "stones": { "andesite": 4, "stone": 2, "mossy_cobblestone": 3, "cobblestone": 1 }
+  },
   "layout": {
     "version": 1,
     "reach": 80,

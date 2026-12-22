@@ -976,7 +976,7 @@ fn gardens_off_lays_no_fenced_garden() {
     let plan: Plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
     let gardens = |g: Option<bool>| {
         let req = request(th, rect, &inside, Params { density: 0.7, gardens: g, plan: Some(Box::new(plan.clone())), ..Params::default() });
-        stages(None, &ground, &req).unwrap().0.buildings.gardens.len()
+        stages(None, &ground, &req).unwrap().0.land.gardens.len()
     };
     let (on, off) = (gardens(None), gardens(Some(false)));
     assert!(on > 0 && off == 0, "{on} gardens as the pack says, {off} with Gardens off");
@@ -1215,8 +1215,8 @@ fn a_japanese_village_fits_the_hills() {
 }
 
 /// A Medieval village as laid, block by block: every glass pane between
-/// two walls joins those two and no other side, whichever way its building
-/// turned.
+/// two walls of its building joins those two and no other side, whichever
+/// way the building turned.
 #[test]
 fn a_built_village_s_panes_run_along_their_walls() {
     use super::plan::Plan;
@@ -1232,25 +1232,33 @@ fn a_built_village_s_panes_run_along_their_walls() {
     let req = request(th, rect, &inside, Params { density: 0.7, plan: Some(Box::new(plan)), ..Params::default() });
     let built = build(None, &ground, &req).unwrap();
     let s = &built.structure;
-    let mut world: std::collections::HashMap<[i32; 3], String> = std::collections::HashMap::new();
+    // The buildings' own blocks, each with its building's number. (What the
+    // land grows or keeps against a house, a tall flower or its wood, is no
+    // wall a pane is set in: taken for one, a pane with a table behind it
+    // seemed to stand between two walls the other way.)
+    let mut world: std::collections::HashMap<[i32; 3], (usize, String)> = std::collections::HashMap::new();
     let r = s.columns();
     let mut col = Vec::new();
     for z in r.z0..r.z1 {
         for x in r.x0..r.x1 {
             s.column(x, z, &mut col);
             for &(y, k) in &col {
-                world.insert([x, y, z], s.palette[k as usize].clone());
+                let p = [x, y, z];
+                let of = s.pieces.iter().position(|b| (0..3).all(|a| p[a] >= b.min[a] && p[a] <= b.max[a]));
+                if let Some(of) = of.filter(|_| !built.land.contains(&p)) {
+                    world.insert(p, (of, s.palette[k as usize].clone()));
+                }
             }
         }
     }
     let prop = |st: &str, key: &str| st.split_once('[').and_then(|(_, r)| r.trim_end_matches(']').split(',').find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == key).map(|(_, v)| v.to_owned())));
     let mut bad = Vec::new();
     let mut seen = 0;
-    for (p, st) in &world {
+    for (p, (of, st)) in &world {
         if !st.starts_with("minecraft:glass_pane") {
             continue;
         }
-        let wall = |dx: i32, dz: i32| world.get(&[p[0] + dx, p[1], p[2] + dz]).is_some_and(|o| !o.contains("air") && !o.contains("trapdoor") && !o.contains("pane") && !o.contains("door") && !o.contains("tulip") && !o.contains("poppy") && !o.contains("cornflower") && !o.contains("bluet") && !o.contains("torch"));
+        let wall = |dx: i32, dz: i32| world.get(&[p[0] + dx, p[1], p[2] + dz]).filter(|o| o.0 == *of).is_some_and(|(_, o)| !o.contains("air") && !o.contains("trapdoor") && !o.contains("pane") && !o.contains("door") && !o.contains("tulip") && !o.contains("poppy") && !o.contains("cornflower") && !o.contains("bluet") && !o.contains("torch") && massif_core::registry::plant_color(o).is_none());
         let (ax, az) = (wall(1, 0) && wall(-1, 0), wall(0, 1) && wall(0, -1));
         if ax == az {
             continue;
@@ -1261,7 +1269,8 @@ fn a_built_village_s_panes_run_along_their_walls() {
         // as the game joins it.
         let ok = if ax { t("east") && t("west") && (!t("north") || wall(0, -1)) && (!t("south") || wall(0, 1)) } else { t("north") && t("south") && (!t("east") || wall(1, 0)) && (!t("west") || wall(-1, 0)) };
         if !ok {
-            bad.push(format!("{p:?}: {st}"));
+            let by = [(0, -1), (1, 0), (0, 1), (-1, 0)].map(|(dx, dz)| world.get(&[p[0] + dx, p[1], p[2] + dz]).map_or("nothing", |o| o.1.as_str()));
+            bad.push(format!("{p:?}: {st}, of a {}, north, east, south and west of it {by:?}", s.pieces[*of].template));
         }
     }
     println!("{seen} panes between two walls");

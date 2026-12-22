@@ -13,7 +13,7 @@ use crate::processor::{Heightmap, Processor, Test};
 use crate::rng::Rng;
 use crate::source::Kind as FileKind;
 use massif_core::structures::{Piece, Structure};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Where a structure is offered.
@@ -149,6 +149,10 @@ pub struct Built {
     pub heights: HashMap<(i32, i32), i32>,
     /// What Massif met and does not know.
     pub unknown: Vec<String>,
+    /// The blocks of its land in the boxes of its buildings, where these
+    /// have none: what grows under their eaves, a fence up to their wall.
+    /// The village's, not theirs.
+    pub land: HashSet<[i32; 3]>,
 }
 
 /// The land, some of its columns given another height (flattened under a
@@ -311,7 +315,7 @@ pub fn build(lib: &Library, ground: &dyn Ground, req: &Request) -> Result<Built,
     if structure.sections.is_empty() {
         return Err(format!("{} has no blocks", kind.name));
     }
-    Ok(Built { structure, heights, unknown: lib.unknowns() })
+    Ok(Built { structure, heights, unknown: lib.unknowns(), land: HashSet::new() })
 }
 
 /// Put `built` on the map being edited: the land flattened under it, the

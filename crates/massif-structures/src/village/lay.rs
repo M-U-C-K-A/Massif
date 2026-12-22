@@ -385,74 +385,12 @@ fn plinth(b: &mut Builder, p: &Placement) -> Placement {
     Placement { origin: up(p.origin), min: up(p.min), max: up(p.max), door: up(p.door), ..p.clone() }
 }
 
-/// The gardens behind the houses: a fence round three sides (a gate in
-/// its back), a yard of grass and trodden earth against the house, then
-/// beds of one crop in rows, a path every third row, a composter or a
-/// barrel in a corner.
-fn lay_plots(b: &mut Builder, ground: &dyn Ground, gardens: &[super::buildings::Garden], seed: u64) {
-    const CROPS: [(&str, u32); 4] = [("wheat", 7), ("carrots", 7), ("potatoes", 7), ("beetroots", 3)];
-    for g in gardens {
-        let [x0, z0, x1, z1] = g.rect;
-        let s = g.back.step();
-        // How far from the house, and the house's row.
-        let depth = |x: i32, z: i32| if s[0] == 0 { if s[1] > 0 { z - z0 } else { z1 - z } } else if s[0] > 0 { x - x0 } else { x1 - x };
-        let deep = if s[0] == 0 { z1 - z0 } else { x1 - x0 };
-        let edge = |x: i32, z: i32| (x == x0 || x == x1 || z == z0 || z == z1) && depth(x, z) > 0 || (depth(x, z) == 0 && (if s[0] == 0 { x == x0 || x == x1 } else { z == z0 || z == z1 }));
-        let mut h = Rng::at(seed, [x0, 41, z0]);
-        let (crop, age) = CROPS[h.below(CROPS.len() as u32) as usize];
-        let gate = if s[0] == 0 { [(x0 + x1) / 2, if s[1] > 0 { z1 } else { z0 }] } else { [if s[0] > 0 { x1 } else { x0 }, (z0 + z1) / 2] };
-        let corner = if h.below(2) == 0 { "minecraft:composter[level=3]" } else { "minecraft:barrel[facing=up,open=false]" };
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                let (floor, wet) = height(ground, x, z);
-                if wet {
-                    continue;
-                }
-                let d = depth(x, z);
-                if edge(x, z) {
-                    if [x, z] == gate {
-                        let facing = match g.back { super::Side::North | super::Side::South => "north", _ => "east" };
-                        b.set([x, floor, z], &format!("minecraft:spruce_fence_gate[facing={facing},in_wall=false,open=false,powered=false]"), None);
-                    } else {
-                        let on = |x: i32, z: i32| edge(x, z) && x >= x0 && x <= x1 && z >= z0 && z <= z1;
-                        // Its first posts against the house's wall.
-                        let wall = |x: i32, z: i32| depth(x, z) < 0;
-                        let n = on(x, z - 1) || wall(x, z - 1);
-                        let e = on(x + 1, z) || wall(x + 1, z);
-                        let so = on(x, z + 1) || wall(x, z + 1);
-                        let w = on(x - 1, z) || wall(x - 1, z);
-                        b.set([x, floor, z], &format!("minecraft:spruce_fence[east={e},north={n},south={so},waterlogged=false,west={w}]"), None);
-                    }
-                    b.set([x, floor - 1, z], "minecraft:grass_block[snowy=false]", None);
-                    continue;
-                }
-                let mut r = Rng::at(seed, [x, 43, z]);
-                if d <= 1 {
-                    // The yard.
-                    let earth = r.below(5) == 0;
-                    b.set([x, floor - 1, z], if earth { "minecraft:coarse_dirt" } else { "minecraft:grass_block[snowy=false]" }, None);
-                } else if d == deep - 1 && (x == x0 + 1 || z == z0 + 1) && !b.get([x, floor, z]).is_some() && d > 2 {
-                    b.set([x, floor - 1, z], "minecraft:grass_block[snowy=false]", None);
-                    b.set([x, floor, z], corner, None);
-                } else if (d - 2) % 3 == 2 {
-                    // Trodden earth, not a street.
-                    b.set([x, floor - 1, z], "minecraft:coarse_dirt", None);
-                } else {
-                    b.set([x, floor - 1, z], "minecraft:farmland[moisture=7]", None);
-                    let a = (age as i32 - r.below(3) as i32).max(0);
-                    b.set([x, floor, z], &format!("minecraft:{crop}[age={a}]"), None);
-                }
-            }
-        }
-    }
-}
-
 /// The verges of the main streets: a block out from their edge, on free,
-/// dry land clear of the buildings, the doors and the gardens, a bush here
+/// dry land clear of the buildings and the doors, a bush here
 /// and there, tufts of grass and ferns, a flower.
-fn lay_verges(b: &mut Builder, ground: &dyn Ground, road: &HashMap<(i32, i32), RoadKind>, footprints: &[[i32; 4]], placed: &[Placement], gardens: &[super::buildings::Garden], seed: u64) {
+fn lay_verges(b: &mut Builder, ground: &dyn Ground, road: &HashMap<(i32, i32), RoadKind>, footprints: &[[i32; 4]], placed: &[Placement], seed: u64) {
     const FLOWERS: [&str; 5] = ["poppy", "dandelion", "cornflower", "oxeye_daisy", "azure_bluet"];
-    let built = |x: i32, z: i32| footprints.iter().any(|f| x >= f[0] - 1 && x <= f[2] + 1 && z >= f[1] - 1 && z <= f[3] + 1) || gardens.iter().any(|g| x >= g.rect[0] && x <= g.rect[2] && z >= g.rect[1] && z <= g.rect[3]);
+    let built = |x: i32, z: i32| footprints.iter().any(|f| x >= f[0] - 1 && x <= f[2] + 1 && z >= f[1] - 1 && z <= f[3] + 1);
     let door = |x: i32, z: i32| placed.iter().any(|p| (x - p.door[0]).abs() <= 2 && (z - p.door[2]).abs() <= 2);
     let mut edge: Vec<(i32, i32)> = road.iter().filter(|(_, k)| **k == RoadKind::Main).map(|(c, _)| *c).filter(|&(x, z)| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| !road.contains_key(&(x + dx, z + dz)))).collect();
     edge.sort_unstable();
@@ -569,6 +507,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
     let mut inside: Vec<((i32, i32), RoadKind)> = road.iter().map(|(k, v)| (*k, *v)).collect();
     inside.sort();
     let slab = road_slab(params.road);
+    let landed = params.plan.is_some() && theme.vanilla.is_none() && theme.land.is_some();
     let mut spills: Vec<(i32, i32)> = Vec::new();
     for &((x, z), kind) in &inside {
         // (The land levelled round a building, grass or earth, takes the
@@ -613,7 +552,10 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
             _ if tiered && kind == RoadKind::Side => road_blocks(theme, params.road, RoadKind::Side),
             _ => road_blocks(theme, params.road, kind),
         };
-        let state = pick(if edge { &edges } else { &middle }, &mut h).to_owned();
+        let of = if edge { &edges } else { &middle };
+        // (The lanes of a village laid out from its pack's steps in patches
+        // of one block, rather than each its own.)
+        let state = if landed && kind == RoadKind::Side && !paving { super::land::patch(of, seed, x, z, &mut h) } else { pick(of, &mut h) }.to_owned();
         b.set([x, floor - 1, z], &state, None);
         // A step up to a higher neighbour.
         let climbs = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| road.contains_key(&(x + dx, z + dz)) && adapted.floor(x + dx, z + dz) == floor + 1);
@@ -640,12 +582,11 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
             b.set([x, floor, z], "minecraft:air", None);
         }
     }
-    lay_plots(&mut b, &adapted, &stages.buildings.gardens, seed);
     // (The graph's released village nodes, spacing 0, keep their verges bare.)
-    if params.spacing != 0 {
-        lay_verges(&mut b, &adapted, &road, &footprints, &stages.buildings.placed, &stages.buildings.gardens, seed);
+    if params.spacing != 0 && !landed {
+        lay_verges(&mut b, &adapted, &road, &footprints, &stages.buildings.placed, seed);
     }
-    if params.gardens.unwrap_or(theme.gardens) {
+    if params.gardens.unwrap_or(theme.gardens) && !landed {
         lay_gardens(&mut b, &adapted, &stages.area, &road, &footprints, &stages.buildings.placed, seed);
     }
     // A building's doorstep: where its box holds open ground before its
@@ -718,6 +659,17 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
             lay_enclosure(&mut b, &adapted, params.enclosure, w, seed);
         }
     }
+    // Its gardens, its fields and the ground between, round all that.
+    let mut land = HashSet::new();
+    if landed {
+        // (Where the buildings' boxes hold nothing.)
+        let empty: Vec<[i32; 3]> = stages.buildings.placed.iter().chain(&stages.props.placed).flat_map(|p| (p.min[1]..=p.max[1]).flat_map(move |y| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| [x, y, z])))).filter(|q| b.get(*q).is_none()).collect();
+        let mut kept = stages.walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
+        kept.extend(stages.props.builtin.iter().map(|b| (b.at[0], b.at[2])));
+        let v = super::land::Village { area: &stages.area, placed: &stages.buildings.placed, props: &stages.props.placed, roads: &road, kept: &kept, theme, density: params.density, seed };
+        super::land::lay(&mut b, &adapted, &v, &stages.land, theme.land.as_ref().expect("landed"));
+        land = empty.into_iter().filter(|q| b.get(*q).is_some()).collect();
+    }
     let name = if theme.pack.is_empty() { format!("{} village", theme.name) } else { theme.name.clone() };
     let mut s = b.finish(id, &name, "", true, lib.map_or(0, |l| l.data_version()));
     if s.sections.is_empty() {
@@ -727,5 +679,5 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
     if let Some(l) = lib {
         unknown.extend(l.unknowns());
     }
-    Ok(Built { structure: s, heights: adapted.heights.clone(), unknown })
+    Ok(Built { structure: s, heights: adapted.heights.clone(), unknown, land })
 }

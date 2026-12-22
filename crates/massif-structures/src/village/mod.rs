@@ -36,6 +36,7 @@ pub mod from_game;
 pub mod from_world;
 pub mod geometry;
 pub mod graph;
+pub mod land;
 pub mod lay;
 pub mod layout;
 pub mod medieval;
@@ -244,7 +245,9 @@ pub struct Params {
     pub spread: f32,
     /// How much the squares prefer flat land (0–1).
     pub flat: f32,
-    /// The share of farms that keep a field (0 for no fields), 0–1.
+    /// The share of farms that keep a field (0 for no fields), 0–1; of a
+    /// village laid out from its pack's steps, the share of the open land
+    /// round its houses that is worked.
     pub fields: f32,
     /// How many props: none (0) to many (1).
     pub props: f32,
@@ -322,6 +325,10 @@ pub struct Stages {
     pub plots: Vec<plots::Plot>,
     pub buildings: buildings::Buildings,
     pub props: props::Props,
+    /// Its gardens, its fields and the ground between, of a village laid
+    /// out from its pack's steps.
+    #[serde(default)]
+    pub land: land::Land,
 }
 
 /// A cell's height (the first free block above the ground) and whether
@@ -847,12 +854,17 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         if moved {
             buildings.heights = buildings::levelled(&buildings.placed, &buildings.fields, ground);
         }
-        // Behind each house its garden, fenced, at its floor; none with
-        // Gardens off.
-        buildings.gardens = if req.params.gardens == Some(false) { Default::default() } else { buildings::gardens(&buildings.placed, &buildings.fields, &cells, ground, &area, theme, seed) };
-        if !buildings.gardens.is_empty() {
-            buildings.heights = buildings::levelled_with(&buildings.placed, &buildings.fields, &buildings.gardens, &cells, ground);
-        }
+        // Round each house its garden, on the land as it is levelled; none
+        // with Gardens off.
+        let style = theme.land.clone().unwrap_or_default();
+        let walled = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
+        let gardens = if theme.land.is_none() || req.params.gardens == Some(false) {
+            Vec::new()
+        } else {
+            let mut heights = buildings.height_map();
+            heights.extend(smooth.iter().map(|(c, h)| (*c, *h)));
+            land::plan_gardens(&Adapted { inner: ground, heights }, &land::Village { area: &area, placed: &buildings.placed, props: &[], roads: &cells, kept: &walled, theme, density: p.density, seed }, &style)
+        };
         // The path at each door, and the land just in front of it, at the
         // door's level.
         let mut pins: HashMap<(i32, i32), i32> = HashMap::new();
@@ -886,9 +898,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         // The stalls on the square as it is graded, each on its floor; no
         // prop in a garden.
         let mut reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
-        for g in &buildings.gardens {
-            reserved.extend((g.rect[1]..=g.rect[3]).flat_map(|z| (g.rect[0]..=g.rect[2]).map(move |x| (x, z))));
-        }
+        reserved.extend(gardens.iter().flat_map(|g| &g.cells).map(|c| (c[0], c[1])));
         let mut graded = buildings.height_map();
         graded.extend(roads::path_heights(ground, &cells, &pins));
         let mut props = props::props(&Adapted { inner: ground, heights: graded.clone() }, &area, &site, &roads, &reserved, &buildings, theme, p, seed);
@@ -919,12 +929,28 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         buildings.heights.retain(|e| !cells.contains_key(&(e.0[0], e.0[1])) && !pins.contains_key(&(e.0[0], e.0[1])));
         buildings.heights.extend(path_h.iter().map(|(c, h)| ([c.0, c.1], *h)));
         buildings.heights.extend(pins.iter().filter(|(c, h)| !cells.contains_key(c) && ground.floor(c.0, c.1) != **h).map(|(c, h)| ([c.0, c.1], *h)));
+        // Its fields, on what is left, and the ground worn between.
+        let mut kept = walled;
+        kept.extend(props.builtin.iter().map(|b| (b.at[0], b.at[2])));
+        let mut heights = buildings.height_map();
+        let mut worked = HashMap::new();
+        let land = land::plan_fields(
+            &Adapted { inner: ground, heights: heights.clone() },
+            &land::Village { area: &area, placed: &buildings.placed, props: &props.placed, roads: &cells, kept: &kept, theme, density: p.density, seed },
+            &style,
+            gardens,
+            if theme.land.is_none() { 0.0 } else { p.fields.clamp(0.0, 1.0) },
+            plan.is_some_and(|pl| pl.painted),
+            &mut worked,
+        );
+        heights.extend(worked);
+        buildings.heights = heights.into_iter().filter(|(c, h)| ground.floor(c.0, c.1) != *h).map(|(c, h)| ([c.0, c.1], h)).collect();
         buildings.heights.sort();
-        return Ok((Stages { area, site, roads, walls, plots, buildings, props }, jigsaw));
+        return Ok((Stages { area, site, roads, walls, plots, buildings, props, land }, jigsaw));
     }
     let reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
     let props = props::props(ground, &area, &site, &roads, &reserved, &buildings, theme, p, seed);
-    Ok((Stages { area, site, roads, walls, plots, buildings, props }, jigsaw))
+    Ok((Stages { area, site, roads, walls, plots, buildings, props, land: Default::default() }, jigsaw))
 }
 
 /// Build the village `req` asks for on `ground`: the six stages, laid.

@@ -251,6 +251,11 @@ pub struct Theme {
     /// Flower beds and bushes against its buildings' walls, moss round them.
     #[serde(default)]
     pub gardens: bool,
+    /// The land of its villages laid out from its steps: their gardens,
+    /// their fields, the ground between (`"land"` in its manifest); none
+    /// (`"land": false`): left as it is.
+    #[serde(default)]
+    pub land: Option<super::land::LandStyle>,
 }
 
 /// A pack's paving: its blocks on the squares, then along the streets out
@@ -305,6 +310,7 @@ pub fn built_in() -> Vec<Theme> {
         layout: None,
         paving: None,
         gardens: false,
+        land: None,
     };
     let dirt = [("minecraft:dirt_path", 4), ("minecraft:coarse_dirt", 1)];
     vec![
@@ -748,6 +754,17 @@ pub fn read_pack_checked(dir: &Path) -> Result<Read, String> {
             None => default_props(),
         };
         let layout = get("layout").and_then(|l| super::layout::read(&l, &rel(&if own.as_ref().is_some_and(|m| m.get("layout").is_some()) { t.join("village.json") } else { dir.join("village.json") }), &mut problems));
+        // Its land: Massif's own, the parts the manifest names its.
+        let land = match get("land") {
+            Some(serde_json::Value::Bool(false)) => None,
+            Some(v) => {
+                let mut wrong = Vec::new();
+                let own = super::land::LandStyle::read(&v, &mut wrong);
+                problems.extend(wrong.into_iter().map(|message| Problem { file: "village.json".into(), message, serious: false }));
+                Some(own)
+            }
+            None => Some(super::land::LandStyle::default()),
+        };
         // Variants for zones the layout does not have.
         for ty in &types {
             for v in &ty.variants {
@@ -783,6 +800,7 @@ pub fn read_pack_checked(dir: &Path) -> Result<Read, String> {
                 style: RoadStyle { width: v.get("width").and_then(|w| w.as_i64()).map_or(9, |w| w.clamp(5, 31) as i32), ..style(Some(v.clone()), 9) },
             }),
             gardens: get("gardens").and_then(|v| v.as_bool()).unwrap_or(false),
+            land,
         });
     }
     if themes.is_empty() {

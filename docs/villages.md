@@ -115,18 +115,16 @@ tool in hand, or of what is selected.
   houses only one family uses; a path near a road takes that road
   rather than run beside it. So the village is dense along its busy
   roads and thins out at its edges, its roads out narrowing as they
-  leave it. Each house has a fenced garden behind: a yard against the
-  house, rows of one crop (wheat, carrots, potatoes or beetroots), a
-  composter or a barrel in a corner, a gate at the back, as a terrace 2
-  blocks at most off the house's floor. The church and the town hall always stand
+  leave it. Its gardens, its fields and the ground between are laid once
+  its houses and roads stand (see [The land of a village](#the-land-of-a-village)).
+  The church and the town hall always stand
   on the square, facing it, even on steep land or over a lane, which
   then goes round them. The square, its corners rounded and its rim
   ragged, lies at the height of the land, graded smoothly, its stalls on
   it at its level. Paths follow the ground, smoothed, a block at most
   from one to the next, their blocks side by side (never corner to corner);
   every door has a path to it, joined to the streets as every lane cut
-  short by the buildings is, fields slope to the land round them over a
-  few blocks, and each building's
+  short by the buildings is, and each building's
   door stands at the height of the path in front of it, the land under
   the rest levelled. Buildings face the roads on levelled ground, standing
   back a few blocks where a road runs at an angle; props line the roads.
@@ -179,7 +177,9 @@ hold), **Wealth**
 the corners of its roads drawn are rounded: 50 % in a new village, 0 %
 as drawn, which a village made before this setting keeps until it is
 changed), **Gardens** (as its
-pack says, on or off) and **Draw** with a die for another one. Changed
+pack says, on or off), **Fields** (how much of the open land round its
+houses is worked: 80 % unless changed, none at 0 %) and **Draw** with a
+die for another one. Changed
 after it was built, it says so: **Build it again** builds it with them.
 Its **Walls**, an enclosure from a wooden fence to ramparts, run round
 what it built, unless walls are drawn for it.
@@ -251,6 +251,42 @@ takes it away. Selection still selects anything.
   it.
 
 Every change is one step of World's history: **⌘Z** takes it back.
+
+
+## The land of a village
+
+A village laid out from its pack's steps fills the land its houses and
+roads leave, each thing where it has a cause:
+
+- **Gardens**: each house has one, on the free land beside it, the way
+  there is most room and away from its door. It grows from the house's
+  walls till it meets a lane, a neighbour's garden or its size, no steeper
+  than a step at a time, so that no two have one shape. A fence, a hedge or
+  a low wall follows its outline with a gate on the short way to the door;
+  one in five or so is open. Inside: vegetables in rows, flowers, an
+  orchard, a small pond with stepping stones, or a yard with its wood, hay
+  and barrels.
+- **Fields**: on the open land past the last houses, in stretches that
+  share curved edges and lie along the slope. Medieval: wheat, carrots,
+  potatoes, beetroots, meadows partly mown with their bales, fallow land in
+  flower, ploughed land; a hedge along some. Japanese: rice in terraces,
+  each flat between banks a block high that hold its water, a few flooded,
+  a few ripe or dry. The last ones before the open country are dry or left
+  wild. A track leads to each from a lane, along the banks rather than over
+  the crops, and two or three go on out of the village. Rice is wheat, as
+  the game has no crop that stands in water.
+- **The ground between**: worn to the earth by the doors and where people
+  cut across from one to another, grown over along the walls and fences,
+  flowers in drifts; trees where they have room, no branch over a house
+  (the Japanese pack's cherries along its main lane and round its temple),
+  small copses farther out; against the walls what a house keeps outside.
+  All of it thins out away from the houses and stays inside the Area.
+
+What is planted holds in the game: farmland has water within four blocks,
+in the open or under a dark slab full of water that the crop hides, and no
+pond, paddy or ditch runs out. A pack says what its land is like (see
+[Village packs](village-packs.md)). A village built before keeps the land it
+has until it is built again.
 
 ## The Building Designer
 

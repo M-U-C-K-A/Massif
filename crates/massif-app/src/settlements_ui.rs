@@ -238,6 +238,10 @@ pub fn laying_village(doc: &Document, tools: &ToolState) -> Option<Id> {
 /// Curves); one saved before has none, its roads as drawn.
 const CURVES: f32 = 0.5;
 
+/// How much of the open land round its houses a village works, unless its
+/// Fields say otherwise.
+const FIELDS: f32 = 0.8;
+
 /// A village of the pack picked, not drawn yet: what the steps are
 /// checked against before the first is drawn.
 fn blank_village(tools: &ToolState) -> Village {
@@ -1187,6 +1191,7 @@ fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], de
             params.street_width = Some(w);
         }
         params.gardens = v.settings.gardens;
+        params.fields = v.settings.fields.unwrap_or(FIELDS);
         // Its pack's own roads (the Medieval pack's of gravel), not the
         // Structures tool's road type.
         params.road = massif_structures::village::RoadType::Theme;
@@ -1263,13 +1268,14 @@ pub struct Piece {
 }
 
 /// Take the buildings out of village `built`: their blocks each a model of
-/// its own, the village keeping its streets, props, fields and villagers.
+/// its own, the village keeping its streets, props, fields, villagers and
+/// what grows under the eaves.
 pub fn take_buildings(built: &mut massif_structures::vanilla::Built) -> Vec<Piece> {
     let s = &mut built.structure;
     let found: Vec<(String, [i32; 3], [i32; 3])> = s.pieces.iter().filter(|p| is_building(&p.template)).map(|p| (p.template.clone(), p.min, p.max)).collect();
     s.pieces.retain(|p| !is_building(&p.template));
     let boxes: Vec<([i32; 3], [i32; 3])> = found.iter().map(|f| (f.1, f.2)).collect();
-    let models = massif_core::settlements::take_models(s, &boxes);
+    let models = massif_core::settlements::take_models(s, &boxes, &built.land);
     found.into_iter().zip(models).filter(|(_, m)| !m.blocks.is_empty()).map(|((template, min, max), mut model)| {
         // The land under its middle, as the village levelled it.
         let mid = ((min[0] + max[0]) / 2, (min[2] + max[2]) / 2);
@@ -1938,14 +1944,14 @@ fn medieval_pack_root() -> std::path::PathBuf {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         massif_structures::village::medieval::house_variants().hash(&mut h);
-        format!("medieval-10-{:08x}", h.finish() as u32)
+        format!("medieval-11-{:08x}", h.finish() as u32)
     });
     builtin_packs().join(name).join("Medieval")
 }
 
 /// Where the Japanese pack's folder is, written or not.
 fn japanese_pack_root() -> std::path::PathBuf {
-    builtin_packs().join("japanese-1").join("Japanese")
+    builtin_packs().join("japanese-2").join("Japanese")
 }
 
 /// The folder of Village Pack `pack` (an installed package's id, Massif's
@@ -2775,6 +2781,13 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                             if let Some(k) = widgets::button_group(ui, "village gardens", &[tr!("Pack"), tr!("On"), tr!("Off")], &on) {
                                 st.gardens = kinds[k];
                                 label = Some(tr!("Gardens"));
+                            }
+                        });
+                        widgets::row(ui, tr!("Fields"), |ui| {
+                            let mut f = (st.fields.unwrap_or(FIELDS) * 100.0).round() as i32;
+                            if ui.add(Field::new(&mut f, 0..=100).suffix(" %")).on_hover_text(tr!("How much of the open land round the houses is worked")).changed() {
+                                st.fields = Some(f as f32 / 100.0);
+                                label = Some(tr!("Fields"));
                             }
                         });
                         // Houses of cells (the Building Designer's), its

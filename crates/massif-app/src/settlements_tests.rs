@@ -2257,7 +2257,7 @@ fn village_controls_round_trip_and_move_a_single_point() {
     assert_eq!(v.marks.len(), 1);
     assert_ne!(v.marks, first);
     let mut s = settlements(&h);
-    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), curves: Some(0.25), gardens: Some(false), houses: None };
+    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), curves: Some(0.25), gardens: Some(false), fields: Some(0.3), houses: None };
     let text = serde_json::to_string(&s).unwrap();
     let again: massif_core::settlements::Settlements = serde_json::from_str(&text).unwrap();
     assert_eq!(s, again);

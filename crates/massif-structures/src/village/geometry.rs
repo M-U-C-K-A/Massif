@@ -258,7 +258,7 @@ pub fn buildings_from(i: &Instances, fields: Option<&Footprints>, theme: &Theme,
     }
     let mut hv: Vec<([i32; 2], i32)> = heights.into_iter().map(|((x, z), h)| ([x, z], h)).collect();
     hv.sort();
-    Buildings { placed, fields, heights: hv, notes: Vec::new(), gardens: Vec::new() }
+    Buildings { placed, fields, heights: hv, notes: Vec::new() }
 }
 
 /// The buildings as instances, and the fields as footprints of kind

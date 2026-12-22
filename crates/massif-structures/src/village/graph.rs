@@ -105,7 +105,7 @@ fn stages_of(theme: &Theme, mine: &[&Instance], fields: &Instances, roads: Roads
     }
     let rect = if lo[0] <= hi[0] { BlockRect::new(lo[0] - 16, lo[1] - 16, hi[0] + 17, hi[1] + 17) } else { BlockRect::new(0, 0, 1, 1) };
     let props = Props { placed: placed_props, builtin: mine.iter().filter_map(|i| builtin(i)).collect() };
-    Stages { area: Area::full(rect), site: Site { centres: Vec::new(), reach: 0, middle: [0, 0], samples: Vec::new() }, roads, walls, plots: Vec::new(), buildings: b, props }
+    Stages { area: Area::full(rect), site: Site { centres: Vec::new(), reach: 0, middle: [0, 0], samples: Vec::new() }, roads, walls, plots: Vec::new(), buildings: b, props, land: Default::default() }
 }
 
 /// The graph's villages laid: one structure per theme met among

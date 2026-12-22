@@ -107,6 +107,10 @@ pub struct Settings {
     /// Gardens behind its houses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gardens: Option<bool>,
+    /// The share of the open land round its houses that is worked, 0 (no
+    /// field) to 1; none: most of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<f32>,
     /// Its houses, where its pack has both: "editable" (of cells, the
     /// Building Designer's), "hand-built" (its pack's models) or "mixed";
     /// none: editable.
@@ -489,11 +493,12 @@ pub fn turn_state(state: &str, turns: u8) -> String {
 }
 
 /// Take out of `s` the blocks and block entities inside each box of
-/// `boxes` (both corners inclusive): a model of each, `s` keeping the rest.
-pub fn take_models(s: &mut Structure, boxes: &[([i32; 3], [i32; 3])]) -> Vec<Model> {
+/// `boxes` (both corners inclusive) but those at `kept`: a model of each,
+/// `s` keeping the rest.
+pub fn take_models(s: &mut Structure, boxes: &[([i32; 3], [i32; 3])], kept: &std::collections::HashSet<[i32; 3]>) -> Vec<Model> {
     let mut models: Vec<Model> = boxes.iter().map(|(lo, hi)| Model { size: [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1], sunk: 0, palette: Vec::new(), blocks: Vec::new(), block_entities: Vec::new() }).collect();
     let mut index: Vec<std::collections::HashMap<u16, u16>> = vec![Default::default(); boxes.len()];
-    let within = |p: [i32; 3]| boxes.iter().position(|(lo, hi)| (0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a]));
+    let within = |p: [i32; 3]| boxes.iter().position(|(lo, hi)| (0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a])).filter(|_| !kept.contains(&p));
     for sec in &mut s.sections {
         let pos = sec.pos;
         let probe = Section { pos, blocks: Vec::new() };
@@ -1575,7 +1580,7 @@ mod tests {
     fn models_are_taken_out_of_a_structure() {
         let blocks: Vec<([i32; 3], &str)> = (0..20).flat_map(|x| (0..3).map(move |y| ([x, 64 + y, 5], if x < 10 { "minecraft:stone" } else { "minecraft:dirt_path" }))).collect();
         let mut st = structure_of(1, "Village", Item::Village(1), &blocks);
-        let models = take_models(&mut st, &[([0, 64, 0], [9, 70, 9])]);
+        let models = take_models(&mut st, &[([0, 64, 0], [9, 70, 9])], &Default::default());
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].blocks.len(), 30);
         assert_eq!(models[0].size, [10, 7, 10]);
@@ -1589,6 +1594,10 @@ mod tests {
         let s = b.model_structure(3, "House").unwrap();
         assert_eq!(s.block_count(), 30);
         assert_eq!([s.min[0], s.min[1], s.min[2]], [100, 64, 105]);
+        // What is the village's in the box stays with it.
+        let mut st = structure_of(1, "Village", Item::Village(1), &blocks);
+        let models = take_models(&mut st, &[([0, 64, 0], [9, 70, 9])], &std::collections::HashSet::from([[9, 64, 5], [30, 64, 5]]));
+        assert_eq!((models[0].blocks.len(), st.block_count(), st.min[0]), (29, 31, 9));
     }
 
     #[test]

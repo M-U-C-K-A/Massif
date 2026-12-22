@@ -46,6 +46,10 @@ A secondary road drawn across a village's drawn walls now passes through them by
 
 The corners of the roads drawn for a village are now rounded, its houses and lanes following the bend, and the map shows the roads as they will be built. A new setting of the village, Curves, says how much: 50 % in a new village, 100 % for the widest bends, 0 % to keep the corners as drawn. A village made before keeps its corners until its Curves are changed.
 
+**Villages with gardens, fields and a ground that is lived in**
+
+The land round a village's houses is no longer bare grass with a square plot behind each one. Every house has a garden of the shape its free land has, behind a fence, a hedge or a low wall: vegetables, flowers, an orchard, a pond, a yard. Fields stretch past the last houses, strips of wheat, vegetables and meadow round the Medieval villages, terraces of rice between their banks round the Japanese ones, each reached by a track. In between, the ground is worn by the doors and grown over along the walls, with trees, flowers and small copses. A new setting, Fields, says how much of the open land is worked. Packs can say what their land is like. A village built before keeps its land until it is built again.
+
 **Crops at their age in the 3D view**
 
 The 3D view shows a structure's crops as they stand, ripe wheat gold, instead of all freshly sown, its wet farmland dark, and lily pads, petals and fallen leaves flat rather than as whole blocks.
