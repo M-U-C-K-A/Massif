@@ -82,7 +82,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
-    let most = f32(F.counts.z);
+    // Light moved from pixel to pixel smears where the surfaces are finer
+    // than those: there, and once the view stops, less of it is kept.
+    var most = f32(F.counts.z);
+    if (F.counts.y == 0u && (e.leaf || weight < 0.98)) {
+        most = min(most, 10.0);
+    } else if (F.counts.y == 1u) {
+        most = min(most, 3.0);
+    }
     var nd = 1.0;
     var ni = i.w;
     if (weight >= 0.02) {

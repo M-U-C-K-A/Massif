@@ -115,20 +115,14 @@ fn before_at(at: vec2<f32>) -> vec4<f32> {
     let wx = vec4<f32>(w0.x, w1.x, w2.x, w3.x);
     let wy = vec4<f32>(w0.y, w1.y, w2.y, w3.y);
     var sum = vec4<f32>(0.0);
-    var lo = vec3<f32>(1e9);
-    var hi = vec3<f32>(0.0);
     for (var y = 0; y < 4; y++) {
         for (var x = 0; x < 4; x++) {
             let p = clamp(vec2<i32>(i) + vec2<i32>(x - 1, y - 1), vec2<i32>(0), vec2<i32>(F.size.zw) - 1);
             let c = textureLoad(shown_before, p, 0);
             sum += wx[x] * wy[y] * c;
-            if (x > 0 && x < 3 && y > 0 && y < 3) {
-                lo = min(lo, c.rgb);
-                hi = max(hi, c.rgb);
-            }
         }
     }
-    return vec4<f32>(clamp(sum.rgb, lo, hi), max(sum.w, 0.0));
+    return vec4<f32>(max(sum.rgb, vec3<f32>(0.0)), max(sum.w, 0.0));
 }
 
 @compute @workgroup_size(8, 8)
@@ -189,11 +183,12 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
             var old: vec4<f32>;
             if (still == 0u) {
                 old = before_at(at.xy);
-                old = vec4<f32>(clamp(old.rgb, m1 - 1.25 * dev, m1 + 1.25 * dev), min(old.w, 12.0));
+                old = vec4<f32>(clamp(old.rgb, m1 - 1.25 * dev, m1 + 1.25 * dev), min(old.w, 8.0));
             } else {
                 old = textureLoad(shown_before, px, 0);
-                // What was shown before the view stopped fades out.
-                old = vec4<f32>(clamp(old.rgb, m1 - 3.0 * dev, m1 + 3.0 * dev), min(old.w, 48.0));
+                // What was shown before the view stopped was read between its
+                // pixels many times over: it counts for little.
+                old = vec4<f32>(clamp(old.rgb, m1 - 3.0 * dev, m1 + 3.0 * dev), min(old.w, select(48.0, 1.0, still == 1u)));
             }
             // A frame's say: as much as its samples are near this pixel.
             let say = clamp(weight, 0.05, 1.0);
