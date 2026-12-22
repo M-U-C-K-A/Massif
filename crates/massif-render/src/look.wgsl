@@ -707,10 +707,12 @@ fn comic_sky(rd: vec3<f32>) -> vec3<f32> {
     }
     // The sun: a face of flat waves in rings, dashes all round.
     let S = P.sun.xyz;
-    if (dot(rd, S) > 0.8) {
-        let right = normalize(cross(S, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-6, 0.0, 0.0));
-        let up = cross(right, S);
-        let q = vec2<f32>(dot(rd, right), dot(rd, up)) / dot(rd, S);
+    let facing = dot(S, P.forward.xyz);
+    if (dot(rd, S) > 0.8 && facing > 0.05) {
+        // (Measured on the image's plane, not round the sun: a circle on the
+        // image wherever it stands, where a wide view would draw it out.)
+        let d = rd / dot(rd, P.forward.xyz) - S / facing;
+        let q = vec2<f32>(dot(d, P.right.xyz), dot(d, P.up.xyz));
         let r = length(q);
         let R = 0.115;
         let line = px;
