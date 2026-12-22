@@ -17,7 +17,7 @@ fn primary(@builtin(global_invocation_id) id: vec3<u32>) {
     LOD_U = pair(0u).x;
     let along = ray_of(vec2<f32>(id.xy) + F.jitter.xy, vec2<f32>(F.size.xy));
     let rd = normalize(along);
-    let h = cast(P.eye.xyz, rd, 1e30);
+    let h = walk(P.eye.xyz, rd, 1e30);
     if (!h.found) {
         textureStore(seen_out, id.xy, vec4<u32>(0u));
         return;
@@ -85,7 +85,7 @@ fn sun_on(x: vec3<f32>, s: Lit, v: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let side = select(-1.0, 1.0, dot(s.n, l) > 0.0);
-    if (cast(x + s.n * side * off(x), l, 1e30).found) {
+    if (walk(x + s.n * side * off(x), l, 1e30).found) {
         return vec3<f32>(0.0);
     }
     return f * light;
@@ -133,7 +133,7 @@ fn blocks_on(x: vec3<f32>, s: Lit, v: vec3<f32>, tries: u32) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let side = select(-1.0, 1.0, dot(s.n, kept_l) > 0.0);
-    if (cast(x + s.n * side * off(x), kept_l, max(kept_d, 0.0)).found) {
+    if (walk(x + s.n * side * off(x), kept_l, max(kept_d, 0.0)).found) {
         return vec3<f32>(0.0);
     }
     return kept_light * (total / kept_weight) * (f32(count) / f32(n));
@@ -250,7 +250,7 @@ fn indirect(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let away = select(-1.0, 1.0, dot(s.n, n.d) > 0.0);
         let ro = x + s.n * away * off(x);
-        let h = cast(ro, n.d, 1e30);
+        let h = walk(ro, n.d, 1e30);
         if (!h.found) {
             sum += through * sky(n.d);
             break;

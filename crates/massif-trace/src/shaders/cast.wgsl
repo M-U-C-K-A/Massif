@@ -23,7 +23,7 @@ fn group_empty(lo: u32, hi: u32, w: vec3<i32>) -> bool {
     return ((half >> u32((w.x & 2) + (w.z & 2) * 4)) & 0x00330033u) == 0u;
 }
 
-fn cast(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> Hit {
+fn walk(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> Hit {
     var h: Hit;
     h.found = false;
     h.t = tmax;
@@ -142,9 +142,9 @@ fn cast(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> Hit {
         }
         if (mat != 0u) {
             let m = materials[mat * 3u];
-            let class = class_of(m);
-            var stops = axis >= 0 && class != CLASS_BLADES;
-            if (class == CLASS_SHAPED) {
+            let sort = class_of(m);
+            var stops = axis >= 0 && sort != CLASS_BLADES;
+            if (sort == CLASS_SHAPED) {
                 stops = false;
                 let exit = (select(vec3<f32>(v), vec3<f32>(v + 1), positive) - ro) * inv;
                 let q = shaped_hit(mat, ro, rd, v, t, min(min(exit.x, exit.y), exit.z) + 1e-4);
@@ -157,7 +157,7 @@ fn cast(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> Hit {
                     h.cell = q.cell;
                     return h;
                 }
-            } else if (class == CLASS_CUTOUT && stops) {
+            } else if (sort == CLASS_CUTOUT && stops) {
                 let uvl = face_uv(m, ro + rd * t, axis, rd);
                 stops = covers(textureSampleLevel(atlas, atlas_sampler, uvl.xy, i32(uvl.z), texture_lod(t, abs(rd[axis]))).a, v);
             }

@@ -81,7 +81,7 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     eprintln!("  new jobs, best:{line}");
     // Settled: the plain mean, more bounces, nothing held back.
     let settled_path = out_dir().join(format!("{name}-new-settled.png"));
-    let count = std::env::var("MASSIF_BENCH_SETTLED").ok().and_then(|v| v.parse().ok()).unwrap_or(2048u32);
+    let count = crate::old::settled();
     e.options = Options { bounces: 12, clamp: false, passes: 0, every: 1, ..o };
     e.forget();
     for _ in 0..count {
@@ -123,7 +123,7 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     let stopped = image(gpu, &e);
     e.options = Options { bounces: 12, clamp: false, passes: 0, every: 1, ..o };
     e.forget();
-    for _ in 0..512 {
+    for _ in 0..count.min(512) {
         frame(gpu, &mut e, s, &last, None);
     }
     let there = image(gpu, &e);
