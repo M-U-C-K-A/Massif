@@ -1857,7 +1857,8 @@ pub struct VillageInner {
     errors: Vec<String>,
     /// What the packs' check found, file by file.
     problems: Vec<massif_structures::village::Problem>,
-    pending: Option<VillageJob>,
+    /// The villages asked for and not begun, in turn: one job a village.
+    pending: std::collections::VecDeque<VillageJob>,
     busy: bool,
     note: Option<String>,
 }
@@ -1899,32 +1900,44 @@ impl VillageRuntime {
         if inner.busy {
             return None;
         }
-        let job = inner.pending.take()?;
+        let job = inner.pending.pop_front()?;
         inner.busy = true;
         Some(job)
     }
 
     pub fn is_busy(&self) -> bool {
         let inner = self.lock();
-        inner.busy || inner.pending.is_some()
+        inner.busy || !inner.pending.is_empty()
     }
 
     /// The village asked for, not taken yet.
     pub fn peek_pending(&self) -> Option<VillageJob> {
         let inner = self.lock();
-        if inner.busy { None } else { inner.pending.clone() }
+        if inner.busy { None } else { inner.pending.front().cloned() }
     }
 
-    /// The village asked for cannot be built: say why.
+    /// The village asked for next cannot be built: say why (those after
+    /// it are built in turn).
     pub fn drop_pending(&self, note: Option<String>) {
         let mut inner = self.lock();
-        inner.pending = None;
+        inner.pending.pop_front();
         inner.note = note;
     }
 
-    /// Build `job` (in place of any asked for before and not begun).
+    /// Build `job` once those asked for before are built (in place of one
+    /// of the same village asked for and not begun).
     pub fn ask(&self, job: VillageJob) {
-        self.lock().pending = Some(job);
+        let mut inner = self.lock();
+        match inner.pending.iter_mut().find(|j| j.village == job.village) {
+            Some(j) => *j = job,
+            None => inner.pending.push_back(job),
+        }
+    }
+
+    /// The villages asked for and not begun, in turn (for tests).
+    #[cfg(test)]
+    pub fn queued(&self) -> Vec<Option<u32>> {
+        self.lock().pending.iter().map(|j| j.village).collect()
     }
 
     /// The last note and the packs' errors (for tests).

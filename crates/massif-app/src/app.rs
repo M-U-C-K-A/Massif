@@ -5133,9 +5133,8 @@ impl MassifApp {
                         self.doc.commit();
                         // Built again where a gesture left it: one step with
                         // the gesture, to undo together.
-                        if let Some((v, step)) = self.tools.settle.join.take()
-                            && owner == Some(v)
-                        {
+                        if let Some(k) = self.tools.settle.join.iter().position(|(v, _)| owner == Some(*v)) {
+                            let (_, step) = self.tools.settle.join.remove(k);
                             self.doc.history.join_last(step);
                         }
                         if owner.is_none() {

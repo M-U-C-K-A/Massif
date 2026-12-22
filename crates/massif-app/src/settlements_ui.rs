@@ -114,10 +114,10 @@ pub struct SettleState {
     /// A building to open in the Building Designer.
     #[serde(skip)]
     pub open_designer: Option<Id>,
-    /// A village moved, grown or turned, being built again, and the step
-    /// of that gesture, which the building joins.
+    /// The villages moved, grown or turned, being built again, and the
+    /// step of that gesture, which each one's building joins.
     #[serde(skip)]
-    pub join: Option<(Id, u64)>,
+    pub join: Vec<(Id, u64)>,
     /// The building the Building Designer is open on (set by the app).
     #[serde(skip)]
     pub designing: Option<Id>,
@@ -191,7 +191,7 @@ impl Default for SettleState {
             clipboard: Default::default(),
             structure_clip: None,
             open_designer: None,
-            join: None,
+            join: Vec::new(),
             designing: None,
             step: None,
             line: Vec::new(),
@@ -957,7 +957,10 @@ pub fn release(doc: &mut Document, tools: &mut ToolState) -> Feedback {
             let done = commit(doc, label, after);
             for vid in moved {
                 if doc.dimension().structures.iter().any(|st| st.owner == Some(Item::Village(vid))) {
-                    tools.settle.join = doc.history.last_id().map(|step| (vid, step));
+                    if let Some(step) = doc.history.last_id() {
+                        tools.settle.join.retain(|(v, _)| *v != vid);
+                        tools.settle.join.push((vid, step));
+                    }
                     build_village(doc, tools, vid);
                 }
             }

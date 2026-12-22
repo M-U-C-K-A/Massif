@@ -17,3 +17,7 @@ A building copied and pasted into a village now stays where it was pasted when t
 **Houses changed by hand stay**
 
 A house of a village whose type, wealth or seed is changed in its settings now stays as it is when the village is built again, as a rerolled or designed one does. Before, it was built again like the others and the change was lost.
+
+**Villages moved together are all built again**
+
+Built villages selected and moved, grown or turned together are now all built again where they stand, one after the other, and Undo takes the move and their building back in one step. Before, only the last one was built again.

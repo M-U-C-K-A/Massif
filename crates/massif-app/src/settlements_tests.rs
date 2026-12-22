@@ -1578,6 +1578,49 @@ fn houses_of_a_village_changed_by_hand_are_kept_when_it_is_built_again() {
     assert!(s.building(left).is_none(), "the others built again");
 }
 
+/// Two built villages moved together are both built again where they now
+/// are, in the step of the move: one step to undo.
+#[test]
+fn villages_moved_together_are_all_built_again() {
+    let dir = std::env::temp_dir().join(format!("massif-village-pair-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    massif_structures::village::testpack::write_pack(&dir).unwrap();
+    let mut h = app(Tool::VillagePlan);
+    h.state_mut().tools.settle.village_pack = format!("folder:{}", dir.display());
+    drag(&mut h, (40.0, 40.0), (160.0, 160.0));
+    drag(&mut h, (220.0, 40.0), (340.0, 160.0));
+    let ids: Vec<massif_core::settlements::Id> = settlements(&h).villages.iter().map(|v| v.id).collect();
+    assert_eq!(ids.len(), 2);
+    {
+        let app = h.state_mut();
+        for &v in &ids {
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, v);
+        }
+        assert_eq!(app.tools.village.rt.queued(), ids.iter().map(|v| Some(*v)).collect::<Vec<_>>(), "both asked for, in turn");
+    }
+    settle_jobs(&mut h, 240);
+    let built = |h: &Harness<'_, MassifApp>, v| h.state().doc.dimension().structures.iter().find(|st| st.owner == Some(Item::Village(v))).map(|st| (**st).clone());
+    let first: Vec<u32> = ids.iter().map(|v| built(&h, *v).expect("built").id).collect();
+    let steps = h.state().doc.history.undo_count();
+    {
+        let app = h.state_mut();
+        app.tools.select(Tool::Selection);
+        app.tools.settle.selected = ids.iter().map(|v| Item::Village(*v)).collect();
+        app.tools.settle.gesture = Some(crate::settlements_ui::Gesture::Move { from: [100.0, 100.0], to: [100.0, 160.0] });
+        crate::settlements_ui::release(&mut app.doc, &mut app.tools);
+    }
+    settle_jobs(&mut h, 240);
+    let s = settlements(&h);
+    for (k, v) in ids.iter().enumerate() {
+        let st = built(&h, *v).expect("built again");
+        let inside = share_inside(&st, &s.village(*v).unwrap().outline);
+        eprintln!("village {v}: structure {} → {}, {inside:.3} inside its outline moved", first[k], st.id);
+        assert!(st.id != first[k] && inside > 0.97, "village {v} built again where it now is");
+    }
+    assert_eq!(h.state().doc.history.undo_count(), steps + 1, "one step");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The distance from `p` to the segment `a`–`b`.
 fn seg_dist(p: [f64; 2], a: [i32; 2], b: [i32; 2]) -> f64 {
     let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);
