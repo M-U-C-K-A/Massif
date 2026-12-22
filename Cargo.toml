@@ -48,3 +48,11 @@ lto = "thin"
 # One unit: about 5 % less work everywhere (exporting a map measured), for
 # a longer build.
 codegen-units = 1
+
+# Massif Preview (tools/task.sh preview): the app to look at a change in, as
+# soon as it can be built. The release's optimisation of each crate, without
+# the work across crates that takes most of its build.
+[profile.preview]
+inherits = "release"
+lto = false
+codegen-units = 16

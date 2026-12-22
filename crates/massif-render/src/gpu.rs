@@ -489,13 +489,18 @@ fn storage(device: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.max(16).next_multiple_of(4), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })
 }
 
+/// The path tracer's shaders, one after the other. In tests, MASSIF_TRACE_WGSL
+/// names another trace.wgsl, to try changes to it without building again.
+fn trace_source() -> String {
+    match std::env::var_os("MASSIF_TRACE_WGSL").filter(|_| cfg!(test)).and_then(|p| std::fs::read_to_string(p).ok()) {
+        Some(trace) => format!("{}\n{PARAMS}\n{}\n{trace}", crate::sky::ATMOSPHERE, crate::GROUND_WGSL),
+        None => crate::shaders::source(&[("atmosphere.wgsl", crate::sky::ATMOSPHERE), ("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("ground.wgsl", crate::GROUND_WGSL), ("trace.wgsl", include_str!("trace.wgsl"))]),
+    }
+}
+
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, extent: Extent) -> Self {
-        // MASSIF_TRACE_WGSL: the trace shader from a file, to try changes to it
-        // without building again (tests).
-        let trace = std::env::var_os("MASSIF_TRACE_WGSL").and_then(|p| std::fs::read_to_string(p).ok()).filter(|_| cfg!(test));
-        let source = format!("{}\n{}\n{}\n{}", crate::sky::ATMOSPHERE, PARAMS, crate::GROUND_WGSL, trace.as_deref().unwrap_or(include_str!("trace.wgsl")));
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render trace"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render trace"), source: wgpu::ShaderSource::Wgsl(trace_source().into()) });
         let lut = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -667,7 +672,7 @@ impl Renderer {
     }
 
     fn make_denoiser(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
-        let source = format!("{PARAMS}\n{}", include_str!("denoise.wgsl"));
+        let source = crate::shaders::source(&[("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("denoise.wgsl", include_str!("denoise.wgsl"))]);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render denoise"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let buffer = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,

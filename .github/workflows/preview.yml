@@ -1,0 +1,74 @@
+# Massif Preview: the app of a change to look at before its checks, asked for
+# by `tools/task.sh preview`, which pushes main with the branches merged in to
+# ci/preview-<names>, fetches what is built here and signs it on the Mac.
+# Built for Apple silicon on Linux, whose machines start at once
+# (tools/macos/cross.sh). Nothing is tested here.
+#
+# No secret is used, the token only reads the code, and a pull request starts
+# nothing: only who can push to this repository runs it.
+name: Preview
+on:
+  push:
+    # main only leaves its build in the cache, which every branch reads.
+    branches: ["ci/preview-**", main]
+permissions:
+  contents: read
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  preview:
+    name: app preview
+    if: github.repository == 'M-U-C-K-A/Massif'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust and Zig
+        run: |
+          # Now and then an install stops halfway: once more from nothing.
+          rustup show active-toolchain || { rustup toolchain uninstall "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"; rustup toolchain install; }
+          pip install --break-system-packages ziglang==0.13.0
+          echo "DAY=$(date +%F)" >> "$GITHUB_ENV"
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: &kept |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: preview-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-${{ env.DAY }}
+          restore-keys: preview-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-
+      - name: Build
+        # Main's first push of the day fills the cache; its others end here.
+        if: github.ref != 'refs/heads/main' || steps.cache.outputs.cache-hit != 'true'
+        run: |
+          tools/fresh.sh target
+          MASSIF_PREVIEW="$(git log -1 --format=%s | head -c 80)"
+          export MASSIF_PREVIEW CROSS_DIR="$HOME/cross"
+          tools/macos/cross.sh build --profile preview --locked -p massif-app -p massif-cli
+      # GitHub keeps 10 GB of caches for the whole repository.
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *kept
+          key: preview-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-${{ env.DAY }}
+      - name: Pack
+        if: github.ref != 'refs/heads/main'
+        run: |
+          mkdir out
+          cp target/aarch64-apple-darwin/preview/massif target/aarch64-apple-darwin/preview/massif-cli out/
+          cd out
+          echo "$GITHUB_SHA" > commit
+          sha256sum commit massif massif-cli > SHA256SUMS
+      - if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: massif-preview-${{ github.sha }}
+          path: out/*
+          retention-days: 1
+          if-no-files-found: error

@@ -70,6 +70,13 @@ Two environment variables enable the heavier tests:
   a map of as many blocks; `MASSIF_GRAPH_TEMPLATE=<word>` times a template
   instead (`floating`, `karst`…).
 
+## Massif Preview
+
+`tools/task.sh preview [<branch>…]` merges branches on `main` and makes an app of them to look at before any check, `Massif Preview.app`, next to Massif. `.github/workflows/preview.yml` compiles it on Linux for Apple silicon (`tools/macos/cross.sh`: Zig for the C code, Rust's own `lld` for the link) with the `preview` profile, `release` without link-time optimisation; the Mac fetches it, checks its commit and SHA-256, and signs it ad hoc. `--local` compiles it on the Mac.
+
+- Built with `MASSIF_PREVIEW`, the app keeps everything in folders of its own (`crates/massif-app/src/preview.rs`): code that keeps a file takes its folder from `preview::storage_dir()`, never from `eframe::storage_dir`.
+- Its renderer reads the WGSL of `crates/massif-render/src` in the worktree it was made from, and starts the image over when one is saved. A shader with a mistake is reported on the standard error, and the one built in draws.
+
 ## Performance
 
 The performance recorder (`crates/massif-app/src/perf.rs`) takes the scopes

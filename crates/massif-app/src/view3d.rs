@@ -10143,6 +10143,16 @@ mod tests {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).ok()
     }
 
+    /// Where the checks count on a graphics card (`MASSIF_NEEDS_GPU`, set on
+    /// GitHub's machines), there is one: without it, the tests that draw
+    /// return at once and would pass for nothing.
+    #[test]
+    fn a_graphics_card_is_there_when_counted_on() {
+        if std::env::var_os("MASSIF_NEEDS_GPU").is_some() {
+            assert!(gpu().is_some(), "no graphics card: the tests that draw did not run");
+        }
+    }
+
     /// Put every tile of a world on the GPU.
     fn load(renderer: &mut Renderer3d, w: &World, style: Style) -> Vec<TilePos> {
         let dim = &w.dims[0];

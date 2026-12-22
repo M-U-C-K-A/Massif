@@ -84,6 +84,7 @@ mod diorama;
 mod reshape;
 mod snowfall_ui;
 mod populate_ui;
+mod preview;
 mod species_ui;
 mod grow_trees;
 mod tree_atlas;
@@ -155,9 +156,10 @@ fn main() -> eframe::Result {
         finder::register();
         startup::note(&format!(".massif and .massifpack files made Massif's, in {} ms", started.elapsed().as_millis()));
     });
+    preview::start();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Massif")
-        .with_app_id("massif")
+        .with_title(preview::name())
+        .with_app_id(preview::APP_ID)
         .with_inner_size([1600.0, 1000.0])
         .with_min_inner_size([960.0, 640.0])
         .with_icon(app_icon::startup());

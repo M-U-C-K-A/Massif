@@ -22,7 +22,7 @@ pub struct SettingsBackup {
 impl SettingsBackup {
     /// The copy kept beside eframe's settings, read.
     pub fn installed() -> Self {
-        Self::at(eframe::storage_dir("massif").map(|d| d.join("settings.backup.json")))
+        Self::at(crate::preview::storage_dir().map(|d| d.join("settings.backup.json")))
     }
 
     /// The copy at `path` (`None`: kept nowhere, for tests).

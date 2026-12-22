@@ -67,6 +67,16 @@ pub(crate) fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).ok()
 }
 
+/// Where the checks count on a graphics card (`MASSIF_NEEDS_GPU`, set on
+/// GitHub's machines), there is one: without it, the tests that draw return
+/// at once and would pass for nothing.
+#[test]
+fn a_graphics_card_is_there_when_counted_on() {
+    if std::env::var_os("MASSIF_NEEDS_GPU").is_some() {
+        assert!(device().is_some(), "no graphics card: the tests that draw did not run");
+    }
+}
+
 fn load(path: &Path) -> World {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("world")) {
         massif_legacy::import_world(path, None).unwrap().0

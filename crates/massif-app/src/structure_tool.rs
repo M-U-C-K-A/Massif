@@ -1303,7 +1303,7 @@ pub fn own_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("MASSIF_STRUCTURES_DIR") {
         return Some(PathBuf::from(d));
     }
-    eframe::storage_dir("massif").map(|d| d.join("structures"))
+    crate::preview::storage_dir().map(|d| d.join("structures"))
 }
 
 fn is_schematic(p: &std::path::Path) -> bool {

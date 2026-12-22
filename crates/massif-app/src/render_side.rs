@@ -909,6 +909,15 @@ impl RenderSide {
         };
         let (device, queue) = (&render_state.device, &render_state.queue);
         let cat_key = catalogue.as_ref().map(|c| Arc::as_ptr(c) as usize);
+        // Massif Preview: a shader saved in its folder, the scene made again
+        // with it, seen from where it was.
+        if massif_render::shaders::live() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            if massif_render::shaders::changed() {
+                self.stop_drawing(false);
+                (self.scene, self.next_scene, self.stylizer) = (None, None, None);
+            }
+        }
         // A new map (or the game's textures read since): a new scene. What
         // is being drawn of the map left stops there.
         if let Some(s) = self.scene.as_ref().filter(|s| s.generation != doc.generation || s.catalogue != cat_key || s.dim != doc.dim) {

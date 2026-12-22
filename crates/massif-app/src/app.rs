@@ -6313,7 +6313,7 @@ impl MassifApp {
         };
         let builder = egui::ViewportBuilder::default()
             .with_title(format!("{} — Massif", crate::i18n::tr_name(editor.label())))
-            .with_app_id("massif")
+            .with_app_id(crate::preview::APP_ID)
             .with_icon(window_icon(ctx, self.settings.app_icon))
             .with_position(at.min)
             .with_inner_size(at.size())
@@ -9478,9 +9478,10 @@ impl MassifApp {
             self.home_ui(ui, frame, &ctx);
             step("the dialogs");
             self.dialogs(&ctx);
-            if self.title != "Massif" {
-                ctx.send_viewport_cmd(ViewportCommand::Title("Massif".to_owned()));
-                self.title = "Massif".to_owned();
+            let title = crate::preview::name();
+            if self.title != title {
+                ctx.send_viewport_cmd(ViewportCommand::Title(title.to_owned()));
+                self.title = title.to_owned();
             }
             return;
         }
@@ -9555,7 +9556,7 @@ impl MassifApp {
             }
             ctx.request_repaint();
         }
-        let title = format!("{}{} — Massif", self.doc.title(), if self.doc.is_modified() { " •" } else { "" });
+        let title = format!("{}{} — {}", self.doc.title(), if self.doc.is_modified() { " •" } else { "" }, crate::preview::name());
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;
@@ -9683,6 +9684,7 @@ impl eframe::App for MassifApp {
                 panic!("an error made by a test");
             }
             self.frame_ui(ui, frame);
+            crate::preview::tag(ui.ctx());
             // A cave layer's settings changed in a panel: every view anew.
             if std::mem::take(&mut self.doc.caves_changed) {
                 self.map_cache.invalidate_all();
@@ -22976,6 +22978,24 @@ mod tests {
         eprintln!("exported to {}", world_dir.display());
         if keep.is_none() {
             let _ = std::fs::remove_dir_all(&out);
+        }
+    }
+
+    /// Massif Preview says so in its window's title and in a tag at the top
+    /// of the window; Massif does neither. Rendered with MASSIF_SNAPSHOT_DIR,
+    /// as a preview when built with MASSIF_PREVIEW.
+    #[test]
+    fn a_preview_says_it_is_not_checked() {
+        let what = option_env!("MASSIF_PREVIEW");
+        let mut h = harness(ThemeChoice::Dark);
+        h.run_steps(3);
+        let title = h.state().title.clone();
+        println!("the window's title: {title}");
+        assert!(title.ends_with(what.map_or("Massif".to_owned(), |w| format!("Massif Preview ({w}, not checked)")).as_str()), "{title}");
+        let tagged = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Preview, not checked"));
+        assert_eq!(tagged, what.is_some());
+        if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
+            h.render().expect("a render").save(dir.join("preview-tag.png")).unwrap();
         }
     }
 

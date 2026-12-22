@@ -226,11 +226,11 @@ struct Graphics {
 pub fn log_dir() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(windows) {
-        var("LOCALAPPDATA").map(|p| p.join("Massif"))
+        var("LOCALAPPDATA").map(|p| p.join(crate::preview::FOLDER))
     } else if cfg!(target_os = "macos") {
-        std::env::home_dir().map(|h| h.join("Library").join("Logs").join("Massif"))
+        std::env::home_dir().map(|h| h.join("Library").join("Logs").join(crate::preview::FOLDER))
     } else {
-        var("XDG_STATE_HOME").or_else(|| std::env::home_dir().map(|h| h.join(".local").join("state"))).map(|p| p.join("massif"))
+        var("XDG_STATE_HOME").or_else(|| std::env::home_dir().map(|h| h.join(".local").join("state"))).map(|p| p.join(crate::preview::APP_ID))
     }
 }
 

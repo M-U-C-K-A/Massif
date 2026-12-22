@@ -61,7 +61,7 @@ pub fn is_pack_file(path: &Path) -> bool {
 impl PackLibrary {
     /// The library of this installation, in Massif's folder.
     pub fn installed() -> Self {
-        Self::at(eframe::storage_dir("massif").map(|d| d.join("packs")))
+        Self::at(crate::preview::storage_dir().map(|d| d.join("packs")))
     }
 
     pub fn at(dir: Option<PathBuf>) -> Self {

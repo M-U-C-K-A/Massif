@@ -36,11 +36,11 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
     let root = if cfg!(windows) {
-        var("LOCALAPPDATA").map(|p| p.join("Massif").join("cache"))
+        var("LOCALAPPDATA").map(|p| p.join(crate::preview::FOLDER).join("cache"))
     } else if cfg!(target_os = "macos") {
-        std::env::home_dir().map(|h| h.join("Library").join("Caches").join("Massif"))
+        std::env::home_dir().map(|h| h.join("Library").join("Caches").join(crate::preview::FOLDER))
     } else {
-        var("XDG_CACHE_HOME").or_else(|| std::env::home_dir().map(|h| h.join(".cache"))).map(|p| p.join("massif"))
+        var("XDG_CACHE_HOME").or_else(|| std::env::home_dir().map(|h| h.join(".cache"))).map(|p| p.join(crate::preview::APP_ID))
     };
     root.map(|r| r.join("terrarium"))
 }

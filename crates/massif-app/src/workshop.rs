@@ -35,7 +35,7 @@ pub fn fetch_picture(location: &str) -> Option<Vec<u8>> {
 
 /// The packages folder of this installation (none in tests).
 pub fn root() -> Option<PathBuf> {
-    if cfg!(test) { None } else { eframe::storage_dir("massif").map(|d| d.join("packages")) }
+    if cfg!(test) { None } else { crate::preview::storage_dir().map(|d| d.join("packages")) }
 }
 
 // ------------------------------------------------------------ for the tools

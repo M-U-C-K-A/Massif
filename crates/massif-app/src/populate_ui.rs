@@ -41,7 +41,7 @@ const GROUPS: [&str; 12] = [
 
 /// Where the user's own vegetation groups are kept (none in tests).
 fn presets_path() -> Option<std::path::PathBuf> {
-    if cfg!(test) { None } else { eframe::storage_dir("massif").map(|d| d.join("vegetation-groups.json")) }
+    if cfg!(test) { None } else { crate::preview::storage_dir().map(|d| d.join("vegetation-groups.json")) }
 }
 
 /// The user's own vegetation groups.

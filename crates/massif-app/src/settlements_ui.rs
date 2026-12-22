@@ -1860,7 +1860,7 @@ fn japanese_pack_dir() -> Option<std::path::PathBuf> {
 fn builtin_packs() -> std::path::PathBuf {
     match std::env::var_os("MASSIF_BUILTIN_PACKS_DIR") {
         Some(d) => std::path::PathBuf::from(d),
-        None => eframe::storage_dir("massif").unwrap_or_else(std::env::temp_dir).join("builtin-packs"),
+        None => crate::preview::storage_dir().unwrap_or_else(std::env::temp_dir).join("builtin-packs"),
     }
 }
 

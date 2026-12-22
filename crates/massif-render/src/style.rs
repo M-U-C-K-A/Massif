@@ -127,7 +127,7 @@ struct Pass<'a> {
 
 impl Stylizer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        Self::with_source(device, queue, include_str!("style.wgsl"))
+        Self::with_source(device, queue, &crate::shaders::source(&[("style.wgsl", include_str!("style.wgsl"))]))
     }
 
     /// The passes of `source`, another version of `style.wgsl` (the tests'
