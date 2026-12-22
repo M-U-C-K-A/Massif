@@ -20,8 +20,6 @@ pub struct Scene {
     pub sea: f64,
     pub camera: Camera,
     pub light: Light,
-    /// Whether Cycles can be given the same scene (no water, no fog).
-    pub comparable: bool,
     pub build_s: f64,
 }
 
@@ -53,8 +51,7 @@ fn map(name: &str, world: massif_core::World, most_layers: usize, at: Option<(f6
     let build_s = started.elapsed().as_secs_f64();
     let ground = |x: f64, z: f64| top(&chunks, &extent, x, z).unwrap_or(sea);
     let (camera, light) = look(&ground, [x, 0.0, z], sea);
-    let comparable = !light.real_water;
-    Scene { name: name.to_owned(), extent, chunks, materials, sea, camera, light, comparable, build_s }
+    Scene { name: name.to_owned(), extent, chunks, materials, sea, camera, light, build_s }
 }
 
 /// Blocks set one by one in a few chunks.
@@ -75,7 +72,7 @@ fn blocks(name: &str, materials: Arc<Materials>, size: usize, sections: usize, l
     patch.spread_models(&materials);
     let chunks = patch.build(&materials.classes(), &materials.lights());
     let extent = Extent { x0: 0, z0: 0, width: size as u32, depth: size as u32, min_y: 0, sections: sections as u32 };
-    Scene { name: name.to_owned(), extent, chunks, materials, sea: 0.0, camera, light, comparable: true, build_s: started.elapsed().as_secs_f64() }
+    Scene { name: name.to_owned(), extent, chunks, materials, sea: 0.0, camera, light, build_s: started.elapsed().as_secs_f64() }
 }
 
 fn state(materials: &Materials, s: &str) -> u16 {

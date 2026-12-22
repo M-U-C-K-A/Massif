@@ -20,9 +20,28 @@ use massif_render::{Camera, Extent, GROUND_WGSL, Light, Materials};
 use scene::Scene;
 
 const PARAMS: &str = concat!(include_str!("../../massif-render/src/params.wgsl"), "\n", include_str!("../../massif-render/src/tone.wgsl"));
-const SCENE: &str = include_str!("shaders/scene.wgsl");
-const CAST: &str = include_str!("shaders/cast.wgsl");
-const FRAME: &str = include_str!("shaders/frame.wgsl");
+
+/// A folder the shaders are read from in place of those built in, for the
+/// benchmark: to try changes to them without building again.
+#[doc(hidden)]
+pub static SHADERS_FROM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// The shaders called `names`, one after the other.
+fn shaders(names: &[&str]) -> String {
+    let one = |name: &&str| {
+        let built_in = match *name {
+            "cast" => include_str!("shaders/cast.wgsl"),
+            "scene" => include_str!("shaders/scene.wgsl"),
+            "frame" => include_str!("shaders/frame.wgsl"),
+            "trace" => include_str!("shaders/trace.wgsl"),
+            "temporal" => include_str!("shaders/temporal.wgsl"),
+            "filter" => include_str!("shaders/filter.wgsl"),
+            _ => include_str!("shaders/resolve.wgsl"),
+        };
+        SHADERS_FROM.get().and_then(|d| std::fs::read_to_string(d.join(format!("{name}.wgsl"))).ok()).unwrap_or_else(|| built_in.to_owned())
+    };
+    names.iter().map(one).collect::<Vec<_>>().join("\n")
+}
 
 /// The first engine's parameters (params.wgsl), kept while both live.
 #[repr(C)]
@@ -173,11 +192,8 @@ impl Engine {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, extent: Extent) -> Self {
         let scene_layout = scene_layout(device);
         let stage = |label: &'static str, body: &str, entry: &str, slots: &[(u32, Slot)]| make_stage(device, &scene_layout, label, body, entry, slots);
-        let trace = format!("{CAST}\n{SCENE}\n{FRAME}\n{}", include_str!("shaders/trace.wgsl"));
-        let plain = |s: &str| format!("{CAST}\n{SCENE}\n{FRAME}\n{s}");
-        let temporal = plain(include_str!("shaders/temporal.wgsl"));
-        let filter = plain(include_str!("shaders/filter.wgsl"));
-        let resolve = plain(include_str!("shaders/resolve.wgsl"));
+        let of = |name| shaders(&["cast", "scene", "frame", name]);
+        let (trace, temporal, filter, resolve) = (of("trace"), of("temporal"), of("filter"), of("resolve"));
         use Slot::*;
         let smooth_slots = [(2, Seen), (3, Tex), (4, Tex), (5, Tex), (6, Out(F16)), (7, Out(F16)), (8, Uniform)];
         let uniform = |label: &str, bytes: u64| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -430,7 +446,7 @@ impl Engine {
 /// The shaders' part about the scene, for the benchmark.
 #[doc(hidden)]
 pub fn scene_source() -> String {
-    format!("{ATMOSPHERE}\n{PARAMS}\n{GROUND_WGSL}\n{CAST}\n{SCENE}")
+    format!("{ATMOSPHERE}\n{PARAMS}\n{GROUND_WGSL}\n{}", shaders(&["cast", "scene"]))
 }
 
 fn scene_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {

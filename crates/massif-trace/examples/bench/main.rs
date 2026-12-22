@@ -6,10 +6,12 @@
 //! bench new [scene…]      the engine that comes after it (massif-trace)
 //! bench rays [scene…]     the same rays by each way to follow them
 //! bench edit [scene…]     a tile put again in both, to its image
+//! bench check             the new engine's shaders, taken or not
 //! bench export [scene…]   the scene for Blender (reference.py)
 //! ```
 //!
-//! `MASSIF_BENCH_DIR`: where the images and numbers go.
+//! `MASSIF_BENCH_DIR`: where the images and numbers go;
+//! `MASSIF_BENCH_SHADERS`: a folder to read the new engine's shaders from.
 
 mod export;
 mod mesh;
@@ -40,7 +42,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new() -> Self {
+    pub fn open() -> Self {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).expect("a graphics card");
         let ray = adapter.features() & wgpu::Features::EXPERIMENTAL_RAY_QUERY;
@@ -79,7 +81,16 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let kind = args.first().map_or("", String::as_str);
     let names: Vec<&str> = if args.len() > 1 { args[1..].iter().map(String::as_str).collect() } else { scenes::NAMES.to_vec() };
-    let gpu = Gpu::new();
+    if let Some(dir) = std::env::var_os("MASSIF_BENCH_SHADERS") {
+        let _ = massif_trace::SHADERS_FROM.set(dir.into());
+    }
+    let gpu = Gpu::open();
+    if kind == "check" {
+        // Every shader taken by the graphics card, and nothing drawn.
+        let extent = massif_render::Extent { x0: 0, z0: 0, width: 1, depth: 1, min_y: 0, sections: 1 };
+        massif_trace::Engine::new(&gpu.device, &gpu.queue, extent);
+        return eprintln!("the shaders are taken");
+    }
     for name in names {
         let Some(scene) = scenes::make(name, gpu.device.limits().max_texture_array_layers as usize) else {
             eprintln!("{name}: not here, skipped");

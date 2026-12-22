@@ -128,7 +128,8 @@ fn tiles(s: &Scene, wide: i32) -> Vec<Tile> {
     let mut out: HashMap<(i32, i32), Tile> = HashMap::new();
     // The faces of whole blocks by plane, to merge: (tile, axis, side,
     // plane) to the cells in it.
-    let mut planes: HashMap<(i32, i32, usize, bool, i32), Vec<(i32, i32)>> = HashMap::new();
+    type Plane = (i32, i32, usize, bool, i32);
+    let mut planes: HashMap<Plane, Vec<(i32, i32)>> = HashMap::new();
     for c in &s.chunks {
         let key = (c.x.div_euclid(wide), c.z.div_euclid(wide));
         let tile = out.entry(key).or_default();
@@ -326,7 +327,7 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     let make = pipe(format!("{new}\n{RAYS}\n{MAKE}"), "make");
     let mut ways = vec![
         ("old walk", pipe(format!("{old}\n{RAYS}\n{}", follow("SHARP = false; let h = trace(a.xyz, rd, 1e30, select(SEE, SHADOW, K.x == 1u)); if (h.found) { hits[i] = vec2<f32>(h.t, 1.0); }")), "follow")),
-        ("new walk", pipe(format!("{new}\n{RAYS}\n{}", follow("let h = cast(a.xyz, rd, 1e30); if (h.found) { hits[i] = vec2<f32>(h.t, 1.0); }")), "follow")),
+        ("new walk", pipe(format!("{new}\n{RAYS}\n{}", follow("let h = walk(a.xyz, rd, 1e30); if (h.found) { hits[i] = vec2<f32>(h.t, 1.0); }")), "follow")),
     ];
     if with_card {
         ways.push(("card", pipe(format!("enable wgpu_ray_query;\n{new}\n{RAYS}\n{CARD}\n{}", follow("hits[i] = vec2<f32>(card(a.xyz, rd, K.x == 1u), 1.0);")), "follow")));
