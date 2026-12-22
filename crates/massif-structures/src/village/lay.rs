@@ -683,7 +683,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         kept.extend(stages.props.builtin.iter().map(|b| (b.at[0], b.at[2])));
         kept.extend(paths.stands());
         let v = super::land::Village { area: &stages.area, placed: &stages.buildings.placed, props: &stages.props.placed, roads: &road, kept: &kept, theme, density: params.density, seed };
-        wild = super::land::lay(&mut b, &adapted, &v, &stages.land, theme.land.as_ref().expect("landed"));
+        wild = super::land::lay(&mut b, &adapted, ground, &v, &stages.land, theme.land.as_ref().expect("landed"));
         land = empty.into_iter().filter(|q| b.get(*q).is_some()).collect();
     }
     let name = if theme.pack.is_empty() { format!("{} village", theme.name) } else { theme.name.clone() };

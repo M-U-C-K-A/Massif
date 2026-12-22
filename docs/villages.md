@@ -285,9 +285,11 @@ roads leave, each thing where it has a cause:
 
 What is planted holds in the game: farmland has water within four blocks,
 in the open or under a dark slab full of water that the crop hides, and no
-pond, paddy or ditch runs out. A pack says what its land is like (see
-[Village packs](village-packs.md)). A village built before keeps the land it
-has until it is built again.
+pond, paddy or ditch runs out. Plants stand in the land's own grass or earth,
+a mod's too; on sand, stone or snow, nothing grows between the houses, and
+the gardens and fields bring their earth. A pack says what its land is like
+(see [Village packs](village-packs.md)). A village built before keeps the land
+it has until it is built again.
 
 A village keeps the paths of the **Path** tool that cross it, each time it
 is built: their blocks, what stands beside them and the land they lie on. Its

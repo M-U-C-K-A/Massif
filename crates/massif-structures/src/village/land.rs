@@ -10,8 +10,10 @@ use super::{Area, Side, Theme};
 use crate::build::{Builder, is_air};
 use crate::ground::{Ground, Paths};
 use crate::rng::Rng;
+use crate::source::full_id;
 use massif_core::blockset::SIDES;
 use massif_core::objects::{ObjectDef, set_property};
+use massif_core::registry::is_soil;
 use massif_core::treegen::{TreePreset, TreeScale, grow};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -71,6 +73,7 @@ pub struct LandStyle {
     pub gardens: Weights,
     /// What its beds grow.
     pub crops: Weights,
+    /// Its flowers, a mod's by their full names; none: no flower.
     pub flowers: Vec<String>,
     /// Flowers two blocks high.
     pub tall_flowers: Vec<String>,
@@ -141,10 +144,14 @@ impl LandStyle {
         let grown = |s: &str| TreePreset::ALL.into_iter().any(|t| t.name().eq_ignore_ascii_case(s));
         for (key, v) in o {
             // A block's full name; an empty one: no fence.
-            let block = |s: &str| if s.is_empty() || s.contains(':') { s.to_owned() } else { format!("minecraft:{s}") };
+            let block = |s: &str| if s.is_empty() { String::new() } else { full_id(s) };
             let mut weighted = |of: Option<&[&str]>| -> Weights {
                 v.as_object().into_iter().flatten().filter_map(|(k, w)| {
-                    let w = w.as_u64()? as u32;
+                    let Some(w) = w.as_u64() else {
+                        problems.push(format!("\"land\": {key}: the weight of \"{k}\" is no whole number"));
+                        return None;
+                    };
+                    let w = w.min(10_000) as u32;
                     match of {
                         Some(of) if !of.contains(&k.as_str()) => {
                             problems.push(format!("\"land\": {key} has no \"{k}\": one of {}", of.join(", ")));
@@ -1091,6 +1098,8 @@ pub fn plan_fields(ground: &dyn Ground, v: &Village, style: &LandStyle, gardens:
 /// The land laid in blocks.
 struct Pen<'a, 'b> {
     b: &'a mut Builder<'b>,
+    /// The land before the village, whose own ground its plants keep.
+    before: &'a dyn Ground,
     c: &'a Ctx,
     style: &'a LandStyle,
     /// The columns people walk: the roads, before the doors, the tracks.
@@ -1107,6 +1116,12 @@ const SOAK: &str = "minecraft:dark_oak_slab[type=top,waterlogged=true]";
 /// Whether `state` waters the farmland round it.
 fn wet(state: &str) -> bool {
     state.starts_with("minecraft:water") || state == SOAK
+}
+
+/// Whether plants grow on `state`: grass and earth, a mod's too, not those
+/// that are worked or walked on.
+fn grows(state: &str) -> bool {
+    is_soil(state) && !state.contains("farmland") && !state.contains("dirt_path")
 }
 
 impl Pen<'_, '_> {
@@ -1137,19 +1152,27 @@ impl Pen<'_, '_> {
         self.set(i, -1, state);
     }
 
+    /// What the land of column `i` is made of on top, before the village:
+    /// what lies there too where the village raises or cuts it.
+    fn own(&self, i: usize) -> String {
+        let (x, z) = self.c.g.at(i);
+        self.before.block(x, self.before.floor(x, z) - 1, z).state().to_owned()
+    }
+
     /// Whether plants grow on the ground of column `i` as it is.
     fn earthy(&self, i: usize) -> bool {
-        let (x, z) = self.c.g.at(i);
-        let y = self.c.floor[i] - 1;
-        let own = self.b.get([x, y, z]).map(str::to_owned).unwrap_or_else(|| self.b.ground.block(x, y, z).state().to_owned());
-        matches!(own.split('[').next().unwrap_or(&own).trim_start_matches("minecraft:"), "grass_block" | "dirt" | "coarse_dirt" | "rooted_dirt" | "podzol" | "mycelium" | "moss_block" | "mud")
+        match self.get(i, -1) {
+            Some(s) => grows(s),
+            None => grows(&self.own(i)),
+        }
     }
 
     /// Ground that plants stand on: the land's own where it is of grass or
     /// earth, else grass.
     fn grass(&mut self, i: usize) {
         if !self.earthy(i) {
-            self.set(i, -1, GRASS);
+            let own = self.own(i);
+            self.soil(i, if grows(&own) { own.as_str() } else { GRASS });
         }
     }
 
@@ -1168,8 +1191,9 @@ impl Pen<'_, '_> {
 
     /// A plant two blocks high.
     fn tall(&mut self, i: usize, id: &str) {
-        self.set(i, 0, &format!("minecraft:{id}[half=lower]"));
-        self.set(i, 1, &format!("minecraft:{id}[half=upper]"));
+        let id = full_id(id);
+        self.set(i, 0, &format!("{id}[half=lower]"));
+        self.set(i, 1, &format!("{id}[half=upper]"));
     }
 
     /// Rid column `i`, for what is set on it, of the upper half of a plant;
@@ -1197,7 +1221,7 @@ impl Pen<'_, '_> {
             67..=74 => self.tall(i, "tall_grass"),
             75..=77 if lush > 0.5 => self.tall(i, "large_fern"),
             78..=93 if bloom && !self.style.flowers.is_empty() => {
-                let f = format!("minecraft:{}", self.style.flowers[patch % self.style.flowers.len()]);
+                let f = full_id(&self.style.flowers[patch % self.style.flowers.len()]);
                 self.set(i, 0, &f);
             }
             78..=93 => self.set(i, 0, "minecraft:short_grass"),
@@ -1364,10 +1388,12 @@ impl Pen<'_, '_> {
                 self.set(i, 0, if r.chance(0.5) { "minecraft:sweet_berry_bush[age=3]" } else { "minecraft:sweet_berry_bush[age=2]" });
             }
             _ => {
-                // Herbs.
+                // Herbs; ferns alone with a pack that has no flower.
                 self.grass(i);
-                let f = if r.chance(0.45) { "fern".to_owned() } else { self.style.flowers[r.below(self.style.flowers.len() as u32) as usize].clone() };
-                self.set(i, 0, &format!("minecraft:{f}"));
+                let fern = r.chance(0.45) || self.style.flowers.is_empty();
+                let f = if fern { "fern" } else { self.style.flowers[r.below(self.style.flowers.len() as u32) as usize].as_str() };
+                let f = full_id(f);
+                self.set(i, 0, &f);
             }
         }
     }
@@ -1783,7 +1809,7 @@ fn lay_garden(p: &mut Pen, v: &Garden, trees: &[ObjectDef]) {
                         let f = p.style.tall_flowers[patch % p.style.tall_flowers.len()].clone();
                         p.tall(i, &f);
                     } else {
-                        let f = format!("minecraft:{}", p.style.flowers[patch % p.style.flowers.len()]);
+                        let f = full_id(&p.style.flowers[patch % p.style.flowers.len()]);
                         p.set(i, 0, &f);
                     }
                 } else if q.chance(0.5) {
@@ -1861,13 +1887,13 @@ fn lay_parcel(p: &mut Pen, v: &Parcel) {
             }
             "fallow" => {
                 let n = noise(p.c.seed ^ 0x87, fx, fz, 5.0);
+                p.grass(i);
                 if n > 0.55 {
                     p.soil(i, "minecraft:coarse_dirt");
                 } else if q.chance(0.3) && !p.style.flowers.is_empty() {
                     // In flower, two kinds in drifts.
-                    p.grass(i);
                     let m = (v.at[0] + v.at[1]).unsigned_abs() as usize + (n > 0.0) as usize;
-                    let f = format!("minecraft:{}", p.style.flowers[m % p.style.flowers.len()]);
+                    let f = full_id(&p.style.flowers[m % p.style.flowers.len()]);
                     p.set(i, 0, &f);
                 } else if q.chance(0.6) {
                     p.wild(i, &mut q, 0.2);
@@ -2068,11 +2094,13 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
         // How trodden it is: by the doors, along the lanes, across.
         let apron = if door[i] <= 5.0 && lane[i] <= 3.0 { 0.36 } else { 0.0 };
         let trod = (0.95 * (-door[i] / 2.0).exp()).max(apron).max(feet[i]).max(if lane[i] <= 1.5 { 0.3 } else if lane[i] <= 2.5 { 0.1 } else { 0.0 }).max(if house[i] <= 1.5 { 0.3 } else { 0.0 });
-        // (Its rim half grown over: grass comes up through it.)
+        // (Its rim half grown over: grass comes up through it. On sand,
+        // stone or snow, nothing: only gardens and fields bring earth.)
         let bare = trod + 0.4 * noise(p.c.seed ^ 0x73, x as f32, z as f32, 3.8) - 0.56;
         if (-0.12..0.12).contains(&bare) && trod > 0.12 {
-            if q.chance(0.5 + 2.5 * bare) { p.soil(i, "minecraft:coarse_dirt") } else { p.grass(i) }
-            if q.chance(0.5) { p.set(i, 0, "minecraft:short_grass") }
+            let green = grows(&p.own(i));
+            if q.chance(0.5 + 2.5 * bare) { p.soil(i, "minecraft:coarse_dirt") } else if green { p.grass(i) }
+            if green && q.chance(0.5) { p.set(i, 0, "minecraft:short_grass") }
             continue;
         }
         if bare > 0.0 {
@@ -2087,11 +2115,15 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
         if field[i] <= 2.5 { wild += 0.2 }
         if shade[i] <= 3.0 { wild += 0.2 }
         wild *= far * (1.0 - trod).max(0.0) * (rim[i] / 9.0).clamp(0.12, 1.0);
-        if shade[i] <= 3.5 && p.style.petals && q.chance(0.4) {
+        let petals = shade[i] <= 3.5 && p.style.petals && q.chance(0.4);
+        if !petals && q.float() >= wild || !grows(&p.own(i)) {
+            continue;
+        }
+        if petals {
             p.grass(i);
             let s = format!("minecraft:pink_petals[facing={},flower_amount={}]", ["north", "east", "south", "west"][q.below(4) as usize], 1 + q.below(4));
             p.set(i, 0, &s);
-        } else if q.float() < wild {
+        } else {
             p.wild(i, &mut q, if wall[i] <= 1.5 { 0.8 } else { 0.25 + 0.3 * clump });
         }
     }
@@ -2240,16 +2272,17 @@ fn saplings(kinds: &[String], each: u64, size: f32) -> Vec<ObjectDef> {
     out
 }
 
-/// Lay a village's land: once its buildings, its roads and its props are.
-/// Returns the ground it leaves wild, in rows (see
+/// Lay a village's land: once its buildings, its roads and its props are, on
+/// `ground` as they leave it, the land `before` them lending its own grass
+/// and earth. Returns the ground it leaves wild, in rows (see
 /// [`massif_core::structures::Structure::wild`]).
-pub fn lay(b: &mut Builder, ground: &dyn Ground, v: &Village, land: &Land, style: &LandStyle) -> Vec<[i32; 3]> {
+pub fn lay(b: &mut Builder, ground: &dyn Ground, before: &dyn Ground, v: &Village, land: &Land, style: &LandStyle) -> Vec<[i32; 3]> {
     let c = Ctx::new(ground, v.area, v.placed, v.props, v.roads, v.kept, v.seed);
     let mut way: Vec<bool> = (0..c.g.len()).map(|i| c.is(i, ROAD | DOOR)).collect();
     for i in land.tracks.iter().filter_map(|q| c.g.idx(q[0], q[1])) {
         way[i] = true;
     }
-    let mut p = Pen { b, c: &c, style, way: &way, paths: &v.area.paths };
+    let mut p = Pen { b, before, c: &c, style, way: &way, paths: &v.area.paths };
     // (A road's shoulders, a bench, a hay bale.)
     let laid: Vec<bool> = (0..c.g.len()).map(|i| (-1..3).any(|k| p.get(i, k).is_some())).collect();
     let fruit = saplings(&style.fruit, 3, 0.7);
@@ -2300,6 +2333,31 @@ pub(super) mod tests {
         fn block(&self, x: i32, y: i32, z: i32) -> WorldBlock {
             let (f, s) = (self.floor(x, z), self.surface(x, z));
             if y >= s { WorldBlock::Air } else if y >= f { WorldBlock::Water } else if y == f - 1 { WorldBlock::Solid("minecraft:grass_block[snowy=false]".into()) } else { WorldBlock::Solid("minecraft:dirt".into()) }
+        }
+    }
+
+    /// The same country, gentle and dry, of one block all through.
+    struct Plain(&'static str);
+
+    impl Plain {
+        const LAND: Country = Country { steep: 1.0, stream: false };
+    }
+
+    impl Ground for Plain {
+        fn min_y(&self) -> i32 {
+            Self::LAND.min_y()
+        }
+        fn max_y(&self) -> i32 {
+            Self::LAND.max_y()
+        }
+        fn surface(&self, x: i32, z: i32) -> i32 {
+            Self::LAND.surface(x, z)
+        }
+        fn floor(&self, x: i32, z: i32) -> i32 {
+            Self::LAND.floor(x, z)
+        }
+        fn block(&self, x: i32, y: i32, z: i32) -> WorldBlock {
+            if y < self.floor(x, z) { WorldBlock::Solid(self.0.into()) } else { WorldBlock::Air }
         }
     }
 
@@ -2528,7 +2586,7 @@ pub(super) mod tests {
                 }
             }
             let (before, foot, way) = (there(&b), c.g.idx(20, 20).unwrap(), vec![false; c.g.len()]);
-            let stands = Pen { b: &mut b, c: &c, style: &style, way: &way, paths: &area.paths }.tree(foot, def);
+            let stands = Pen { b: &mut b, before: &ground, c: &c, style: &style, way: &way, paths: &area.paths }.tree(foot, def);
             let after = there(&b);
             assert!(stands || before == after, "a {} that does not stand leaves blocks behind", def.name);
             let has: HashSet<[i32; 3]> = after.iter().filter(|(p, s)| p[1] >= 80 && !fell(s) && before.get(*p) != Some(*s)).map(|(p, _)| *p).collect();
@@ -2676,17 +2734,44 @@ pub(super) mod tests {
         }
     }
 
+    /// On a mod's earth a village plants in that earth, and no grass of the
+    /// game's shows through it. On sand nothing grows between its houses,
+    /// and its gardens and fields bring their own grass. A pack without
+    /// flowers has none, and a mod's keep their names.
+    #[test]
+    fn what_is_planted_keeps_to_the_ground_it_finds() {
+        let (_dir, themes) = themes("ground");
+        let mut theme = themes[1].clone();
+        let land = theme.land.as_mut().unwrap();
+        (land.flowers, land.tall_flowers, land.crops) = (Vec::new(), names(&["mod:foxglove"]), weights(&[("herbs", 1)]));
+        for (of, earth) in [("mod:loamy_grass", true), ("minecraft:sand", false)] {
+            let ground = Plain(of);
+            let (s, b) = village(&theme, &ground, true, Params::default());
+            let l = Laid::new(&b, &ground);
+            let worked: HashSet<(i32, i32)> = s.land.gardens.iter().flat_map(|g| &g.cells).chain(s.land.parcels.iter().flat_map(|p| p.cells.iter().chain(&p.balk))).map(|c| (c[0], c[1])).collect();
+            let count = |name: &str, within: bool| l.blocks.iter().filter(|(p, s)| s.split('[').next() == Some(name) && worked.contains(&(p[0], p[2])) == within).count();
+            // (In its gardens and fields, then elsewhere.)
+            let both = |name: &str| (count(name, true), count(name, false));
+            let (grass, tufts, flowers) = (both("minecraft:grass_block"), both("minecraft:short_grass"), both("mod:foxglove"));
+            eprintln!("{of}: {grass:?} blocks of grass, {tufts:?} tufts, {flowers:?} foxgloves in gardens and fields and elsewhere");
+            assert!(tufts.0 > 0 && (tufts.1 > 0) == earth, "{of}: {tufts:?} tufts");
+            assert!((grass.0 == 0) == earth && grass.1 == 0, "{of}: {grass:?} blocks of grass");
+            assert!((!earth || flowers.0 + flowers.1 > 0) && !l.blocks.values().any(|s| s.starts_with("minecraft:mod:")), "{of}: {flowers:?} of the mod's flowers");
+        }
+    }
+
     /// A pack's `"land"`: its own parts, Massif's for the rest, and what it
     /// names that there is none of told.
     #[test]
     fn a_pack_says_what_its_land_is_like() {
         let read = |v: serde_json::Value| { let mut e = Vec::new(); (LandStyle::read(&v, &mut e), e) };
-        let (s, e) = read(serde_json::json!({ "fences": { "bamboo_fence": 2, "": 1, "mod:rail_fence": 1 }, "fields": { "rice": 3, "wheat": 1 }, "trees": ["cherry", "baobab"], "paddies": true, "hedges": 3 }));
+        let (s, e) = read(serde_json::json!({ "fences": { "bamboo_fence": 2, "": 1, "mod:rail_fence": 1 }, "fields": { "rice": 3, "wheat": 1 }, "crops": { "herbs": 1, "berries": 0.5 }, "flowers": ["minecraft:poppy", "mod:foxglove"], "trees": ["cherry", "baobab"], "paddies": true, "hedges": 3 }));
         assert_eq!(s.fences.iter().map(|w| w.0.as_str()).collect::<HashSet<_>>(), HashSet::from(["minecraft:bamboo_fence", "", "mod:rail_fence"]));
         assert_eq!((s.fields.clone(), s.trees.clone(), s.paddies, s.petals), (vec![("rice".to_owned(), 3)], vec!["cherry".to_owned()], true, false));
+        assert_eq!((s.crops.clone(), s.flowers.clone()), (vec![("herbs".to_owned(), 1)], names(&["poppy", "mod:foxglove"])));
         assert_eq!(s.gardens, LandStyle::default().gardens);
         assert!(!s.last.is_empty() && s.last.iter().all(|w| w.0 != "flooded"));
-        assert_eq!(e.len(), 3, "{e:?}");
+        assert_eq!(e.len(), 4, "{e:?}");
         let (_dir, themes) = themes("own");
         assert!(themes[0].land.as_ref().unwrap().paddies && themes[0].land.as_ref().unwrap().avenue == ["cherry"]);
         // The Medieval pack's manifest says what is Massif's own.

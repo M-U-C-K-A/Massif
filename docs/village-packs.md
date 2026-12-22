@@ -173,7 +173,8 @@ optional.
 
 `"land"` says what grows round the houses of a village laid out from its
 steps. Every part is optional: one left out is Massif's own, a temperate
-country's. Weights say how often each comes up beside the others.
+country's. Weights, whole numbers, say how often each comes up beside the
+others.
 
 ```json
 "land": {
@@ -194,7 +195,7 @@ country's. Weights say how often each comes up beside the others.
 | `fences` | What closes a garden: a fence, a wall, leaves for a hedge, `""` for nothing. |
 | `gardens` | What fills one: `beds`, `flowers`, `orchard`, `pond`, `yard`. |
 | `crops` | What its beds grow: `wheat`, `carrots`, `potatoes`, `beetroots`, `pumpkins`, `melons`, `berries`, `herbs`. |
-| `flowers`, `tall_flowers` | Its flowers, and those two blocks high. |
+| `flowers`, `tall_flowers` | Its flowers, and those two blocks high, a mod's by their full names (`mod:foxglove`); `[]` for none. |
 | `fruit`, `trees`, `avenue` | The trees of its gardens, of the ground between, and those along its main lane and round the buildings of its centre: Massif's species (`oak`, `birch`, `cherry`, `pine`, `willow`…). |
 | `petals` | `true`: pink petals under its trees. |
 | `paddies` | `true`: its fields are flooded terraces rather than strips on the land. |
