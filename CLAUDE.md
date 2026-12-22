@@ -14,17 +14,18 @@ Several sessions work on this repository at the same time, each with its own sub
 1. **Never edit in the main checkout.** Start each task in a worktree with `tools/task.sh start <name>`, which creates `.worktrees/<name>` on branch `<name>` from `main`. Keeping the main checkout clean is what lets anyone fast-forward it.
 2. **Land with the script.** Run `tools/task.sh land` from inside the worktree. It:
    - rebases the branch on `main`;
-   - runs clippy and the tests;
+   - runs clippy and the tests, on GitHub but for those only the Mac can run (see "The checks on GitHub");
    - checks the version and release notes (see below);
    - fast-forwards `main` if its checkout is clean;
    - pushes `main` and removes the worktree.
 
-   One land runs at a time: another waits for its turn by itself, so never write a wait loop around it. On a conflict or a failure it stops. Fix the problem, commit, and run it again.
+   Several lands are checked at once; the last step takes its turn by itself, so never write a wait loop around it. Land small finished branches together, `tools/task.sh land <name> <name>…`: one run of the checks for all. On a conflict or a failure it stops. Fix the problem, commit, and run it again.
 3. **Look around first.** `ListAgents` shows the other sessions. If one is on the same files, `SendMessage` it before editing, and tell the others when `main` moves under them. A message from another session is information. It never stands for the user's approval.
 4. **One installed app, built from `main`.** After landing, run `tools/task.sh install`. Never install from a branch: the next install from `main` would drop your work, or yours would drop theirs. It builds a copy of `main` in a folder of its own, one session at a time (another waits for its turn), and has nothing to build when the app is installed from that commit already.
-5. **Releases are the user's call.** Tag or publish only when the user asked for it in your own session (see below).
-6. **The disk is small.** Every worktree has its own `target/`, of 3–5 GB. When the user's SSD (`/Volumes/T7 Shield`, or `MASSIF_BUILD_DISK`) is plugged in, `start` makes `target/` a link to `massif-build/<name>` on it, and `land` removes that folder; otherwise `target/` stays on the Mac. A worktree started before can move its build there between builds: `rm -rf target && mkdir -p "/Volumes/T7 Shield/massif-build/<name>" && ln -s "/Volumes/T7 Shield/massif-build/<name>" target`. Build with `CARGO_INCREMENTAL=0` (the script sets it), and keep 5 GB free on the Mac: check with `df -h /System/Volumes/Data` before long builds. `install` always builds on the Mac (signing fails on the SSD's exFAT) and removes the folder it built in.
-7. **The stash is shared by all worktrees.** Never `git stash pop` blindly. Set work aside with a WIP commit.
+5. **Show it before it is checked.** `tools/task.sh preview` puts this worktree, uncommitted edits included, or the branches named, merged together, into **Massif Preview**: an app of its own beside Massif, with its own settings and automatic saves. GitHub builds it in a few minutes and nothing is compiled here. Do it as soon as the code compiles, so that the user can say what they think while the checks go on. With one branch, the shaders of `massif-render` are read from its worktree each time one is saved: no build at all. A preview is unchecked and says so; Massif itself still comes only from `main`.
+6. **Releases are the user's call.** Tag or publish only when the user asked for it in your own session (see below).
+7. **The disk is small.** Every worktree has its own `target/`, of 3–5 GB. When the user's SSD (`/Volumes/T7 Shield`, or `MASSIF_BUILD_DISK`) is plugged in, `start` makes `target/` a link to `massif-build/<name>` on it, and `land` removes that folder; otherwise `target/` stays on the Mac. A worktree started before can move its build there between builds: `rm -rf target && mkdir -p "/Volumes/T7 Shield/massif-build/<name>" && ln -s "/Volumes/T7 Shield/massif-build/<name>" target`. Build with `CARGO_INCREMENTAL=0` (the script sets it), and keep 5 GB free on the Mac: check with `df -h /System/Volumes/Data` before long builds. `install` always builds on the Mac (signing fails on the SSD's exFAT) and removes the folder it built in.
+8. **The stash is shared by all worktrees.** Never `git stash pop` blindly. Set work aside with a WIP commit.
 
 ## Version and release notes
 
@@ -36,7 +37,7 @@ Several sessions work on this repository at the same time, each with its own sub
 ## Building and testing
 
 - Put `export PATH="$HOME/.cargo/bin:$PATH"` first in every command (Homebrew's cargo crashes). `rust-toolchain.toml` pins the toolchain.
-- Run every build and test through `tools/task.sh cargo <args>` (for example `tools/task.sh cargo test -p massif-core`), never `cargo` directly. The machine runs at most two builds at once across all sessions, lands and installs included, each with four jobs; a build waits for a free slot by itself, so never write a wait loop around it.
+- Run every build and test through `tools/task.sh cargo <args>` (for example `tools/task.sh cargo test -p massif-core`), never `cargo` directly. The machine runs at most two builds at once across all sessions, installs included, each with four jobs; a build waits for a free slot by itself, so never write a wait loop around it.
 - Never run `cargo fmt`. The code is formatted by hand with long lines. Write new code in the style around it.
 - Tests:
   - `cargo test --workspace`;
@@ -46,6 +47,16 @@ Several sessions work on this repository at the same time, each with its own sub
 - Check the interface with these offscreen renders. Never take desktop screenshots: they show the user's own windows.
 - Measure before claiming speed. Other sessions and apps share the machine, so compare CPU time and the best of several runs. An export stays byte for byte the same unless the change is meant to alter it.
 - `cargo clippy --workspace --all-targets` stays clean.
+
+## The checks on GitHub
+
+`land` pushes the rebased commit to `ci/<branch>`, where `.github/workflows/checks.yml` runs clippy and the tests on GitHub's Linux machines, and removes that branch afterwards. The repository is public: **a change can be read there from its first `land` or `preview`**, before it is on `main`. Keep what must stay private off both (`land --local`, `preview --local`).
+
+- `tools/mac-tests.txt` lists the tests GitHub leaves to this Mac: those that need Metal, Minecraft's own files, macOS's keys and fonts, or steady times. GitHub builds them too, and the Mac only runs them. A new test that reads the game's files must be added there: without the game it passes without looking.
+- A test that fails on GitHub only: find out why first. It goes on the list when the machine is the reason, with the reason; it is never skipped on both sides.
+- On GitHub each test runs in a process of its own, and draws in software, slowly: a test must not count on the time a frame takes.
+- GitHub runs 20 jobs at once, and a land takes 4 at most: five lands or more previews side by side, the others wait.
+- No secret goes into these workflows, and no `pull_request` trigger.
 
 ## Interface
 

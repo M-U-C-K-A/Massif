@@ -1,0 +1,51 @@
+# The tests that run on the Mac, not on GitHub's machines: tools/tests.py reads
+# this one list for both sides, and refuses a line that names no test.
+#
+#   <crate> <part of the test's name>      (`*`: the whole crate)
+
+# --- Metal: the path tracer, whole, a view of each kind, and what draws the
+# most: GitHub draws with Vulkan, in software, minutes for a test that takes
+# the Mac's card seconds.
+massif-render *
+massif-app the_render_side_s_looks_set_what_they_own
+massif-app the_camera_slides_along_a_village_s_walls_and_roofs
+massif-app a_map_still_loading_shows_no_unwritten_image
+massif-app a_still_being_drawn_shows_as_it_comes
+massif-app the_render_scene_stays_while_the_camera_moves
+massif-app an_area_blends_into_the_map_without_a_seam
+massif-app nodes_show_what_they_cost
+massif-app the_3d_views_mark_on_the_map
+massif-app the_render_side_shows_and_saves_its_styles
+
+# --- The game's files, read where Minecraft is installed: without the game
+# such a test returns at once and says nothing.
+massif-app the_render_side_shows_edits_made_elsewhere
+massif-app mod_blocks_show_and_paint
+massif-app a_block_typed_by_hand
+massif-app every_panel_fits_the_narrowest_sidebar
+massif-app every_panel_fits_the_narrowest_sidebar_in_a_wide_typeface
+massif-app the_diorama_opens_builds_and_moves
+massif-app the_caves_under_a_height
+massif-app the_diorama_follows_the_map_made_bigger
+massif-app the_diorama_shows_the_graph_applied_whole
+massif-app both_dioramas_follow_apply_from_the_panel
+massif-app populated_trees_have_their_leaves
+massif-app building_designer_on_a_village_house
+massif-app objects_flowers_are_crossed_not_cubes
+massif-app cover_steep_terrain_textures_the_cliffs
+massif-assets installed_games_tell_their_data_version
+massif-assets real_jars_load
+massif-assets biome_colours_match_the_game
+massif-assets biome_tints_match_the_game
+
+# --- What the Mac's own keys, fonts and title bar change.
+massif-app the_tools_rows_line_up
+massif-app the_spacing_of_every_area_is_even
+massif-app the_menus_do_what_they_say
+massif-app every_dialog_fits_the_smallest_window
+massif-app the_help_opens_and_searches
+
+# --- Times, which a software graphics card does not keep.
+massif-app the_ui_frame_does_not_wait_on_a_running_evaluation
+massif-app the_render_side_comes_third_and_back
+massif-app a_held_brush_redraws_everything_under_it
