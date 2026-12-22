@@ -55,7 +55,7 @@ struct Still {
 }
 
 impl Still {
-    /// As its style draws it: Comic and Neon are the renderer's own images,
+    /// As its style draws it: all but Natural are the renderer's own images,
     /// clean after a few samples; an EXR has the light as traced whatever
     /// the style.
     fn ready(mut self) -> Self {
@@ -637,8 +637,10 @@ impl RenderSide {
     /// Put the style on, Natural for one that is gone (tests, as the
     /// setting does).
     #[cfg(test)]
-    pub fn set_style(&mut self, style: u32) {
-        self.style = massif_render::style::known(style);
+    pub fn set_style(&mut self, doc: &mut Document, style: u32) {
+        let ink = massif_render::style::ink(style);
+        doc.world.meta.render_style = massif_core::world::RenderStyle { style: style & 0xff, monochrome: ink != 0, ink };
+        self.style = style_of(doc);
     }
 
     /// Draw the map's animation now into `target`, without asking where
@@ -894,6 +896,7 @@ impl RenderSide {
     }
 
     pub fn viewport_ui(&mut self, ui: &mut Ui, area: u64, frame: &eframe::Frame, doc: &mut Document, catalogue: Option<Arc<massif_assets::Catalogue>>) {
+        self.style = style_of(doc);
         let pal = Palette::of(ui);
         let view = ui.available_rect_before_wrap();
         ui.painter().rect_filled(view, 0.0, pal.canvas);
@@ -1216,7 +1219,7 @@ impl RenderSide {
         self.view_px = [(view.width() * ppp).round().max(1.0) as u32, (view.height() * ppp).round().max(1.0) as u32];
         let wanted = self.still.as_ref().map_or(px, |s| s.size);
         scene.renderer.resize(wanted[0], wanted[1]);
-        // Comic and Neon are drawn by the renderer itself, stills too; the
+        // All but Natural are drawn by the renderer itself, stills too; the
         // light is shown as traced while their passes are made, and a still
         // waits for them.
         let look = self.still.as_ref().map_or(self.style, |s| s.style);
@@ -1841,6 +1844,7 @@ impl RenderSide {
 
     /// Render Output: how the image is exposed, and saving it.
     pub fn output_ui(&mut self, ui: &mut Ui, doc: &mut Document) {
+        self.style = style_of(doc);
         let pal = Palette::of(ui);
         ui.spacing_mut().item_spacing.y = 6.0;
         let mut keys = Keyer::new(doc, self.playback.playhead);
@@ -1936,19 +1940,47 @@ impl RenderSide {
         }
         title(ui, tr!("Style"));
         well(ui, |ui| {
+            use massif_render::style::{INKS, STYLES, UKIYO_E, base, ink};
+            let was = doc.world.meta.render_style;
+            let mut set = was;
             row(ui, tr!("Style"), |ui| {
-                use massif_render::style::STYLES;
-                let names = [tr!("Natural"), tr!("Comic"), tr!("Neon")];
+                let names = [tr!("Natural"), tr!("Comic"), tr!("Neon"), tr!("Old Map"), tr!("Paper Cut"), tr!("Ukiyo-e")];
+                let now = base(self.style);
                 crate::widgets::combo("render style")
-                    .selected_text(names[STYLES.iter().position(|s| s.0 == self.style).unwrap_or(0)])
+                    .selected_text(names[STYLES.iter().position(|s| s.0 == now).unwrap_or(0)])
                     .show_ui(ui, |ui| {
                         for ((style, _), name) in STYLES.iter().zip(names) {
-                            ui.selectable_value(&mut self.style, *style, name);
+                            if ui.selectable_label(*style == now, name).clicked() {
+                                set.style = *style;
+                            }
                         }
                     })
                     .response
-                    .on_hover_text(tr!("Natural: the light as traced. Comic: a print in flat bold colours, with ink lines and hatching. Neon: a cosmic night, with glowing water, edges and blocks. Stills and animations are saved in it too, but for EXR images."));
+                    .on_hover_text(tr!("Natural: the light as traced. Comic: a print in flat bold colours, with ink lines and hatching. Neon: a cosmic night, with glowing water, edges and blocks. Old Map: an engraved map on parchment, tinted by hand. Paper Cut: sheets of coloured paper, one before the other. Ukiyo-e: a Japanese woodblock print, in its colours or in one ink. Stills and animations are saved in it too, but for EXR images."));
             });
+            if base(self.style) == UKIYO_E {
+                row(ui, tr!("Monochrome"), |ui| {
+                    crate::widgets::switch(ui, &mut set.monochrome).on_hover_text(tr!("Print it in shades of one ink, but for the sun and the lit windows"));
+                });
+                if was.monochrome {
+                    row(ui, tr!("Ink"), |ui| {
+                        let names = [tr!("Prussian Blue"), tr!("Sumi Black"), tr!("Dark Indigo"), tr!("Vermilion"), tr!("Moss Green")];
+                        let now = ink(self.style);
+                        crate::widgets::combo("render ink").selected_text(names[INKS.iter().position(|i| i.0 == now).unwrap_or(0)]).show_ui(ui, |ui| {
+                            for ((k, _), name) in INKS.iter().zip(names) {
+                                if ui.selectable_label(*k == now, name).clicked() {
+                                    set.ink = *k;
+                                }
+                            }
+                        });
+                    });
+                }
+            }
+            if set != was {
+                doc.world.meta.render_style = set;
+                doc.mark_changed();
+                self.style = style_of(doc);
+            }
         });
         title(ui, tr!("Grass"));
         well(ui, |ui| {
@@ -2132,6 +2164,7 @@ impl RenderSide {
     /// Ask where, then draw `anim`'s frames, written on a thread of their
     /// own as they come.
     fn start_movie(&mut self, doc: &Document, anim: Animation) {
+        self.style = style_of(doc);
         let stem = doc.title();
         let target = match self.movie_format {
             MovieFormat::Mp4 => {
@@ -2568,6 +2601,17 @@ impl RenderSide {
             doc.world.meta.animation = (!anim.is_empty() || anim.duration != Animation::default().duration || anim.fps != Animation::default().fps).then_some(anim);
             doc.mark_changed();
         }
+    }
+}
+
+/// The style the map is drawn in, in its ink (see `massif_render::style`).
+fn style_of(doc: &Document) -> u32 {
+    use massif_render::style::{INKS, NATURAL, UKIYO_E, in_ink, known};
+    let s = doc.world.meta.render_style;
+    match s.style {
+        UKIYO_E if s.monochrome => in_ink(UKIYO_E, if INKS.iter().any(|i| i.0 == s.ink) { s.ink } else { INKS[0].0 }),
+        style if style < 256 => known(style),
+        _ => NATURAL,
     }
 }
 

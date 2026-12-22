@@ -1,5 +1,6 @@
-//! The drawn looks, Comic and Neon: images of their own from the scene the
-//! path tracer has, drawn by the graphics card (see `look.wgsl`): what each
+//! The drawn looks, Comic, Neon, Old Map, Paper Cut and Ukiyo-e: images of their own from the scene the
+//! path tracer has, drawn by the graphics card (see `look.wgsl`,
+//! and beside it the pictures of the last three, each a file): what each
 //! pixel sees and a hard shadow, lines of ink or of light where that
 //! changes, contours that follow the hills, a sky of its own.
 //!
@@ -37,9 +38,11 @@ struct Uniform {
     style: u32,
     texel: f32,
     ground: [u32; 2],
+    ink: u32,
+    _pad: u32,
 }
 
-/// The passes, one set a renderer.
+/// The passes, one set for each picture (see [`family`]).
 pub(crate) struct Looks {
     layout: wgpu::BindGroupLayout,
     ground: [wgpu::ComputePipeline; 3],
@@ -51,9 +54,37 @@ pub(crate) struct Looks {
     show: wgpu::ComputePipeline,
 }
 
+/// The sets of passes there are.
+pub(crate) const FAMILIES: usize = 4;
+
+/// Which set of passes draws `style`: Comic and Neon share one; each of the
+/// others has its own, made when it is first chosen, so that none waits for
+/// the others' to compile.
+pub(crate) fn family(style: u32) -> usize {
+    match crate::style::base(style) {
+        crate::style::OLD_MAP => 1,
+        crate::style::PAPER_CUT => 2,
+        crate::style::UKIYO_E => 3,
+        _ => 0,
+    }
+}
+
+/// The shaders of a set of passes, after the path tracer's.
+pub(crate) fn sources(family: usize) -> Vec<(&'static str, &'static str)> {
+    let mut parts = vec![("look.wgsl", include_str!("look.wgsl"))];
+    parts.push(if family == 0 { ("plain.wgsl", include_str!("plain.wgsl")) } else { ("drawn.wgsl", include_str!("drawn.wgsl")) });
+    match family {
+        1 => parts.push(("old_map.wgsl", include_str!("old_map.wgsl"))),
+        2 => parts.push(("paper_cut.wgsl", include_str!("paper_cut.wgsl"))),
+        3 => parts.push(("ukiyo_e.wgsl", include_str!("ukiyo_e.wgsl"))),
+        _ => {}
+    }
+    parts
+}
+
 impl Looks {
     /// `scene`: the layout of the path tracer's bindings; `source`: its
-    /// shaders with look.wgsl after them.
+    /// shaders with look.wgsl and a picture's after them.
     pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, source: String) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render look"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let read = |binding: u32, filterable: bool| wgpu::BindGroupLayoutEntry {
@@ -108,6 +139,7 @@ struct Mapped {
 #[derive(Clone)]
 pub(crate) struct Drawing {
     looks: Arc<Looks>,
+    /// With its ink (see [`crate::style::in_ink`]).
     pub style: u32,
     /// The image's size.
     pub size: [u32; 2],
@@ -142,12 +174,12 @@ fn texture(device: &wgpu::Device, [width, height]: [u32; 2], format: wgpu::Textu
 
 impl Drawing {
     /// `blocks`: the scene's sides; `before`: what the scene was drawn with
-    /// at another size or in the other look, whose map of the ground stays.
+    /// at another size or in another look, whose map of the ground stays.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, looks: Arc<Looks>, style: u32, size: [u32; 2], blocks: [u32; 2], before: Option<&Self>) -> Self {
         let texel = blocks[0].max(blocks[1]).div_ceil(GROUND).max(1);
         let ground = blocks.map(|b| b.div_ceil(texel).max(1));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("massif render look"), size: size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&Uniform { style, texel: texel as f32, ground }));
+        queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&Uniform { style: crate::style::base(style), texel: texel as f32, ground, ink: crate::style::ink(style), _pad: 0 }));
         // The ground's map and the glow are made between two textures each;
         // what a pass does not use is one of 1 × 1.
         const HEIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;

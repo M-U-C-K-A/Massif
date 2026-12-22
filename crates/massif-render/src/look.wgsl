@@ -1,5 +1,5 @@
-// The drawn looks, Comic and Neon: images of their own from the same scene,
-// not graded from the light traced (after params.wgsl, tone.wgsl,
+// The drawn looks, Comic, Neon and the others: images of their own from the
+// same scene, not graded from the light traced (after params.wgsl, tone.wgsl,
 // ground.wgsl and trace.wgsl, whose rays through the scene they use).
 //
 // A sample has one ray a pixel for what the eyes see, one toward the light
@@ -24,11 +24,14 @@
 // `blur_y`) and the image shown (`show_main`).
 
 struct Look {
-    // 3 Comic, 4 Neon.
+    // Its number (see `style.rs`): 3 Comic, 4 Neon, or those of a file of
+    // their own, which come after this one (see drawn.wgsl).
     style: u32,
     // Blocks a pixel of the ground's map covers, and its size.
     texel: f32,
     ground: vec2<u32>,
+    // The one ink of a print (1 on; 0: many).
+    ink: u32,
 }
 
 @group(1) @binding(0) var<uniform> K: Look;
@@ -1106,14 +1109,14 @@ fn look_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let past = select(0.0, 2.5 * smoothstep(0.05, 0.16, s.size), s.kind == LAND || s.kind == LEAF);
             s.lit = dot(s.n, L) > 0.0 && !trace(s.p + s.n * max(EPS, s.t * 2e-5) + L * past, L, 1e30, SHADOW).found;
             // (What faces away is dark by its side, not a shadow's.)
-            if (dot(s.n, L) <= 0.0) { s.lit = K.style == COMIC || (s.kind == LAND && s.size > 0.1); }
+            if (dot(s.n, L) <= 0.0) { s.lit = STYLED || K.style == COMIC || (s.kind == LAND && s.size > 0.1); }
         }
     }
     var col: vec3<f32>;
-    if (K.style == COMIC) { col = comic(s, L, rd); } else { col = neon(s, L, rd); }
+    if (STYLED) { col = picture(s, L, rd, px); } else if (K.style == COMIC) { col = comic(s, L, rd); } else { col = neon(s, L, rd); }
     let i = (id.y * P.size.x + id.x) * 2u + 1u;
     let o = pack4x8snorm(vec4<f32>(oct_encode(select(s.n, vec3<f32>(0.0, 1.0, 0.0), s.kind == SKY)), 0.0, 0.0)) & 0xffffu;
-    accum[i] = vec4<u32>(pack_color(col), bitcast<u32>(s.t), o | (s.kind << 16u), u32(s.plant));
+    accum[i] = tagged(vec4<u32>(pack_color(col), bitcast<u32>(s.t), o | (s.kind << 16u), u32(s.plant)));
 }
 
 fn oct_open(e: vec2<f32>) -> vec3<f32> {
@@ -1138,7 +1141,7 @@ fn lines(id: vec2<i32>, me: vec4<u32>, px: vec2<f32>) -> vec2<f32> {
     // part of a pixel over shared out between the samples.
     let sway = select(noise2(p.xz / max(size * 90.0, 0.5) + p.y * 0.07), 0.5, kind == SKY);
     let share = fract(f32(P.size.w) * 0.6180340 + 0.5);
-    let wide = (0.85 + 1.15 * sway) * mix(1.0, 0.55, smoothstep(0.12, 0.5, size) * f32(kind != SKY)) * u;
+    let wide = LINE * (0.85 + 1.15 * sway) * mix(1.0, 0.55, smoothstep(0.12, 0.5, size) * f32(kind != SKY)) * u;
     let r_out = max(floor(wide + share), 1.0);
     let r_in = max(floor(0.75 * u + share), 1.0);
     var dirs = array<vec2<f32>, 8>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0), vec2<f32>(0.71, 0.71), vec2<f32>(-0.71, 0.71), vec2<f32>(0.71, -0.71), vec2<f32>(-0.71, -0.71));
@@ -1191,10 +1194,13 @@ fn ink_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = (id.y * P.size.x + id.x) * 2u;
     let me = accum[i + 1u];
     let px = vec2<f32>(id) + sample_at();
-    let l = lines(vec2<i32>(id), me, px);
+    var l = vec2<f32>(0.0);
+    if (lined()) { l = lines(vec2<i32>(id), me, px); }
     var col = unpack_color(me.x);
     let t = bitcast<f32>(me.y);
-    if (K.style == COMIC) {
+    if (STYLED) {
+        col = drawn_over(col, vec2<i32>(id), me, px, l, t);
+    } else if (K.style == COMIC) {
         col = mix(col, INK, max(l.x, l.y * 0.85));
     } else {
         // Edges of light, cyan to white, dimmer with distance.
@@ -1289,7 +1295,9 @@ fn blur_y(@builtin(global_invocation_id) id: vec3<u32>) {
 fn show_main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= P.size.x || id.y >= P.size.y) { return; }
     var c = added(vec2<i32>(id.xy));
-    if (K.style != COMIC) {
+    if (STYLED) {
+        c = finished(c, vec2<f32>(id.xy) + 0.5);
+    } else if (K.style != COMIC) {
         let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(P.size.xy);
         c += textureSampleLevel(glow_a, lut_sampler, uv, 0.0).rgb * 0.40;
         c += textureSampleLevel(glow_b, lut_sampler, uv, 0.0).rgb * 0.38;

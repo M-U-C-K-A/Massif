@@ -4,7 +4,7 @@
 
 use crate::camera::{Camera, Light};
 use crate::live::{At, Live, LookRun, Run, Wants};
-use crate::look::{Drawing, Looks};
+use crate::look::{self, Drawing, Looks};
 use crate::sky::{Sky, SkyState};
 use crate::map_source::Extent;
 use crate::materials::{FINE, LAYER_BYTES, Layer, Materials, SIDE};
@@ -480,10 +480,11 @@ pub struct Renderer {
     /// New materials wait for the sample being drawn to be whole.
     late: bool,
     /// The drawn look asked for (see [`Self::set_look`]; 0: the light
-    /// traced), its passes, made once, and what it draws with.
+    /// traced), the passes of the looks shown so far, by family, each made
+    /// once, the family whose are being made, and what it draws with.
     look: u32,
-    looks: Option<Arc<Looks>>,
-    making: Option<std::sync::mpsc::Receiver<Looks>>,
+    looks: [Option<Arc<Looks>>; look::FAMILIES],
+    making: Option<(usize, std::sync::mpsc::Receiver<Looks>)>,
     drawing: Option<Drawing>,
     /// Counts the scene's changes, for the look's map of the ground, and
     /// when that was last begun.
@@ -499,18 +500,18 @@ fn storage(device: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.max(16).next_multiple_of(4), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })
 }
 
-/// The path tracer's shaders, one after the other, then a look's when `look`.
-/// In tests, MASSIF_TRACE_WGSL and MASSIF_LOOK_WGSL name another trace.wgsl
-/// and look.wgsl, to try changes to them without building again.
-fn trace_source(look: bool) -> String {
+/// The path tracer's shaders, one after the other, then those of a family of
+/// looks. In tests, MASSIF_TRACE_WGSL names another trace.wgsl, and
+/// MASSIF_SHADERS a folder whose files stand for those of their names, to try
+/// changes to them without building again.
+fn trace_source(look: Option<usize>) -> String {
     let mut parts = vec![("atmosphere.wgsl", crate::sky::ATMOSPHERE), ("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("ground.wgsl", crate::GROUND_WGSL), ("trace.wgsl", include_str!("trace.wgsl"))];
-    if look {
-        parts.push(("look.wgsl", include_str!("look.wgsl")));
+    if let Some(family) = look {
+        parts.extend(look::sources(family));
     }
-    let tried = |file: &str| match file {
-        "trace.wgsl" => std::env::var_os("MASSIF_TRACE_WGSL"),
-        "look.wgsl" => std::env::var_os("MASSIF_LOOK_WGSL"),
-        _ => None,
+    let tried = |file: &str| {
+        let named = std::env::var_os("MASSIF_TRACE_WGSL").filter(|_| file == "trace.wgsl").map(std::path::PathBuf::from);
+        named.or_else(|| std::env::var_os("MASSIF_SHADERS").map(|dir| std::path::Path::new(&dir).join(file)).filter(|f| f.is_file()))
     };
     if cfg!(test) && parts.iter().any(|p| tried(p.0).is_some()) {
         let text = |p: &(&str, &'static str)| tried(p.0).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_else(|| p.1.to_owned());
@@ -521,7 +522,7 @@ fn trace_source(look: bool) -> String {
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, extent: Extent) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render trace"), source: wgpu::ShaderSource::Wgsl(trace_source(false).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render trace"), source: wgpu::ShaderSource::Wgsl(trace_source(None).into()) });
         let lut = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -684,7 +685,7 @@ impl Renderer {
             stale: false,
             late: false,
             look: 0,
-            looks: None,
+            looks: Default::default(),
             making: None,
             drawing: None,
             scene: 1,
@@ -1152,30 +1153,35 @@ impl Renderer {
         (&self.device, &self.queue)
     }
 
-    /// Draw the image in a look of its own, [`crate::style::COMIC`] or
-    /// [`crate::style::NEON`], in place of the light traced (any other
-    /// style: the light again): the samples start over. Its passes are made
+    /// Draw the image in a look of its own ([`crate::style`]: any but
+    /// Natural, in an ink or not), in place of the light traced (Natural: the
+    /// light again): the samples start over. Its passes are made
     /// on a thread of their own the first time, which takes a while: asked
     /// again each frame, it says whether the image is in the look yet; until
     /// then it stays as it was.
     pub fn set_look(&mut self, style: u32) -> bool {
-        let look = if crate::style::drawn(style) { style } else { 0 };
+        let look = crate::style::known(style);
         if look == self.look {
             return true;
         }
-        if look != 0 && self.looks.is_none() {
+        let family = look::family(look);
+        if look != 0 && self.looks[family].is_none() {
+            // (One set of passes at a time: another look's, chosen just
+            // before, is ended first, and kept.)
             if self.making.is_none() {
                 let (device, layout) = (self.device.clone(), self.layout.clone());
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let source = trace_source(true);
-                    let _ = tx.send(Looks::new(&device, &layout, source));
+                    let _ = tx.send(Looks::new(&device, &layout, trace_source(Some(family))));
                 });
-                self.making = Some(rx);
+                self.making = Some((family, rx));
             }
-            match self.making.as_ref().map(|rx| rx.try_recv()) {
-                Some(Ok(looks)) => (self.looks, self.making) = (Some(Arc::new(looks)), None),
-                _ => return false,
+            let made = self.making.as_ref().and_then(|(k, rx)| Some((*k, rx.try_recv().ok()?)));
+            if let Some((k, looks)) = made {
+                (self.looks[k], self.making) = (Some(Arc::new(looks)), None);
+            }
+            if self.looks[family].is_none() {
+                return false;
             }
         }
         self.start_over();
@@ -1200,7 +1206,7 @@ impl Renderer {
             return None;
         }
         if self.drawing.as_ref().is_none_or(|d| d.size != size || d.style != self.look) {
-            let looks = self.looks.clone()?;
+            let looks = self.looks[look::family(self.look)].clone()?;
             let blocks = [self.extent.width * 16, self.extent.depth * 16];
             self.drawing = Some(Drawing::new(&self.device, &self.queue, looks, self.look, size, blocks, self.drawing.as_ref()));
         }

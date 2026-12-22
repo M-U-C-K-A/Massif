@@ -4011,7 +4011,8 @@ area draws the viewport at a time; a second one says where it is.
   is solid, so that woods seen from afar settle smooth instead of
   flickering in a pattern of pixels.
 - **Style** (first in Render Output): **Natural** (the light as traced),
-  **Comic** or **Neon**. Comic and Neon are not made from the traced
+  **Comic**, **Neon**, **Old Map**, **Paper Cut** or **Ukiyo-e**, saved with
+  the map. The five others are not made from the traced
   image: the graphics card draws them from the map itself, its blocks,
   their textures and what lies in the shadow, so that their lines follow
   the real shapes. Comic is a print: each colour of the game in four flat
@@ -4024,7 +4025,17 @@ area draws the viewport at a time; a second one says where it is.
   ground with patches of magenta, water veined with light, bright edges,
   a nebula and stars over it, and a wide glow; windows are lit, and the
   glowing blocks light what is around them, as strong as Render Output's
-  **Glow** says. Both follow the camera and the sun's direction; the
+  **Glow** says. Old Map is an engraved map on parchment, tinted by hand:
+  white houses with close hatching on the shaded side, woods in four washes,
+  hachures down the slopes, lines along the shores and a scale round the
+  sheet; by night the sheet is dark as tea, with an engraved moon and a few
+  stars. Paper Cut is made of sheets of coloured paper, one before the
+  other, each with its edge and the shadow it throws. Ukiyo-e is a Japanese
+  woodblock print: flat colours that fade into each other, the grain of the
+  wood, mist between the hills. Under it, **Monochrome** prints it in shades
+  of one **Ink** (Prussian Blue, Sumi Black, Dark Indigo, Vermilion or Moss
+  Green), only the sun and the lit windows of another colour. All follow the
+  camera and the sun's direction; the
   exposure, the Color Management and the haze are left aside, and so are
   the denoiser and the samples past 32, which only smooth the edges. What
   they draw is fixed to the map and to the sky, and alike at any size.

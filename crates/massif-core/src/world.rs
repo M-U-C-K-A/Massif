@@ -67,6 +67,9 @@ pub struct WorldMeta {
     /// than the 3D view's quick one (Preview).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub render_traced: bool,
+    /// The style the Render side draws the map in, when not Natural.
+    #[serde(default, skip_serializing_if = "RenderStyle::is_natural")]
+    pub render_style: RenderStyle,
     /// The speed of flight with the keys and Spectator, by view (`3d`, the
     /// 3D views; `render`, the Render Viewport).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -146,6 +149,25 @@ pub struct Fly {
     pub through: bool,
 }
 
+/// The style of the Render side, by the numbers of `massif_render::style`
+/// (0: Natural; one that is gone, or of a later version, is drawn as
+/// Natural).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenderStyle {
+    pub style: u32,
+    /// Ukiyo-e in one ink, and which (0: the first). The ink chosen is kept
+    /// while it is off.
+    pub monochrome: bool,
+    pub ink: u32,
+}
+
+impl RenderStyle {
+    fn is_natural(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A view's camera: turning about `target` at `distance`, and for the
 /// Render its lens (field of view, degrees; focus distance and aperture,
 /// blocks).
@@ -185,6 +207,7 @@ impl Default for WorldMeta {
             cover_steep: false,
             animation: None,
             render_traced: false,
+            render_style: Default::default(),
             fly: Default::default(),
             cameras: Default::default(),
             references: Vec::new(),
@@ -582,6 +605,15 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_render_style_is_kept_with_the_map() {
+        let mut meta = WorldMeta::default();
+        assert!(!serde_json::to_string(&meta).unwrap().contains("render_style"), "nothing written for Natural");
+        meta.render_style = RenderStyle { style: 7, monochrome: true, ink: 3 };
+        let text = serde_json::to_string(&meta).unwrap();
+        assert_eq!(serde_json::from_str::<WorldMeta>(&text).unwrap().render_style, meta.render_style);
+    }
 
     #[test]
     fn level_ids_stay_unique() {

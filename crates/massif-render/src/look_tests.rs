@@ -1,11 +1,11 @@
-//! The drawn looks, Comic and Neon: that they keep still, look alike at any
+//! The drawn looks, Comic to Ukiyo-e: that they keep still, look alike at any
 //! size and leave the light traced as it was; what they cost
 //! (MASSIF_PERF); and the four scenes they are judged by
 //! (MASSIF_SNAPSHOT_DIR: look-<scene>-<style>.png).
 
 use super::*;
 use crate::smooth_tests::{mountains, settle, sunset};
-use crate::style::{COMIC, NATURAL, NEON, name};
+use crate::style::{COMIC, NATURAL, NEON, OLD_MAP, PAPER_CUT, UKIYO_E, in_ink, ink, name};
 use crate::tests::device;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,6 +31,17 @@ fn village(device: &wgpu::Device, queue: &wgpu::Queue) -> Renderer {
     }
     r.flush();
     r
+}
+
+/// The looks, and one of them in an ink.
+fn looks() -> [u32; 6] {
+    [COMIC, NEON, OLD_MAP, PAPER_CUT, UKIYO_E, in_ink(UKIYO_E, 1)]
+}
+
+/// The name of a look in a file's.
+fn tag(style: u32) -> String {
+    let name = name(style).to_lowercase().replace(' ', "-");
+    if ink(style) == 0 { name } else { format!("{name}-ink-{}", ink(style)) }
 }
 
 /// [`Renderer::set_look`], once its passes are made.
@@ -74,13 +85,13 @@ fn the_looks_on_four_scenes() {
         }
         r.resize(1600, 900);
         // (MASSIF_LOOK_NATURAL: the light traced beside them.)
-        for style in [COMIC, NEON].into_iter().chain(std::env::var_os("MASSIF_LOOK_NATURAL").map(|_| NATURAL)) {
+        for style in looks().into_iter().chain(std::env::var_os("MASSIF_LOOK_NATURAL").map(|_| NATURAL)) {
             let t = Instant::now();
             put_on(r, style);
             let made = t.elapsed();
             let rgba = draw(r, &queue, &camera, &light, if style == NATURAL { 64 } else { samples });
-            eprintln!("{scene} {}: passes made in {:.0} ms, drawn in {:.0} ms", name(style), made.as_secs_f64() * 1000.0, (t.elapsed() - made).as_secs_f64() * 1000.0);
-            image::save_buffer(dir.join(format!("look-{scene}-{}.png", name(style).to_lowercase())), &rgba, 1600, 900, image::ColorType::Rgba8).unwrap();
+            eprintln!("{scene} {}: passes made in {:.0} ms, drawn in {:.0} ms", tag(style), made.as_secs_f64() * 1000.0, (t.elapsed() - made).as_secs_f64() * 1000.0);
+            image::save_buffer(dir.join(format!("look-{scene}-{}.png", tag(style))), &rgba, 1600, 900, image::ColorType::Rgba8).unwrap();
         }
     };
     if ["mountains", "valley"].iter().any(|n| wanted(n)) {
@@ -130,13 +141,13 @@ fn a_look_is_the_same_every_time_and_leaves_the_light_as_it_was() {
     };
     let before = traced(&mut r);
     let mut images = Vec::new();
-    for style in [COMIC, NEON] {
+    for style in looks() {
         put_on(&mut r, style);
         r.reseed(1);
         let whole = draw(&mut r, &queue, &camera, &light, 5);
         r.reseed(77);
         settle(&mut r, &camera, &light, 5);
-        assert!(r.read_image().unwrap().2 == whole, "{}: in bands, another image", name(style));
+        assert!(r.read_image().unwrap().2 == whole, "{}: in bands, another image", tag(style));
         // A view on the move has the whole image at once: its first sample.
         let first = draw(&mut r, &queue, &camera, &light, 1);
         r.restart();
@@ -144,10 +155,14 @@ fn a_look_is_the_same_every_time_and_leaves_the_light_as_it_was() {
         while r.working() {
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(r.read_image().unwrap().2 == first, "{}: moving, another image", name(style));
+        assert!(r.read_image().unwrap().2 == first, "{}: moving, another image", tag(style));
         images.push(whole);
     }
-    assert!(changed(&images[0], &images[1], 8) > 0.5, "two looks");
+    for (k, a) in images.iter().enumerate() {
+        for (l, b) in images.iter().enumerate().skip(k + 1) {
+            assert!(changed(a, b, 8) > 0.5, "{} and {}: one look", tag(looks()[k]), tag(looks()[l]));
+        }
+    }
     put_on(&mut r, NATURAL);
     let after = traced(&mut r);
     assert!(before == after, "the light traced is as it was");
@@ -163,8 +178,8 @@ fn a_look_keeps_still_and_looks_alike_at_any_size() {
     let c = r.extent().center();
     let light = at(17.0);
     let camera = Camera::orbit([c[0], r.sea_level + 30.0, c[2]], light.sun_azimuth - 0.35, -0.2, 260.0, 50f32.to_radians());
-    for style in [COMIC, NEON] {
-        let name = name(style);
+    for style in looks() {
+        let name = tag(style);
         put_on(&mut r, style);
         r.resize(1280, 720);
         let large = draw(&mut r, &queue, &camera, &light, 16);
@@ -175,7 +190,7 @@ fn a_look_keeps_still_and_looks_alike_at_any_size() {
         let small = draw(&mut r, &queue, &camera, &light, 16);
         if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
             for (rgba, w, h) in [(&large, 1280, 720), (&small, 640, 360)] {
-                image::save_buffer(dir.join(format!("size-{}-{h}.png", name.to_lowercase())), rgba, w, h, image::ColorType::Rgba8).unwrap();
+                image::save_buffer(dir.join(format!("size-{name}-{h}.png")), rgba, w, h, image::ColorType::Rgba8).unwrap();
             }
         }
         let mut off = 0u64;
@@ -205,7 +220,7 @@ fn what_a_look_costs() {
     let (camera, light) = sunset(&r, true, false);
     for size in [[1600, 900], [3200, 1800]] {
         r.resize(size[0], size[1]);
-        for style in [NATURAL, COMIC, NEON] {
+        for style in std::iter::once(NATURAL).chain(looks()) {
             let t = Instant::now();
             put_on(&mut r, style);
             let made = t.elapsed();
@@ -221,7 +236,7 @@ fn what_a_look_costs() {
                 .collect();
             let first = all[0];
             all.sort_by(f64::total_cmp);
-            eprintln!("{} × {}, {}: passes made in {:.0} ms, the first sample {first:.1} ms, then {:.1} ms best, {:.1} middle", size[0], size[1], name(style), made.as_secs_f64() * 1000.0, all[0], all[6]);
+            eprintln!("{} × {}, {}: passes made in {:.0} ms, the first sample {first:.1} ms, then {:.1} ms best, {:.1} middle", size[0], size[1], tag(style), made.as_secs_f64() * 1000.0, all[0], all[6]);
         }
     }
 }
@@ -276,7 +291,7 @@ fn a_map_as_the_shots_ask() {
             oidn::denoise(&mut s.color, Some(&s.albedo), Some(&s.normal), s.width as usize, s.height as usize).unwrap();
             rgba = s.tone.map(&s.color);
         }
-        eprintln!("{} {}: passes made in {:.0} ms, {samples} samples of {width} x {height} drawn in {:.0} ms, {:.1} ms each; sun at {:.0}°, eye at {:.0?}", w[0], name(style), made.as_secs_f64() * 1000.0, drawn.as_secs_f64() * 1000.0, drawn.as_secs_f64() * 1000.0 / samples as f64, light.sun_azimuth.to_degrees(), camera.eye);
+        eprintln!("{} {}: passes made in {:.0} ms, {samples} samples of {width} x {height} drawn in {:.0} ms, {:.1} ms each; sun at {:.0}°, eye at {:.0?}", w[0], tag(style), made.as_secs_f64() * 1000.0, drawn.as_secs_f64() * 1000.0, drawn.as_secs_f64() * 1000.0 / samples as f64, light.sun_azimuth.to_degrees(), camera.eye);
         image::save_buffer(dir.join(format!("{}.png", w[0])), &rgba, width, height, image::ColorType::Rgba8).unwrap();
     }
 }
