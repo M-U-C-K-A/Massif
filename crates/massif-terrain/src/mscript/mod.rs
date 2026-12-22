@@ -29,9 +29,9 @@ mod guide;
 pub mod names;
 pub mod syntax;
 
-pub use compile::{FileLoader, Loader, NoImports};
+pub use compile::{FileLoader, Installed, Loader, NoImports};
 pub use decompile::{decompile, number};
-pub use guide::{EXAMPLES, guide, reference};
+pub use guide::{EXAMPLES, guide, guide_with, reference};
 
 use crate::format::Op;
 use crate::model::{Component, Graph, NodeUi, Terrain};
@@ -97,8 +97,9 @@ impl std::fmt::Display for Error {
 pub enum Step {
     /// An edit, as the editor makes it.
     Op(Op),
-    /// A new composite of the document, empty: its label, category,
-    /// summary (no edit step makes one from nothing yet).
+    /// A new composite of the document: empty, its label, category and
+    /// summary, when the script declares it (no edit step makes one from
+    /// nothing yet); whole when it is a copy of an installed one.
     Define { kind: String, component: Component },
     /// Edits inside a composite ([`Op::Inside`]), with where each is written.
     Inside { component: String, ops: Vec<Op>, spans: Vec<Span> },
@@ -234,25 +235,42 @@ const COLUMN: f32 = 280.0;
 const GAP: f32 = 40.0;
 const PAD: f32 = 36.0;
 
-/// A node's height in the editor, roughly.
+/// A node's height in the editor, roughly, never less: its header, its
+/// picture and a line a socket (a Map Output, a line a group too).
 fn node_height(g: &Graph, id: &str) -> f32 {
     let n = &g.nodes[id];
+    if n.kind.starts_with("output.map") {
+        return 480.0 + 20.0 * n.inputs.len() as f32;
+    }
     let ports = match crate::registry::spec(&n.kind) {
-        Some(s) => s.inputs.len().max(n.inputs.len()) + s.outputs.len(),
+        // One that grows shows an empty input, or two, after the last.
+        Some(s) => s.inputs.len().max(n.inputs.len()) + s.outputs.len() + if s.grows() { 3 } else { 0 },
         None => crate::lower::component(g, &n.kind).map_or(2, |c| c.inputs.len() + c.outputs.len()),
     };
-    70.0 + 22.0 * ports as f32
+    154.0 + 20.0 * ports as f32
 }
 
 /// Places the nodes left to right by depth, each frame a band of its own
 /// under the last (nested frames inside theirs), and the frames round
 /// their nodes; inside composites too. Nodes `keep` places already stay
-/// where they are.
+/// where they are, as does the inside of a composite that comes with its
+/// places (a copy of an installed one).
 pub fn lay_out(g: &mut Graph, keep: Option<&Graph>) {
     lay_out_one(g, keep.map(|k| (&k.ui, &k.frames)));
     let kinds: Vec<String> = g.components.keys().cloned().collect();
     for k in kinds {
         let c = g.components[&k].clone();
+        match keep.and_then(|kg| kg.components.get(&k)) {
+            // The same nodes and frames: all as it was.
+            Some(old) if old.nodes.keys().eq(c.nodes.keys()) && c.nodes.keys().all(|n| old.ui.contains_key(n)) && same_frames(&old.frames, &c.frames) => {
+                let (ui, frames) = (old.ui.clone(), old.frames.clone());
+                let c = g.components.get_mut(&k).expect("there");
+                (c.ui, c.frames) = (ui, frames);
+                continue;
+            }
+            None if c.nodes.keys().all(|n| c.ui.contains_key(n)) => continue,
+            _ => {}
+        }
         let mut inner = Graph { nodes: c.nodes, frames: c.frames, components: g.components.clone(), ..Graph::default() };
         let old = keep.and_then(|kg| kg.components.get(&k)).map(|oc| (&oc.ui, &oc.frames));
         lay_out_one(&mut inner, old);
@@ -260,6 +278,11 @@ pub fn lay_out(g: &mut Graph, keep: Option<&Graph>) {
         c.ui = inner.ui;
         c.frames = inner.frames;
     }
+}
+
+/// Whether two sets of frames say the same, wherever they stand.
+fn same_frames(a: &BTreeMap<String, crate::model::Frame>, b: &BTreeMap<String, crate::model::Frame>) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|((ka, a), (kb, b))| ka == kb && a.title == b.title && a.color == b.color && a.description == b.description && a.parent == b.parent && a.members == b.members)
 }
 
 type Kept<'a> = Option<(&'a BTreeMap<String, NodeUi>, &'a BTreeMap<String, crate::model::Frame>)>;
@@ -326,12 +349,17 @@ fn lay_out_one(g: &mut Graph, keep: Kept) {
     for k in kids(None) {
         y = band(g, Some(&k), y, &depth, &home, &kids, &mut ui, &mut rects) + GAP * 2.0;
     }
-    // Kept places win.
+    // Kept places win, and the new nodes stand by what they are wired to.
     if let Some((old, _)) = keep {
         for (id, u) in old {
             if let Some(slot) = ui.get_mut(id) {
                 *slot = u.clone();
             }
+        }
+        let mut new: Vec<&String> = ids.iter().filter(|id| !old.contains_key(*id)).collect();
+        if new.len() < ids.len() {
+            new.sort_by_key(|id| depth[*id]);
+            stand_by(g, &new, &mut ui);
         }
     }
     // Frames round what they hold (their frames' too).
@@ -361,6 +389,54 @@ fn lay_out_one(g: &mut Graph, keep: Kept) {
         g.frames.get_mut(&f).expect("there").rect = r;
     }
     g.ui = ui;
+}
+
+/// Between a node placed and those it is wired to, and round it.
+const APART: f32 = 72.0;
+const ROUND: f32 = 24.0;
+
+/// Places the `new` nodes, those that feed others first, among the others,
+/// which stay where they are: right of what feeds each, at its height or in
+/// the nearest free room above or below. Where what it feeds stands too
+/// close, that and all to its right move right to make room. One wired to
+/// nothing goes under the rest.
+fn stand_by(g: &Graph, new: &[&String], ui: &mut BTreeMap<String, NodeUi>) {
+    let width = |id: &str| if g.nodes[id].kind.starts_with("output.map") { 236.0 } else { 176.0 };
+    let mut placed: Vec<String> = g.nodes.keys().filter(|id| !new.contains(id)).cloned().collect();
+    let sources = |id: &str| -> Vec<String> { g.nodes[id].inputs.values().map(|s| crate::model::Source::parse(s).node.to_owned()).collect() };
+    for &id in new {
+        let (w, h) = (width(id), node_height(g, id));
+        let from: Vec<String> = sources(id).into_iter().filter(|s| placed.contains(s)).collect();
+        let to: Vec<String> = placed.iter().filter(|p| sources(p).contains(id)).cloned().collect();
+        let right = from.iter().map(|s| ui[s].pos[0] + width(s)).fold(f32::MIN, f32::max);
+        let left = to.iter().map(|t| ui[t].pos[0]).fold(f32::MAX, f32::min);
+        let mut pos = if !from.is_empty() {
+            [right + APART, from.iter().map(|s| ui[s].pos[1]).sum::<f32>() / from.len() as f32]
+        } else if !to.is_empty() {
+            [left - APART - w, to.iter().map(|t| ui[t].pos[1]).fold(f32::MAX, f32::min)]
+        } else {
+            [placed.iter().map(|p| ui[p].pos[0]).fold(f32::MAX, f32::min), placed.iter().map(|p| ui[p].pos[1] + node_height(g, p)).fold(f32::MIN, f32::max) + 2.0 * GAP]
+        };
+        // On the editor's grid of 12.
+        pos = pos.map(|v| (v / 12.0).ceil() * 12.0);
+        let room = pos[0] + w + APART - left;
+        if !from.is_empty() && !to.is_empty() && left > right && room > 0.0 {
+            let room = (room / 12.0).ceil() * 12.0;
+            for p in placed.iter().filter(|p| ui[*p].pos[0] >= left).cloned().collect::<Vec<_>>() {
+                ui.get_mut(&p).expect("placed").pos[0] += room;
+            }
+        }
+        let free = |y: f32| {
+            placed.iter().all(|p| {
+                let q = ui[p].pos;
+                pos[0] >= q[0] + width(p) + ROUND || q[0] >= pos[0] + w + ROUND || y >= q[1] + node_height(g, p) + ROUND || q[1] >= y + h + ROUND
+            })
+        };
+        let y = (0..4000u32).map(|k| pos[1] + if k % 2 == 0 { -12.0 } else { 12.0 } * k.div_ceil(2) as f32).find(|y| free(*y));
+        pos[1] = y.unwrap_or(pos[1]);
+        ui.get_mut(id).expect("laid out").pos = pos;
+        placed.push(id.clone());
+    }
 }
 
 #[cfg(test)]

@@ -31,9 +31,9 @@ The **script** button at the top right of the graph (a page with `<>`) shows the
 
 - It starts as the graph written as a script, and follows the graph while you have not typed in it.
 - What you type is checked as you type: mistakes are underlined in red, warnings in grey, each listed under the text with its line and column.
-- **Apply** makes the graph from the script, as one step to undo. Nodes that were there already keep their places; new ones are laid out left to right, each group in a frame of its own.
+- **Apply** makes the graph from the script, as one step to undo. A new graph is arranged left to right as **Arrange** does, each group in a frame of its own, no node on another and its links as straight as the nodes between them allow. Applied over a graph it shares nodes with, those keep their places and the new ones stand beside what feeds them (what comes after moves right when there is no room); when most nodes are new, the whole graph is arranged.
 - **Graph → script** (the circular arrow) writes the graph as it is now, replacing what is typed.
-- **Copy for AI** (the sparkles) copies a guide to paste into any AI chat (ChatGPT, Claude, Mistral…): what MassifScript is, its grammar, every node with its inputs, outputs and settings, examples, and the graph open now as a script. Paste it, then say what you want ("an alpine range around a glacial valley, with rivers"); paste the script it answers into the pane and Apply.
+- **Copy for AI** (the sparkles) copies a guide to paste into any AI chat (ChatGPT, Claude, Mistral…): what MassifScript is, its grammar, every node with its inputs, outputs and settings, examples, the composites installed from the Workshop, and the graph open now as a script. Paste it, then say what you want ("an alpine range around a glacial valley, with rivers"); paste the script it answers into the pane and Apply.
 - The file menu of the pane opens and saves `.mscript` files. A script that imports others (`import "lib.mscript";`) reads them beside it.
 
 ## The language
@@ -122,6 +122,17 @@ A group is a frame round the nodes written inside it. Groups nest. A group can b
 - any mask as `mask.<name>`.
 
 A few common words are understood too: `terrain` given a relief is the height, `vegetation` the objects.
+
+### Workshop composites
+
+A composite installed from the Workshop is a node like any other: call it by its name, its words run together. **Caldera** is `Caldera(…)`, a "Sea Cliffs" would be `SeaCliffs(…)`.
+
+```text
+crater = Caldera(size: 0.8);
+output height = crater.height;
+```
+
+**Apply** copies it into the graph, once however many times it is called, as picking it in the Node Library does. A component the script declares under the same name comes first.
 
 ### Components
 

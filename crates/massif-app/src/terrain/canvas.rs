@@ -446,6 +446,135 @@ fn wire_points(a: Pos2, b: Pos2, via: &[Pos2], zoom: f32) -> Vec<[Pos2; 4]> {
         .collect()
 }
 
+/// Room a wire keeps from the nodes it passes.
+const CLEAR: f32 = 5.0;
+
+/// The reroute points of the wires `keys` as few as keep them off the nodes
+/// between their ends: none, one, two or three, the shortest of those, beside the
+/// nodes in the way or at the points they have; a wire that needs more keeps
+/// those of its own it cannot do without. Wires of other sources do not meet at a point.
+pub fn fewest_bends(p: &mut TerrainPanel, keys: &std::collections::BTreeSet<String>) -> Vec<(String, Vec<[f32; 2]>)> {
+    // Placed on the graph itself, not on its view.
+    let view = std::mem::replace(&mut p.view, super::panel::View { offset: Vec2::ZERO, zoom: 1.0 });
+    let placed = place(p, Pos2::ZERO);
+    p.view = view;
+    let at: HashMap<&str, &Placed> = placed.iter().map(|n| (n.id.as_str(), n)).collect();
+    let folded: Vec<Rect> = p.graph.frames.iter().filter(|(id, f)| f.collapsed && !p.frame_hidden(id)).map(|(id, _)| p.frame_rect(id)).map(|r| Rect::from_min_size(pos2(r[0], r[1]), vec2(r[2], r[3]))).collect();
+    let mut wires = Vec::new();
+    for (to, n) in &p.graph.nodes {
+        for (input, src) in &n.inputs {
+            let key = p.lkey(&format!("{to}.{input}"));
+            let s = Source::parse(src);
+            let port = p.shape(s.node).and_then(|sh| s.output.map_or(Some(0), |o| sh.output(o))).unwrap_or(0);
+            let ends = at.get(s.node).and_then(|n| n.output_at(port)).zip(at.get(to.as_str()).and_then(|n| n.input_at(input)));
+            let (true, Some((a, b))) = (keys.contains(&key), ends) else { continue };
+            if b.x <= a.x {
+                continue;
+            }
+            let own: Vec<Pos2> = p.layout.reroutes.get(&key).map(|v| v.iter().map(|q| pos2(q[0], q[1])).collect()).unwrap_or_default();
+            wires.push((key, src.clone(), s.node.to_owned(), to.clone(), a, b, own));
+        }
+    }
+    // The shortest first: a long one goes round them.
+    wires.sort_by(|a, b| (a.5.x - a.4.x).total_cmp(&(b.5.x - b.4.x)));
+    let mut used: Vec<(String, Pos2)> = Vec::new();
+    let mut out = Vec::new();
+    for (key, src, from, to, a, b, own) in wires {
+        let area = Rect::from_two_pos(a, b).expand2(vec2(0.0, 400.0));
+        // Its own nodes are in the way too, but for its sockets' edges.
+        let blocks: Vec<Rect> = placed.iter().map(|n| if n.id == from || n.id == to { n.rect.shrink2(vec2(CLEAR + 1.0, 0.0)) } else { n.rect }).chain(folded.iter().copied()).filter(|r| r.intersects(area)).collect();
+        let clear = |s: Pos2, e: Pos2| {
+            let c = wire_points(s, e, &[], 1.0)[0];
+            let steps = ((e - s).length() / 16.0).clamp(12.0, 160.0) as usize;
+            (0..=steps).map(|k| bezier(c, k as f32 / steps as f32)).all(|q| !blocks.iter().any(|r| r.expand(CLEAR).contains(q)))
+        };
+        let via = if clear(a, b) {
+            Vec::new()
+        } else {
+            let mut stops: Vec<Pos2> = own.clone();
+            for r in &blocks {
+                for d in [12.0, 24.0, 36.0] {
+                    for x in [r.left() - 12.0, r.center().x, r.right() + 12.0] {
+                        stops.extend([pos2(x, r.top() - d), pos2(x, r.bottom() + d)]);
+                    }
+                }
+            }
+            stops.retain(|q| q.x > a.x + 16.0 && q.x < b.x - 16.0 && !blocks.iter().any(|r| r.expand(CLEAR).contains(*q)) && !used.iter().any(|(s, u)| *s != src && u.distance(*q) < 9.0));
+            let first: Vec<Pos2> = stops.iter().copied().filter(|q| clear(a, *q)).collect();
+            let last: Vec<Pos2> = stops.iter().copied().filter(|q| clear(*q, b)).collect();
+            let far = |q: Pos2| a.distance(q) + q.distance(b);
+            if let Some(q) = first.iter().copied().filter(|q| last.contains(q)).min_by(|x, y| far(*x).total_cmp(&far(*y))) {
+                vec![q]
+            } else {
+                let mut pairs: Vec<(f32, Pos2, Pos2)> = first.iter().flat_map(|q| last.iter().filter(move |r| r.x > q.x + 24.0).map(move |r| (a.distance(*q) + q.distance(*r) + r.distance(b), *q, *r))).collect();
+                pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+                pairs.truncate(1500);
+                match pairs.into_iter().find(|(_, q, r)| clear(*q, *r)) {
+                    Some((_, q, r)) => vec![q, r],
+                    None => {
+                        let own = fewest_of(a, b, &own, clear);
+                        if own.len() > 3 { three_bends(a, b, &first, &stops, &last, clear).unwrap_or(own) } else { own }
+                    }
+                }
+            }
+        };
+        used.extend(via.iter().map(|q| (src.clone(), *q)));
+        out.push((key, via.iter().map(|q| [q.x, q.y]).collect()));
+    }
+    out
+}
+
+/// The shortest way from `a` to `b` by one of the points `first`, one of
+/// `stops` and one of `last`, each way between them `clear`; forty or so of
+/// `first` and of `last` are tried, from the highest to the lowest.
+fn three_bends(a: Pos2, b: Pos2, first: &[Pos2], stops: &[Pos2], last: &[Pos2], clear: impl Fn(Pos2, Pos2) -> bool) -> Option<Vec<Pos2>> {
+    let some = |of: &[Pos2]| {
+        let mut of = of.to_vec();
+        of.sort_by(|p, q| p.y.total_cmp(&q.y));
+        let step = of.len().div_ceil(40).max(1);
+        of.into_iter().step_by(step).collect::<Vec<_>>()
+    };
+    let (first, last) = (some(first), some(last));
+    stops
+        .iter()
+        .filter_map(|m| {
+            // The nearest on each side that leads to it.
+            let way = |q: &Pos2, end: Pos2| end.distance(*q) + q.distance(*m);
+            let q = first.iter().filter(|q| m.x > q.x + 24.0 && clear(**q, *m)).min_by(|x, y| way(x, a).total_cmp(&way(y, a)))?;
+            let r = last.iter().filter(|r| r.x > m.x + 24.0 && clear(*m, **r)).min_by(|x, y| way(x, b).total_cmp(&way(y, b)))?;
+            Some((way(q, a) + way(r, b), vec![*q, *m, *r]))
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|w| w.1)
+}
+
+/// The fewest of `own`, in their order, that lead from `a` to `b` by ways
+/// that are `clear`; a way between two that follow counts as clear, being
+/// the one the wire has.
+fn fewest_of(a: Pos2, b: Pos2, own: &[Pos2], clear: impl Fn(Pos2, Pos2) -> bool) -> Vec<Pos2> {
+    let mut stops = vec![a];
+    stops.extend_from_slice(own);
+    stops.push(b);
+    // The points from the start to each, and the one before it.
+    let mut best = vec![(0usize, 0usize); stops.len()];
+    for j in 1..stops.len() {
+        best[j] = (best[j - 1].0 + 1, j - 1);
+        for i in 0..j - 1 {
+            if best[i].0 + 1 < best[j].0 && stops[j].x > stops[i].x && clear(stops[i], stops[j]) {
+                best[j] = (best[i].0 + 1, i);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = best[stops.len() - 1].1;
+    while at > 0 {
+        out.push(stops[at]);
+        at = best[at].1;
+    }
+    out.reverse();
+    out
+}
+
 fn bezier(p: [Pos2; 4], t: f32) -> Pos2 {
     let u = 1.0 - t;
     let v = p[0].to_vec2() * u * u * u + p[1].to_vec2() * 3.0 * u * u * t + p[2].to_vec2() * 3.0 * u * t * t + p[3].to_vec2() * t * t * t;

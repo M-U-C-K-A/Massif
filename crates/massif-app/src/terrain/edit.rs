@@ -6,7 +6,7 @@
 use super::panel::{TerrainPanel, base_kind};
 use massif_terrain::format::Op;
 use massif_terrain::lower::component;
-use massif_terrain::model::{Component, Frame, Node, NodeUi, Source, is_component_type};
+use massif_terrain::model::{Component, Frame, Graph, Node, NodeUi, Source, is_component_type};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -748,14 +748,75 @@ impl TerrainPanel {
         // A long wire runs through the gaps between layers; the reroute
         // points a wire had are dropped with the places they were for.
         let layout = self.edit_layout();
-        for (key, via) in keys.into_iter().zip(out.routes) {
+        for (key, via) in keys.iter().zip(out.routes) {
+            if via.is_empty() {
+                layout.reroutes.remove(key);
+            } else {
+                layout.reroutes.insert(key.clone(), via.iter().map(|p| [origin[0] + p[0], origin[1] + p[1]]).collect());
+            }
+        }
+        self.straighten(&keys.into_iter().collect());
+        self.end_edit();
+    }
+
+    /// Gives the wires `keys` the fewest reroute points that keep them off
+    /// the nodes ([`super::canvas::fewest_bends`]).
+    fn straighten(&mut self, keys: &BTreeSet<String>) {
+        let routes = super::canvas::fewest_bends(self, keys);
+        let layout = self.edit_layout();
+        for (key, via) in routes {
             if via.is_empty() {
                 layout.reroutes.remove(&key);
             } else {
-                layout.reroutes.insert(key, via.iter().map(|p| [origin[0] + p[0], origin[1] + p[1]]).collect());
+                layout.reroutes.insert(key, via);
             }
         }
-        self.end_edit();
+    }
+
+    /// After a script made this graph of `old`: the graph arranged when most
+    /// of its nodes are new (or one still stands on another), and the wires
+    /// that are new, or whose ends moved, routed again.
+    pub(super) fn settle(&mut self, old: &Graph) {
+        let new = self.graph.nodes.keys().filter(|id| !old.nodes.contains_key(*id)).count();
+        // The routes inside a composite that changed go with it.
+        let same: BTreeSet<&String> = self.graph.components.iter().filter(|(k, c)| old.components.get(*k).is_some_and(|o| o.nodes == c.nodes && o.ui == c.ui)).map(|(k, _)| k).collect();
+        let stays = |to: &str, input: &str| {
+            let (Some(a), Some(b)) = (self.graph.nodes.get(to), old.nodes.get(to)) else { return false };
+            let (Some(src), true) = (a.inputs.get(input), a.inputs.get(input) == b.inputs.get(input)) else { return false };
+            [to, Source::parse(src).node].iter().all(|id| self.graph.ui.get(*id).map(|u| u.pos) == old.ui.get(*id).map(|u| u.pos))
+        };
+        let gone: Vec<String> = self
+            .layout
+            .reroutes
+            .keys()
+            .filter(|k| match k.split_once('/') {
+                Some((kind, _)) if kind.starts_with("project:") => !same.iter().any(|s| base_kind(kind) == s.as_str()),
+                Some(_) => false,
+                None => !k.rsplit_once('.').is_some_and(|(to, input)| stays(to, input)),
+            })
+            .cloned()
+            .collect();
+        let moved: BTreeSet<String> = self.graph.nodes.iter().flat_map(|(to, n)| n.inputs.keys().filter(|i| !stays(to, i)).map(|i| format!("{to}.{i}")).collect::<Vec<_>>()).collect();
+        if !gone.is_empty() {
+            let layout = self.edit_layout();
+            for k in &gone {
+                layout.reroutes.remove(k);
+            }
+        }
+        if 2 * new > self.graph.nodes.len() || (new > 0 && self.overlapping()) {
+            let selected = std::mem::take(&mut self.selected);
+            self.arrange();
+            self.selected = selected;
+            self.frame_all_pending = true;
+        } else if !moved.is_empty() {
+            self.straighten(&moved);
+        }
+    }
+
+    /// Whether a node stands on another.
+    pub(super) fn overlapping(&self) -> bool {
+        let rects: Vec<egui::Rect> = self.graph.nodes.keys().filter(|id| self.hidden_in(id).is_none()).map(|id| egui::Rect::from_min_size(self.pos(id).into(), super::canvas::node_size(self, id))).collect();
+        rects.iter().enumerate().any(|(k, a)| rects[k + 1..].iter().any(|b| a.shrink(0.5).intersects(b.shrink(0.5))))
     }
 }
 

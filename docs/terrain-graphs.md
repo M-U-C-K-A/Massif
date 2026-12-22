@@ -834,9 +834,9 @@ see [Massif for AI agents](ai-tools.md).
   node spaced by its real size so that none overlaps another, the order in
   each layer the one where the fewest wires cross, each node drawn toward
   what it is wired to and put in the layer where its wires are shortest.
-  A wire that crosses several layers runs through reroute points in the
-  gaps between them rather than over the nodes (the points it had before
-  are dropped). A frame is laid out as a block: its nodes inside
+  A wire that crosses several layers keeps off the nodes between with as
+  few reroute points as it takes, two in most graphs, none where nothing
+  is in its way (the points it had before are dropped). A frame is laid out as a block: its nodes inside
   it, the frame fitted round them, placed whole among the rest; a folded
   frame moves as one piece. Nodes wired to nothing wait in rows under the
   rest. With nodes selected only they move; it is one step to undo. A
@@ -865,6 +865,10 @@ mask) when the graph is zoomed in. A node whose **Water** output is
 connected (a Caldera's crater lake, a river's water) draws that water over
 its relief in its thumbnail, and the Map Output's thumbnail draws the water
 its Water input carries, as the viewer and Apply do.
+
+The search forgives typing faults: "erro" or "erosoin" finds Erosion, "mix
+colors" Mix colours. Under three results it adds **Suggestions**, the nodes
+closest to what it found; the Node Library's search does the same.
 
 ![The add-node search of the Generator Graph after typing therm](images/generator-add-node.png)
 

@@ -66,6 +66,22 @@ pub struct InstalledComposite {
 }
 
 impl InstalledComposite {
+    /// Its copy for a graph, saying what it is a copy of, its nodes at
+    /// their latest versions as a graph opened, and the type the copy takes
+    /// there (`project:sea_cliffs`), before any number.
+    pub fn copy(&self) -> (String, massif_terrain::model::Component) {
+        let stem: String = self.component.label.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' { ch.to_ascii_lowercase() } else { '_' }).collect();
+        let stem = stem.trim_matches('_').replace("__", "_");
+        let stem = if stem.is_empty() { "composite".to_owned() } else { stem };
+        let mut component = self.component.clone();
+        component.source = format!("{}@{}", self.key, self.component.version);
+        component.version = 1;
+        for n in component.nodes.values_mut() {
+            massif_terrain::update::node(n);
+        }
+        (format!("project:{stem}"), component)
+    }
+
     /// Whether the document's composite `d` is a copy of this one, whole,
     /// settings and ports with the nodes, so that a copy of an older version
     /// of the package is not taken for this one: whatever its own version
@@ -423,6 +439,22 @@ pub fn installed(kind: Kind) -> Vec<Installed> {
 /// The composite nodes of the node graphs installed.
 pub fn composites() -> Vec<InstalledComposite> {
     snapshot().composites
+}
+
+/// The composites a MassifScript can call by name, `SeaCliffs` for “Sea
+/// Cliffs”: those installed, one a name, each by the type a pick in the
+/// Node Library gives its copy.
+pub fn script_composites() -> Vec<massif_terrain::mscript::Installed> {
+    let mut out: Vec<massif_terrain::mscript::Installed> = Vec::new();
+    for c in composites() {
+        let name = massif_terrain::mscript::names::camel(&c.component.label);
+        if name.is_empty() || out.iter().any(|o| o.name == name) {
+            continue;
+        }
+        let (kind, component) = c.copy();
+        out.push(massif_terrain::mscript::Installed { name, kind, component });
+    }
+    out
 }
 
 /// Brings the graph's copies of Workshop composites up to the versions

@@ -14,7 +14,7 @@ fn read(path: &Path) -> Res<String> {
 /// Compiles the script at `path`, its errors and warnings printed; the graph.
 fn compile(path: &Path) -> Res<Graph> {
     let text = read(path)?;
-    let mut loader = mscript::FileLoader { dir: path.parent().map(|p| p.to_path_buf()) };
+    let mut loader = mscript::FileLoader { dir: path.parent().map(|p| p.to_path_buf()), composites: Vec::new() };
     let out = mscript::compile_named(&path.display().to_string(), &text, &mut loader);
     for e in &out.errors {
         let file = e.file.clone().unwrap_or_else(|| path.display().to_string());

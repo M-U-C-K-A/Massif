@@ -152,6 +152,39 @@ fn composites_round_trip() {
     }
 }
 
+/// An installed composite is called by its name, copied once; a component
+/// the script declares by that name comes first.
+#[test]
+fn installed_composites_are_called_by_name() {
+    let given = ok("component Bump(height: float = 200) {\n    ground = FractalNoise(height: height);\n    output ground;\n}\nb = Bump();\noutput height = b;").components.into_values().next();
+    let Some(component) = given else { panic!("a component") };
+    let mut loader = FileLoader { dir: None, composites: vec![Installed { name: "SeaCliffs".into(), kind: "project:sea_cliffs".into(), component: component.clone() }] };
+    let out = compile("a = SeaCliffs();\nb = seacliffs();\nc = Blend(a, b);\noutput height = c;", &mut loader);
+    assert!(out.ok(), "{:?}", out.errors);
+    let g = out.graph.unwrap();
+    assert_eq!((g.nodes["a"].kind.as_str(), g.nodes["b"].kind.as_str()), ("project:sea_cliffs", "project:sea_cliffs"));
+    assert_eq!(g.components["project:sea_cliffs"], component);
+    let out = compile("a = SeeCliffs();", &mut loader);
+    assert!(out.errors[0].message.contains("SeaCliffs"), "{:?}", out.errors);
+}
+
+/// A node added to a graph laid out stands free of the others.
+#[test]
+fn nodes_added_stand_free() {
+    let mut a = ok("a = FractalNoise();\nb = Blur(a);\nc = Blur(b);\noutput height = c;");
+    lay_out(&mut a, None);
+    let mut b = ok("a = FractalNoise();\nb = Blur(a);\nx = Blur(a);\ny = Blur(a);\nc = Blend(b, x, y);\nz = FractalNoise();\noutput height = c;");
+    lay_out(&mut b, Some(&a));
+    let ids: Vec<&String> = b.nodes.keys().collect();
+    for (k, i) in ids.iter().enumerate() {
+        for j in &ids[k + 1..] {
+            let (p, q) = (b.ui[*i].pos, b.ui[*j].pos);
+            assert!((p[0] - q[0]).abs() >= 176.0 || p[1] + node_height(&b, i) <= q[1] || q[1] + node_height(&b, j) <= p[1], "{i} on {j}: {p:?} {q:?}");
+        }
+    }
+    assert_eq!(b.ui["a"].pos, a.ui["a"].pos);
+}
+
 #[test]
 fn errors_say_where_and_what() {
     let e = first_error("project \"x\" {\n    a = FractalNoize(scale: 3);\n}");

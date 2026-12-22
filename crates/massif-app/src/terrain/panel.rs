@@ -1749,7 +1749,8 @@ impl TerrainPanel {
 
     /// The whole document replaced by `graph` (a script applied), as one
     /// step to undo: the composites open are closed, the nodes that were
-    /// there already stay where they were, the others are laid out.
+    /// there already stay where they were and the others stand by what they
+    /// are wired to; when most of them are new, all are arranged.
     pub fn replace_document(&mut self, mut graph: Graph) {
         self.close_to(0);
         let old = self.document();
@@ -1764,6 +1765,9 @@ impl TerrainPanel {
             self.selected_frame = None;
         }
         self.viewed = None;
+        self.editing = true;
+        self.settle(&old);
+        self.end_edit();
     }
 
     /// The composite open, its nodes as they are now: what steps on the
@@ -1988,21 +1992,12 @@ impl TerrainPanel {
         }
         let Some(c) = crate::workshop::composites().into_iter().find(|c| c.key == key) else { return Err(t!("That composite is no longer installed").to_owned()) };
         let mut g = self.graph.clone();
-        let stem: String = c.component.label.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' { ch.to_ascii_lowercase() } else { '_' }).collect();
-        let stem = stem.trim_matches('_').replace("__", "_");
-        let stem = if stem.is_empty() { "composite".to_owned() } else { stem };
-        let mut component = c.component.clone();
-        component.source = format!("{}@{}", c.key, c.component.version);
-        component.version = 1;
-        // Its nodes at the latest versions, as a graph opened.
-        for n in component.nodes.values_mut() {
-            massif_terrain::update::node(n);
-        }
         // The copy taken before, if the same; else a free name.
-        let mut kind = format!("project:{stem}");
+        let (stem, component) = c.copy();
+        let mut kind = stem.clone();
         let mut k = 2;
         while g.components.get(&kind).is_some_and(|have| have != &component) {
-            kind = format!("project:{stem}_{k}");
+            kind = format!("{stem}_{k}");
             k += 1;
         }
         g.components.insert(kind.clone(), component);

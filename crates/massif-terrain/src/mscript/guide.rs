@@ -240,8 +240,20 @@ pub fn reference() -> String {
 /// The guide to paste into an AI chat: the language, the whole catalogue,
 /// examples, the graph open now as a script (when given), and how to answer.
 pub fn guide(current: Option<&str>) -> String {
+    guide_with(current, &[])
+}
+
+/// [`guide`], with the composites installed from the Workshop, each a node
+/// to call by its name.
+pub fn guide_with(current: Option<&str>, installed: &[super::Installed]) -> String {
     let mut md = String::from("You will write a MassifScript for Massif, a Minecraft map editor whose terrain is made by a node graph. Read the reference, then answer the request that follows it.\n\n");
     md.push_str(&reference());
+    if !installed.is_empty() {
+        md.push_str("\n## Composites installed from the Workshop\n\nCall them like any node of the catalogue: each is copied into the graph.\n\n");
+        for c in installed {
+            let _ = writeln!(md, "{}", component_line(&c.name, &c.component));
+        }
+    }
     if let Some(script) = current {
         let _ = write!(md, "\n## The graph open now\n\n```mscript\n{}```\n", script);
     }

@@ -32,7 +32,7 @@ pub struct ScriptPane {
     pub revision: u64,
     /// What checking the text found, and the text checked.
     pub errors: Vec<Error>,
-    checked: Option<String>,
+    checked: Option<(String, u32)>,
     /// The `.mscript` file the text came from or went to.
     pub path: Option<PathBuf>,
     /// The project's name scripts are written under (the world's).
@@ -57,14 +57,21 @@ impl ScriptPane {
         self.revision = revision;
     }
 
-    /// Checks the text when it changed since.
-    pub fn check(&mut self) {
-        if self.checked.as_deref() == Some(self.text.as_str()) {
+    /// Checks the text when it, or what is installed from the Workshop,
+    /// changed since; `doc`: see [`callable`].
+    pub fn check(&mut self, doc: impl FnOnce() -> massif_terrain::model::Graph) {
+        let installed = crate::workshop::revision();
+        if self.checked.as_ref().is_some_and(|(t, r)| *t == self.text && *r == installed) {
             return;
         }
-        let mut loader = mscript::FileLoader { dir: self.path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())) };
-        self.errors = mscript::compile(&self.text, &mut loader).errors;
-        self.checked = Some(self.text.clone());
+        self.errors = mscript::compile(&self.text, &mut self.loader(&doc())).errors;
+        self.checked = Some((self.text.clone(), installed));
+    }
+
+    /// What the text reads the files it imports with, and the composites it
+    /// can call.
+    fn loader(&self, doc: &massif_terrain::model::Graph) -> mscript::FileLoader {
+        mscript::FileLoader { dir: self.path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())), composites: callable(doc) }
     }
 
     fn has_errors(&self) -> bool {
@@ -72,11 +79,24 @@ impl ScriptPane {
     }
 }
 
+/// The composites a script can call by name without declaring them: those
+/// installed from the Workshop, then `doc`'s own (a copy whose package is
+/// gone still answers).
+fn callable(doc: &massif_terrain::model::Graph) -> Vec<mscript::Installed> {
+    let mut out = crate::workshop::script_composites();
+    for (kind, c) in &doc.components {
+        let name = mscript::names::camel(&c.label);
+        if !name.is_empty() && !out.iter().any(|o| o.name == name) {
+            out.push(mscript::Installed { name, kind: kind.clone(), component: c.clone() });
+        }
+    }
+    out
+}
+
 /// The graph made from the pane's text, laid out where the nodes were.
 pub fn apply(p: &mut TerrainPanel) -> Result<(), String> {
-    let s = &p.script;
-    let mut loader = mscript::FileLoader { dir: s.path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())) };
-    let out = mscript::compile(&s.text, &mut loader);
+    let doc = p.document();
+    let out = mscript::compile(&p.script.text, &mut p.script.loader(&doc));
     let Some(graph) = out.graph else {
         let e = out.errors.into_iter().find(|e| !e.warning).map(|e| e.to_string()).unwrap_or_default();
         return Err(e);
@@ -93,7 +113,7 @@ pub fn apply(p: &mut TerrainPanel) -> Result<(), String> {
 pub fn guide_for(p: &TerrainPanel) -> String {
     let s = &p.script;
     let current = if !s.text.trim().is_empty() && !s.has_errors() { s.text.clone() } else { mscript::decompile(&p.document(), if s.title.is_empty() { None } else { Some(&s.title) }) };
-    mscript::guide(Some(&current))
+    mscript::guide_with(Some(&current), &crate::workshop::script_composites())
 }
 
 const KEYWORDS: &[&str] = &["project", "group", "component", "expose", "output", "const", "let", "if", "else", "for", "in", "import", "true", "false"];
@@ -217,11 +237,9 @@ pub fn highlight(text: &str, errors: &[Error], pal: &Palette, font: FontId) -> L
 pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
     let pal = Palette::of(ui);
     let revision = p.revision;
-    {
-        let doc = p.document();
-        p.script.follow(|| doc, revision, false);
-    }
-    p.script.check();
+    let doc = p.document();
+    p.script.follow(|| doc.clone(), revision, false);
+    p.script.check(|| doc);
     let now = ui.input(|i| i.time);
     let full = ui.max_rect();
     let inner = full.shrink2(vec2(theme::PAD, 8.0));
@@ -257,8 +275,8 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
             if icon(ui, Icon::RefreshCw, t!("Graph → script: write the graph as it is now (what is typed here is replaced)"), true) {
                 let doc = p.document();
                 let r = p.revision;
-                p.script.follow(|| doc, r, true);
-                p.script.check();
+                p.script.follow(|| doc.clone(), r, true);
+                p.script.check(|| doc);
             }
             let can = p.script.edited() || p.script.origin == Origin::Own;
             let apply_label = format!("{} {}", theme::glyph(Icon::Play), t!("Apply"));

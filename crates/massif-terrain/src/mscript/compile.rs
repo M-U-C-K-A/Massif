@@ -110,6 +110,25 @@ impl Scope {
 /// gives the file's name and text.
 pub trait Loader {
     fn load(&mut self, path: &str, from: Option<&str>) -> Result<(String, String), String>;
+
+    /// The composites a script can call by name besides Massif's and its
+    /// own components (those installed from the Workshop). One called is
+    /// copied into the graph.
+    fn composites(&self) -> &[Installed] {
+        &[]
+    }
+}
+
+/// A composite a script can call though it does not declare it.
+#[derive(Debug, Clone)]
+pub struct Installed {
+    /// What it is called by, `Caldera` for “Caldera”, `SeaCliffs` for “Sea
+    /// Cliffs” ([`names::camel`] of its label).
+    pub name: String,
+    /// The type its copy takes in the graph (`project:caldera`); a
+    /// component the script declares by that name stands for it.
+    pub kind: String,
+    pub component: Component,
 }
 
 /// Imports nothing.
@@ -132,6 +151,8 @@ impl Loader for BTreeMap<String, String> {
 pub struct FileLoader {
     /// The folder of the script itself.
     pub dir: Option<std::path::PathBuf>,
+    /// See [`Loader::composites`].
+    pub composites: Vec<Installed>,
 }
 
 impl Loader for FileLoader {
@@ -146,6 +167,10 @@ impl Loader for FileLoader {
         };
         let text = std::fs::read_to_string(&full).map_err(|e| format!("“{}” cannot be read: {e}", full.display()))?;
         Ok((full.display().to_string(), text))
+    }
+
+    fn composites(&self) -> &[Installed] {
+        &self.composites
     }
 }
 
@@ -648,7 +673,7 @@ impl<'l> Compiler<'l> {
         id
     }
 
-    fn resolve(&self, call: &Call) -> R<Target> {
+    fn resolve(&mut self, call: &Call) -> R<Target> {
         let name = call.callee.as_str();
         // The document's own components first.
         if self.components.contains_key(&format!("project:{name}")) {
@@ -663,9 +688,30 @@ impl<'l> Compiler<'l> {
             }
             return Ok(t);
         }
-        let mine: Vec<String> = self.components.keys().map(|k| k.trim_start_matches("project:").to_owned()).collect();
+        if let Some(kind) = self.installed(name, call.span) {
+            return Ok(Target { kind, preset: vec![] });
+        }
+        let mine: Vec<String> = self.components.keys().map(|k| k.trim_start_matches("project:").to_owned()).chain(self.loader.composites().iter().map(|c| c.name.clone())).collect();
         let h = hint(name, names::all_names().map(str::to_owned).chain(mine));
         err(call.name_span, format!("unknown node “{name}”{h}"))
+    }
+
+    /// The type of the installed composite called `name` (its case
+    /// forgiven when only one fits), copied into the graph the first time.
+    fn installed(&mut self, name: &str, span: Span) -> Option<String> {
+        let all = self.loader.composites();
+        let found = all.iter().find(|c| c.name == name).or_else(|| {
+            let mut fits = all.iter().filter(|c| c.name.eq_ignore_ascii_case(name));
+            fits.next().filter(|_| fits.next().is_none())
+        })?;
+        let (kind, component) = (found.kind.clone(), found.component.clone());
+        // Copied already, or declared by the script (written from a graph
+        // that holds the copy): that one.
+        if !self.components.contains_key(&kind) {
+            self.components.insert(kind.clone(), component.clone());
+            self.steps.push((Step::Define { kind: kind.clone(), component }, span));
+        }
+        Some(kind)
     }
 
     /// A type's label, inputs (name, type, optional), open inputs' prefixes

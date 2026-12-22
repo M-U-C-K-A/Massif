@@ -87,7 +87,7 @@ fn a_script_applied_and_rendered_close() {
     std::fs::create_dir_all(&dir).unwrap();
     let name = script.file_stem().unwrap().to_string_lossy().into_owned();
     let text = std::fs::read_to_string(&script).unwrap();
-    let mut loader = massif_terrain::mscript::FileLoader { dir: script.parent().map(|p| p.to_path_buf()) };
+    let mut loader = massif_terrain::mscript::FileLoader { dir: script.parent().map(|p| p.to_path_buf()), composites: Vec::new() };
     let made = massif_terrain::mscript::compile_named(&name, &text, &mut loader);
     for e in &made.errors {
         eprintln!("{}:{}: {}{}", e.span.line, e.span.col, if e.warning { "warning: " } else { "error: " }, e.message);

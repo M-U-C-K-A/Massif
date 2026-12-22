@@ -326,8 +326,9 @@ fn arranging_lays_out_in_layers() {
         new.arrange();
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let (a, b, c) = (graph_readability(&loaded), graph_readability(&old), graph_readability(&new));
-        eprintln!("{name} ({} nodes, {} frames): crossings / overlaps / wire length / wires over nodes as loaded {a:?}, in columns {b:?}, arranged {c:?} in {ms:.1} ms", graph.nodes.len(), graph.frames.len());
+        eprintln!("{name} ({} nodes, {} frames): crossings / overlaps / wire length / wires over nodes as loaded {a:?}, in columns {b:?}, arranged {c:?} in {ms:.1} ms, bends (most, all) {:?}", graph.nodes.len(), graph.frames.len(), { let u = untidy(&new); (u.0, u.1) });
         assert_eq!(c.1, 0, "{name}: nothing overlaps");
+        assert!(untidy(&new).1 <= graph.nodes.len(), "{name}: fewer bends than nodes, {:?}", untidy(&new));
         assert!(c.0 <= b.0, "{name}: fewer crossings than in columns");
         assert!(c.3 <= b.3, "{name}: fewer wires over nodes than in columns");
         // Every node stays in its frames, each frame round its nodes.
@@ -564,6 +565,154 @@ fn the_search_finds_nodes() {
     assert!(super::canvas::find("zzqx", None).is_empty());
 }
 
+/// A word mistyped still finds its node, a search with few results
+/// suggests what is close, and nonsense finds nothing.
+#[test]
+fn the_search_forgives_typing_faults() {
+    let g = Graph::default();
+    let first = |q: &str| super::canvas::find_in(&g, q, None).first().map(|e| e.label.clone()).unwrap_or_default();
+    assert!(first("erro").starts_with("Erosion"), "{}", first("erro"));
+    for q in ["erosoin", "eroson", "errosion"] {
+        assert!(first(q).contains("rosion"), "{q}: {}", first(q));
+    }
+    assert!(super::canvas::find("termal", None).iter().any(|s| s.id == "erosion.thermal"));
+    assert!(super::canvas::find("mix colors", None).iter().any(|s| s.id == "color.mix"), "two words, one spelt otherwise");
+    // Few results: others of the same family after them, none twice.
+    let (hits, close) = super::canvas::search_in(&g, "thermal", None);
+    assert!(hits.len() < super::canvas::FEW && !close.is_empty(), "{} and {}", hits.len(), close.len());
+    assert!(close.iter().all(|c| hits.iter().all(|h| h.id != c.id)));
+    assert!(close.iter().any(|c| c.family == hits[0].family));
+    let (hits, close) = super::canvas::search_in(&g, "zzqx", None);
+    assert!(hits.is_empty() && close.is_empty(), "{:?}", close.iter().map(|e| &e.label).collect::<Vec<_>>());
+    // Enough results: nothing more.
+    assert!(super::canvas::search_in(&g, "noise", None).1.is_empty());
+}
+
+/// Lays out a script whose links skip over nodes, as an AI writes them.
+const LINKED: &str = r#"project "Linked" {
+    base = FractalNoise(scale: 2400, height: 600);
+    detail = FractalNoise(scale: 300, height: 80);
+    relief = Blend(base, detail);
+    eroded = Erosion(relief);
+    slope = SlopeMask(eroded);
+    heights = HeightMask(eroded);
+    soft = Blur(eroded);
+    rough = Terraces(soft);
+    both = Blend(rough, base, detail);
+    worn = ThermalErosion(both);
+    output height = worn;
+    output temperature = base;
+}
+"#;
+
+/// The wires' reroute points, the most and in all; the nodes the wires run
+/// over, as drawn; the nodes standing on another.
+fn untidy(p: &super::TerrainPanel) -> (usize, usize, usize, usize) {
+    let r = graph_readability(p);
+    let bends = p.layout.reroutes.values().map(Vec::len);
+    (bends.clone().max().unwrap_or(0), bends.sum(), r.3, r.1)
+}
+
+/// Apply lays a script's graph out left to right, nothing on anything else,
+/// its links with two bends at most; a node added to it stands in free room
+/// beside what feeds it, the others where they were; one undo each.
+/// MASSIF_SNAPSHOT_DIR renders both.
+#[test]
+fn a_script_applied_is_laid_out() {
+    let apply = |p: &mut super::TerrainPanel, text: &str| {
+        p.script.open = true;
+        p.script.text = text.into();
+        super::script::apply(p).unwrap();
+    };
+    let mut p = cpu_panel();
+    p.set_graph(super::TerrainPanel::starter());
+    apply(&mut p, LINKED);
+    let (most, all, over, on) = untidy(&p);
+    eprintln!("applied: bends {most} at most, {all} in all, over {over} nodes, {on} nodes on another");
+    assert!(p.graph.nodes.values().any(|n| n.kind.starts_with("output.map") && n.inputs.contains_key("temperature")), "the temperature is linked");
+    assert_eq!(on, 0);
+    assert!(most <= 2, "{:?}", p.layout.reroutes);
+    for (to, n) in &p.graph.nodes {
+        for src in n.inputs.values() {
+            let from = massif_terrain::model::Source::parse(src).node;
+            assert!(p.pos(from)[0] < p.pos(to)[0], "{from} left of {to}");
+        }
+    }
+    // One node more, between two: the rest keeps its places, or moves right
+    // as one to make room.
+    let before = p.document();
+    apply(&mut p, &LINKED.replace("    worn = ThermalErosion(both);", "    smooth = Blur(both);\n    worn = ThermalErosion(smooth);"));
+    assert!(p.graph.nodes.contains_key("smooth"));
+    let (most, _, _, on) = untidy(&p);
+    assert_eq!(on, 0, "{:?}", p.graph.ui);
+    assert!(most <= 2);
+    for id in ["base", "detail", "relief", "eroded", "both"] {
+        assert_eq!(p.pos(id), before.ui[id].pos, "{id}");
+    }
+    assert!(p.pos("smooth")[0] > p.pos("both")[0] && p.pos("smooth")[0] < p.pos("worn")[0]);
+    assert!(p.undo());
+    assert!(!p.graph.nodes.contains_key("smooth"));
+    assert_eq!(p.document().ui, before.ui);
+    // Every example too.
+    for (title, src) in massif_terrain::mscript::EXAMPLES {
+        let mut p = cpu_panel();
+        p.set_graph(super::TerrainPanel::starter());
+        apply(&mut p, src);
+        let (most, all, over, on) = untidy(&p);
+        eprintln!("{title}: bends {most} at most, {all} in all, over {over} nodes, {on} nodes on another");
+        assert_eq!(on, 0, "{title}");
+        assert!(most <= 2, "{title}: {:?}", p.layout.reroutes);
+    }
+    let Some(dir) = snapshot_dir() else { return };
+    let Some(gpu) = Gpu::headless() else { return };
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    for (theme, tag) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        render_editor_sized(&dir, &format!("script-applied-{tag}"), theme, 1.0, engine.clone(), super::TerrainPanel::starter(), egui::vec2(1600.0, 900.0), |p| {
+            p.script.open = true;
+            p.script.text = LINKED.into();
+            super::script::apply(p).unwrap();
+            p.script.open = false;
+        }, |_| ());
+    }
+}
+
+/// A script calls a composite installed from the Workshop by its name,
+/// without importing it: the graph gets its copy, once, as when it is
+/// picked in the Node Library; a name close to it is suggested.
+#[test]
+fn a_script_calls_workshop_composites() {
+    crate::workshop::set_composites(vec![caldera_installed()]);
+    let mut p = cpu_panel();
+    p.set_graph(super::TerrainPanel::starter());
+    p.script.open = true;
+    p.script.text = "a = Caldera(size: 0.8);\nb = caldera(size: 0.4);\nc = Blend(a.height, b.height);\noutput height = c;\n".into();
+    let doc = p.document();
+    p.script.check(|| doc);
+    assert!(p.script.errors.iter().all(|e| e.warning), "{:?}", p.script.errors);
+    super::script::apply(&mut p).unwrap();
+    assert_eq!(p.graph.nodes["a"].kind, "project:caldera");
+    assert_eq!(p.graph.nodes["b"].kind, "project:caldera");
+    assert_eq!(p.graph.components.keys().filter(|k| k.contains("caldera")).count(), 1);
+    let mut q = super::TerrainPanel::with_graph(Arc::new(Engine::new(Default::default())), Graph::default());
+    q.add_installed("workshop:massif.caldera/caldera", [0.0, 0.0]).unwrap();
+    let (made, picked) = (&p.graph.components["project:caldera"], &q.graph.components["project:caldera"]);
+    assert_eq!((&made.source, &made.nodes, &made.outputs, &made.exposed), (&picked.source, &picked.nodes, &picked.outputs, &picked.exposed), "as picked in the library");
+    let (_, diags) = massif_terrain::compile::compile(&p.graph, massif_terrain::space::Space::new(p.graph.terrain.size), 256);
+    assert!(diags.iter().all(|d| d.severity != massif_terrain::compile::Severity::Error), "{diags:?}");
+    assert!(super::script::guide_for(&p).contains("- Caldera("), "Copy for AI lists it");
+    p.script.text = "a = Calderra();\noutput height = a.height;\n".into();
+    let doc = p.document();
+    p.script.check(|| doc);
+    assert!(p.script.errors[0].message.contains("Caldera"), "{:?}", p.script.errors);
+    // Its package gone, the graph's own copy still answers; without one,
+    // the name is unknown.
+    crate::workshop::set_composites(Vec::new());
+    p.script.text = "a = Caldera();\noutput height = a.height;\n".into();
+    super::script::apply(&mut p).unwrap();
+    p.set_graph(super::TerrainPanel::starter());
+    assert!(super::script::apply(&mut p).unwrap_err().contains("Caldera"));
+}
+
 /// A node of type `spec`, as new.
 fn bare(spec: &massif_terrain::registry::NodeSpec) -> massif_terrain::model::Node {
     serde_json::from_value(serde_json::json!({ "type": spec.type_name() })).unwrap()
@@ -635,29 +784,6 @@ fn narrow_properties_render() {
             h.render().unwrap().save(dir.join(format!("props-{name}-{width}.png"))).unwrap();
         }
     }
-}
-
-/// A word mistyped still finds its node, a search with few results
-/// suggests what is close, and nonsense finds nothing.
-#[test]
-fn the_search_forgives_typing_faults() {
-    let g = Graph::default();
-    let first = |q: &str| super::canvas::find_in(&g, q, None).first().map(|e| e.label.clone()).unwrap_or_default();
-    assert!(first("erro").starts_with("Erosion"), "{}", first("erro"));
-    for q in ["erosoin", "eroson", "errosion"] {
-        assert!(first(q).contains("rosion"), "{q}: {}", first(q));
-    }
-    assert!(super::canvas::find("termal", None).iter().any(|s| s.id == "erosion.thermal"));
-    assert!(super::canvas::find("mix colors", None).iter().any(|s| s.id == "color.mix"), "two words, one spelt otherwise");
-    // Few results: others of the same family after them, none twice.
-    let (hits, close) = super::canvas::search_in(&g, "thermal", None);
-    assert!(hits.len() < super::canvas::FEW && !close.is_empty(), "{} and {}", hits.len(), close.len());
-    assert!(close.iter().all(|c| hits.iter().all(|h| h.id != c.id)));
-    assert!(close.iter().any(|c| c.family == hits[0].family));
-    let (hits, close) = super::canvas::search_in(&g, "zzqx", None);
-    assert!(hits.is_empty() && close.is_empty(), "{:?}", close.iter().map(|e| &e.label).collect::<Vec<_>>());
-    // Enough results: nothing more.
-    assert!(super::canvas::search_in(&g, "noise", None).1.is_empty());
 }
 
 /// The Node Library's search after a word mistyped, and one with few
@@ -1465,7 +1591,8 @@ fn a_script_makes_the_graph() {
     let first = p.document().ui.keys().next().cloned().unwrap();
     p.script.text = format!("{}\nextra = FractalNoise(scale: 300);\n", p.script.text.trim_end().trim_end_matches('}'));
     p.script.text.push_str("}\n");
-    p.script.check();
+    let doc = p.document();
+    p.script.check(|| doc);
     assert!(p.script.errors.iter().all(|e| e.warning), "{:?}", p.script.errors);
     super::script::apply(&mut p).unwrap();
     assert!(p.document().nodes.contains_key("extra"));
@@ -1474,7 +1601,8 @@ fn a_script_makes_the_graph() {
     assert!(!p.document().nodes.contains_key("extra"));
     // A mistake leaves the graph as it is.
     p.script.text = "a = FractalNoize();".into();
-    p.script.check();
+    let doc = p.document();
+    p.script.check(|| doc);
     assert!(p.script.errors[0].message.contains("FractalNoise"));
     assert!(super::script::apply(&mut p).is_err());
     assert!(super::script::guide_for(&p).contains("- FractalNoise("));
@@ -2271,7 +2399,7 @@ fn a_script_seen_in_3d() {
     let graph = if script.ends_with(".json") {
         Graph::from_json(&text).unwrap()
     } else {
-        let mut loader = massif_terrain::mscript::FileLoader { dir: std::path::Path::new(&script).parent().map(|p| p.to_path_buf()) };
+        let mut loader = massif_terrain::mscript::FileLoader { dir: std::path::Path::new(&script).parent().map(|p| p.to_path_buf()), composites: Vec::new() };
         let compiled = massif_terrain::mscript::compile_named(&script, &text, &mut loader);
         for e in &compiled.errors {
             eprintln!("{}:{}: {}", e.span.line, e.span.col, e.message);
