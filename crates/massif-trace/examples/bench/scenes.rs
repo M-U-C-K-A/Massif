@@ -50,7 +50,14 @@ fn map(name: &str, world: massif_core::World, most_layers: usize, at: Option<(f6
     let chunks: Vec<GpuChunk> = MapBuilder::start(world, 0, target, materials.clone(), list).wait_all().into_iter().flat_map(|b| b.chunks).collect();
     let build_s = started.elapsed().as_secs_f64();
     let ground = |x: f64, z: f64| top(&chunks, &extent, x, z).unwrap_or(sea);
-    let (camera, light) = look(&ground, [x, 0.0, z], sea);
+    let (mut camera, mut light) = look(&ground, [x, 0.0, z], sea);
+    // Another view, to look for one: "x z yaw pitch distance hour exposure".
+    if let Ok(v) = std::env::var("MASSIF_BENCH_VIEW") {
+        let n: Vec<f64> = v.split_whitespace().map(|n| n.parse().expect("a number")).collect();
+        let (x, z) = (x + n[0], z + n[1]);
+        camera = Camera::orbit([x, ground(x, z), z], n[2] as f32, n[3] as f32, n[4] as f32, camera.fov_y);
+        light = plain(n[5] as f32, n[6] as f32);
+    }
     Scene { name: name.to_owned(), extent, chunks, materials, sea, camera, light, build_s }
 }
 

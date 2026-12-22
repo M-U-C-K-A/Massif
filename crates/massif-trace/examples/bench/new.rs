@@ -60,6 +60,11 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     let o = options();
     let t = Instant::now();
     let mut e = engine(gpu, s, o);
+    if let Ok(frames) = std::env::var("MASSIF_BENCH_FRAMES") {
+        let spent: f64 = (0..frames.parse().expect("a count")).map(|_| frame(gpu, &mut e, s, &s.camera, None)).sum();
+        save(&format!("{name}-new-view.png"), w, h, &image(gpu, &e));
+        return eprintln!("  new: {frames} frames in {spent:.0} ms");
+    }
     gpu.queue.submit([]);
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let upload = t.elapsed().as_secs_f64() * 1000.0;

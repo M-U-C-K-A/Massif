@@ -44,6 +44,17 @@ pub fn write_linear(name: &str, color: &[f32]) {
 pub fn run(gpu: &Gpu, s: &Scene) {
     let t = Instant::now();
     let mut r = renderer(gpu, s);
+    if let Ok(frames) = std::env::var("MASSIF_BENCH_FRAMES") {
+        let mut spent = 0.0;
+        for _ in 0..frames.parse::<u32>().expect("a count") {
+            let c = r.render(&s.camera, &s.light, false).unwrap();
+            spent += gpu.time(c);
+        }
+        let c = r.denoise(1.0).unwrap();
+        spent += gpu.time(c);
+        save(&format!("{}-old-view.png", s.name), SIZE[0], SIZE[1], &r.read_image().unwrap().2);
+        return eprintln!("  old: {frames} samples and the filter in {spent:.0} ms");
+    }
     gpu.queue.submit([]);
     gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let upload = t.elapsed().as_secs_f64() * 1000.0;

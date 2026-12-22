@@ -11,7 +11,9 @@
 //! ```
 //!
 //! `MASSIF_BENCH_DIR`: where the images and numbers go;
-//! `MASSIF_BENCH_SHADERS`: a folder to read the new engine's shaders from.
+//! `MASSIF_BENCH_SHADERS`: a folder to read the new engine's shaders from;
+//! `MASSIF_BENCH_VIEW`: another view of a map's scene;
+//! `MASSIF_BENCH_FRAMES`: that many frames and an image, nothing timed.
 
 mod export;
 mod mesh;

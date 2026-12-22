@@ -30,7 +30,7 @@ fn make(@builtin(global_invocation_id) id: vec3<u32>) {
     var rd = normalize(P.forward.xyz + P.right.xyz * (ndc.x * P.eye.w * P.right.w) - P.up.xyz * (ndc.y * P.eye.w));
     var on = 1.0;
     if (K.x > 0u) {
-        let h = cast(ro, rd, 1e30);
+        let h = walk(ro, rd, 1e30);
         if (!h.found) {
             on = 0.0;
         } else {
