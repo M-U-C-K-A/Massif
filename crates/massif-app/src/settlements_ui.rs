@@ -3780,24 +3780,17 @@ fn house_model(ctx: &egui::Context, b: &Building, home: [i32; 3], cat: Option<&m
     model
 }
 
-/// Put the Designer's building in place of the map's, as one step to undo.
-pub fn apply_designer(doc: &mut Document, d: &Designer) -> Feedback {
+/// Put the Designer's building in place of the map's, as one step to undo:
+/// what to say, or why the Designer stays open, its work kept.
+pub fn apply_designer(doc: &mut Document, d: &Designer) -> Result<Feedback, String> {
     let mut s = current(doc);
-    let b = s.building_mut(d.building.id)?;
-    if b.locked {
-        return Some(tr!("Locked: not changed").into());
-    }
-    let anchor=b.cells.iter().find(|c|d.building.cells.iter().any(|n|n.at==c.at)).map(|c|c.at);
-    let world=|b:&Building,at:[i32;3]|{
-        let (lo,_)=b.cell_bounds();
-        b.to_world((at[0]-lo[0])*(b.cell[0]-1),(at[2]-lo[2])*(b.cell[2]-1))
+    let Some(b) = s.building_mut(d.building.id) else {
+        return design_anew(doc, s, d);
     };
-    let mut origin=b.origin;
-    if let Some(at)=anchor {
-        let old=world(b,at);
-        let new=world(&d.building,at);
-        origin[0]+=old[0]-new[0];origin[2]+=old[1]-new[1];
+    if b.locked {
+        return Ok(Some(tr!("Locked: not changed").into()));
     }
+    let origin = designed_origin(b, &d.building);
     *b = d.building.clone();
     b.origin = origin;
     // Designed, a house its pack drew is the user's: kept when its village
@@ -3805,7 +3798,45 @@ pub fn apply_designer(doc: &mut Document, d: &Designer) -> Feedback {
     b.params.remove("pack house");
     let name = b.source.label().to_owned();
     commit(doc, &tr!("Design {name}", name = name.clone()), s);
-    Some(tr!("{name} changed", name))
+    Ok(Some(tr!("{name} changed", name)))
+}
+
+/// Where `designed`, building `was` as designed, stands: a cell both have
+/// where it was (its cells grown on any side).
+fn designed_origin(was: &Building, designed: &Building) -> [i32; 3] {
+    let world = |b: &Building, at: [i32; 3]| {
+        let (lo, _) = b.cell_bounds();
+        b.to_world((at[0] - lo[0]) * (b.cell[0] - 1), (at[2] - lo[2]) * (b.cell[2] - 1))
+    };
+    let mut origin = was.origin;
+    if let Some(at) = was.cells.iter().find(|c| designed.cells.iter().any(|n| n.at == c.at)).map(|c| c.at) {
+        let (old, new) = (world(was, at), world(designed, at));
+        origin[0] += old[0] - new[0];
+        origin[2] += old[1] - new[1];
+    }
+    origin
+}
+
+/// The Designer's building laid anew where it stood, its own gone meanwhile
+/// (its village built again under it): a house of the user's, kept when
+/// its village is built again, in place of what the village built there;
+/// or, something laid by hand there, why not.
+fn design_anew(doc: &mut Document, mut s: Settlements, d: &Designer) -> Result<Feedback, String> {
+    let was = d.undo.first().unwrap_or(&d.building);
+    let mut b = d.building.clone();
+    b.origin = designed_origin(was, &d.building);
+    b.id = s.take_id();
+    b.params.remove("pack house");
+    (b.moved, b.locked) = (true, false);
+    let (id, f, name) = (b.id, b.footprint(), b.source.label().to_owned());
+    s.buildings.retain(|o| !(o.village.is_some() && rebuilt(o) && o.footprint().overlaps(&f)));
+    s.buildings.push(b);
+    s.settle(id);
+    if let Some((a, o)) = runs_into(&current(doc), &s) {
+        return Err(tr!("No room: {a} would run into {b}", a = name_of(&s, a), b = name_of(&s, o)).to_owned());
+    }
+    commit(doc, &tr!("Design {name}", name = name.clone()), s);
+    Ok(Some(tr!("{name} laid again where it stood: its village was built again meanwhile", name)))
 }
 
 // ------------------------------------------------------ Asset Library --

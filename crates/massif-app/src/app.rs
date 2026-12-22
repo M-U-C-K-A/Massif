@@ -7657,12 +7657,16 @@ impl MassifApp {
                 match action {
                     DesignerAction::Keep => {}
                     DesignerAction::Close => keep = false,
-                    DesignerAction::Apply => {
-                        keep = false;
-                        if let Some(note) = crate::settlements_ui::apply_designer(&mut self.doc, &designer) {
-                            self.tools.structure.rt.say(note);
+                    DesignerAction::Apply => match crate::settlements_ui::apply_designer(&mut self.doc, &designer) {
+                        Ok(note) => {
+                            keep = false;
+                            if let Some(note) = note {
+                                self.tools.structure.rt.say(note);
+                            }
                         }
-                    }
+                        // (Left open, its work kept, with why.)
+                        Err(why) => self.tools.structure.rt.say(why),
+                    },
                 }
                 if keep {
                     self.dialog = Some(Dialog::BuildingDesigner(designer));

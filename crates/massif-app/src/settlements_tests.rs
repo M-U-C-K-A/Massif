@@ -293,7 +293,7 @@ fn the_building_designer_edits_one_building() {
     save(&mut h, "building-designer");
     let steps = h.state().doc.history.undo_count();
     let app = h.state_mut();
-    crate::settlements_ui::apply_designer(&mut app.doc, &d);
+    crate::settlements_ui::apply_designer(&mut app.doc, &d).unwrap();
     let s = settlements(&h);
     assert_eq!(s.buildings[0].cells.len(), 4);
     assert_eq!(h.state().doc.history.undo_count(), steps + 1);
@@ -1115,7 +1115,7 @@ fn houses_of_cells_have_framed_walls_and_pitched_roofs() {
         d.building.cells = shapes[k].iter().map(|&at| Cell { at, kind: CellKind::Room }).collect();
         d.building.params.insert("wealth".into(), if k == 3 { 4.0 } else { 2.0 });
         d.building.seed = k as u64 * 5 + 1;
-        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d);
+        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d).unwrap();
     }
     h.run_steps(4);
     let st = h.state().doc.dimension().structures.iter().filter(|s| matches!(s.owner, Some(Item::Building(_)))).count();
@@ -1732,6 +1732,38 @@ fn a_rallying_point_moved_takes_its_village_s_outline_with_it() {
     assert_eq!(point(&h), at, "a locked village's rallying point stays");
 }
 
+/// The Building Designer applied after its village was built again under
+/// it (its house gone, another built in its place) lays the design where
+/// the house stood, a house of the user's in place of the village's, kept
+/// when the village is built again (the work was lost, the window closed
+/// with nothing said).
+#[test]
+fn a_design_applied_after_its_village_was_built_again_is_laid_where_its_house_stood() {
+    let mut h = app(Tool::Structure);
+    let vid = a_built_medieval_village(&mut h);
+    let house = settlements(&h).buildings.iter().find(|b| b.village == Some(vid) && b.model.is_none() && b.params.contains_key("pack house")).cloned().unwrap();
+    let mut d = crate::settlements_ui::Designer::new(house.clone());
+    d.building.seed ^= 0xd5;
+    let rebuild = |h: &mut Harness<'_, MassifApp>| {
+        {
+            let app = h.state_mut();
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        }
+        h.run_steps(2);
+        settle_jobs(h, 240);
+    };
+    rebuild(&mut h);
+    assert!(settlements(&h).building(house.id).is_none(), "its house built anew");
+    let said = crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d).expect("applied");
+    eprintln!("{said:?}");
+    let s = settlements(&h);
+    let laid = s.buildings.iter().find(|b| b.seed == d.building.seed).cloned().expect("the design laid");
+    assert_eq!((laid.cells.clone(), [laid.origin[0], laid.origin[2]]), (d.building.cells.clone(), [house.origin[0], house.origin[2]]), "where it stood");
+    assert!(laid.moved && !laid.params.contains_key("pack house") && s.clash(laid.id).is_none(), "the user's, alone there");
+    rebuild(&mut h);
+    assert_eq!(settlements(&h).building(laid.id).map(|b| b.seed), Some(d.building.seed), "kept when its village is built again");
+}
+
 /// The distance from `p` to the segment `a`–`b`.
 fn seg_dist(p: [f64; 2], a: [i32; 2], b: [i32; 2]) -> f64 {
     let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);
@@ -2163,7 +2195,7 @@ fn the_building_designer_grows_round_its_rooms() {
         let mut d = crate::settlements_ui::Designer::new(b.clone());
         d.building.cells.push(Cell { at: [-1, 0, 0], kind: CellKind::Room });
         d.building.cells.push(Cell { at: [0, 0, -1], kind: CellKind::Room });
-        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d);
+        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d).unwrap();
         let new = settlements(&h).buildings[0].clone();
         assert_eq!(new.to_world(4, 4), b.to_world(0, 0));
     }

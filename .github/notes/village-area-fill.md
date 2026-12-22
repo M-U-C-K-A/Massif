@@ -29,3 +29,7 @@ A village selected and turned with R, or with Turn, Spread or Gather among sever
 **A step moved takes the village's outline with it**
 
 A village's rallying point or road moved with the Selection tool now takes the village's outline with it, and a built village is built again round it there. Before, the outline stayed where it was and the village was built in the old place. The steps of a locked village no longer move.
+
+**The Building Designer's work is kept when its village is rebuilt meanwhile**
+
+Applying the Building Designer to a house whose village was built again in the meantime now lays the design where the house stood, in place of what the village built there, and says so; if something laid by hand stands there, the Designer stays open with your work. Before, the window closed and the work was lost without a word.
