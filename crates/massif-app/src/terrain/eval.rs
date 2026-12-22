@@ -247,7 +247,7 @@ fn run(shared: Arc<Shared>, engine: Arc<Engine>) {
         if shared.generation.load(Ordering::SeqCst) == u64::MAX {
             return;
         }
-        work(&shared, &engine, req);
+        massif_terrain::util::beside(|| work(&shared, &engine, req));
         let mut s = shared.status.lock().expect("lock");
         s.busy = false;
         s.since = None;
@@ -1296,4 +1296,44 @@ fn category_colors(ids: &Grid, table: &[[u8; 3]]) -> Grid {
 /// For callers with no map.
 pub fn no_env() -> Arc<dyn Env> {
     Arc::new(NoEnv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How long the interface waits for the shared threads, which it draws
+    /// with, while the viewer's terrain is made: on them, as it was, and
+    /// beside them. Run with MASSIF_PERF=1.
+    #[test]
+    fn the_interface_waits_little_while_the_viewer_is_made() {
+        use rayon::prelude::*;
+        if std::env::var_os("MASSIF_PERF").is_none() {
+            return;
+        }
+        let graph = Graph::from_json(r#"{ "version": 3, "terrain": { "size": 4096, "seed": 5 }, "nodes": { "r": { "type": "mountain.full_range" }, "e": { "type": "erosion.micro@3", "inputs": { "in": "r" } } } }"#).expect("a graph");
+        let space = Space::new(graph.terrain.size);
+        let what = Shown { node: "e".to_owned(), port: None };
+        let waits = |own: bool| {
+            let engine = Arc::new(Engine::new(Default::default()));
+            let shared = Arc::new(Shared { job: Mutex::new(None), wake: Condvar::new(), done: Mutex::default(), status: Mutex::default(), generation: AtomicU64::new(1), repaint: Mutex::new(None) });
+            let viewers = vec![(0, what.clone(), ViewerLook { resolution: 2048, ..Default::default() })];
+            let req = Request { revision: 1, graph: graph.clone(), space, sim_res: 2048, env: no_env(), thumbs: Vec::new(), thumb_px: THUMB_PX, compiled: None, thumb_surface: Surface::Colour, viewers, categories: Default::default(), waters: Default::default() };
+            let t0 = Instant::now();
+            let made = std::thread::spawn(move || if own { massif_terrain::util::beside(|| work(&shared, &engine, req)) } else { work(&shared, &engine, req) });
+            let (mut worst, mut sum, mut frames) = (0.0f64, 0.0, 0);
+            while !made.is_finished() {
+                let t = Instant::now();
+                // What a frame's work may be: a little, on every core.
+                std::hint::black_box((0..256u32).into_par_iter().map(|k| (0..4000u32).fold(k, |a, b| a.wrapping_mul(31).wrapping_add(b))).max());
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                (worst, sum, frames) = (worst.max(ms), sum + ms, frames + 1);
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            made.join().expect("made");
+            eprintln!("{}: made in {:.2} s; a frame's work took {:.1} ms on average, {worst:.1} ms at most ({frames} frames)", if own { "beside" } else { "shared" }, t0.elapsed().as_secs_f64(), sum / f64::from(frames.max(1)));
+        };
+        waits(false);
+        waits(true);
+    }
 }

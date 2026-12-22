@@ -424,7 +424,7 @@ fn work(sh: &Shared) {
         match plan(&st, sh) {
             Next::Job(job) => {
                 drop(st);
-                let made = run(sh, &job);
+                let made = crate::util::beside(|| run(sh, &job));
                 st = sh.state.lock().expect("lock");
                 if finish(&mut st, sh, &job, made) {
                     drop(st);

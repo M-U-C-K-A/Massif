@@ -82,9 +82,51 @@ pub fn closest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Opti
         .map(|(_, n)| n)
 }
 
+/// Runs `work` on threads of its own, one core left out, rather than on
+/// the program's shared ones. An interface that draws a frame with the
+/// shared threads waits for them to end what they are at: a terrain being
+/// made there, a second or more a piece, held each frame up.
+pub fn beside<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).max(1);
+        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|k| format!("massif terrain {k}")).build().ok()
+    });
+    match pool {
+        Some(pool) => pool.install(work),
+        None => work(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With every thread of the terrain's taken, work on the shared ones
+    /// goes on (on them, this would never end).
+    #[test]
+    fn beside_leaves_the_shared_threads_free() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (free, taken) = (AtomicBool::new(false), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            let of = std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).max(1);
+            s.spawn(|| {
+                beside(|| {
+                    rayon::broadcast(|_| {
+                        taken.fetch_add(1, Ordering::SeqCst);
+                        while !free.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                    })
+                })
+            });
+            while taken.load(Ordering::SeqCst) < of {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(rayon::broadcast(|_| 1usize).iter().sum::<usize>(), rayon::current_num_threads());
+            free.store(true, Ordering::SeqCst);
+        });
+    }
 
     #[test]
     fn names() {
