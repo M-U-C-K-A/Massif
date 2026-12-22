@@ -81,7 +81,7 @@ fn spread(@builtin(global_invocation_id) gid: vec3<u32>) {
     var vd = max(d.w - lum(d.rgb) * lum(d.rgb), 0.0);
     var vi = max(i.w - lum(i.rgb) * lum(i.rgb), 0.0);
     // Too few frames to tell the noise by: what the neighbours show.
-    if (min(n.x, n.y) < 8.0) {
+    if (min(n.x, n.y) < 32.0) {
         let p = plane_at(px, g);
         var sd = vec4<f32>(0.0);
         var si = vec4<f32>(0.0);
@@ -105,7 +105,7 @@ fn spread(@builtin(global_invocation_id) gid: vec3<u32>) {
             sd /= max(wd, 1e-4);
             vd = max(vd, max(sd.w - lum(sd.rgb) * lum(sd.rgb), 0.0));
         }
-        if (n.y < 8.0) {
+        if (n.y < 32.0) {
             si /= max(wi, 1e-4);
             vi = max(vi, max(si.w - lum(si.rgb) * lum(si.rgb), 0.0));
         }
@@ -141,19 +141,31 @@ fn smooth_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     var vd = 0.0;
     var vi = 0.0;
     var vw = 0.0;
+    // Their light come off the land too: weighed against its own alone, a pixel no bright ray
+    // has reached yet would refuse those that one has, and dark halls would
+    // stay darker than they are.
+    var li = 0.0;
+    var ln = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = clamp(px + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(F.size.xy) - 1);
             let w = f32((2 - abs(x)) * (2 - abs(y)));
-            vd += w * textureLoad(direct_in, q, 0).w;
-            vi += w * max(textureLoad(indirect_in, q, 0).w, 0.0);
+            let d = textureLoad(direct_in, q, 0);
+            let i = textureLoad(indirect_in, q, 0);
+            vd += w * d.w;
+            vi += w * max(i.w, 0.0);
             vw += w;
+            let s = w * same(p, q, textureLoad(seen, q, 0), 1.0);
+            if (i.w >= 0.0) {
+                li += s * lum(i.rgb);
+                ln += s;
+            }
         }
     }
     let kd = 1.0 / (W.direct_strength * sqrt(max(vd / vw, 0.0)) + 1e-4);
-    let ki = 1.0 / (W.indirect_strength * sqrt(max(vi / vw, 0.0)) + 1e-4);
+    let ki = 1.0 / (6.0 * W.indirect_strength * sqrt(max(vi / vw, 0.0)) + 1e-4);
     let ld = lum(d0.rgb);
-    let li = lum(i0.rgb);
+    li /= max(ln, 1e-4);
     let blind = i0.w < 0.0;
     var sd = d0;
     var wd = 1.0;

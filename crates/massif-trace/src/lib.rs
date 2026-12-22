@@ -223,7 +223,7 @@ impl Engine {
         let passes = (0..PASSES)
             .map(|k| {
                 let b = uniform("trace filter", 16);
-                let words = [1u32 << k, 2.5f32.to_bits(), 2.5f32.to_bits(), 0];
+                let words = [1u32 << k, 2.5f32.to_bits(), 15.0f32.to_bits(), 0];
                 queue.write_buffer(&b, 0, bytemuck::cast_slice(&words));
                 b
             })

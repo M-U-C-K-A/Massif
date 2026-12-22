@@ -142,6 +142,8 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     var raw = vec3<f32>(0.0);
     var weight = 0.0;
     var fine = 0.0;
+    var sharp = vec3<f32>(0.0);
+    var close = 0.0;
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
     var z = 1e30;
@@ -153,8 +155,11 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             let c = textureLoad(colour_in, p, 0);
             let h = held(c.rgb);
             let w = exp(-dot(d, d) * wide);
-            sum += w * h;
+            sum += w * c.rgb;
             weight += w;
+            let c1 = exp(-dot(d, d) * 2.0);
+            sharp += c1 * c.rgb;
+            close += c1;
             m1 += h;
             m2 += h * h;
             if (c.w > 0.0) {
@@ -169,7 +174,9 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    let now = sum / max(weight, 1e-6);
+    // What is near the pixel itself, not to blur what the frames before made
+    // out; little, where no sample fell there, of the wider mean.
+    let now = (sharp + 0.05 * sum / max(weight, 1e-6)) / (close + 0.05);
     m1 /= 9.0;
     let dev = sqrt(max(m2 / 9.0 - m1 * m1, vec3<f32>(0.0)));
     let i = id.y * F.size.z + id.x;
@@ -187,26 +194,28 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                 old = before_at(at.xy);
                 old = vec4<f32>(clamp(old.rgb, m1 - 1.25 * dev, m1 + 1.25 * dev), min(old.w, 8.0));
             } else {
-                old = textureLoad(shown_before, px, 0);
                 // What was shown before the view stopped was read between its
                 // pixels many times over: it counts for little.
-                old = vec4<f32>(clamp(old.rgb, m1 - 3.0 * dev, m1 + 3.0 * dev), min(old.w, select(48.0, 1.0, still == 1u)));
+                old = textureLoad(shown_before, px, 0);
+                old.w = min(old.w, select(128.0, 1.0, still == 1u));
             }
             // A frame's say: as much as its samples are near this pixel.
-            let say = clamp(weight, 0.05, 1.0);
-            out = vec4<f32>(mix(old.rgb, now, say / (old.w + say)), old.w + say);
+            let say = clamp(close + 0.05, 0.05, 1.0);
+            // (The mean of the light, not of what is held: edges and leaves
+            // would come out darker than they are.)
+            out = vec4<f32>(mix(let_go(old.rgb), now, say / (old.w + say)), old.w + say);
         }
     }
-    textureStore(shown_out, px, out);
-    var image = let_go(out.rgb);
+    textureStore(shown_out, px, vec4<f32>(held(out.rgb), out.w));
+    var image = out.rgb;
     var total = vec4<f32>(raw, fine);
     if (still > 0u) {
         total += settled[i];
     }
     settled[i] = total;
     // Past some hundreds of samples the plain mean is nearer the truth
-    // than anything smoothed.
-    let share = smoothstep(5.0, 9.0, log2(f32(still) + 1.0));
+    // than anything smoothed; and it is all there is where nothing is.
+    let share = select(smoothstep(7.0, 11.0, log2(f32(still) + 1.0)), 1.0, F.options.y == 0u);
     if (share > 0.0 && total.w > 0.0) {
         image = mix(image, total.rgb / total.w, share);
     }

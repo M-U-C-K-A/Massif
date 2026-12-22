@@ -1,7 +1,7 @@
 """A scene of the benchmark rendered by Blender's Cycles, the independent
 reference of the path tracers:
 
-    Blender --background --factory-startup --python reference.py -- <scene folder> <samples>
+    Blender --background --factory-startup --python reference.py -- <scene folder> <samples> [scale] [denoise]
 
 The scene folder is written by `bench export`. Writes reference.exr (the
 light, linear, without the air between the eyes and the land) and
@@ -20,7 +20,7 @@ from mathutils import Matrix, Vector
 
 args = sys.argv[sys.argv.index("--") + 1:]
 folder, samples = Path(args[0]), int(args[1])
-scale = float(args[2]) if len(args) > 2 else 1.0
+scale = float(args[2]) if len(args) > 2 and args[2] != "denoise" else 1.0
 info = json.loads((folder / "scene.json").read_text())
 F = info["faces"]
 pos = np.fromfile(folder / "pos.f32", np.float32).reshape(F * 4, 3)
@@ -248,7 +248,7 @@ except Exception as err:
 C = S.cycles
 C.samples = samples
 C.use_adaptive_sampling = False
-C.use_denoising = False
+C.use_denoising = "denoise" in args
 C.max_bounces = C.diffuse_bounces = C.glossy_bounces = C.transmission_bounces = 16
 C.transparent_max_bounces = 64
 C.sample_clamp_direct = C.sample_clamp_indirect = 0
