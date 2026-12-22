@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// The longest a hook may take on one chunk.
@@ -100,42 +100,140 @@ fn start(ext: &Extension) -> Result<Lua, String> {
     Ok(lua)
 }
 
+/// How deep the values a hook writes may nest: the game reads 512, the
+/// chunk's own included.
+const NBT_DEPTH: usize = 256;
+/// The most the NBT values of one Luau state may take together, and what a
+/// hook may put in one chunk: they are held outside Luau's own memory.
+const NBT_BYTES: usize = 64 << 20;
+
 /// An NBT value made in Luau.
-#[derive(Clone)]
-struct NbtValue(Tag);
+struct NbtValue {
+    tag: Tag,
+    depth: usize,
+    bytes: usize,
+    /// What the values of its state take.
+    held: Arc<AtomicUsize>,
+}
 
 impl UserData for NbtValue {}
 
-fn to_tag(v: Value) -> mlua::Result<Tag> {
-    Ok(match v {
-        Value::UserData(u) => u.borrow::<NbtValue>()?.0.clone(),
-        Value::Integer(i) => Tag::Int(i as i32),
-        Value::Number(n) => Tag::Double(n),
-        Value::Boolean(b) => Tag::Byte(b as i8),
-        Value::String(s) => Tag::String(s.to_str()?.to_owned()),
-        Value::Table(t) => compound(t)?,
-        other => return Err(mlua::Error::RuntimeError(format!("cannot write {} as NBT", other.type_name()))),
-    })
-}
-
-/// A table as a compound, its fields in the order of their names.
-fn compound(t: Table) -> mlua::Result<Tag> {
-    let mut fields = Vec::new();
-    for pair in t.pairs::<String, Value>() {
-        let (k, v) = pair?;
-        fields.push((k, to_tag(v)?));
+impl Drop for NbtValue {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.bytes, Ordering::Relaxed);
     }
-    fields.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(Tag::Compound(fields))
 }
 
-fn numbers<T>(t: Table, f: impl Fn(f64) -> T) -> mlua::Result<Vec<T>> {
-    t.sequence_values::<f64>().map(|v| v.map(&f)).collect()
+/// What the NBT values of a Luau state take.
+struct Held(Arc<AtomicUsize>);
+
+/// An NBT value as it is made: how deep it nests and what it takes.
+#[derive(Default)]
+struct Making {
+    depth: usize,
+    bytes: usize,
+}
+
+impl Making {
+    fn nest(&mut self, depth: usize) -> mlua::Result<()> {
+        if depth > NBT_DEPTH {
+            return Err(mlua::Error::RuntimeError(format!("NBT nested more than {NBT_DEPTH} deep")));
+        }
+        self.depth = self.depth.max(depth);
+        Ok(())
+    }
+
+    fn take(&mut self, bytes: usize) -> mlua::Result<()> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > NBT_BYTES { Err(too_large()) } else { Ok(()) }
+    }
+
+    /// `v` as a tag, `depth` deep.
+    fn tag(&mut self, v: Value, depth: usize) -> mlua::Result<Tag> {
+        self.nest(depth)?;
+        self.take(size_of::<Tag>())?;
+        Ok(match v {
+            Value::UserData(u) => {
+                let v = u.borrow::<NbtValue>()?;
+                self.nest(depth + v.depth)?;
+                self.take(v.bytes)?;
+                v.tag.clone()
+            }
+            Value::Integer(i) => Tag::Int(i as i32),
+            Value::Number(n) => Tag::Double(n),
+            Value::Boolean(b) => Tag::Byte(b as i8),
+            Value::String(s) => {
+                self.take(s.as_bytes().len())?;
+                Tag::String(s.to_str()?.to_owned())
+            }
+            Value::Table(t) => self.compound(t, depth)?,
+            other => return Err(mlua::Error::RuntimeError(format!("cannot write {} as NBT", other.type_name()))),
+        })
+    }
+
+    /// A table as a compound, its fields in the order of their names.
+    fn compound(&mut self, t: Table, depth: usize) -> mlua::Result<Tag> {
+        let mut fields = Vec::new();
+        for pair in t.pairs::<String, Value>() {
+            let (k, v) = pair?;
+            self.take(size_of::<String>() + k.len())?;
+            fields.push((k, self.tag(v, depth + 1)?));
+        }
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(Tag::Compound(fields))
+    }
+
+    fn list(&mut self, t: Table) -> mlua::Result<Tag> {
+        Ok(Tag::List(t.sequence_values::<Value>().map(|v| v.and_then(|v| self.tag(v, 1))).collect::<mlua::Result<_>>()?))
+    }
+
+    fn numbers<T>(&mut self, t: Table, f: impl Fn(f64) -> T) -> mlua::Result<Vec<T>> {
+        t.sequence_values::<f64>()
+            .map(|v| {
+                self.take(size_of::<T>())?;
+                v.map(&f)
+            })
+            .collect()
+    }
+
+    /// The value made, for Luau to hold.
+    fn done(self, lua: &Lua, tag: Tag) -> mlua::Result<NbtValue> {
+        let held = lua.app_data_ref::<Held>().map(|h| h.0.clone()).unwrap_or_default();
+        let bytes = self.bytes.max(size_of::<Tag>());
+        if held.load(Ordering::Relaxed) + bytes > NBT_BYTES {
+            // Luau does not know what the values it dropped held: ask for
+            // them back.
+            lua.gc_collect()?;
+            lua.gc_collect()?;
+            if held.load(Ordering::Relaxed) + bytes > NBT_BYTES {
+                return Err(too_large());
+            }
+        }
+        held.fetch_add(bytes, Ordering::Relaxed);
+        Ok(NbtValue { tag, depth: self.depth, bytes, held })
+    }
+}
+
+fn too_large() -> mlua::Error {
+    mlua::Error::RuntimeError(format!("more than {} MB of NBT", NBT_BYTES >> 20))
+}
+
+/// A function of `nbt` that makes a value out of a table or a string.
+fn maker<A: mlua::FromLuaMulti + 'static>(lua: &Lua, make: impl Fn(&mut Making, A) -> mlua::Result<Tag> + 'static) -> mlua::Result<Function> {
+    lua.create_function(move |lua, a: A| {
+        let mut m = Making::default();
+        let tag = make(&mut m, a)?;
+        m.done(lua, tag)
+    })
 }
 
 /// The globals of an extension: `massif`, `nbt`, `print`.
 fn install(lua: &Lua, name: &str) -> mlua::Result<()> {
     let g = lua.globals();
+    // Its code is its entry alone: mlua's `require` reads files, and
+    // `loadstring` makes code of any text.
+    g.set("require", Value::Nil)?;
+    g.set("loadstring", Value::Nil)?;
     let massif = lua.create_table()?;
     massif.set("version", env!("CARGO_PKG_VERSION"))?;
     massif.set(
@@ -151,19 +249,20 @@ fn install(lua: &Lua, name: &str) -> mlua::Result<()> {
     )?;
     g.set("massif", massif)?;
     let nbt = lua.create_table()?;
-    let tag = |lua: &Lua, f: fn(f64) -> Tag| lua.create_function(move |_, n: f64| Ok(NbtValue(f(n))));
+    lua.set_app_data(Held(Arc::default()));
+    let tag = |lua: &Lua, f: fn(f64) -> Tag| maker(lua, move |_, n: f64| Ok(f(n)));
     nbt.set("byte", tag(lua, |n| Tag::Byte(n as i8))?)?;
     nbt.set("short", tag(lua, |n| Tag::Short(n as i16))?)?;
     nbt.set("int", tag(lua, |n| Tag::Int(n as i32))?)?;
     nbt.set("long", tag(lua, |n| Tag::Long(n as i64))?)?;
     nbt.set("float", tag(lua, |n| Tag::Float(n as f32))?)?;
     nbt.set("double", tag(lua, Tag::Double)?)?;
-    nbt.set("string", lua.create_function(|_, s: String| Ok(NbtValue(Tag::String(s))))?)?;
-    nbt.set("byte_array", lua.create_function(|_, t: Table| Ok(NbtValue(Tag::ByteArray(numbers(t, |n| n as i64 as i8)?))))?)?;
-    nbt.set("int_array", lua.create_function(|_, t: Table| Ok(NbtValue(Tag::IntArray(numbers(t, |n| n as i32)?))))?)?;
-    nbt.set("long_array", lua.create_function(|_, t: Table| Ok(NbtValue(Tag::LongArray(numbers(t, |n| n as i64)?))))?)?;
-    nbt.set("list", lua.create_function(|_, t: Table| Ok(NbtValue(Tag::List(t.sequence_values::<Value>().map(|v| v.and_then(to_tag)).collect::<mlua::Result<_>>()?))))?)?;
-    nbt.set("compound", lua.create_function(|_, t: Table| Ok(NbtValue(compound(t)?)))?)?;
+    nbt.set("string", maker(lua, |m, s: String| m.take(s.len()).map(|_| Tag::String(s)))?)?;
+    nbt.set("byte_array", maker(lua, |m, t: Table| Ok(Tag::ByteArray(m.numbers(t, |n| n as i64 as i8)?)))?)?;
+    nbt.set("int_array", maker(lua, |m, t: Table| Ok(Tag::IntArray(m.numbers(t, |n| n as i32)?)))?)?;
+    nbt.set("long_array", maker(lua, |m, t: Table| Ok(Tag::LongArray(m.numbers(t, |n| n as i64)?)))?)?;
+    nbt.set("list", maker(lua, |m, t: Table| m.list(t))?)?;
+    nbt.set("compound", maker(lua, |m, t: Table| m.compound(t, 0))?)?;
     g.set("nbt", nbt)?;
     let who = name.to_owned();
     g.set(
@@ -211,6 +310,7 @@ impl ChunkHook for ExportHook {
         }
         let hook: Function = lua.named_registry_value(HOOK_KEY).map_err(|e| e.to_string())?;
         let out = RefCell::new(Vec::new());
+        let put = RefCell::new(Making::default());
         lua.scope(|scope| {
             let chunk = lua.create_table()?;
             chunk.set("x", view.chunk_x)?;
@@ -247,7 +347,9 @@ impl ChunkHook for ExportHook {
                 Ok(list)
             })?)?;
             chunk.set("put", scope.create_function(|_, (_, name, v): (Value, String, Value)| {
-                out.borrow_mut().push((name, to_tag(v)?));
+                let mut put = put.borrow_mut();
+                put.take(name.len())?;
+                out.borrow_mut().push((name, put.tag(v, 0)?));
                 Ok(())
             })?)?;
             hook.call::<()>(chunk)

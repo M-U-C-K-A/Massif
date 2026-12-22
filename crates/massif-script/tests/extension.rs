@@ -136,3 +136,46 @@ fn compiled_code_is_refused() {
     assert!(ext("compiled", &compiled).probe().is_err());
     assert!(ext("compiled", &compiled).export_hook().is_err());
 }
+
+/// An extension's code is its entry alone: it reads no other file, and
+/// makes no code of a text.
+#[test]
+fn an_extension_loads_no_other_code() {
+    assert!(ext("none", "assert(require == nil and loadstring == nil)").probe().is_ok());
+}
+
+/// The error of an export with the hook `body`, given the chunk.
+fn hook_error(name: &str, body: &str) -> String {
+    let e = ext(name, &format!("massif.on_export_chunk(function(chunk) {body} end)"));
+    let dir = std::env::temp_dir().join(format!("massif-ext-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut options = ExportOptions { target: Target::release("1.20.1").unwrap(), ..ExportOptions::default() };
+    options.hooks.0.push(e.export_hook().unwrap().unwrap());
+    let e = export(&pool().snapshot(), &dir, &options, &Progress::default()).unwrap_err().to_string();
+    let _ = std::fs::remove_dir_all(&dir);
+    e
+}
+
+/// NBT without end, or doubled over and over, is an error of the hook that
+/// writes it, and Massif goes on.
+#[test]
+fn nbt_too_deep_or_too_large_is_refused() {
+    let e = hook_error("cycle", "local t = {}; t.t = t; chunk:put('a:b', t)");
+    assert!(e.contains("nested"), "{e}");
+    let e = hook_error("deep", "local v = nbt.int(1); for i = 1, 100000 do v = nbt.list({ v }) end; chunk:put('a:b', v)");
+    assert!(e.contains("nested"), "{e}");
+    let e = hook_error("doubled", "local v = nbt.string('x'); for i = 1, 60 do v = nbt.list({ v, v }) end; chunk:put('a:b', v)");
+    assert!(e.contains("MB of NBT"), "{e}");
+    let e = hook_error("tables", "local v = {}; for i = 1, 60 do v = { a = v, b = v } end; chunk:put('a:b', v)");
+    assert!(e.contains("MB of NBT"), "{e}");
+    let e = hook_error("puts", "local s = string.rep('x', 1048576); for i = 1, 1000 do chunk:put('a:b' .. i, s) end");
+    assert!(e.contains("MB of NBT"), "{e}");
+}
+
+/// Values made and dropped do not add up: a hook may make many times what
+/// it may hold.
+#[test]
+fn nbt_dropped_is_not_counted() {
+    let e = ext("churn", "massif.on_export_chunk(function(chunk) if chunk.x == 0 and chunk.z == 0 then local s = string.rep('x', 1048576); for i = 1, 200 do local v = nbt.string(s) end end; chunk:put('a:b', nbt.int(1)) end)");
+    assert_eq!(field(&export_with(&mut pool(), "churn", &[e]), "a:b"), Some(&fastnbt::Value::Int(1)));
+}
