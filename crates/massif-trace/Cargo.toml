@@ -1,0 +1,24 @@
+[package]
+name = "massif-trace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Massif's second path tracer: reprojected, denoised in space and time, on a frame budget (docs/design/render-engine.md)"
+
+[dependencies]
+massif-render.workspace = true
+log.workspace = true
+wgpu = { version = "30", default-features = false, features = ["wgsl", "std", "metal", "dx12", "vulkan"] }
+glam = "0.34"
+bytemuck = { version = "1.25", features = ["derive"] }
+
+[dev-dependencies]
+massif-core.workspace = true
+massif-format.workspace = true
+massif-assets.workspace = true
+pollster = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice"] }
