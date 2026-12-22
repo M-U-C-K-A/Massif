@@ -82,6 +82,9 @@ struct Movie {
     tx: Option<std::sync::mpsc::SyncSender<(u32, FrameData)>>,
     written: Arc<std::sync::atomic::AtomicU32>,
     result: Receiver<Result<String, String>>,
+    /// Closed before its last frame, as its map was left (`true`) or the
+    /// blocks' textures changed.
+    stopped: Option<bool>,
     started: Instant,
 }
 
@@ -854,6 +857,30 @@ impl RenderSide {
         }
     }
 
+    /// The scene about to change under what is being drawn from it. The map
+    /// `left` (another opened, another dimension shown): an image is given
+    /// up, an animation closes on the frames drawn. The blocks' textures
+    /// alone: an image starts again in the new ones, and so does the first
+    /// frame of an animation; one further on closes too.
+    fn stop_drawing(&mut self, left: bool) {
+        if !left && self.movie.as_ref().is_none_or(|m| m.frame == m.first) {
+            if let Some(still) = &mut self.still {
+                still.row = 0;
+            }
+            return;
+        }
+        let still = self.still.take().is_some();
+        match &mut self.movie {
+            Some(movie) => {
+                if movie.tx.take().is_some() {
+                    movie.stopped = Some(left);
+                }
+            }
+            None if still => self.saved = Some(Err(tr!("The image was not saved: the map it was drawn from was left").to_owned())),
+            None => {}
+        }
+    }
+
     pub fn viewport_ui(&mut self, ui: &mut Ui, area: u64, frame: &eframe::Frame, doc: &mut Document, catalogue: Option<Arc<massif_assets::Catalogue>>) {
         let pal = Palette::of(ui);
         let view = ui.available_rect_before_wrap();
@@ -870,8 +897,11 @@ impl RenderSide {
         };
         let (device, queue) = (&render_state.device, &render_state.queue);
         let cat_key = catalogue.as_ref().map(|c| Arc::as_ptr(c) as usize);
-        // A new map (or the game's textures read since): a new scene.
-        if self.scene.as_ref().is_some_and(|s| s.generation != doc.generation || s.catalogue != cat_key || s.dim != doc.dim) {
+        // A new map (or the game's textures read since): a new scene. What
+        // is being drawn of the map left stops there.
+        if let Some(s) = self.scene.as_ref().filter(|s| s.generation != doc.generation || s.catalogue != cat_key || s.dim != doc.dim) {
+            let left = s.generation != doc.generation || s.dim != doc.dim;
+            self.stop_drawing(left);
             self.scene = None;
             self.orbit = None;
             self.steered = None;
@@ -1453,7 +1483,14 @@ impl RenderSide {
         if let Some(movie) = &self.movie {
             match movie.result.try_recv() {
                 Ok(result) => {
-                    self.movie_saved = Some(result);
+                    let (done, all) = movie.progress();
+                    // A file that could not be written says why, unless
+                    // nothing was there to write.
+                    self.movie_saved = Some(match movie.stopped.filter(|_| result.is_ok() || done == 0) {
+                        Some(true) => Err(tr!("The animation was stopped, as the map it was drawn from was left: {done} of {all} frames were saved", done, all)),
+                        Some(false) => Err(tr!("The animation was stopped, as the blocks' textures changed: {done} of {all} frames were saved", done, all)),
+                        None => result,
+                    });
                     self.movie = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.movie = None,
@@ -2199,7 +2236,7 @@ impl RenderSide {
                 let _ = done_tx.send(result);
             })
             .expect("a thread for the animation");
-        let movie = Movie { anim, frames, first, frame: first, size, samples: self.movie_samples, denoise: self.denoise, style: self.style, light: self.light, time: self.time, tx: Some(tx), written, result: done_rx, started };
+        let movie = Movie { anim, frames, first, frame: first, size, samples: self.movie_samples, denoise: self.denoise, style: self.style, light: self.light, time: self.time, tx: Some(tx), written, result: done_rx, stopped: None, started };
         self.still = movie.still(first);
         self.movie = Some(movie);
         self.movie_saved = None;

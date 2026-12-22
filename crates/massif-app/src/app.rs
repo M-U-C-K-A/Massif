@@ -13337,6 +13337,72 @@ mod tests {
         }
     }
 
+    /// An image or an animation being drawn stops when another map is
+    /// opened, or another dimension shown, and says so: the rest of it was
+    /// drawn from that other map, and saved under the name chosen for the
+    /// first one's.
+    #[test]
+    fn a_render_under_way_stops_with_its_map() {
+        use crate::layout::Side;
+        let mut h = harness_sized(ThemeChoice::Light, 1.0, 2);
+        h.run_steps(3);
+        h.state_mut().doc.world.meta.render_traced = true;
+        h.state_mut().layout.show_side(Side::Render);
+        h.run_steps(3);
+        let built = |h: &mut egui_kittest::Harness<'static, MassifApp>| {
+            let started = std::time::Instant::now();
+            while h.state().render_side.building() && started.elapsed().as_secs() < 120 {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            h.run_steps(4);
+        };
+        let another = |h: &mut egui_kittest::Harness<'static, MassifApp>| {
+            let world = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Flat, ..GenParams::default() });
+            let app = h.state_mut();
+            app.next_generation += 1;
+            app.doc = Document::new(world, None, app.next_generation);
+            app.doc.world.meta.render_traced = true;
+        };
+        built(&mut h);
+        let dir = std::env::temp_dir().join(format!("massif-render-map-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // An image that would take minutes.
+        let still = dir.join("still.png");
+        h.state_mut().render_side.save_still(still.clone(), [480, 270], 100_000);
+        h.run_steps(6);
+        assert!(h.state().render_side.saving());
+        another(&mut h);
+        h.run_steps(3);
+        assert!(!h.state().render_side.saving(), "the image stopped with its map");
+        assert!(matches!(h.state().render_side.saved(), Some(Err(_))), "and said: {:?}", h.state().render_side.saved());
+        assert!(!still.exists());
+        // An animation of 720 images, a few of them drawn.
+        built(&mut h);
+        let pose = h.state().render_side.pose_now().unwrap();
+        let mut anim = massif_core::animation::Animation { fps: 12, duration: 60.0, ..Default::default() };
+        anim.set(0.0, pose);
+        anim.set(60.0, pose);
+        h.state_mut().render_side.render_movie(anim, dir.clone(), true, [160, 96], 4);
+        let images = || std::fs::read_dir(&dir).unwrap().count();
+        let started = std::time::Instant::now();
+        while images() < 2 && started.elapsed().as_secs() < 60 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(images() >= 2 && h.state().render_side.movie_state().0, "under way");
+        another(&mut h);
+        let started = std::time::Instant::now();
+        while h.state().render_side.movie_state().0 && started.elapsed().as_secs() < 10 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let (going, saved) = h.state().render_side.movie_state();
+        assert!(!going, "the animation stopped with its map ({} images)", images());
+        assert!(matches!(saved, Some(Err(_))), "and said: {saved:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Edited on the World side while the Render side waits, the map comes
     /// back drawn as it is now: the image after the edit is the one a scene
     /// built afresh from the edited map draws (MASSIF_SNAPSHOT_DIR: before,
