@@ -747,6 +747,35 @@ fn the_walls_enclose_every_building() {
     }
 }
 
+/// A village grown round its rallying point from its pack's steps is
+/// walled round what it built by its Walls setting when no walls are drawn
+/// for it (the setting did nothing); without it, it has none.
+#[test]
+fn the_walls_setting_walls_a_village_laid_out_by_its_steps() {
+    use super::plan::Plan;
+    let t = Temp::new("walls-steps");
+    let root = super::medieval::write_medieval_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let ground = flat();
+    let rect = BlockRect::new(0, 0, 240, 240);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mark = massif_core::settlements::Mark { step: "square".into(), shape: massif_core::settlements::Shape::Point([120, 120]) };
+    let plan: Plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
+    let grown = |walls: bool| {
+        let req = request(th, rect, &inside, Params { density: 0.7, walls, plan: Some(Box::new(plan.clone())), ..Params::default() });
+        stages(None, &ground, &req).unwrap().0
+    };
+    assert!(grown(false).walls.is_none(), "no walls unless asked");
+    let st = grown(true);
+    let w = st.walls.as_ref().expect("walled by its setting");
+    for b in &st.buildings.placed {
+        for (x, z) in [(b.min[0], b.min[2]), (b.max[0], b.min[2]), (b.min[0], b.max[2]), (b.max[0], b.max[2])] {
+            assert!(w.contains(x, z), "{} at {:?}–{:?} stands outside the walls", b.kind, b.min, b.max);
+        }
+    }
+    eprintln!("{} buildings in walls {} blocks long, {} gates", st.buildings.placed.len(), w.line.len(), w.gates.len());
+}
+
 #[test]
 fn a_village_is_built_from_the_roads_and_zones_drawn_for_its_layout() {
     use super::plan::{Plan, Zone};

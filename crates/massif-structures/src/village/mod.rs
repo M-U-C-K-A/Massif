@@ -561,9 +561,11 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
     let notes = edits::apply(&p.edits, ground, &area, &mut roads, theme, p.villagers.unwrap_or(theme.villagers), seed, &mut buildings);
     buildings.notes.extend(notes);
     // Walls drawn again round what was built (moved by hand included), so
-    // that they enclose every building rather than the area's ring.
+    // that they enclose every building rather than the area's ring; round
+    // a village laid out from its pack's steps too, by its Walls setting,
+    // unless walls are drawn for it.
     let mut walls = walls;
-    if p.walls && theme.vanilla.is_none() && plan.is_none() {
+    if p.walls && theme.vanilla.is_none() && (plan.is_none() || walls.is_none()) {
         let mut boxes: Vec<([i32; 2], [i32; 2])> = buildings.placed.iter().map(|b| ([b.min[0], b.min[2]], [b.max[0], b.max[2]])).collect();
         boxes.extend(buildings.fields.iter().map(|f| ([f.rect[0] - 1, f.rect[1] - 1], [f.rect[2] + 1, f.rect[3] + 1])));
         if let Some(w) = walls::round_buildings(&area, &roads, &boxes) {

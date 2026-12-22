@@ -33,3 +33,7 @@ A village's rallying point or road moved with the Selection tool now takes the v
 **The Building Designer's work is kept when its village is rebuilt meanwhile**
 
 Applying the Building Designer to a house whose village was built again in the meantime now lays the design where the house stood, in place of what the village built there, and says so; if something laid by hand stands there, the Designer stays open with your work. Before, the window closed and the work was lost without a word.
+
+**Walls for villages laid out by steps**
+
+A village laid out by its pack's steps is now walled round what it built when its Walls setting asks for it and no walls are drawn for it. Before, the setting did nothing for such a village.
