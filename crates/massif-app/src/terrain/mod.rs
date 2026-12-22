@@ -35,3 +35,7 @@ mod map_node_live_tests;
 mod map_node_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod passage_tests;
+#[cfg(test)]
+mod steepness_tests;

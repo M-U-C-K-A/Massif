@@ -1102,7 +1102,9 @@ another side stops it too.
   centre to the middle of the basin around it (a crater, a valley's floor)
   and grows the radius to its nearest rim, from the Map Output's heights.
 - At the picture's top right, the settings changed most often are at
-  hand: **Relief** (how much it is exaggerated), **Mask** (the opacity of a
+  hand: **Relief** (how much steeper it is drawn than it is: 1× is true;
+  in 3D a low relief is drawn steeper by itself, and the field says by how
+  much), **Mask** (the opacity of a
   mask over its relief), the **Resolution**, and in 2D the contour lines.
 - Where the viewer looks from, in 2D and in 3D, is kept in the map: it opens
   where it was when the map was saved.
@@ -1157,11 +1159,29 @@ another side stops it too.
   stretches them taller on a larger map; **World range** lays the terrain's height
   range from **Ground from Y** to **Ground to Y** whatever the map's size.
   Graphs made before 1.5.2 keep World range from 0 to 320, a unit a block,
-  and apply as they did. The world's things stay in blocks: the sea level,
+  and apply as they did; an example started from the Node Library is a new
+  graph, in Keep proportions, and so is the home screen's **Alpine range**:
+  on a map smaller than its terrain its range is made up to twice as tall
+  in the graph itself (its **Height**), so that it still reads as mountains
+  while its slopes on the map are those the viewer shows; what replaces the
+  range in the graph keeps its own slopes. A graph saved with Massif 1.5 is
+  laid as it was, until its **Heights** are chosen again: from then on, laid
+  smaller in Keep proportions, its shallow rivers keep their water and its
+  Forests read the map's true slopes, and Massif 1.5 no longer builds it
+  (it says that the graph was made with a newer Massif). World range over a
+  map smaller than the terrain makes slopes steeper than the terrain's, 5.3
+  times for 4,096 blocks over 768, and the 3D viewer draws the relief that
+  steep, as Apply lays it. In Keep proportions the viewer draws the terrain
+  itself, the same whatever the map. Whenever the map changes the slopes or
+  shrinks the relief, a note under Apply says how it will stand (**On this
+  map · Y 70 to 258, slopes 5.3× steeper**), with a click to the other
+  setting, whose tooltip says what it gives; **Heights** in the **Apply**
+  menu shows both. The world's things stay in blocks: the sea level,
   the Map Output's range, volumes, caves, forests and villages. The map's **Apply** menu (the arrow
   beside it) says how much, and its **Terrain** row lays it **At its
   scale** instead: a block of the terrain a block of the map, its square
-  around the map's middle. Forests keep their spacing and villages their
+  around the map's middle; where that square is wider than the map, Apply
+  makes new land there, on a map longer than wide too. Forests keep their spacing and villages their
   size in the map's blocks either way. To place a graph in a part of the
   map, give it a graph area: the terrain is stretched over the area the
   same way. A level whose

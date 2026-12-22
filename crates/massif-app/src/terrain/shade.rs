@@ -87,6 +87,16 @@ pub fn auto_exaggeration(heights: &Grid, sea: f32) -> f32 {
     (side * 0.045 / relief).clamp(1.0, 10.0)
 }
 
+/// [`auto_exaggeration`] of a relief drawn `stand` times taller than its
+/// heights, as World range stands it on the map: a relief the map makes tall
+/// needs no more.
+pub fn auto_exaggeration_standing(heights: &Grid, sea: f32, stand: f32) -> f32 {
+    let (lo, hi) = heights.range();
+    let side = heights.rect.w.max(heights.rect.h) as f32 * Space::spacing(heights.lod) as f32;
+    let relief = (hi - lo.min(sea)).max(8.0) * stand;
+    (side * 0.045 / relief).clamp(1.0, 10.0)
+}
+
 /// Vertical exaggeration for the 3D view: the relief stands about a fifth
 /// of the terrain's side.
 pub fn auto_exaggeration_3d(heights: &Grid, sea: f32) -> f32 {

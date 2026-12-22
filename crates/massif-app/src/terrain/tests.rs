@@ -3014,15 +3014,19 @@ fn satmap_palettes_render() {
 /// Applies `graph` to area `area` of `doc` (none: the whole map), to the
 /// end.
 fn apply_to(doc: &mut crate::doc::Document, graph: &Graph, area: Option<u32>) -> super::apply::Done {
+    apply_on(&Arc::new(Engine::new(Default::default())), doc, graph, area)
+}
+
+/// [`apply_to`] with an engine of the caller's.
+pub(super) fn apply_on(engine: &Arc<Engine>, doc: &mut crate::doc::Document, graph: &Graph, area: Option<u32>) -> super::apply::Done {
     let blocks = crate::blocks::BlockLibrary::default();
-    let engine = Arc::new(Engine::new(Default::default()));
     let mut env = massif_terrain::world::MapEnv::new(&doc.world, doc.dim, 1, ".");
     if let Some(id) = area {
         let a = doc.dimension().areas.iter().find(|a| a.id == id).unwrap().clone();
         env = env.in_area(&a, Arc::new(super::apply::area_weights(doc, id).unwrap()));
     }
     let env: Arc<dyn massif_terrain::kernel::Env> = Arc::new(env);
-    let mut a = super::apply::Applying::start(engine, graph, doc, env, 1, false, area).unwrap();
+    let mut a = super::apply::Applying::start(engine.clone(), graph, doc, env, 1, false, area).unwrap();
     let t0 = std::time::Instant::now();
     loop {
         if let Some(r) = a.step(doc, &blocks, None) {
@@ -3048,7 +3052,7 @@ fn all_tiles(doc: &mut crate::doc::Document) -> Vec<Vec<(massif_core::TilePos, O
 }
 
 /// The height of the ground at `(x, z)`.
-fn ground_at(doc: &crate::doc::Document, x: i32, z: i32) -> f32 {
+pub(super) fn ground_at(doc: &crate::doc::Document, x: i32, z: i32) -> f32 {
     massif_core::ops::height_at(doc.dimension(), 0, x, z, massif_core::ops::Surface::Top).unwrap()
 }
 

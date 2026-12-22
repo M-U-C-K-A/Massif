@@ -313,7 +313,6 @@
   "Per input": "Por entrada",
   "Shrink to its nodes": "Ajustar aos seus nós",
   "Keep its size": "Manter o tamanho",
-  "How much steeper the relief is drawn": "Quanto mais íngreme o relevo é desenhado",
   "How strongly a mask viewed is laid over its relief": "Com que intensidade uma máscara vista se sobrepõe ao seu relevo",
   "Samples a side the viewer's terrain is made with": "Amostras por lado do terreno do visualizador",
   "Micro erosion": "Microerosão",
@@ -409,6 +408,7 @@
   "simulations {sims}": "simulações {sims}",
   "{asked} asked · {made} made: the terrain is {size} blocks a side, and is made at 32 samples a block at most. ": "{asked} pedido · {made} feito: o terreno tem {size} blocos de lado e é calculado a 32 amostras por bloco no máximo. ",
   "{per} samples a block over this terrain of {size} blocks: the same terrain, finer. ": "{per} amostras por bloco neste terreno de {size} blocos: o mesmo terreno, mais fino. ",
+  ". Apply makes this terrain at {laid} samples a side: its ridges and gullies are finer on the map than here, some blocks higher or lower. Choose {laid} to see them": ". Ao aplicar, este terreno é calculado com {laid} amostras por lado: suas cristas e ravinas são mais finas no mapa do que aqui, alguns blocos mais altas ou mais baixas. Escolha {laid} para vê-las",
   ". This graph's simulations need more memory than this computer can give at {asked}: made at {made}": ". As simulações deste grafo precisam de mais memória do que este computador pode dar a {asked}: feito a {made}",
   "A height map of {n} × {n} takes about {gb} GB of memory, more than this computer can give: lower the viewer's Resolution": "Um mapa de alturas de {n} × {n} precisa de cerca de {gb} GB de memória, mais do que este computador pode dar: reduza a Resolução do visualizador",
   "The terrain covers {size} of the map's {map} blocks · Fit to the map": "O terreno cobre {size} dos {map} blocos do mapa · Ajustar ao mapa",
@@ -460,5 +460,10 @@
   ". The map the graph reads has {map} blocks a side: past that, its blocks are drawn larger, not finer": ". O mapa que o grafo lê tem {map} blocos de lado: além disso, seus blocos são desenhados maiores, não mais finos",
   "What is read past the map's edges and where it has no land.": "O que é lido além das bordas do mapa e onde ele não tem terreno.",
   "The land and the water of the map's edge go on: no step where the map ends.": "O terreno e a água da borda do mapa continuam: sem degrau onde o mapa termina.",
-  "Flat, dry ground at the sea level, as the first Map node gave it.": "Solo plano e seco ao nível do mar, como dava o primeiro nó Mapa."
+  "Flat, dry ground at the sea level, as the first Map node gave it.": "Solo plano e seco ao nível do mar, como dava o primeiro nó Mapa.",
+  "Y {low} to {high}, slopes {n}× steeper": "Y {low} a {high}, encostas {n}× mais íngremes",
+  "Y {low} to {high}, slopes {n}× gentler": "Y {low} a {high}, encostas {n}× mais suaves",
+  "Y {low} to {high}, slopes kept": "Y {low} a {high}, encostas mantidas",
+  "On this map": "Neste mapa",
+  "On this area": "Nesta área"
 }

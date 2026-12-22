@@ -1066,7 +1066,7 @@ impl TerrainPanel {
     fn restore_view(&mut self, s: &ViewerSaved) {
         s.camera.apply(&mut self.look, &mut self.view3d.camera);
         self.look.surface = if s.clay { Surface::Clay } else { Surface::Colour };
-        self.look.relief = s.relief.clamp(0.25, 4.0);
+        self.look.relief = s.relief.clamp(0.1, 4.0);
         self.look.overlay = s.mask.clamp(0.0, 1.0);
         // 64K and 128K, offered for a while, come back as 32K.
         self.look.resolution = if super::viewer::RESOLUTIONS.contains(&s.resolution) { s.resolution } else if s.resolution > super::eval::MAX_RESOLUTION { super::eval::MAX_RESOLUTION } else { 0 };
@@ -2226,6 +2226,50 @@ impl TerrainPanel {
         outs.iter().find(|id| nodes[**id].params.get("active").and_then(|v| v.as_bool()) != Some(false)).or(outs.first()).map(|s| (*s).clone())
     }
 
+    /// How many times taller than its heights the 3D viewer draws the
+    /// relief: in World range, which ties it to the map, as steep as it
+    /// stands there; in Keep proportions the terrain is its own, drawn
+    /// alike whatever the map.
+    pub fn stand(&self) -> f32 {
+        if massif_terrain::compile::world_range(self.root_graph()) { massif_terrain::compile::steeper(self.space.ground, self.space.scale).clamp(0.05, 64.0) } else { 1.0 }
+    }
+
+    /// The lowest and highest heights the active Map Output gives, in the
+    /// graph's units, as the previews made of it say.
+    fn output_heights(&self) -> Option<(f32, f32)> {
+        let out = self.active_output()?;
+        let all = Shown { node: out, port: None };
+        let thumb = self.thumbs.get(&all).map(|t| &t.1);
+        let viewer = [self.viewer.as_ref().map(|v| &v.1), self.viewer3d.as_ref()];
+        let of = viewer.into_iter().flatten().filter(|p| p.what == all).chain(thumb).filter(|p| p.kind == Some(massif_terrain::registry::PortKind::Height));
+        // The finest made: a coarser one misses the summits.
+        of.max_by_key(|p| (p.revision, p.made)).map(|p| p.range)
+    }
+
+    /// How the graph's ground stands on this map (or this area) in World
+    /// range or in Keep proportions; `None` until its heights are known.
+    pub fn on_map(&self, range: bool) -> Option<OnMap> {
+        let (lo, hi) = self.output_heights()?;
+        let ground = massif_terrain::compile::ground_as(self.root_graph(), range, self.space.scale, self.world_sea);
+        let y = |h: f32| ((ground.0 + h * ground.1).round() as i32).clamp(self.y_range.0, self.y_range.1);
+        let (a, b) = (y(lo), y(hi));
+        Some(OnMap { low: a.min(b), high: a.max(b), steeper: massif_terrain::compile::steeper(ground, self.space.scale) })
+    }
+
+    /// Sets the active Map Output's Heights to World range or Keep
+    /// proportions, in one step to undo; the document's own nodes only.
+    pub fn set_world_range(&mut self, range: bool) {
+        let Some(node) = self.active_output().filter(|_| self.outer.is_empty()) else { return };
+        let value = if range { "range" } else { "proportions" };
+        let _ = self.ops(vec![massif_terrain::format::Op::Set { node, param: "heights".into(), value: value.into() }]);
+        self.end_edit();
+    }
+
+    /// Whether the document itself is open, not one of its composites.
+    pub fn at_root(&self) -> bool {
+        self.outer.is_empty()
+    }
+
     /// Makes `id` the active Map Output, the others not.
     pub fn set_active_output(&mut self, id: &str) {
         let outs: Vec<String> = self.graph.nodes.iter().filter(|(_, n)| n.kind == "output.map").map(|(k, _)| k.clone()).collect();
@@ -2430,12 +2474,13 @@ impl TerrainPanel {
         all.extend(self.thumb_keys.values().map(|s| s.node.clone()));
         self.thumbs.retain(|k, _| wanted.contains(k) || all.contains(&k.node) || k.node.contains(massif_terrain::lower::SEP));
         // Each viewer drawn lately: what it shows, how.
+        let stand = self.stand();
         let looked = |look: ViewerLook, px: [usize; 2]| {
             let mut look = ViewerLook { size: px, ..look };
             if look.three_d {
                 // The 3D view lights and frames the relief itself: only
                 // what makes the relief asks for it again.
-                look = ViewerLook { three_d: true, surface: look.surface, relief: look.relief, overlay: look.overlay, size: look.size, resolution: look.resolution, ..ViewerLook::default() };
+                look = ViewerLook { three_d: true, surface: look.surface, relief: look.relief, stand, overlay: look.overlay, size: look.size, resolution: look.resolution, ..ViewerLook::default() };
             }
             look
         };
@@ -2625,6 +2670,31 @@ impl TerrainPanel {
         let text = parts.join("  ·  ");
         let color = if s.error.is_some() { pal.danger } else { pal.weak };
         ui.painter().with_clip_rect(rect).text(rect.left_center(), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(11.5), color);
+    }
+}
+
+/// How a graph's ground stands on the map: its lowest and highest heights
+/// there, and how many times steeper its slopes are than in the terrain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OnMap {
+    pub low: i32,
+    pub high: i32,
+    pub steeper: f32,
+}
+
+impl OnMap {
+    /// Its heights and its slopes, in words: "Y 70 to 258, slopes 5.3×
+    /// steeper".
+    pub fn text(&self) -> String {
+        let (low, high) = (self.low, self.high);
+        let times = |k: f32| if k < 9.95 { format!("{k:.1}") } else { format!("{k:.0}") };
+        if self.steeper > 1.05 {
+            t!("Y {low} to {high}, slopes {n}× steeper", low = low, high = high, n = times(self.steeper))
+        } else if self.steeper < 0.95 {
+            t!("Y {low} to {high}, slopes {n}× gentler", low = low, high = high, n = times(1.0 / self.steeper.max(1e-3)))
+        } else {
+            t!("Y {low} to {high}, slopes kept", low = low, high = high)
+        }
     }
 }
 

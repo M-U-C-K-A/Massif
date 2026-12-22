@@ -303,7 +303,10 @@ fn forest(ctx: &Ctx, rasters: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Syn
             // The slope over a sample of the relief each way, at least two
             // blocks.
             let d = (step as f32).max(2.0);
-            let run = 2.0 * d * ctx.space.scale as f32;
+            // As the ground stands on the map: its heights laid with its
+            // sides (graphs of 1.5 forgot the heights, and kept a small
+            // map's slopes bare).
+            let run = if ctx.space.as_before { 2.0 * d * ctx.space.scale as f32 } else { 2.0 * d / ctx.space.steeper() };
             let sx = (at(Some(g), x + d, z).unwrap_or(y) - at(Some(g), x - d, z).unwrap_or(y)) / run;
             let sz = (at(Some(g), x, z + d).unwrap_or(y) - at(Some(g), x, z - d).unwrap_or(y)) / run;
             if (sx * sx + sz * sz).sqrt() > max_slope {

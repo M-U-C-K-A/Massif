@@ -27772,8 +27772,8 @@
       "type": "object"
     },
     "version": {
-      "description": "The version of the format: 5 (2 to 4 are read and upgraded).",
-      "maximum": 6,
+      "description": "The version of the format: 7 (6 is read and laid on the map as Massif 1.5 laid it; 2 to 5 are read and upgraded).",
+      "maximum": 7,
       "minimum": 2,
       "type": "integer"
     }

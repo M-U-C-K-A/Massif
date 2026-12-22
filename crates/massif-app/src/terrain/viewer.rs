@@ -4,7 +4,7 @@
 //! it. Coarse first, then sharp.
 
 use super::eval::Shown;
-use super::panel::{Event, TerrainPanel};
+use super::panel::{Event, OnMap, TerrainPanel};
 use super::shade::Surface;
 use super::sockets;
 use crate::theme::{self, Icon, Palette};
@@ -119,6 +119,7 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
         p.look.span = 1.0;
     }
 
+    let noted = if standing(p).is_some() { NOTE_H } else { 0.0 };
     match &p.viewer {
         Some((tex, picture)) => {
             // The picture as made (the viewer may have changed size since).
@@ -141,7 +142,7 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
                 progress_chip(ui, &painter, r.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 1.0, &p.computing_text());
             }
             if !picture.sharp {
-                chip(&painter, pic.right_top() + vec2(-10.0, 46.0), Align2::RIGHT_TOP, t!("refining…"));
+                chip(&painter, pic.right_top() + vec2(-10.0, 46.0 + noted), Align2::RIGHT_TOP, t!("refining…"));
             }
         }
         None => {
@@ -158,6 +159,7 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
     points_overlay(p, ui, pic, &pal);
     sun_badge(p, ui, &painter, pic);
     quick_bar(p, ui, pic, &pal);
+    stands_note(p, ui, pic, &pal);
     foot_bar(p, ui, pic, &pal, false);
 }
 
@@ -229,6 +231,11 @@ fn quick_bar(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
                 if let Some(map) = p.map_side.filter(|m| res != 0 && made as f64 > p.space.world_side() && *m > 0 && p.viewer.as_ref().is_some_and(|v| p.made_from_map(&v.1.what.node))) {
                     help.push_str(&t!(". The map the graph reads has {map} blocks a side: past that, its blocks are drawn larger, not finer", map = crate::home::thousands(map as i32)));
                 }
+                // Apply makes a terrain a sample a block, up to 4,096 a side.
+                let laid = size.min(4096);
+                if made < laid && p.space.apply_lod() <= 0 {
+                    help.push_str(&t!(". Apply makes this terrain at {laid} samples a side: its ridges and gullies are finer on the map than here, some blocks higher or lower. Choose {laid} to see them", laid = crate::home::thousands(laid as i32)));
+                }
                 help
             });
             p.look.resolution = res;
@@ -236,9 +243,12 @@ fn quick_bar(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
             if ui.add(widgets::Field::new(&mut mask, 0.0..=100.0).text(t!("Mask")).suffix(" %").max_decimals(0).width(w)).on_hover_text(t!("How strongly a mask viewed is laid over its relief")).changed() {
                 p.look.overlay = (mask / 100.0) as f32;
             }
-            let mut relief = p.look.relief as f64;
-            if ui.add(widgets::Field::new(&mut relief, 0.25..=4.0).text(t!("Relief")).suffix("×").max_decimals(2).width(w)).on_hover_text(t!("How much steeper the relief is drawn")).changed() {
-                p.look.relief = relief as f32;
+            // In 3D, all that steepens it: a low relief is drawn steeper by
+            // itself, and the field says so.
+            let own = if p.look.three_d { p.viewer3d.as_ref().map_or(1.0, drawn_steeper) } else { 1.0 };
+            let mut relief = (p.look.relief * own) as f64;
+            if ui.add(widgets::Field::new(&mut relief, 0.1 * own as f64..=4.0 * own as f64).text(t!("Relief")).suffix("×").max_decimals(2).width(w)).on_hover_text(t!("How much steeper the relief is drawn than it is: 1× is true. Low reliefs are drawn steeper by themselves, to be read")).changed() {
+                p.look.relief = (relief as f32 / own).clamp(0.1, 4.0);
             }
         });
     });
@@ -325,6 +335,57 @@ fn foot_bar(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette, three_d
     });
 }
 
+/// How many times steeper than it is the 3D view draws `picture`'s relief
+/// by itself, over how it stands on the map.
+fn drawn_steeper(picture: &super::eval::Picture) -> f32 {
+    (picture.auto / picture.stand).max(1e-3)
+}
+
+/// The room the note of [`stands_note`] takes under the view's settings.
+const NOTE_H: f32 = 34.0;
+
+/// How the terrain will stand on the map, now and with the Map Output's
+/// other Heights, when the map changes its slopes or shrinks it: what the
+/// viewer must say beside Apply. `None` when it stands as it is.
+fn standing(p: &TerrainPanel) -> Option<(OnMap, OnMap)> {
+    let range = massif_terrain::compile::world_range(p.root_graph());
+    let (now, other) = (p.on_map(range)?, p.on_map(!range)?);
+    let told = (now.steeper - 1.0).abs() > 0.05 || (!range && p.space.scale < 0.95);
+    told.then_some((now, other))
+}
+
+/// What [`standing`] says, on the picture's right under Apply and the view's
+/// settings: the lowest and highest heights on the map, how much steeper the
+/// slopes are than in the terrain, and a click to the other Heights when
+/// they give another ground.
+fn stands_note(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
+    let Some((now, other)) = standing(p).filter(|_| pic.width() >= 300.0 && pic.height() >= 160.0) else { return };
+    let range = massif_terrain::compile::world_range(p.root_graph());
+    let changed = (now.steeper - 1.0).abs() > 0.05;
+    let where_ = if p.graph_area.is_some() { t!("On this area") } else { t!("On this map") };
+    let said = format!("{where_} · {}", now.text());
+    let differs = p.at_root() && (other.low, other.high) != (now.low, now.high);
+    let bar = Rect::from_min_max(pos2(pic.left() + 48.0, pic.top() + 46.0), pos2(pic.right() - 8.0, pic.top() + 78.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)));
+    let mut pick = false;
+    egui::Frame::new().fill(pal.panel.gamma_multiply(0.94)).stroke(Stroke::new(1.0, pal.border)).corner_radius(theme::PILL).inner_margin(egui::Margin::symmetric(10, 3)).show(&mut child, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 22.0;
+            ui.spacing_mut().item_spacing.x = 10.0;
+            // Laid from the right: the choice after what is said.
+            if differs {
+                let label = if range { t!("Keep proportions") } else { t!("World range") };
+                let tip = if range { t!("Shrink the heights as much as the sides, so that the slopes are the terrain's: {there}", there = other.text()) } else { t!("Lay the heights in the world's blocks, whatever the map's size: {there}", there = other.text()) };
+                pick = ui.add(egui::Button::new(egui::RichText::new(label).size(12.0).color(pal.accent)).frame(false)).on_hover_text(tip).clicked();
+            }
+            ui.add(egui::Label::new(egui::RichText::new(said).size(12.0).color(if changed { pal.text } else { pal.weak })).truncate());
+        });
+    });
+    if pick {
+        p.set_world_range(!range);
+    }
+}
+
 /// The viewer in 3D: the relief as the graph's viewport draws it (sky,
 /// soft light, clouds, sea, sides), turned and lit with the pointer; its
 /// render settings, clouds, sea, framing and saving at its foot.
@@ -337,6 +398,7 @@ fn three_d(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
     v.render.sun_azimuth = p.look.sun[0];
     v.render.sun_elevation = p.look.sun[1];
     let auto = p.viewer3d.as_ref().map_or(1.0, |v| v.auto);
+    let own = p.viewer3d.as_ref().map_or(1.0, drawn_steeper);
     v.render.exaggeration = auto * p.look.relief;
     v.sea_level = p.space.sea_level;
     v.backdrop = if p.look.sky { None } else { Some(BACKDROP) };
@@ -358,6 +420,7 @@ fn three_d(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
         };
         painter.text(pic.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), pal.weak);
     }
+    let noted = if standing(p).is_some() { NOTE_H } else { 0.0 };
     // What the view turned is the viewer's.
     p.look.sun = [p.view3d.render.sun_azimuth, p.view3d.render.sun_elevation.clamp(4.0, 85.0)];
     if let Some(picture) = &p.viewer3d {
@@ -366,11 +429,12 @@ fn three_d(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
             progress_chip(ui, &painter, r.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 1.0, &p.computing_text());
         }
         if !picture.sharp {
-            chip(&painter, pic.right_top() + vec2(-10.0, 46.0), Align2::RIGHT_TOP, t!("refining…"));
+            chip(&painter, pic.right_top() + vec2(-10.0, 46.0 + noted), Align2::RIGHT_TOP, t!("refining…"));
         }
     }
     sun_badge(p, ui, &painter, pic);
     quick_bar(p, ui, pic, pal);
+    stands_note(p, ui, pic, pal);
     // The view's commands, at its foot, as in the graph's viewport.
     foot_bar(p, ui, pic, pal, true);
     if p.render_open {
@@ -378,12 +442,16 @@ fn three_d(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
                 ui.set_width(330.0);
                 egui::ScrollArea::vertical().max_height((pic.height() - 100.0).max(160.0)).show(ui, |ui| {
+                    // Its Height is the Relief field's: over how the relief
+                    // stands on the map.
+                    p.view3d.render.exaggeration = own * p.look.relief;
                     p.view3d.settings_ui(ui);
                 });
             });
         });
         p.look.sun = [p.view3d.render.sun_azimuth, p.view3d.render.sun_elevation.clamp(4.0, 85.0)];
-        p.look.relief = (p.view3d.render.exaggeration / auto).clamp(0.25, 4.0);
+        p.look.relief = (p.view3d.render.exaggeration / own).clamp(0.1, 4.0);
+        p.view3d.render.exaggeration = auto * p.look.relief;
     }
 }
 
@@ -860,9 +928,28 @@ fn map_options(p: &mut TerrainPanel, ui: &mut Ui) {
         } else if (p.space.scale - 1.0).abs() < 1e-9 {
             t!("Stretched over the map (or the area), which is the terrain's own {size} blocks: a block of the terrain a block of the map.", size = size)
         } else {
-            t!("Stretched ×{by} over the map (or the area): the terrain's {size} blocks cover its {side}, heights kept. The relief is the same on any map; only the detail a block changes.", by = format!("{:.2}", p.space.scale), size = size, side = crate::home::thousands(p.space.world_side().round() as i32))
+            t!("Stretched ×{by} over the map (or the area): the terrain's {size} blocks cover its {side}.", by = format!("{:.2}", p.space.scale), size = size, side = crate::home::thousands(p.space.world_side().round() as i32))
         };
         ui.add(egui::Label::new(egui::RichText::new(said).size(11.0).color(pal.weak)).wrap());
+        ui.add_space(4.0);
+        // The Map Output's Heights, where Apply is chosen: what each gives
+        // on this map.
+        let range = massif_terrain::compile::world_range(p.root_graph());
+        let editable = p.at_root() && p.active_output().is_some();
+        widgets::row(ui, t!("Heights"), |ui| {
+            ui.add_enabled_ui(editable, |ui| {
+                if let Some(k) = widgets::button_group(ui, "terrain apply heights", &[t!("Keep proportions"), t!("World range")], &[!range, range])
+                    && (k == 1) != range
+                {
+                    p.set_world_range(k == 1);
+                }
+            });
+        });
+        for (label, r) in [(t!("Keep proportions"), false), (t!("World range"), true)] {
+            if let Some(m) = p.on_map(r) {
+                ui.add(egui::Label::new(egui::RichText::new(format!("{label} · {}", m.text())).size(11.0).color(if r == range { pal.text } else { pal.weak })).wrap());
+            }
+        }
         ui.add_space(4.0);
     });
     ui.add_space(8.0);

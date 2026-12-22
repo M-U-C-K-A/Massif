@@ -38,7 +38,10 @@ pub const FORMAT: &str = "massif.terrain-graph";
 /// without choices grow as their species says, at the game's sizes in a new
 /// map; those of before are written `oak@grand`. 5: a new Forest grows
 /// on soil only; those of before grow on any ground (`grows_on: "any"`).
-pub const VERSION: u32 = 6;
+/// 7: a terrain laid smaller keeps its shallow rivers and its trees. A graph
+/// of 6 stays one, laid as it was (see [`Graph::laid_as_before`]), until its
+/// Map Output's Heights are chosen again.
+pub const VERSION: u32 = 7;
 
 fn format_name() -> String {
     FORMAT.to_owned()
@@ -475,7 +478,14 @@ impl Graph {
     /// Whether `other` makes the same terrain: the same nodes and terrain
     /// settings, whatever the editor's layout.
     pub fn same_terrain(&self, other: &Graph) -> bool {
-        self.terrain == other.terrain && self.nodes == other.nodes
+        self.terrain == other.terrain && self.nodes == other.nodes && self.laid_as_before() == other.laid_as_before()
+    }
+
+    /// Laid over the map as Massif 1.5 did, where Keep proportions shrank
+    /// the heights but Forests read a small map's slopes too steep and
+    /// shallow rivers dried up: a graph saved with it applies as it did.
+    pub fn laid_as_before(&self) -> bool {
+        self.version < 7
     }
 
     /// The graph `text` writes, brought up to this version (see
@@ -498,15 +508,14 @@ impl Graph {
         for c in self.components.values_mut() {
             renamed_outputs(&mut c.nodes, Some(&mut c.outputs));
         }
-        if self.version >= VERSION {
+        // Version 6's is laid as it was: it stays so (and 1.5 reads it).
+        if self.version >= 6 {
             return;
         }
-        if self.version < 6 {
-            // Heights were blocks of the world: the Map Output keeps them so.
-            for n in self.nodes.values_mut().chain(self.components.values_mut().flat_map(|c| c.nodes.values_mut())) {
-                if n.kind == "output.map" && !n.params.contains_key("heights") {
-                    n.params.insert("heights".to_owned(), serde_json::Value::from("range"));
-                }
+        // Heights were blocks of the world: the Map Output keeps them so.
+        for n in self.nodes.values_mut().chain(self.components.values_mut().flat_map(|c| c.nodes.values_mut())) {
+            if n.kind == "output.map" && !n.params.contains_key("heights") {
+                n.params.insert("heights".to_owned(), serde_json::Value::from("range"));
             }
         }
         if self.version < 4 {

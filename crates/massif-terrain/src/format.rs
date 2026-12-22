@@ -216,7 +216,7 @@ pub fn schema() -> Value {
         "additionalProperties": false,
         "properties": {
             "format": { "const": FORMAT },
-            "version": { "type": "integer", "minimum": 2, "maximum": VERSION, "description": "The version of the format: 5 (2 to 4 are read and upgraded)." },
+            "version": { "type": "integer", "minimum": 2, "maximum": VERSION, "description": "The version of the format: 7 (6 is read and laid on the map as Massif 1.5 laid it; 2 to 5 are read and upgraded)." },
             "terrain": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1165,6 +1165,10 @@ fn apply_in(graph: &mut Graph, op: &Op, inputs: &[String]) -> Result<String, Str
                 n.params.remove(param);
             } else {
                 n.params.insert(param.clone(), value.clone());
+            }
+            // Its heights chosen again, the terrain is laid as today's.
+            if n.kind == "output.map" && matches!(param.as_str(), "heights" | "y_min" | "y_max") {
+                graph.version = graph.version.max(crate::model::VERSION);
             }
             Ok(node.clone())
         }

@@ -66,20 +66,27 @@ pub fn place(space: &mut Space, x0: i32, z0: i32, x1: i32, z1: i32, at_scale: bo
 /// wide: Massif's Alpine Range composite (its spine and spurs cut by rivers
 /// and glacial troughs, scree under its cliffs, snow on its summits),
 /// coloured and laid by a SatMap after pictures of the Alps, on the
-/// terrain of 4,096 blocks the composite is made for, its Map Output laying
-/// its heights in the world's blocks (World range, 0 to 320), so that its
-/// peaks stand some 200 blocks high on a map of any size. Three nodes, at
-/// the composite's latest version.
-pub fn alpine_sample() -> Graph {
+/// terrain of 4,096 blocks the composite is made for, in Keep proportions:
+/// its slopes on the map are those the viewer shows. On a map too small for
+/// its peaks to read once shrunk with it, the range itself is made taller,
+/// up to twice, its snow line with it. Three nodes, at the composite's
+/// latest version.
+pub fn alpine_sample(side: u32) -> Graph {
+    let taller = (crate::model::Terrain::DEFAULT_SIZE as f64 / side.max(1) as f64).clamp(1.0, 2.0);
     let mut g = Graph::from_json(
         r#"{ "nodes": {
             "range": { "type": "massif:alpine-range" },
             "sat": { "type": "color.satmap", "params": { "palette": "alpine" },
                 "inputs": { "height": "range.height", "flow": "range.flow", "wear": "range.wear", "deposition": "range.deposition", "scree": "range.scree" } },
-            "out": { "type": "output.map", "params": { "heights": "range" }, "inputs": { "height": "range.height", "albedo": "sat", "mask.snow": "range.snow", "mask.flow": "range.flow" } } },
+            "out": { "type": "output.map", "inputs": { "height": "range.height", "albedo": "sat", "mask.snow": "range.snow", "mask.flow": "range.flow" } } },
           "ui": { "range": { "pos": [40, 120] }, "sat": { "pos": [320, 220] }, "out": { "pos": [600, 120] } } }"#,
     )
     .expect("the Alpine range sample reads");
+    if taller > 1.0 {
+        // Its own heights and snow line, over its base at 70.
+        g.set("range", "height", (220.0 * taller).round());
+        g.set("range", "snowline", (70.0 + 140.0 * taller).round());
+    }
     crate::update::all(&mut g);
     g
 }
@@ -760,6 +767,39 @@ fn written_ground(h: &[f32], n: usize) -> Vec<f32> {
     g
 }
 
+/// The ground and the water Apply lays, in the world's heights, of the
+/// graph's `heights` and `water` (`n` samples a side at `lod`): the water as
+/// that ground holds it ([`NO_WATER`] where none stands), its bed as
+/// [`Space::bed`] says. What the viewer draws of the map as well.
+///
+/// Whatever made the water (a simulation coarser than the blocks, a blend of
+/// two waters under a soft mask), none is written standing over a lower dry
+/// column. Held against the ground the map is given under each sample's
+/// water: at full detail, the block that takes sample (i, j)'s water (the
+/// nearest) takes its ground between samples i − 1 and i, j − 1 and j (see
+/// `Extent::grid`); on a steep bank that is blocks lower than the sample's
+/// own.
+pub fn laid_water(space: &Space, lod: i8, heights: &[f32], water: &[f32], n: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut held: Vec<f32> = water.iter().map(|&w| space.world_y(w)).collect();
+    let ground: Vec<f32> = heights.iter().zip(water).zip(&held).map(|((&h, &w), &level)| space.bed(space.world_y(h), level, w - h)).collect();
+    let under = if lod == 0 && space.scale == 1.0 { written_ground(&ground, n) } else { ground.clone() };
+    // Water too thin for Apply to write ([`crate::space::WET`] over the
+    // ground or less) is none: running water steps down a block at most over
+    // the columns left dry.
+    for (w, g) in held.iter_mut().zip(&under) {
+        if *w <= g + crate::space::WET {
+            *w = g - 64.0;
+        }
+    }
+    crate::nodes::hold_water(&mut held, &under, n);
+    for (w, g) in held.iter_mut().zip(&under) {
+        if *w <= g + 0.01 {
+            *w = NO_WATER;
+        }
+    }
+    (ground, held)
+}
+
 /// [`outputs`] over a square window of the terrain only (`window`: samples
 /// at `lod`, its side `w`): what a map too large to hold whole is written
 /// with, window after window, each holding only its own samples (and the
@@ -797,6 +837,7 @@ pub fn outputs_in_metered(engine: &Engine, c: &Compiled, lod: i8, window: Rect, 
     let mut made: std::collections::HashMap<&str, Grid> = names.iter().map(String::as_str).zip(engine.regions_metered(c, &srcs, lod, whole, cancel, meter)?).collect();
     // The graph's heights where the Map Output's ground range puts them in
     // the world.
+    let laid = made.get("height").zip(made.get("water")).map(|(h, w)| laid_water(&c.space, lod, &h.data, &w.data, n));
     let (y0, gain) = c.space.ground;
     if (y0, gain) != (0.0, 1.0) {
         for (name, g) in made.iter_mut() {
@@ -805,33 +846,16 @@ pub fn outputs_in_metered(engine: &Engine, c: &Compiled, lod: i8, window: Rect, 
             }
         }
     }
+    let held = laid.map(|(ground, held)| {
+        made.get_mut("height").expect("read above").data = ground;
+        held
+    });
     let grid = |name: &str| -> Result<Option<Grid>, EvalError> { Ok(made.get(name).cloned()) };
     let mut out = Outputs::default();
     let heights = grid("height")?;
     if let Some(water) = grid("water")? {
-        // The water as the map's own ground holds it: whatever made it (a
-        // simulation coarser than the blocks, a blend of two waters under a
-        // soft mask), none is written standing over a lower dry column.
-        // Held against the ground the map is given under each sample's
-        // water: at full detail, the block that takes sample (i, j)'s water
-        // (the nearest) takes its ground between samples i − 1 and i, j − 1
-        // and j (see `Extent::grid`); on a steep bank that is blocks lower
-        // than the sample's own.
-        let ground = heights.as_ref().map(|h| if lod == 0 && c.space.scale == 1.0 { written_ground(&h.data, n) } else { h.data.clone() });
-        let mut held = water.data.clone();
-        if let Some(g) = &ground {
-            // Water too thin for Apply to write (0.3 of a block over the
-            // ground or less) is none: running water steps down a block at
-            // most over the columns left dry.
-            for (w, g) in held.iter_mut().zip(g) {
-                if *w <= g + 0.3 {
-                    *w = g - 64.0;
-                }
-            }
-            crate::nodes::hold_water(&mut held, g, n);
-        }
-        let data = held.iter().enumerate().map(|(k, &w)| if ground.as_ref().is_none_or(|g| w > g[k] + 0.01) { w } else { NO_WATER }).collect();
-        out.water = Some(Arc::new(Field { n, data }));
+        // On the map's own ground when the graph makes none.
+        out.water = Some(Arc::new(Field { n, data: held.unwrap_or(water.data) }));
     }
     out.heights = heights.as_ref().map(|h| Arc::new(field(h)));
     if let Some(t) = grid("terrain")? {
@@ -858,7 +882,9 @@ pub fn outputs_in_metered(engine: &Engine, c: &Compiled, lod: i8, window: Rect, 
     }
     if let (Some(h), Some(t), Some(m)) = (&out.heights, grid("temperature")?, grid("humidity")?) {
         let paint = c.map_output().and_then(|o| c.nodes.get(o.node)).is_some_and(|n| n.params.flag("paint_biomes"));
-        out.biomes = Some(BiomeOut { height: h.clone(), temperature: Arc::new(field(&t)), humidity: Arc::new(field(&m)), sea: c.space.sea_level, paint });
+        // In the world, as the heights beside it.
+        let sea = if c.space.as_before || !c.space.has_sea() { c.space.sea_level } else { c.space.world_y(c.space.sea_level) };
+        out.biomes = Some(BiomeOut { height: h.clone(), temperature: Arc::new(field(&t)), humidity: Arc::new(field(&m)), sea, paint });
     }
     Ok((extent, out))
 }

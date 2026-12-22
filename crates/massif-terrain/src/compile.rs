@@ -186,6 +186,15 @@ impl Compiled {
     }
 }
 
+/// The active Map Output's Preview: `realistic` (the colours as satellite
+/// pictures show them) or `minecraft` (the colours of the blocks laid).
+pub fn map_look(graph: &Graph) -> &str {
+    match active_output(graph).and_then(|n| n.params.get("look")).and_then(|v| v.as_str()) {
+        Some("minecraft") => "minecraft",
+        _ => "realistic",
+    }
+}
+
 /// Where the graph's heights stand in the world, as its active Map Output
 /// says, for a terrain stretched `scale` times over the map of sea level
 /// `sea`: the world's height of the graph's `h` is `y0 + h · gain` (see
@@ -194,20 +203,21 @@ impl Compiled {
 /// what stood over the sea still does; World range: the graph's
 /// [`HEIGHT_RANGE`] from Ground from to Ground to (a graph of before, 0 to
 /// 320: a unit a block).
-/// The active Map Output's Preview: `realistic` (the colours as satellite
-/// pictures show them) or `minecraft` (the colours of the blocks laid).
-pub fn map_look(graph: &Graph) -> &str {
-    let out = graph.nodes.values().filter(|n| n.kind == "output.map").find(|n| n.params.get("active").and_then(|v| v.as_bool()) != Some(false));
-    match out.and_then(|n| n.params.get("look")).and_then(|v| v.as_str()) {
-        Some("minecraft") => "minecraft",
-        _ => "realistic",
-    }
+pub fn ground_range(graph: &Graph, scale: f64, sea: f32) -> (f32, f32) {
+    ground_as(graph, world_range(graph), scale, sea)
 }
 
-pub fn ground_range(graph: &Graph, scale: f64, sea: f32) -> (f32, f32) {
-    let out = graph.nodes.values().filter(|n| n.kind == "output.map").find(|n| n.params.get("active").and_then(|v| v.as_bool()) != Some(false));
-    let get = |name: &str, default: f64| out.and_then(|n| n.params.get(name)).and_then(|v| v.as_f64()).unwrap_or(default) as f32;
-    if out.and_then(|n| n.params.get("heights")).and_then(|v| v.as_str()) == Some("range") {
+/// Whether the active Map Output lays the graph's heights in World range,
+/// tied to the world's blocks rather than to the terrain's proportions.
+pub fn world_range(graph: &Graph) -> bool {
+    active_output(graph).and_then(|n| n.params.get("heights")).and_then(|v| v.as_str()) == Some("range")
+}
+
+/// [`ground_range`] were the Map Output's Heights World range (`range`) or
+/// Keep proportions, whatever it says: what choosing between them gives.
+pub fn ground_as(graph: &Graph, range: bool, scale: f64, sea: f32) -> (f32, f32) {
+    if range {
+        let get = |name: &str, default: f64| active_output(graph).and_then(|n| n.params.get(name)).and_then(|v| v.as_f64()).unwrap_or(default) as f32;
         let lo = get("y_min", 0.0);
         let gain = (get("y_max", HEIGHT_RANGE as f64) - lo) / HEIGHT_RANGE;
         (lo, if gain.abs() < 1e-3 { 1e-3 } else { gain })
@@ -217,11 +227,24 @@ pub fn ground_range(graph: &Graph, scale: f64, sea: f32) -> (f32, f32) {
     }
 }
 
+/// How many times steeper than in the terrain itself slopes stand on the
+/// map, its heights laid by `ground` and its sides stretched `scale` times:
+/// 1 when both change alike.
+pub fn steeper(ground: (f32, f32), scale: f64) -> f32 {
+    Space { ground, scale, ..Space::new(1) }.steeper()
+}
+
+/// The Map Output the map takes.
+fn active_output(graph: &Graph) -> Option<&crate::model::Node> {
+    graph.nodes.values().filter(|n| n.kind == "output.map").find(|n| n.params.get("active").and_then(|v| v.as_bool()) != Some(false))
+}
+
 /// The graph's ground range into `space` (see [`ground_range`]), its sea,
 /// a height of the world, brought into the graph's heights.
 /// `world_sea` is the world's sea level, which Keep proportions shrinks the
 /// heights about, the graph's sea or not.
 pub fn settle_ground(graph: &Graph, space: &mut Space, world_sea: f32) {
+    space.world_sea = Some(world_sea);
     space.ground = ground_range(graph, space.scale, world_sea);
     if space.has_sea() {
         space.sea_level = space.graph_y(space.sea_level).max(crate::model::NO_SEA + 1.0);
@@ -279,8 +302,11 @@ pub fn compile_in(graph: &Graph, mut space: Space, sim_res: u32, env: Arc<dyn En
         space.size = own;
     }
     space.seed = graph.terrain.seed;
-    let world_sea = space.sea_level;
-    space.sea_level = graph.terrain.sea_in(space.sea_level);
+    space.as_before = graph.laid_as_before();
+    // The app's space is a graph's already: its sea may be in the graph's
+    // heights, or none, while Keep proportions shrinks about the world's.
+    let world_sea = space.world_sea.unwrap_or(space.sea_level);
+    space.sea_level = graph.terrain.sea_in(world_sea);
     settle_ground(graph, &mut space, world_sea);
 
     // Each node's type, settings and inputs.
@@ -583,6 +609,7 @@ impl Builder {
         if self.space.ground != (0.0, 1.0) {
             h.write_u32(self.space.ground.0.to_bits());
             h.write_u32(self.space.ground.1.to_bits());
+            h.write_u8(self.space.as_before as u8);
         }
         if matches!(spec.kernel, Kernel::Global { .. } | Kernel::Stats { .. } | Kernel::Geometry { .. }) {
             h.write_u32(self.sim_res);

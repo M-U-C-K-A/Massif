@@ -56,7 +56,7 @@ impl ViewerPrefs {
         l.sky = self.sky;
         l.contours = self.contours;
         l.wind = self.wind;
-        l.relief = self.relief.clamp(0.25, 4.0);
+        l.relief = self.relief.clamp(0.1, 4.0);
         l.overlay = self.mask.clamp(0.0, 1.0);
         l.resolution = if super::viewer::RESOLUTIONS.contains(&self.resolution) { self.resolution } else { 0 };
         if self.sun.iter().all(|v| v.is_finite()) {

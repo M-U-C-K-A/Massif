@@ -202,6 +202,23 @@ fn card(ui: &mut Ui, pal: &Palette, name: &str, summary: &str, picture: Option<e
     clicked
 }
 
+/// The graph `json` writes, to start from: a new graph, whatever version
+/// wrote the example. A Map Output that says nothing of its Heights keeps
+/// the terrain's proportions, as any new one, where a graph saved before
+/// them, opened again, stays in World range as it was applied then.
+pub fn started(json: &str) -> Result<Graph, serde_json::Error> {
+    let mut g: Graph = serde_json::from_str(json)?;
+    let silent: Vec<String> = g.nodes.iter().filter(|(_, n)| n.kind == "output.map" && !n.params.contains_key("heights")).map(|(id, _)| id.clone()).collect();
+    g.upgrade();
+    g.version = g.version.max(massif_terrain::model::VERSION);
+    for id in silent {
+        if let Some(n) = g.nodes.get_mut(&id) {
+            n.params.remove("heights");
+        }
+    }
+    Ok(g)
+}
+
 /// The examples, by kind: each a card with its picture, its name and what
 /// it shows; a click starts from it. Then the graphs of the node-graph
 /// packages installed from the Workshop.
@@ -214,7 +231,7 @@ fn quick_start_list(p: &mut TerrainPanel, ui: &mut Ui, pal: &Palette) {
             category(ui, pal, super::text::name(e.category));
         }
         if card(ui, pal, super::text::name(e.name), super::text::name(e.summary), thumbnail(ui, e))
-            && let Ok(g) = Graph::from_json(e.json)
+            && let Ok(g) = started(e.json)
         {
             load_example(p, g);
         }
@@ -226,7 +243,7 @@ fn quick_start_list(p: &mut TerrainPanel, ui: &mut Ui, pal: &Palette) {
     for g in &installed {
         let summary = format!("{} · {}", g.package, g.summary);
         if card(ui, pal, &g.name, &summary, installed_thumbnail(ui, g))
-            && let Ok(graph) = Graph::from_json(&g.json)
+            && let Ok(graph) = started(&g.json)
         {
             load_example(p, graph);
         }

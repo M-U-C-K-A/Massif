@@ -19,6 +19,11 @@
 //! terrain's), heights kept: the same relief over any map, with more or
 //! less detail a block. What lies in the map (map inputs, the geometry,
 //! volumes) goes through [`Space::world`] and [`Space::sample_at`].
+//!
+//! [`Space`] is the one place that says how the terrain becomes the map, for
+//! the viewer as for Apply: lengths by `scale`, heights by `ground`, slopes
+//! by both ([`Space::steeper`]), shallow water by [`Space::bed`]. A node that
+//! measures in the map's blocks asks it, never `scale` alone.
 
 /// Samples a side of a tile.
 pub const TILE: u32 = 256;
@@ -30,6 +35,9 @@ pub type Lod = i8;
 /// a terrain of 1,024 blocks); the coarsest kept is one per 2^15 blocks.
 pub const MIN_LOD: Lod = -5;
 pub const MAX_LOD: Lod = 15;
+
+/// How deep water is, in blocks, for Apply to lay it.
+pub const WET: f32 = 0.3;
 
 /// The square of the world a graph makes, and what all its nodes share.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,11 +59,17 @@ pub struct Space {
     /// the graph's `h` is `ground.0 + h · ground.1`, as its Map Output says
     /// (see [`crate::compile::ground_range`]); (0, 1) a unit a block.
     pub ground: (f32, f32),
+    /// Laid as Massif 1.5 did, for the graphs saved with it (see
+    /// [`crate::model::Graph::laid_as_before`]).
+    pub as_before: bool,
+    /// The world's sea level, in the world's heights, once `sea_level` and
+    /// `ground` are a graph's (see [`crate::compile::settle_ground`]): the
+    /// space can then be given to be compiled again and stay the same.
+    /// `None`: `sea_level` still is the world's.
+    pub world_sea: Option<f32>,
 }
 
 impl Space {
-    /// Whether there is a sea: not for a graph without one (see
-    /// [`crate::model::Terrain::sea`]).
     /// The world's height of the graph's height `h`.
     pub fn world_y(&self, h: f32) -> f32 {
         self.ground.0 + h * self.ground.1
@@ -66,12 +80,30 @@ impl Space {
         (y - self.ground.0) / self.ground.1
     }
 
+    /// How many times steeper than in the terrain itself its slopes stand
+    /// in the world: its heights laid by `ground`, its sides stretched by
+    /// `scale`; 1 when both change alike.
+    pub fn steeper(&self) -> f32 {
+        (self.ground.1.abs() as f64 / self.scale.max(1e-9)) as f32
+    }
+
+    /// The bed of water standing at `water` over the ground `ground`, both
+    /// heights of the world, `depth` deep in the graph: heights shrunk with
+    /// the terrain leave a river a fraction of a block deep, which no block
+    /// of water can hold, so its bed is dug to a block at least; the
+    /// water's surface, and all that is dry, stay.
+    pub fn bed(&self, ground: f32, water: f32, depth: f32) -> f32 {
+        if self.as_before || self.ground.1.abs() >= 1.0 || depth <= WET { ground } else { ground.min(water - 1.0) }
+    }
+
+    /// Whether there is a sea: not for a graph without one (see
+    /// [`crate::model::Terrain::sea`]).
     pub fn has_sea(&self) -> bool {
         self.sea_level > crate::model::NO_SEA
     }
 
     pub fn new(size: u32) -> Self {
-        Self { x0: 0, z0: 0, size: size.max(1), seed: 0, sea_level: 62.0, scale: 1.0, ground: (0.0, 1.0) }
+        Self { x0: 0, z0: 0, size: size.max(1), seed: 0, sea_level: 62.0, scale: 1.0, ground: (0.0, 1.0), as_before: false, world_sea: None }
     }
 
     /// The block of the map at `(u, v)` blocks of the terrain from its
