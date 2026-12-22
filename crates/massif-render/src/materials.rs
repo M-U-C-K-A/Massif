@@ -560,8 +560,7 @@ impl Materials {
         {
             return shaped;
         }
-        let cube = block.full_cube || nearly_whole(short);
-        if !cube || thin(short) {
+        if !block.full_cube && !nearly_whole(short) {
             // Plants and the blocks not drawn as cubes yet (their models
             // come with milestone 3): air, the water they stand in, or the
             // light they give (a torch, a lantern).
@@ -1056,6 +1055,24 @@ mod tests {
         assert_ne!(w & 2, 0, "grass is natural ground: {w:#x}");
         assert_ne!((w >> 16) & 4, 0, "grass turns by position: {w:#x}");
         assert_eq!(list[stone as usize][10] & 2, 0, "planks are not");
+    }
+
+    /// Whole blocks named like thin ones (azalea leaves, a bookshelf, the
+    /// Nether's stems) are drawn; the plants they are named after wait for
+    /// their models.
+    #[test]
+    fn whole_blocks_are_drawn_whatever_their_name() {
+        let Some(jar) = massif_assets::find_jars().into_iter().next() else { return };
+        let cat = Arc::new(massif_assets::load(&jar.path, &jar.version).unwrap());
+        let m = Materials::new(Some(cat.clone()), 64);
+        const NOTHING: [&str; 6] = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air", "minecraft:barrier", "minecraft:light", "minecraft:structure_void"];
+        for b in cat.blocks.iter().filter(|b| b.full_cube && !NOTHING.contains(&b.id.as_str())) {
+            let id = m.id(&b.id, &[]);
+            assert_ne!(m.classes()[id as usize], Class::Air, "{}", b.id);
+        }
+        for leaves in ["minecraft:azalea_leaves", "minecraft:flowering_azalea_leaves"] {
+            assert_eq!(m.classes()[m.id(leaves, &[]) as usize], Class::Cutout, "{leaves}");
+        }
     }
     use super::*;
 
