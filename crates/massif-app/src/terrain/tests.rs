@@ -14,7 +14,9 @@ fn snapshot_dir() -> Option<PathBuf> {
 }
 
 pub(super) fn example(name: &str) -> Graph {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../massif-terrain/examples/graphs").join(format!("{name}.json"));
+    // (Where the tests run, which may not be where they were compiled: see tools/tests.py.)
+    let crate_dir = std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let path = std::path::Path::new(&crate_dir).join("../massif-terrain/examples/graphs").join(format!("{name}.json"));
     Graph::from_json(&std::fs::read_to_string(&path).expect("the example graph")).expect("it reads")
 }
 
