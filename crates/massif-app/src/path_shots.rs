@@ -237,6 +237,10 @@ fn a_path_is_drawn_and_pulled_on_the_map_and_in_3d() {
                 (map.center, map.zoom) = ([at.0, at.1], 11.0);
             }
         }
+        // The game's blocks as read before anything is shown: another test
+        // may read another version of the game at any time from here on.
+        let read = || crate::true_color::catalogue().map(|c| std::sync::Arc::as_ptr(&c) as usize);
+        let blocks = read();
         settle(&mut h);
         let screen = |h: &Harness<'_, MassifApp>, p: (f32, f32)| {
             let app = h.state();
@@ -327,14 +331,12 @@ fn a_path_is_drawn_and_pulled_on_the_map_and_in_3d() {
         save(&mut h, "4-town");
         eprintln!("{kind:?}: laid away from the frames in {:.1?}", h.state().tools.path_preview.took);
         // Built: the very blocks shown.
-        let read = || crate::true_color::catalogue().map(|c| std::sync::Arc::as_ptr(&c) as usize);
-        let blocks = read();
         let shown = laid(h.state().tools.path_preview.world(&h.state().doc).expect("shown"));
         assert!(!shown.is_empty());
         key(&mut h, egui::Key::Enter);
         settle(&mut h);
         assert!(h.state().tools.road_draft.is_none() && !h.state().tools.path_preview.shows());
-        // (Another test may have read another version of the game meanwhile.)
+        // (Unless another test has read another version of the game since.)
         assert!(shown == laid(&h.state().doc.world) || read() != blocks, "{kind:?}: built as shown");
         assert_eq!(h.state().doc.history.undo_label(), Some("Path"));
         save(&mut h, "5-built");
