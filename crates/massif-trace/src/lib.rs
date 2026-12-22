@@ -514,3 +514,6 @@ impl Image {
         Self { size, seen, raw, direct, indirect, counts, smooth, colour, plain, shown: shown_views, settled, view: texture.create_view(&Default::default()), texture, bytes }
     }
 }
+
+#[cfg(test)]
+mod tests;
