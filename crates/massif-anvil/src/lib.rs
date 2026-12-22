@@ -6,6 +6,7 @@
 //! are built in parallel.
 
 pub mod chunk;
+pub mod estimate;
 pub mod export;
 pub mod extract;
 pub mod hooks;

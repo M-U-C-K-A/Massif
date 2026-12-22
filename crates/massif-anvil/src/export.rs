@@ -7,7 +7,7 @@ use crate::replace::Replacement;
 use crate::version::{Era, Target};
 use massif_core::TilePos;
 use massif_core::compose::TileStack;
-use massif_core::world::World;
+use massif_core::world::{Dimension, World};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -165,7 +165,7 @@ pub fn export(
 ) -> Result<ExportStats, ExportError> {
     let started = Instant::now();
     if dir_is_empty(dir)? {
-        return write_world(world, dir, options, progress, started);
+        return write_world(world, dir, options, progress, started, None);
     }
     if !options.overwrite {
         return Err(ExportError::Exists(dir.to_owned()));
@@ -177,7 +177,7 @@ pub fn export(
     };
     let replacement = Replacement::new(dir)?;
     let new = replacement.new_world();
-    let stats = write_world(world, &new, options, progress, started).map_err(kept)?;
+    let stats = write_world(world, &new, options, progress, started, None).map_err(kept)?;
     // The entities of the export before stood on its land.
     let folders = [options.target.region_dir().into(), entity_dir(&options.target).into()];
     replacement.finish(&folders).map_err(|f| if f.kept { kept(f.error.into()) } else { f.error.into() })?;
@@ -185,8 +185,28 @@ pub fn export(
     Ok(ExportStats { elapsed: started.elapsed(), ..stats })
 }
 
-/// Write the world to `dir`, new or empty.
-fn write_world(world: &World, dir: &Path, options: &ExportOptions, progress: &Progress, started: Instant) -> Result<ExportStats, ExportError> {
+/// The tiles an export of `dim` writes, by region file.
+pub(crate) fn tiles_by_region(dim: &Dimension, options: &ExportOptions) -> HashMap<(i32, i32), Vec<TilePos>> {
+    let mut regions: HashMap<(i32, i32), Vec<TilePos>> = HashMap::new();
+    let in_area = |p: TilePos| options.area.is_none_or(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.z >= lo.z && p.z <= hi.z);
+    let selected = options.selection_only.then_some(dim.selection.as_deref()).flatten();
+    let in_selection = |p: TilePos| selected.is_none_or(|s| s.tile(p).is_some());
+    for pos in dim.ground().positions().filter(|p| in_area(*p) && in_selection(*p)) {
+        let key = (
+            pos.x.div_euclid(TILES_PER_REGION),
+            pos.z.div_euclid(TILES_PER_REGION),
+        );
+        if options.regions.as_ref().is_none_or(|only| only.contains(&key)) {
+            regions.entry(key).or_default().push(pos);
+        }
+    }
+    regions
+}
+
+/// Write the world to `dir`, new or empty. With a `sample`, only those of its
+/// tiles, their water worked out on its own: to measure the export (see
+/// [`crate::estimate`]), not to play in.
+pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, progress: &Progress, started: Instant, sample: Option<&HashSet<TilePos>>) -> Result<ExportStats, ExportError> {
     // The streams painted are made into the land, its water and its bed's
     // terrain on a copy: the map keeps only their layer.
     let baked;
@@ -206,19 +226,11 @@ fn write_world(world: &World, dir: &Path, options: &ExportOptions, progress: &Pr
     let hooks = !options.hooks.is_empty() && options.target.era() == Era::Modern;
     ctx.round_water_up = hooks && options.hooks.round_water_up();
 
-    // Group the map's tiles by region file.
-    let mut regions: HashMap<(i32, i32), Vec<TilePos>> = HashMap::new();
-    let in_area = |p: TilePos| options.area.is_none_or(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.z >= lo.z && p.z <= hi.z);
-    let selected = options.selection_only.then_some(dim.selection.as_deref()).flatten();
-    let in_selection = |p: TilePos| selected.is_none_or(|s| s.tile(p).is_some());
-    for pos in dim.ground().positions().filter(|p| in_area(*p) && in_selection(*p)) {
-        let key = (
-            pos.x.div_euclid(TILES_PER_REGION),
-            pos.z.div_euclid(TILES_PER_REGION),
-        );
-        if options.regions.as_ref().is_none_or(|only| only.contains(&key)) {
-            regions.entry(key).or_default().push(pos);
-        }
+    // The map's tiles by region file.
+    let mut regions = tiles_by_region(dim, options);
+    if let Some(sample) = sample {
+        regions.values_mut().for_each(|tiles| tiles.retain(|p| sample.contains(p)));
+        regions.retain(|_, tiles| !tiles.is_empty());
     }
     if regions.is_empty() {
         return Err(ExportError::Empty);
@@ -230,9 +242,12 @@ fn write_world(world: &World, dir: &Path, options: &ExportOptions, progress: &Pr
     // that their water depends on (a test of a few tiles of a huge map
     // starts at once, and writes them as the whole map's export would).
     let steady = !world.meta.lava && std::env::var_os("MASSIF_NO_STEADY").is_none();
-    let part = options.area.is_some() || options.regions.is_some() || selected.is_some();
+    let selected = options.selection_only && dim.selection.is_some();
+    let part = options.area.is_some() || options.regions.is_some() || selected || sample.is_some();
     let around: Vec<TilePos> = if !steady {
         Vec::new()
+    } else if sample.is_some() {
+        regions.values().flatten().copied().collect()
     } else if part {
         let reach = massif_core::water::SEAM_ROUNDS;
         let ground = dim.ground();
