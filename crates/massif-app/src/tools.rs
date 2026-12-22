@@ -340,8 +340,8 @@ impl Tool {
             Tool::CaveBiome => tr!("Paint a biome at some heights only: between two heights, or above the ground, following it (a forest in the tree tops over a desert). Right button: rub it out."),
             Tool::Layer => tr!("Edit the map layer by layer: the map shows the blocks cut at a height (PageUp, PageDown), and the brush digs, fills with a block, pours water or lava, or paints a cave biome on that layer, or on the layers around it. Right button: fill back with the column's rock."),
             Tool::Combined => tr!("Paint several layers at once: a terrain, a biome, a ground cover, trees, pockets, each over its share. Right button: rub out what it paints."),
-            Tool::Structure => tr!("The game's structures, its villages among them, and your schematics: pick one and click on the map to place it. Right button: take it away. Custom villages are laid out in the Villages panel."),
-            Tool::Building => tr!("Selection for buildings alone: a click picks a house or a building of a village, drag it to move it; Shift R turns it, Delete takes it away; Tool Settings swaps it for another, draws it as it was, rerolls, locks it or opens it in the Building Designer."),
+            Tool::Structure => tr!("The game's structures, its villages among them, and your schematics: pick one and click on the map or in a 3D view to place it, in the blocks shown. R turns it. Right button: take it away. Custom villages are laid out in the Villages panel."),
+            Tool::Building => tr!("Selection for buildings alone: a click picks a house or a building of a village, drag it to move it; R turns it, Delete takes it away; Tool Settings swaps it for another, draws it as it was, rerolls, locks it or opens it in the Building Designer."),
             Tool::Village => tr!("Click in the selection: fill it with a village of a theme — the game's own, or a builder's pack. Its size follows the selection's."),
             Tool::AutoBiome => {
                 tr!("Sets the biome the land calls for: beach, forest, peaks…")
@@ -507,6 +507,21 @@ pub struct SavedZones {
 }
 
 impl ToolState {
+    /// The map as the views show it, with the path or the building in hand
+    /// in it; none when it is the map itself.
+    pub fn shown_world(&self, doc: &Document) -> Option<&massif_core::World> {
+        self.path_preview.world(doc).or_else(|| self.structure_ghost.world(doc))
+    }
+
+    /// Put it in the place of the map while a view reads it, or back.
+    pub fn swap_shown(&mut self, doc: &mut Document) {
+        if self.path_preview.world(doc).is_some() {
+            self.path_preview.swap(doc);
+        } else {
+            self.structure_ghost.swap(doc);
+        }
+    }
+
     /// Note a terrain picked, first among the recent ones.
     pub fn picked_terrain(&mut self, name: &str) {
         self.recent_terrains.retain(|n| !n.eq_ignore_ascii_case(name));
@@ -749,6 +764,9 @@ pub struct ToolState {
     /// The path being laid out, as it will be built.
     #[serde(skip)]
     pub path_preview: crate::path_preview::Preview,
+    /// What the Structures tool is about to do, as it will be.
+    #[serde(skip)]
+    pub structure_ghost: crate::structure_ghost::StructureGhost,
     /// What the last import of objects read.
     #[serde(skip)]
     pub objects_note: Option<String>,
@@ -1567,6 +1585,7 @@ impl Default for ToolState {
             road_draft: None,
             road_note: None,
             path_preview: Default::default(),
+            structure_ghost: Default::default(),
             objects_note: None,
             pattern: PatternSettings::default(),
             gradient: Default::default(),

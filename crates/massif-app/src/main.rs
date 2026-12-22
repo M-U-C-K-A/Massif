@@ -117,6 +117,8 @@ mod terrain_live;
 mod graph_areas;
 mod terrain;
 mod structure_tool;
+mod structure_hand;
+mod structure_ghost;
 mod building_tool;
 mod terrain_view;
 mod text_keys;

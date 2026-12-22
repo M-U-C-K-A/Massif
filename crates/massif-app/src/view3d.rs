@@ -8245,7 +8245,9 @@ impl View3d {
         use crate::tools::Use3d;
         let use3d = tools.in_3d_here();
         // The filters' eyedropper takes the click rather than the tool.
-        let sculpting = sculpt && drive.is_none() && use3d != Use3d::MapOnly && tools.filter_pick.is_none();
+        // The Structures tool places and moves by its own hand, as on the map.
+        let by_hand = input && drive.is_none() && crate::structure_hand::active_3d(tools, walking);
+        let sculpting = sculpt && drive.is_none() && use3d != Use3d::MapOnly && tools.filter_pick.is_none() && !by_hand;
         // The tools that shape matter in 3D sculpt this far at most; Paint
         // and the map's brushes go as wide as on the map.
         let in_3d = matches!(use3d, Use3d::Sculpt | Use3d::Smooth);
@@ -8268,13 +8270,14 @@ impl View3d {
         };
         // The Path tool takes hold of its path; the rest is the camera's.
         let paths = drive.is_none() && crate::path_3d::active(tools, walking);
-        let taken = if paths {
+        let taken = if paths || by_hand {
             let (reach, water, camera) = ((self.camera.distance as f64 + extent as f64) * 1.5, self.water, self.camera);
             let land = |doc: &Document, p: egui::Pos2| {
                 let (o, d) = camera_ray(&camera, rect, p);
                 zoom_point(doc.dimension(), o, d, reach, water)
             };
-            crate::path_3d::pointer(ui, &response, self.sight(rect), doc, tools, &land, &mut self.feedback)
+            let take = if by_hand { crate::structure_hand::pointer_3d } else { crate::path_3d::pointer };
+            take(ui, &response, self.sight(rect), doc, tools, &land, &mut self.feedback)
         } else {
             Default::default()
         };
@@ -8664,14 +8667,14 @@ impl View3d {
         };
         // (Steering the Render's path tracer only, nothing to build.)
         // (With the path being laid out, where there is one.)
-        tools.path_preview.swap(doc);
+        tools.swap_shown(doc);
         if draw && self.build_tiles(doc, budget, &mut renderer, ui.ctx()) {
             ui.ctx().request_repaint();
         }
         if draw && self.update_near(doc, &mut renderer, budget.is_zero(), ui.ctx()) {
             ui.ctx().request_repaint();
         }
-        tools.path_preview.swap(doc);
+        tools.swap_shown(doc);
 
         // ---- render ----------------------------------------------------------
         drop(section);
@@ -8896,6 +8899,14 @@ impl View3d {
                 self.seen = Some(sight);
             }
             crate::path_3d::draw(ui, &response, sight, doc, tools, &mut self.feedback);
+        }
+        if by_hand {
+            let sight = self.sight(rect);
+            #[cfg(test)]
+            {
+                self.seen = Some(sight);
+            }
+            crate::structure_hand::draw_3d(ui, sight, doc, tools);
         }
         if let Some(err) = &self.error {
             painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(13.0), pal.danger);

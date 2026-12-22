@@ -4833,7 +4833,7 @@ impl MassifApp {
                 }
                 Outcome::Failed(message) => {
                     if job.kind == jobs::JobKind::Structure {
-                        self.tools.structure.rt.done(None, Some(message.clone()));
+                        self.tools.structure.rt.done(Some(message.clone()));
                         self.tools.village.rt.done(Some(message.clone()));
                     }
                     self.after_save = None;
@@ -5101,38 +5101,13 @@ impl MassifApp {
                         self.dialog = Some(Dialog::ImportMask(Box::new(form)));
                     }
                 }
-                Outcome::Structure { built, at, replace, dim, recipe } => {
+                Outcome::Hand { laid, ask, dim } => {
                     if other_map || dim != self.doc.dim {
-                        self.tools.structure.rt.done(None, None);
+                        self.tools.structure.rt.done(None);
                         crate::sounds::play(Cue::Warning);
                         self.say(ctx, tr!("Structure: {meanwhile}, nothing was done", meanwhile), true, None);
                     } else {
-                        let mut built = *built;
-                        crate::structure_tool::colors_of(&mut built.structure, self.blocks.catalogue.as_deref());
-                        let s = &built.structure;
-                        let name = crate::i18n::tr_name(&s.name).to_owned();
-                        // A number of its own, whatever was placed meanwhile.
-                        let structures = &self.doc.world.dims[dim].structures;
-                        built.structure.id = massif_core::structures::next_id(structures);
-                        let id = built.structure.id;
-                        let replaced = replace.and_then(|r| structures.iter().position(|t| t.id == r));
-                        let _ = replaced;
-                        built.structure.recipe = Some(recipe.to_json());
-                        self.doc.history.begin(tr!("Place {name}", name = name.clone()), dim);
-                        crate::structure_tool::apply_placed(&mut self.doc.history.edit(&mut self.doc.world, 0), &mut built, replace);
-                        self.doc.commit();
-                        self.tools.structure.selected = Some(id);
-                        let s = &built.structure;
-                        let mut msg = tr!("{name} placed: {blocks} blocks, {chests} block entities, {entities} entities, y {y0}…{y1}, in {secs:.1} s", name, blocks = s.block_count(), chests = s.block_entities.len(), entities = s.entities.len(), y0 = s.min[1], y1 = s.max[1], secs);
-                        if !built.unknown.is_empty() {
-                            log::info!("structure {}: not known: {:?}", s.name, built.unknown);
-                        }
-                        if s.kind == "minecraft:ancient_city" {
-                            let shriekers: usize = s.sections.iter().map(|sec| sec.blocks.iter().filter(|b| s.palette[b.1 as usize].starts_with("minecraft:sculk_shrieker[can_summon=true")).count()).sum();
-                            msg.push_str(&tr!(", {shriekers} shriekers that call the warden", shriekers));
-                        }
-                        self.tools.structure.rt.done(Some((at.0, at.1, id)), Some(msg.clone()));
-                        self.say(ctx, msg, false, None);
+                        self.lay_by_hand(ctx, &laid, &ask, secs);
                     }
                 }
                 Outcome::Village { built, dim, replace, recipe, village, parts, remove } => {
@@ -5220,6 +5195,37 @@ impl MassifApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         self.go_on_after_save(ctx);
+    }
+
+    /// Write what the Structures tool worked out in the map, as one step to
+    /// undo, and select it.
+    fn lay_by_hand(&mut self, ctx: &egui::Context, laid: &massif_structures::hand::Laid, ask: &massif_structures::hand::Ask, secs: f32) {
+        use massif_structures::hand::Ask;
+        let dim = self.doc.dim;
+        self.doc.history.begin(crate::structure_hand::step_name(laid, ask), dim);
+        let ids = massif_structures::hand::apply(&mut self.doc.history.edit(&mut self.doc.world, 0), laid);
+        self.doc.commit();
+        // (The one clicked last stays first of those selected.)
+        let last = self.tools.structure.selected.filter(|i| ids.contains(i)).or(ids.first().copied());
+        self.tools.structure.selected = last;
+        self.tools.structure.group = ids.clone();
+        let msg = match (ask, laid.built.first()) {
+            (Ask::Change(..), _) | (_, None) => crate::structure_hand::step_name(laid, ask),
+            (_, Some(b)) => {
+                let s = &b.structure;
+                let mut msg = tr!("{name} placed: {blocks} blocks, {chests} block entities, {entities} entities, y {y0}…{y1}, in {secs:.1} s", name = crate::i18n::tr_name(&s.name).to_owned(), blocks = s.block_count(), chests = s.block_entities.len(), entities = s.entities.len(), y0 = s.min[1], y1 = s.max[1], secs);
+                if !b.unknown.is_empty() {
+                    log::info!("structure {}: not known: {:?}", s.name, b.unknown);
+                }
+                if s.kind == "minecraft:ancient_city" {
+                    let shriekers: usize = s.sections.iter().map(|sec| sec.blocks.iter().filter(|b| s.palette[b.1 as usize].starts_with("minecraft:sculk_shrieker[can_summon=true")).count()).sum();
+                    msg.push_str(&tr!(", {shriekers} shriekers that call the warden", shriekers));
+                }
+                msg
+            }
+        };
+        self.tools.structure.rt.done(Some(msg.clone()));
+        self.say(ctx, msg, false, None);
     }
 
     // ---------------------------------------------------------- shortcuts --
@@ -5372,6 +5378,15 @@ impl MassifApp {
         }
         if pressed(Action::TurnReset) {
             brush.rotation = 0.0;
+        }
+        // The structure in hand, or those selected, before the light: they
+        // share R.
+        let turns = [Action::ObjectTurn, Action::ObjectTurnBack].into_iter().any(|a| keymap::peek(ctx, a));
+        if turns && crate::structure_hand::takes_r(&self.tools) {
+            let _ = (pressed(Action::LightRight), pressed(Action::LightLeft));
+        }
+        if let Some(note) = crate::structure_hand::keys(ctx, &self.doc, &mut self.tools) {
+            self.say(ctx, note, false, None);
         }
         if pressed(Action::LightRight) {
             self.settings.light = (self.settings.light + 1) % 16;
@@ -7151,17 +7166,14 @@ impl MassifApp {
         // the interface's thread.
         if self.tools.tool == Tool::Structure || self.tools.structure.rt.is_busy() {
             self.tools.structure.rt.ensure_library(ctx, self.settings.minecraft_jar.clone(), self.settings.mod_jars.clone());
-            if let Some((recipe, replace, lib)) = self.tools.structure.rt.take_pending() {
-                let snapshot = self.doc.world.snapshot();
-                let list = &self.doc.dimension().structures;
-                let id = massif_core::structures::next_id(list);
-                let old = replace.and_then(|r| list.iter().position(|s| s.id == r)).map(|k| massif_core::structures::ground_back(list, k)).unwrap_or_default();
-                match (crate::structure_tool::request_of(&recipe, id), lib) {
-                    (Some(req), Some(lib)) => self.jobs.push(Job::structure(ctx, snapshot, self.doc.dim, lib, req, replace, old, recipe).on(self.doc.generation)),
-                    (None, _) if matches!(recipe, massif_structures::placed::Recipe::Schematic { .. }) => {
-                        self.jobs.push(Job::schematic(ctx, snapshot, self.doc.dim, id, replace, old, recipe).on(self.doc.generation));
+            if let Some((ask, lib)) = self.tools.structure.rt.take_pending() {
+                // Shown already: the very blocks shown.
+                match self.tools.structure_ghost.ready(&self.doc, &ask).cloned() {
+                    Some(laid) => {
+                        let secs = self.tools.structure_ghost.took.as_secs_f32();
+                        self.lay_by_hand(ctx, &laid, &ask, secs);
                     }
-                    _ => self.tools.structure.rt.done(None, Some(tr!("That structure is not known here").to_owned())),
+                    None => self.jobs.push(Job::hand(ctx, self.doc.world.snapshot(), self.doc.dim, lib, ask).on(self.doc.generation)),
                 }
             }
         }
@@ -9594,6 +9606,12 @@ impl MassifApp {
         // The path being laid out, as the map and the 3D views show it.
         let laying = self.tools.tool == Tool::Road;
         let drafted = self.tools.path_preview.tick(&self.doc, self.tools.road_draft.as_mut().filter(|_| laying), &self.tools.road, &ctx);
+        // What the Structures tool is about to do, the same.
+        self.tools.structure.rt.end_frame(ctx.input(|i| i.pointer.latest_pos()));
+        let want = crate::structure_hand::wanted(&self.doc, &self.tools);
+        let lib = self.tools.structure.rt.library();
+        let laid = self.tools.structure_ghost.tick(&self.doc, want, lib, &ctx);
+        let drafted: Vec<TilePos> = drafted.into_iter().chain(laid).collect();
         if !drafted.is_empty() {
             self.map_cache.invalidate(&drafted);
             for v in std::iter::once(&mut self.view3d).chain(&mut self.extra3d).chain([&mut self.sculpt3d]) {
@@ -10931,6 +10949,9 @@ mod populate_village_tests;
 #[path = "view3d_structure_shots.rs"]
 mod view3d_structure_shots;
 
+#[cfg(test)]
+#[path = "structure_hand_tests.rs"]
+mod structure_hand_tests;
 #[cfg(test)]
 #[path = "path_shots.rs"]
 mod path_shots;

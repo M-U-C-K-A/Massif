@@ -409,10 +409,10 @@ fn the_building_tool_changes_one_building() {
         _ => Vec::new(),
     };
     let piece = |h: &Harness<'_, MassifApp>| crate::building_tool::find(&h.state().doc, key).map(|(_, p)| p.clone());
-    // Shift R over the map: turned a quarter, about its middle.
+    // R over the map: turned a quarter, about its middle.
     h.event(egui::Event::PointerMoved(at));
     h.step();
-    h.key_press_modifiers(Modifiers::SHIFT, egui::Key::R);
+    h.key_press(egui::Key::R);
     h.run_steps(2);
     settle(&mut h, 120);
     assert_eq!(edits(&h).first().map(|e| e.turn), Some(1), "turned");
@@ -519,7 +519,8 @@ fn a_selected_village_keeps_the_frame_light() {
 
 /// Tool Settings ▸ Structures picks from cards, each the structure's
 /// picture over its name, the one in hand in the accent; R over the map
-/// turns the structure in hand a quarter, Shift R back (MASSIF_SNAPSHOT_DIR:
+/// turns the structure in hand a quarter, Shift R back; a search shows
+/// those it finds (MASSIF_SNAPSHOT_DIR:
 /// the cards light and dark, and the outline turned).
 #[test]
 fn the_structure_picker_shows_cards_and_r_turns() {
@@ -565,28 +566,32 @@ fn the_structure_picker_shows_cards_and_r_turns() {
         if theme == ThemeChoice::Light {
             continue;
         }
-        // Shift R over the map: a quarter clockwise, Alt Shift R back; R
-        // still turns the light.
+        // R over the map: a quarter clockwise, Shift R back, the light left
+        // as it is; with another tool R turns the light.
         h.state_mut().tools.structure.turn = Some(0);
         look(&mut h, 0.0, 0.0, 10.0);
         let at = map(&h).screen_of(0.0, 0.0);
         h.event(egui::Event::PointerMoved(at));
-        h.step();
+        h.run_steps(2);
         let light = h.state().settings.light;
-        h.key_press_modifiers(Modifiers::SHIFT, egui::Key::R);
-        h.run_steps(2);
-        assert_eq!(h.state().tools.structure.turn, Some(1), "turned clockwise");
-        h.key_press_modifiers(Modifiers::SHIFT, egui::Key::R);
-        h.run_steps(2);
-        assert_eq!(h.state().tools.structure.turn, Some(2));
-        assert_eq!(h.state().settings.light, light, "Shift R turns the structure, not the light");
-        h.key_press_modifiers(Modifiers::SHIFT | Modifiers::ALT, egui::Key::R);
-        h.run_steps(2);
-        assert_eq!(h.state().tools.structure.turn, Some(1), "Alt Shift R turns it back");
+        for (back, turn) in [(false, 1), (false, 2), (true, 1)] {
+            h.key_press_modifiers(if back { Modifiers::SHIFT } else { Modifiers::NONE }, egui::Key::R);
+            h.run_steps(2);
+            assert_eq!(h.state().tools.structure.turn, Some(turn), "turned");
+            assert_eq!(h.state().settings.light, light, "R turns the structure, not the light");
+        }
+        h.state_mut().tools.select(Tool::Raise);
         h.key_press(egui::Key::R);
         h.run_steps(2);
         assert_eq!(h.state().tools.structure.turn, Some(1), "R leaves the structure");
         assert_ne!(h.state().settings.light, light, "R turns the light");
+        h.state_mut().tools.select(Tool::Structure);
+        // Searched: the one found alone, its section folded or not.
+        h.state_mut().tools.structure.search = "igl".into();
+        h.run_steps(4);
+        assert!(h.query_by_label("Igloo").is_some() && h.query_by_label("Witch hut").is_none(), "the one searched for alone");
+        h.state_mut().tools.structure.search.clear();
+        h.run_steps(2);
         settle(&mut h, 30);
         if let Some(dir) = &dir {
             h.render().unwrap().save(dir.join(format!("structure-turned-{tag}-{ppp}x.png"))).unwrap();

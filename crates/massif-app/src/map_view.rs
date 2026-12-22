@@ -1856,7 +1856,20 @@ impl MapView {
                 // steps of a village laid out with the Structures tool.
                 if let Some(p) = pointer {
                     let screen = |a: f64, b: f64| self.to_screen(canvas, a, b);
-                    *feedback = crate::settlements_ui::press(doc, tools, (x, z), p, &screen, modifiers.shift || modifiers.command, secondary).or(feedback.take());
+                    // The box round buildings placed by hand, or ⇧ and one
+                    // more of them, first.
+                    let flat = |q: (f32, f32), _: f32| Some(screen(q.0 as f64, q.1 as f64));
+                    let ours = if secondary || tools.tool != Tool::Selection || crate::structure_hand::group(doc, tools).is_empty() {
+                        None
+                    } else {
+                        let more = crate::structure_hand::hit(doc, bx, bz).filter(|_| modifiers.shift);
+                        crate::structure_hand::press(doc, tools, (x, z), p, &flat, more, modifiers.shift)
+                    };
+                    let note = match ours {
+                        Some(note) => note,
+                        None => crate::settlements_ui::press(doc, tools, (x, z), p, &screen, modifiers.shift || modifiers.command, secondary),
+                    };
+                    *feedback = note.or(feedback.take());
                 }
             } else if tools.tool.is_select() {
                 let op = crate::select::combine_of(modifiers, secondary, tools.select_mode);
@@ -1875,7 +1888,7 @@ impl MapView {
                 // on free land.
                 if let Some(p) = pointer {
                     let screen = |q: (f32, f32)| self.to_screen(canvas, q.0 as f64, q.1 as f64);
-                    *feedback = crate::structure_tool::press(doc, tools, (x, z), p, &screen).or(feedback.take());
+                    *feedback = crate::structure_tool::press(doc, tools, (x, z), p, &screen, modifiers.shift).or(feedback.take());
                 }
             } else if tools.tool.is_click() {
                 *feedback = tools::click(doc, tools, bx, bz, inverse);
@@ -1903,26 +1916,22 @@ impl MapView {
             && ui.ctx().memory(|m| m.focused().is_none())
             && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
         {
-            *feedback = crate::structure_tool::remove(doc, tools, id).or(feedback.take());
+            let note = if crate::structure_hand::group(doc, tools).is_empty() { crate::structure_tool::remove(doc, tools, id) } else { crate::structure_hand::remove(doc, tools) };
+            *feedback = note.or(feedback.take());
         }
-        // Shift R over the map turns the structure in hand, or the building
-        // selected, a quarter clockwise; Alt Shift R the other way. A
-        // structure's outline turns at once, and Turn with it.
-        // With the Selection tool, only for a building of a structure
-        // selected: else Shift R is the settlements'.
-        if response.hovered() && (matches!(tools.tool, Tool::Structure | Tool::Building) || tools.tool == Tool::Selection && tools.building.selected.is_some()) {
-            let ctx = ui.ctx().clone();
-            let turns = if crate::keymap::take(&ctx, crate::keymap::Action::ObjectTurn).is_some() {
+        // R over the map turns the building of a village selected a quarter
+        // clockwise, Shift R the other way. (The structure in hand and those
+        // placed by hand: see `structure_hand::keys`.)
+        if response.hovered() && matches!(tools.tool, Tool::Building | Tool::Selection) && let Some(key) = tools.building.selected {
+            use crate::keymap::{Action, take};
+            let turns = if take(ui.ctx(), Action::ObjectTurn).is_some() {
                 1
-            } else if crate::keymap::take(&ctx, crate::keymap::Action::ObjectTurnBack).is_some() {
+            } else if take(ui.ctx(), Action::ObjectTurnBack).is_some() {
                 3
             } else {
                 0
             };
-            if turns > 0 && tools.tool == Tool::Structure && tools.structure.selected.is_none() {
-                tools.structure.turn = Some((tools.structure.turn.unwrap_or(0) + turns) % 4);
-                ctx.request_repaint();
-            } else if turns > 0 && matches!(tools.tool, Tool::Building | Tool::Selection) && let Some(key) = tools.building.selected {
+            if turns > 0 {
                 *feedback = crate::building_tool::turn_by(doc, tools, key, turns).or(feedback.take());
             }
         }
@@ -2306,13 +2315,14 @@ impl MapView {
             if keys.len() <= 4096 {
                 // While the view moves, less of each frame goes to drawing
                 // more of the map (the coarser images stand in): it keeps
-                // up with the hand.
-                if self.last_view != (self.center, self.zoom) || response.dragged() {
+                // up with the hand. (A building carried does not move it, and
+                // the 3D views beside follow it.)
+                if self.last_view != (self.center, self.zoom) || (response.dragged() && tools.structure.rt.gesture().is_none()) {
                     crate::map_render::mark_moving(ui.ctx());
                 }
                 self.last_view = (self.center, self.zoom);
                 let budget = Duration::from_millis(if crate::map_render::moved_lately(ui.ctx()) { 5 } else { 12 });
-                let more = cache.update(ui.ctx(), tools.path_preview.world(doc).map_or(dim, |w| &w.dims[doc.dim]), &doc.world.registry, doc.world.meta.sea_level as f32, style, &keys, budget);
+                let more = cache.update(ui.ctx(), tools.shown_world(doc).map_or(dim, |w| &w.dims[doc.dim]), &doc.world.registry, doc.world.meta.sea_level as f32, style, &keys, budget);
                 if more {
                     ui.ctx().request_repaint();
                 }
@@ -2616,6 +2626,9 @@ impl MapView {
             // No structure in hand to place while selecting or laying a
             // village out.
             let hover = pointer.filter(|_| response.hovered() && tools.tool != Tool::Selection && !crate::settlements_ui::laying(tools)).map(|p| self.to_world(canvas, p)).map(|(x, z)| (x.floor() as i32, z.floor() as i32));
+            if tools.tool == Tool::Structure && hover.is_some() {
+                tools.structure.rt.hover(hover.filter(|&(x, z)| crate::structure_tool::hit(doc, None, x, z).is_none()));
+            }
             crate::structure_tool::draw(ui.ctx(), &painter, canvas, &screen, self.zoom, hover, doc, tools);
             if hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

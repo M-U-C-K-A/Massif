@@ -499,6 +499,12 @@ impl Action {
         }
     }
 
+    /// Whether it leaves the keys it shares with `to` to it, when that one
+    /// has something to act on: the light, to the structure in hand.
+    fn gives_way(self, to: Action) -> bool {
+        matches!((self, to), (Action::LightRight | Action::LightLeft, Action::ObjectTurn | Action::ObjectTurnBack))
+    }
+
     pub fn kind(self) -> Kind {
         use Action::*;
         match self {
@@ -670,8 +676,8 @@ impl Action {
             Turn90 => vec![alt(Key::Num9)],
             LightRight => vec![k(Key::R)],
             LightLeft => vec![k(Key::L)],
-            ObjectTurn => vec![Chord::with(Mods::SHIFT, Key::R)],
-            ObjectTurnBack => vec![Chord::with(Mods { alt: true, shift: true, ..Mods::NONE }, Key::R)],
+            ObjectTurn => vec![k(Key::R)],
+            ObjectTurnBack => vec![Chord::with(Mods::SHIFT, Key::R), Chord::with(Mods { alt: true, shift: true, ..Mods::NONE }, Key::R)],
             Pan => vec![k(Key::Space)],
             SelectAll => vec![c(Key::A)],
             Deselect => vec![c(Key::D)],
@@ -839,7 +845,7 @@ impl Keymap {
 
     /// The other actions `chord` is a key of where `action` listens.
     pub fn clashes(&self, action: Action, chord: &Chord) -> Vec<Action> {
-        self.keys.iter().filter(|(a, chords)| *a != action && a.scope().meets(action.scope()) && chords.contains(chord)).map(|(a, _)| *a).collect()
+        self.keys.iter().filter(|(a, chords)| *a != action && a.scope().meets(action.scope()) && !a.gives_way(action) && !action.gives_way(*a) && chords.contains(chord)).map(|(a, _)| *a).collect()
     }
 
     /// The actions a key press does: those bound exactly to it, else to it
@@ -1034,7 +1040,8 @@ mod tests {
         assert_eq!(ids(Action::Intensity(10)), ["0"]);
         assert_eq!(ids(Action::TurnLeft), ["OpenBracket", "Alt+Minus"]);
         assert_eq!(ids(Action::LightRight), ["R"]);
-        assert_eq!(ids(Action::ObjectTurn), ["Shift+R"]);
+        assert_eq!(ids(Action::ObjectTurn), ["R"]);
+        assert_eq!(ids(Action::ObjectTurnBack), ["Shift+R", "Alt+Shift+R"]);
         assert_eq!(ids(Action::Pan), ["Space"]);
         assert_eq!(ids(Action::SelectAdd), ["Shift", "Cmd"]);
         assert_eq!(ids(Action::FlyUp), ["E", "PageUp"]);

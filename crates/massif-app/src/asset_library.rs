@@ -66,6 +66,14 @@ struct Card {
     size: String,
     /// A node type its Open button opens for editing.
     open: Option<String>,
+    /// A structure a click on the card takes in hand.
+    pick: Option<crate::structure_tool::Pick>,
+}
+
+/// What was clicked on a card.
+enum Clicked {
+    Open(String),
+    Pick(crate::structure_tool::Pick),
 }
 
 /// A category as the library shows it.
@@ -94,12 +102,26 @@ pub fn panel(ui: &mut Ui, tools: &mut ToolState, brushes: &mut BrushLibrary, reg
     hint(ui, tr!("Drag a category's title, or use the menu beside it, to order, hide or rename it: the Brushes panel, the Structure tool and the Node Library show them so."));
     ui.add_space(4.0);
     let tab = tools.library_tab;
-    let cats = match tab {
+    if tab == Tab::Structures {
+        crate::widgets::search(ui, &mut tools.structure.search, tr!("Search structures"), f32::INFINITY);
+        ui.add_space(4.0);
+    }
+    let query = if tab == Tab::Structures { tools.structure.search.trim().to_owned() } else { String::new() };
+    let mut cats = match tab {
         Tab::Brushes => brush_cards(ui, brushes),
         Tab::Structures => structure_cards(ui.ctx(), tools.structure.rt.library(), catalogue),
         Tab::Trees => tree_cards(reg, packs),
         Tab::Nodes | Tab::Villages => node_cards(ui.ctx(), terrain),
     };
+    if !query.is_empty() {
+        for c in &mut cats {
+            c.cards.retain(|k| crate::structure_tool::answers(&query, &[&k.name, &c.title]));
+        }
+        cats.retain(|c| !c.cards.is_empty());
+        if cats.is_empty() {
+            hint(ui, tr!("Nothing by that name."));
+        }
+    }
     let prefs: &mut SectionPrefs = match tab {
         Tab::Brushes => &mut tools.brush_sections,
         Tab::Structures => &mut tools.structure_sections,
@@ -114,13 +136,13 @@ pub fn panel(ui: &mut Ui, tools: &mut ToolState, brushes: &mut BrushLibrary, reg
         Tab::Trees => "library trees",
         Tab::Nodes | Tab::Villages => "library nodes",
     };
-    let (mut moved, mut note, mut open) = (None, None, None);
+    let (mut moved, mut note, mut open, mut pick) = (None, None, None, None);
     for (at, key) in shown.iter().enumerate() {
         let Some(cat) = cats.iter().find(|c| c.key == *key) else { continue };
         // A pack of nodes is renamed here only: its package keeps its name.
         let aliased = tab == Tab::Nodes;
         let title = prefs.title_of(key, &cat.title);
-        let h = Header { key, icon: cat.icon, title: &title, count: cat.cards.len(), renamable: cat.own.is_some() || aliased, deletable: cat.own.is_some(), arrange: true };
+        let h = Header { key, icon: cat.icon, title: &title, count: cat.cards.len(), renamable: cat.own.is_some() || aliased, deletable: cat.own.is_some(), arrange: query.is_empty() };
         match header(ui, list, &h, at, shown.len(), prefs) {
             Action::Move { from, to } => moved = Some((from, to)),
             Action::Renamed(name) if aliased => {
@@ -130,13 +152,15 @@ pub fn panel(ui: &mut Ui, tools: &mut ToolState, brushes: &mut BrushLibrary, reg
             Action::Delete => note = cat.own.as_ref().map(|dir| delete(tab, brushes, dir)),
             Action::None => {}
         }
-        if !prefs.is_open(key) {
+        if !prefs.is_open(key) && query.is_empty() {
             continue;
         }
         let pal = Palette::of(ui);
         ui.label(RichText::new(cat.source.label()).size(11.0).color(pal.weak));
-        if let Some(kind) = cards(ui, &cat.cards) {
-            open = Some(kind);
+        match cards(ui, &cat.cards) {
+            Some(Clicked::Open(kind)) => open = Some(kind),
+            Some(Clicked::Pick(p)) => pick = Some(p),
+            None => {}
         }
     }
 
@@ -152,6 +176,12 @@ pub fn panel(ui: &mut Ui, tools: &mut ToolState, brushes: &mut BrushLibrary, reg
             Err(e) => e,
         });
     }
+    // In hand: the Structures tool places it at the next click on the map.
+    if let Some(p) = pick {
+        tools.select(crate::tools::Tool::Structure);
+        crate::structure_tool::take_in_hand(tools, p);
+        return Some(tr!("In hand: click on the map or in a 3D view to place it, R turns it.").to_owned());
+    }
     if note.is_some() {
         brushes.load_in_background(ui.ctx());
         crate::structure_tool::refresh_list();
@@ -160,7 +190,7 @@ pub fn panel(ui: &mut Ui, tools: &mut ToolState, brushes: &mut BrushLibrary, reg
 }
 
 /// The cards of a category, in rows.
-fn cards(ui: &mut Ui, cards: &[Card]) -> Option<String> {
+fn cards(ui: &mut Ui, cards: &[Card]) -> Option<Clicked> {
     let pal = Palette::of(ui);
     // As many cards to a row as the panel's width holds.
     const CARD: f32 = 96.0 + 2.0 * 6.0;
@@ -178,10 +208,11 @@ fn cards(ui: &mut Ui, cards: &[Card]) -> Option<String> {
     open
 }
 
-fn row_of(ui: &mut Ui, cards: &[Card], pal: &Palette) -> Option<String> {
+fn row_of(ui: &mut Ui, cards: &[Card], pal: &Palette) -> Option<Clicked> {
     let mut open = None;
     for c in cards {
-        egui::Frame::new().fill(pal.header).corner_radius(theme::TILE_RADIUS).inner_margin(6.0).show(ui, |ui| {
+        let back = ui.painter().add(egui::Shape::Noop);
+        let card = egui::Frame::new().inner_margin(6.0).show(ui, |ui| {
             ui.set_width(96.0);
             ui.vertical_centered(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), egui::Sense::hover());
@@ -198,10 +229,23 @@ fn row_of(ui: &mut Ui, cards: &[Card], pal: &Palette) -> Option<String> {
                 if let Some(kind) = &c.open
                     && crate::widgets::button(ui, tr!("Open")).clicked()
                 {
-                    open = Some(kind.clone());
+                    open = Some(Clicked::Open(kind.clone()));
                 }
             });
         });
+        let rect = card.response.rect;
+        let mut fill = pal.header;
+        if let Some(pick) = &c.pick {
+            let r = ui.interact(rect, card.response.id.with("pick"), egui::Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &c.name));
+            if r.hovered() {
+                fill = theme::mix(pal.header, pal.text, 0.05);
+            }
+            if r.clicked() {
+                open = Some(Clicked::Pick(pick.clone()));
+            }
+        }
+        ui.painter().set(back, egui::Shape::rect_filled(rect, theme::TILE_RADIUS, fill));
     }
     open
 }
@@ -221,7 +265,7 @@ fn brush_cards(ui: &Ui, library: &mut BrushLibrary) -> Vec<Category> {
                         Some(m) => format!("{} × {} px", m.width, m.height),
                         None => tr!("Drawn").to_owned(),
                     };
-                    Card { picture: library.thumbnail(&ctx, source, dark), icon: Icon::Brush, name: name.clone(), size, open: None }
+                    Card { picture: library.thumbnail(&ctx, source, dark), icon: Icon::Brush, name: name.clone(), size, open: None, pick: None }
                 })
                 .collect();
             let own = c.dir.as_ref().map(|d| d.0.clone()).filter(|d| own_dirs.contains(d));
@@ -248,7 +292,12 @@ fn structure_cards(ctx: &egui::Context, library: Option<std::sync::Arc<massif_st
                     let picture = ours.and_then(|lib| picture(ctx, &format!("game:{version}:{}", k.id), || Some(Subject::Game { kind: k, library: lib.clone() }), catalogue.clone())).or_else(|| ours.is_none().then(|| crate::structure_pictures::bundled(ctx, k.id)).flatten());
                     (k, picture)
                 })
-                .map(|(k, picture)| Card { picture, icon: Icon::Castle, name: crate::i18n::tr_name(k.name).to_owned(), size: tr!("Assembled by the game").to_owned(), open: None }).collect();
+                .map(|(k, picture)| {
+                    // (Not one the game chosen is too old for.)
+                    let there = library.as_ref().is_none_or(|l| massif_structures::vanilla::in_game(l, k));
+                    Card { picture, icon: Icon::Castle, name: crate::i18n::tr_name(k.name).to_owned(), size: tr!("Assembled by the game").to_owned(), open: None, pick: there.then_some(crate::structure_tool::Pick::Game(k.id)) }
+                })
+                .collect();
             for f in &s.files {
                 let size = match crate::structure_tool::schematic_def(f) {
                     Ok(d) => format!("{} × {} × {}", d.size[0], d.size[2], d.size[1]),
@@ -256,7 +305,7 @@ fn structure_cards(ctx: &egui::Context, library: Option<std::sync::Arc<massif_st
                 };
                 let stamp = std::fs::metadata(f).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
                 let picture = picture(ctx, &format!("file:{}:{stamp}", f.display()), || Some(Subject::File(f.clone())), catalogue.clone());
-                cards.push(Card { picture, icon: Icon::Box, name: crate::structure_tool::schematic_name(f), size, open: None });
+                cards.push(Card { picture, icon: Icon::Box, name: crate::structure_tool::schematic_name(f), size, open: None, pick: Some(crate::structure_tool::Pick::File(f.clone())) });
             }
             let source = if s.key.starts_with("game:") {
                 Source::BuiltIn
@@ -272,14 +321,14 @@ fn structure_cards(ctx: &egui::Context, library: Option<std::sync::Arc<massif_st
 
 fn tree_cards(reg: &massif_core::registry::Registry, packs: &mut crate::pack_share::PackLibrary) -> Vec<Category> {
     let mut out = Vec::new();
-    let layers: Vec<Card> = reg.object_layers.iter().map(|l| Card { picture: None, icon: Icon::TreePine, name: l.name.clone(), size: crate::i18n::fill(tr!("{n} objects"), &[("n", &l.objects.len())]), open: None }).collect();
+    let layers: Vec<Card> = reg.object_layers.iter().map(|l| Card { picture: None, icon: Icon::TreePine, name: l.name.clone(), size: crate::i18n::fill(tr!("{n} objects"), &[("n", &l.objects.len())]), open: None, pick: None }).collect();
     out.push(Category { key: "map".into(), icon: Icon::Map, title: tr!("This map").to_owned(), source: Source::Map, cards: layers, own: None });
     packs.ensure_loaded();
     for p in &packs.packs {
         if p.pack.content.object_layers.is_empty() {
             continue;
         }
-        let cards = p.pack.content.object_layers.iter().map(|l| Card { picture: None, icon: Icon::TreePine, name: l.name.clone(), size: crate::i18n::fill(tr!("{n} objects"), &[("n", &l.objects.len())]), open: None }).collect();
+        let cards = p.pack.content.object_layers.iter().map(|l| Card { picture: None, icon: Icon::TreePine, name: l.name.clone(), size: crate::i18n::fill(tr!("{n} objects"), &[("n", &l.objects.len())]), open: None, pick: None }).collect();
         let source = if crate::workshop::is_installed_file(&p.file) { Source::Workshop { id: String::new(), name: p.pack.name.clone() } } else { Source::Folder(p.file.clone()) };
         out.push(Category { key: format!("pack:{}", p.file.display()), icon: Icon::Package, title: p.pack.name.clone(), source, cards, own: None });
     }
@@ -302,7 +351,7 @@ fn node_cards(ctx: &egui::Context, terrain: &crate::terrain::TerrainPanel) -> Ve
                         false => n.picture.as_deref().and_then(|p| crate::terrain::library::custom_picture(ctx, p)),
                     }
                     .map(|t| t.id());
-                    Card { picture, icon: Icon::Boxes, name: n.label.clone(), size: n.summary.clone(), open: Some(n.kind.clone()) }
+                    Card { picture, icon: Icon::Boxes, name: n.label.clone(), size: n.summary.clone(), open: Some(n.kind.clone()), pick: None }
                 })
                 .collect();
             let source = match &g.package {
@@ -388,7 +437,7 @@ fn villages_tab(ui: &mut Ui) {
         if entries.is_empty() {
             hint(ui, tr!("None installed yet."));
         }
-        let list: Vec<Card> = entries.into_iter().map(|e| Card { picture: None, icon: e.icon, name: e.name, size: e.detail, open: None }).collect();
+        let list: Vec<Card> = entries.into_iter().map(|e| Card { picture: None, icon: e.icon, name: e.name, size: e.detail, open: None, pick: None }).collect();
         let _ = cards(ui, &list);
         ui.add_space(6.0);
     }

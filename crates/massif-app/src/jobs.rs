@@ -170,17 +170,13 @@ pub enum Outcome {
         tiles: usize,
         bytes: u64,
     },
-    /// One of the game's structures assembled on a copy of the map, to
-    /// place in one undoable step, where it was clicked (in the place of
-    /// structure `replace`, drawn again).
-    Structure {
-        built: Box<massif_structures::vanilla::Built>,
-        at: (i32, i32),
-        replace: Option<u32>,
+    /// What the Structures tool was asked for, worked out on a copy of the
+    /// map, to write in one undoable step.
+    Hand {
+        laid: Box<massif_structures::hand::Laid>,
+        ask: massif_structures::hand::Ask,
         /// The dimension it was worked out on.
         dim: usize,
-        /// How to make it again.
-        recipe: massif_structures::placed::Recipe,
     },
     /// A village built on a copy of the map, to place in one undoable
     /// step, in place of `replace` if given.
@@ -954,41 +950,27 @@ impl Job {
         })
     }
 
-    /// The structure `req` asks for, assembled on dimension `dim` of a
-    /// snapshot of the document from the game's files `lib`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn structure(ctx: &egui::Context, snapshot: World, dim: usize, lib: Arc<massif_structures::Library>, req: massif_structures::vanilla::Request, replace: Option<u32>, old_ground: Vec<(i32, i32, f32)>, recipe: massif_structures::placed::Recipe) -> Job {
-        let label = tr!("Assembling {name}", name = crate::i18n::tr_name(req.kind.name));
-        Job::spawn(JobKind::Structure, label, None, ctx, move || {
-            let map = massif_structures::ground::MapGround::new(&snapshot, dim);
-            // The land the one replaced levelled, as it was before.
-            let ground = massif_structures::vanilla::Adapted { inner: &map, heights: old_ground.iter().map(|&(x, z, h)| ((x, z), h.round() as i32)).collect() };
-            match massif_structures::vanilla::build(&lib, &ground, &req) {
-                Ok(built) => Outcome::Structure { built: Box::new(built), at: (req.at[0], req.at[2]), replace, dim, recipe },
-                Err(e) => Outcome::Failed(tr!("{name} could not be placed: {e}", name = crate::i18n::tr_name(req.kind.name), e)),
-            }
-        })
-    }
-
-    /// A schematic placed by the Structure tool (`recipe`, numbered `id`)
-    /// on dimension `dim` of a snapshot of the document.
-    #[allow(clippy::too_many_arguments)]
-    pub fn schematic(ctx: &egui::Context, snapshot: World, dim: usize, id: u32, replace: Option<u32>, old_ground: Vec<(i32, i32, f32)>, recipe: massif_structures::placed::Recipe) -> Job {
-        let massif_structures::placed::Recipe::Schematic { file, at, turn, seed, flatten } = recipe.clone() else { unreachable!("schematics only") };
-        let file = std::path::PathBuf::from(file);
-        let name = crate::structure_tool::schematic_name(&file);
-        Job::spawn(JobKind::Structure, tr!("Placing {name}", name = name.as_str()), None, ctx, move || {
-            let def = match crate::structure_tool::schematic_def(&file) {
-                Ok(d) => d,
-                Err(e) => return Outcome::Failed(tr!("{name} could not be placed: {e}", name = name.as_str(), e)),
-            };
-            let map = massif_structures::ground::MapGround::new(&snapshot, dim);
-            let ground = massif_structures::vanilla::Adapted { inner: &map, heights: old_ground.iter().map(|&(x, z, h)| ((x, z), h.round() as i32)).collect() };
-            let turn = crate::structure_tool::schematic_turn(turn, seed);
-            match massif_structures::schematic::build(&def, &ground, [at[0], at[2]], turn, flatten, id, seed, 0) {
-                Ok(built) => Outcome::Structure { built: Box::new(built), at: (at[0], at[2]), replace, dim, recipe },
-                Err(e) => Outcome::Failed(tr!("{name} could not be placed: {e}", name = name.as_str(), e)),
-            }
+    /// What the Structures tool asks for, worked out on dimension `dim` of a
+    /// snapshot of the document (`lib`: the game's files, for its own
+    /// structures).
+    pub fn hand(ctx: &egui::Context, snapshot: World, dim: usize, lib: Option<Arc<massif_structures::Library>>, ask: massif_structures::hand::Ask) -> Job {
+        use massif_structures::placed::Recipe;
+        let name = match ask.recipe() {
+            Some(Recipe::Game { kind, .. }) => massif_structures::vanilla::kind(kind).map(|k| crate::i18n::tr_name(k.name).to_owned()),
+            Some(Recipe::Schematic { file, .. }) => Some(crate::structure_tool::schematic_name(std::path::Path::new(file))),
+            _ => None,
+        };
+        let label = match &name {
+            Some(name) if ask.needs_game() => tr!("Assembling {name}", name),
+            Some(name) => tr!("Placing {name}", name),
+            None => tr!("Placing the buildings").to_owned(),
+        };
+        Job::spawn(JobKind::Structure, label, None, ctx, move || match crate::structure_ghost::lay(lib.as_deref(), &snapshot, dim, &ask) {
+            Ok(laid) => Outcome::Hand { laid: Box::new(laid), ask, dim },
+            Err(e) => Outcome::Failed(match name {
+                Some(name) => tr!("{name} could not be placed: {e}", name, e),
+                None => tr!("The buildings could not be placed: {e}", e),
+            }),
         })
     }
 

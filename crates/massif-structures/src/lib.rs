@@ -19,6 +19,7 @@ pub mod code;
 pub mod features;
 pub mod geom;
 pub mod ground;
+pub mod hand;
 pub mod jigsaw;
 pub mod library;
 pub mod nbt;

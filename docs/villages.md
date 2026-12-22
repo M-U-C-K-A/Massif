@@ -206,7 +206,7 @@ The **Building** tool, beside Structures in the Décor row, is Selection
 for buildings alone: a click picks a house or a building of a village
 (never a road, a village or a structure), and Tool Settings shows what
 Selection shows for it (**Another building**, **As drawn**, **Reroll**,
-**Locked**, **Building Designer…**); **Shift R** turns it and **Delete**
+**Locked**, **Building Designer…**); **R** turns it and **Delete**
 takes it away. Selection still selects anything.
 
 ### Selection: one piece, or the whole
@@ -230,9 +230,9 @@ takes it away. Selection still selects anything.
   Let go, it is built again where it now is, and the gesture and the
   building again are one step to undo. Its houses moved by hand are built
   again with it when it is grown or turned (those locked stay).
-- **R** (or **Shift R**) turns the selection a quarter, a village selected
-  as the round handle does; **⌘C** / **⌘V** copy and paste it; **Delete**
-  deletes it; **Escape** lets it go.
+- **R** turns the selection a quarter (**Shift R** the other way), a village
+  selected as the round handle does; **⌘C** / **⌘V** copy and paste it;
+  **Delete** deletes it; **Escape** lets it go.
 - With one house selected, Tool Settings shows its name, type, seed
   (**Reroll** draws another), **Locked** and **Building Designer…**; one
   building of a game village shows **Another building**, the variants of

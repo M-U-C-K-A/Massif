@@ -23,9 +23,9 @@ the game does. Nothing of Minecraft ships with Massif.
    `structures` folder, each folder in it a section). The **Asset Library**
    (its Structures tab) puts the sections in your order and hides those
    you do not want; a click on a title folds one. A schematic is centred on the click, its bottom layer set
-   into the ground, turned by **Turn**, the land under it levelled with
-   **Flatten the land under it**.
-3. On the map:
+   into the ground, turned by **Turn**. **Search** finds one by
+   its name in every section.
+3. On the map or in a 3D view:
    - **click** to place it there — a village of the size chosen, centred on
      the click;
    - or, for a village, **drag a rectangle**: the village fills it.
@@ -34,13 +34,31 @@ the game does. Nothing of Minecraft ships with Massif.
 
 No selection is needed. Each placement is one step to undo.
 
+Before you click, the structure stands under the pointer in its own blocks,
+on the land as it will be: the click places exactly those. (One that goes
+under the ground shows its outline alone.) **R** turns it a quarter
+clockwise, **Shift R** the other way; with any other tool **R** turns the
+map's light, as before. **Mirror it** swaps its east and west.
+
+**The land under it** says how it stands:
+
+- **Flatten**: the land is raised or cut to its floor, sloping back round it;
+- **Foundation**: the land stays, and walls go down from the building to
+  it, of its own stone or of the block picked; what would come in through
+  its floor is cut;
+- **Leave as is**: the land stays as it is.
+
+A click on a card of the **Asset Library**'s Structures tab takes that one
+in hand too.
+
 ## Changing one placed
 
 Click a village or a structure placed: it is **selected** — its outline
 in the accent colour, a village's four corners as handles — and its
 settings show under **Selected** in Tool Settings.
 
-- **Drag it** to move it: it is built again where you let go.
+- **Drag it** to move it: a village is built again where you let go;
+  another keeps its very blocks (see below).
 - **Drag a village's corner** to resize it: it is built again over the new
   rectangle at the same density, with more houses over more land and fewer
   over less.
@@ -49,7 +67,7 @@ settings show under **Selected** in Tool Settings.
   you stop changing them.
 - Click another **theme** in the Villages list while a village is selected:
   it is built again of that theme, in its place.
-- **Draw it again** (a structure of the game's) puts another draw in its
+- **Draw it again** puts another draw in its
   place.
 - **Take it away**, or a right-click on it, removes it.
 
@@ -67,10 +85,42 @@ Villages and structures placed before 1.2 can be taken away but not moved
 | **Height** | For those placed at a depth (Ancient City, Trial Chambers, stronghold): the height of their start, the game's by default — an Ancient City's halls then lie between y −52 and y −22. |
 | **Turn** | Any (drawn), or a quarter turn of your choice. |
 | **Draw** | The draw it is assembled from: the same draw at the same place gives the same structure. The dice button draws another. |
-| **Flatten the land under its buildings** | Outposts, temples, igloos: the land under each building is raised or cut to its floor. |
+| **Flatten the land under its buildings** | The game's villages: the land under each building is raised or cut to its floor. |
 
 The **Placed** list names every structure on the map, with where it is; a
 click on one selects it.
+
+### Several at once
+
+Those placed by hand, the game's structures and your schematics alike, are
+moved about as blocks: each keeps every block it has, its chests, its signs
+and its creatures. (Villages follow the land house by house, and are built
+again instead.)
+
+- **Shift+click** takes one more, or lets one go; **Shift+drag** over free
+  land takes those the rectangle touches. On the map and in the 3D views,
+  with **Structures** or, on the map, **Selection**.
+- A box stands round them. **Drag** one of them to move them all, the
+  **round handle** to turn them by quarter turns about their middle, a
+  **corner** to spread them or bring them closer. While you drag, they show
+  where they go in their own blocks; let go, they are left as shown.
+- **R** and **Shift R** turn them, with the pointer over one of them or off
+  the map; over free land R turns the one in hand. Pressed again before the
+  pointer moves, R goes on turning them.
+- In Tool Settings: **Turn**, **Mirror**, **Duplicate**; **Height**, a block
+  up or down, and **On the ground**, which puts each back on the land as it
+  now is under it; **The land under it**, as for a new one.
+- **Delete**, or **Take them away**, takes them all away, and the land they
+  levelled is given back.
+
+Each is one step to undo. One that moves follows the land: it stands as high
+above it as it did.
+
+When a terrain graph is **applied** under them, buildings placed by hand
+stay: each is set on the new land as it stood on the old, its ground
+levelled or its foundation built again, and a village of the game's keeps
+the land it stands on, blended into the new. It is part of Apply's step to
+undo.
 
 **Not yet:** the game's `/locate` and eyes of ender find only the
 structures the game places itself — it looks for them where its world seed
