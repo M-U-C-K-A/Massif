@@ -2287,11 +2287,13 @@ name = "massif-format"
 version = "1.6.0"
 dependencies = [
  "crc32c",
+ "libc",
  "massif-core",
  "rayon",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
  "zstd",
 ]
 

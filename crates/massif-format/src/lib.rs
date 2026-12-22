@@ -61,12 +61,15 @@ use massif_core::versions::{Id, SavePoint};
 use massif_core::{Tile, TilePos};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::Path;
 
 pub mod depot;
+mod disk;
+mod partial;
 pub mod patch;
+pub use partial::{Held, How, WHOLE_BELOW, save_how};
 pub use patch::{load_patch, read_manifest, read_patch, save_patch, write_patch};
 
 /// File extension, without the dot.
@@ -124,6 +127,8 @@ pub enum FormatError {
     IsPatch,
     #[error("this is not a contribution (.massifpatch)")]
     NotPatch,
+    #[error("the save was given up")]
+    Cancelled,
     #[error("{0}")]
     Codec(#[from] CodecError),
 }
@@ -145,7 +150,7 @@ struct MetaDoc {
     dimensions: Vec<DimDoc>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct DimDoc {
     kind: DimensionKind,
     min_y: i32,
@@ -176,7 +181,7 @@ struct DimDoc {
     forest: massif_core::forest::Forest,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct LevelDoc {
     id: u32,
     name: String,
@@ -229,6 +234,9 @@ pub struct Stats {
     pub tile_bytes: u64,
     /// Of those, the frames only save points use.
     pub point_bytes: u64,
+    /// The bytes written to the disk: the whole file, or only what changed
+    /// (see [`save`]).
+    pub written: u64,
 }
 
 struct Section {
@@ -236,13 +244,24 @@ struct Section {
     id: u32,
     flags: u32,
     payload: Vec<u8>,
+    /// Where it lies already in the file saved over: its offset, length and
+    /// CRC32C, `payload` left empty.
+    kept: Option<(u64, u64, u32)>,
 }
 
-/// Lays out the tile frames and sections of a file.
-struct Layout {
-    /// Where the next frame goes.
-    offset: u64,
-    frames: Vec<Blob>,
+/// Lays out the tile frames and sections of a file: a new one, or one
+/// saved over (`old`), whose frames and sections still right are kept.
+struct Layout<'a> {
+    old: Option<&'a partial::Old<'a>>,
+    /// Where new frames and sections go.
+    room: partial::Room,
+    /// The frames to write, and where.
+    frames: Vec<(u64, Blob)>,
+    /// Where the frames used lie, and their bytes.
+    used: HashSet<u64>,
+    used_bytes: u64,
+    /// What each tile of the first dimension holds, for the map's picture.
+    prints: HashMap<TilePos, u64>,
     sections: Vec<Section>,
     next_section: u32,
     /// The frames written, by allocation and by content (CRC32C and
@@ -262,12 +281,31 @@ fn ptr(blob: &Blob) -> usize {
     blob.as_ptr() as usize
 }
 
-impl Layout {
+impl Layout<'_> {
     fn section(&mut self, kind: [u8; 4], flags: u32, payload: Vec<u8>) -> u32 {
+        // The same section in the file saved over: kept.
+        if let Some(found) = self.old.and_then(|old| old.same_section(kind, flags, &payload)) {
+            self.keep(found);
+            return found.id;
+        }
         let id = self.next_section;
         self.next_section += 1;
-        self.sections.push(Section { kind, id, flags, payload });
+        self.sections.push(Section { kind, id, flags, payload, kept: None });
         id
+    }
+
+    /// Keep a section of the file saved over, once however many use it.
+    fn keep(&mut self, s: &partial::OldSection) {
+        if !self.sections.iter().any(|k| k.id == s.id) {
+            self.sections.push(Section { kind: s.kind, id: s.id, flags: s.flags, payload: Vec::new(), kept: Some((s.offset, s.len, s.crc)) });
+        }
+    }
+
+    /// A frame at `at` is used.
+    fn uses(&mut self, at: u64, len: u32) {
+        if self.used.insert(at) {
+            self.used_bytes += len as u64;
+        }
     }
 
     /// The dimensions of `world`, their frames and sections. With `share`,
@@ -280,7 +318,7 @@ impl Layout {
             (KIND_TILE_INDEX, KIND_VOXELS, KIND_SELECTION, KIND_STRUCTURES)
         };
         let mut dims = Vec::new();
-        for dim in &world.dims {
+        for (d, dim) in world.dims.iter().enumerate() {
             let mut levels = Vec::new();
             for level in &dim.levels {
                 let blobs = level.blobs().ok_or(FormatError::NotFrozen)?;
@@ -299,30 +337,41 @@ impl Layout {
                 let mut index = Vec::with_capacity(blobs.len() * TILE_ENTRY_LEN);
                 for (((pos, blob), known), crc) in blobs.into_iter().zip(crcs).zip(fresh) {
                     let len = u32::try_from(blob.len()).map_err(|_| FormatError::Corrupt("tile frame over 4 GiB".into()))?;
+                    if d == 0 && !share {
+                        let print = self.prints.entry(pos).or_default();
+                        *print = (*print ^ crc as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ level.id.0 as u64;
+                    }
                     let (at, crc) = match known {
                         Some(found) => found,
                         None => {
-                            let same = if share {
+                            // In the file saved over already.
+                            let kept = self.old.and_then(|old| if share { old.same_frame(&blob, crc) } else { old.tile(d, level.id.0, pos, &blob, crc) });
+                            let same = if kept.is_some() {
+                                kept
+                            } else if share {
                                 self.by_content
                                     .get(&(crc, len))
-                                    .and_then(|found| found.iter().find(|&&(_, k)| self.frames[k][..] == blob[..]))
+                                    .and_then(|found| found.iter().find(|&&(_, k)| self.frames[k].1[..] == blob[..]))
                                     .map(|&(at, _)| at)
                             } else {
                                 None
                             };
                             match same {
-                                Some(at) => (at, crc),
+                                Some(at) => {
+                                    self.by_ptr.insert(ptr(&blob), (at, crc));
+                                    (at, crc)
+                                }
                                 None => {
-                                    let at = self.offset;
-                                    self.offset += len as u64;
+                                    let at = self.room.take(len as u64);
                                     self.by_ptr.insert(ptr(&blob), (at, crc));
                                     self.by_content.entry((crc, len)).or_default().push((at, self.frames.len()));
-                                    self.frames.push(blob);
+                                    self.frames.push((at, blob));
                                     (at, crc)
                                 }
                             }
                         }
                     };
+                    self.uses(at, len);
                     index.extend_from_slice(&pos.x.to_le_bytes());
                     index.extend_from_slice(&pos.z.to_le_bytes());
                     index.extend_from_slice(&at.to_le_bytes());
@@ -398,23 +447,64 @@ impl Layout {
 /// and skip them. Each save point's tiles follow the map's, but only those
 /// not written already (by allocation or by content), so a point costs the
 /// tiles changed since it was made.
-pub fn write<W: Write>(world: &World, mut out: W) -> Result<Stats> {
-    // Lay the tile frames out right after the header.
+pub fn write<W: Write>(world: &World, out: W) -> Result<Stats> {
+    write_with_room(world, out, 0)
+}
+
+/// [`write`], with `spare` bytes of zeros after the directory: room for the
+/// next saves to write what changed (see [`partial`]).
+fn write_with_room<W: Write>(world: &World, mut out: W, spare: u64) -> Result<Stats> {
+    let laid = lay(world, None, partial::Room::whole(HEADER_LEN as u64))?;
+    let file_len = finish(&mut out, laid.frames.iter().map(|(_, f)| f), &laid.sections, 0, spare)?;
+    Ok(Stats { file_len, written: file_len, ..laid.stats })
+}
+
+/// A world laid out as a file.
+struct Laid {
+    /// The frames and sections to write (or kept, see [`Section::kept`]).
+    frames: Vec<(u64, Blob)>,
+    sections: Vec<Section>,
+    room: partial::Room,
+    /// Where the frames used lie, new or kept.
+    used: HashSet<u64>,
+    /// But for the file's length and what is written.
+    stats: Stats,
+}
+
+fn lay(world: &World, old: Option<&partial::Old>, room: partial::Room) -> Result<Laid> {
+    // Lay the tile frames out right after the header, or in the room left.
     let mut layout = Layout {
-        offset: HEADER_LEN as u64,
+        old,
+        room,
         frames: Vec::new(),
+        used: HashSet::new(),
+        used_bytes: 0,
+        prints: HashMap::new(),
         sections: Vec::new(),
-        next_section: 1,
+        next_section: old.map_or(1, partial::Old::next_section),
         by_ptr: HashMap::new(),
         by_content: HashMap::new(),
         structures: HashMap::new(),
         areas: HashMap::new(),
     };
     let dims = layout.dims(world, false)?;
-    let map_bytes = layout.offset - HEADER_LEN as u64;
+    let map_bytes = layout.used_bytes;
     let mut points = Vec::with_capacity(world.points.len());
     for point in &world.points {
-        let dimensions = layout.dims(&point.world, true)?;
+        // A save point never changes: one the file saved over holds is kept
+        // there as it is, not worked out again at every save.
+        let dimensions = match old.and_then(|old| old.point(point)) {
+            Some(kept) => {
+                for s in &kept.sections {
+                    layout.keep(s);
+                }
+                for &(_, at, len) in kept.tiles.iter().flatten() {
+                    layout.uses(at, len);
+                }
+                kept.dimensions.clone()
+            }
+            None => layout.dims(&point.world, true)?,
+        };
         let thumbnail = point.thumbnail.as_ref().map(|jpeg| layout.section(KIND_POINT_THUMBNAIL, 0, jpeg.to_vec()));
         points.push(PointDoc {
             id: Some(point.id),
@@ -429,22 +519,8 @@ pub fn write<W: Write>(world: &World, mut out: W) -> Result<Stats> {
             thumbnail,
         });
     }
-    let tile_bytes = layout.offset - HEADER_LEN as u64;
-    let Layout {
-        frames,
-        mut sections,
-        next_section,
-        ..
-    } = layout;
-    let mut next_section = next_section;
     if !points.is_empty() {
-        sections.push(Section {
-            kind: KIND_POINTS,
-            id: next_section,
-            flags: FLAG_ZSTD,
-            payload: codec::zstd_compress(&serde_json::to_vec(&points)?),
-        });
-        next_section += 1;
+        layout.section(KIND_POINTS, FLAG_ZSTD, codec::zstd_compress(&serde_json::to_vec(&points)?));
     }
 
     let meta = MetaDoc {
@@ -454,63 +530,66 @@ pub fn write<W: Write>(world: &World, mut out: W) -> Result<Stats> {
         registry: world.registry.clone(),
         dimensions: dims,
     };
-    sections.insert(
+    layout.sections.insert(
         0,
         Section {
             kind: KIND_META,
             id: 0,
             flags: FLAG_ZSTD,
             payload: codec::zstd_compress(&serde_json::to_vec(&meta)?),
+            kept: None,
         },
     );
     // A picture of the map, last, for file browsers.
-    if let Some(jpeg) = massif_core::thumbnail::jpeg(world) {
-        sections.push(Section {
-            kind: KIND_THUMBNAIL,
-            id: next_section,
-            flags: 0,
-            payload: jpeg,
-        });
+    if let Some(jpeg) = partial::picture(world, std::mem::take(&mut layout.prints)) {
+        layout.section(KIND_THUMBNAIL, 0, jpeg);
     }
-
-    let file_len = finish(&mut out, &frames, &sections, 0)?;
-    Ok(Stats {
-        file_len,
-        tiles: frames.len(),
-        tile_bytes,
-        point_bytes: tile_bytes - map_bytes,
+    Ok(Laid {
+        stats: Stats {
+            file_len: 0,
+            tiles: layout.used.len(),
+            tile_bytes: layout.used_bytes,
+            point_bytes: layout.used_bytes - map_bytes,
+            written: 0,
+        },
+        frames: layout.frames,
+        sections: layout.sections,
+        room: layout.room,
+        used: layout.used,
     })
 }
 
-/// Write a file of the container: its header (with `flags`, see
-/// [`FLAG_PATCH`]), the tile frames, the sections and their directory.
-/// Returns the file's length.
-fn finish<W: Write>(out: &mut W, frames: &[Blob], sections: &[Section], flags: u32) -> Result<u64> {
-    // A section this version could not read back is refused before anything
-    // is written: the file saved before stays as it was.
-    for s in sections {
+/// A section this version could not read back is refused before anything
+/// is written: the file saved before stays as it was.
+fn check_sections(sections: &[Section]) -> Result<()> {
+    for s in sections.iter().filter(|s| s.kept.is_none()) {
         if (s.flags & FLAG_ZSTD != 0 || [KIND_VOXELS, KIND_POINT_VOXELS, KIND_SELECTION, KIND_POINT_SELECTION].contains(&s.kind))
             && codec::zstd_content_size(&s.payload).is_none_or(|n| n > codec::MAX_RAW_SECTION)
         {
             return Err(FormatError::Corrupt(format!("the {} section is too large to be read again", String::from_utf8_lossy(&s.kind))));
         }
     }
+    Ok(())
+}
 
-    // Sections follow the frames, the directory follows the sections.
-    let mut offset = HEADER_LEN as u64 + frames.iter().map(|f| f.len() as u64).sum::<u64>();
+/// The directory of `sections`, each at the offset `place` gives it.
+fn directory_of(sections: &[Section], mut place: impl FnMut(&Section) -> u64) -> Vec<u8> {
     let mut directory = Vec::with_capacity(sections.len() * SECTION_LEN);
     for s in sections {
+        let (offset, len, crc) = s.kept.unwrap_or_else(|| (place(s), s.payload.len() as u64, crc32c::crc32c(&s.payload)));
         directory.extend_from_slice(&s.kind);
         directory.extend_from_slice(&s.id.to_le_bytes());
         directory.extend_from_slice(&offset.to_le_bytes());
-        directory.extend_from_slice(&(s.payload.len() as u64).to_le_bytes());
-        directory.extend_from_slice(&crc32c::crc32c(&s.payload).to_le_bytes());
+        directory.extend_from_slice(&len.to_le_bytes());
+        directory.extend_from_slice(&crc.to_le_bytes());
         directory.extend_from_slice(&s.flags.to_le_bytes());
-        offset += s.payload.len() as u64;
     }
-    let directory_offset = offset;
-    let file_len = directory_offset + directory.len() as u64;
+    directory
+}
 
+/// The header of a file `file_len` bytes long whose directory lies at
+/// `directory_offset`.
+fn header_of(directory: &[u8], directory_offset: u64, file_len: u64, flags: u32) -> [u8; HEADER_LEN] {
     let mut header = [0u8; HEADER_LEN];
     header[0x00..0x08].copy_from_slice(&MAGIC);
     header[0x08..0x0A].copy_from_slice(&VERSION.to_le_bytes());
@@ -518,12 +597,27 @@ fn finish<W: Write>(out: &mut W, frames: &[Blob], sections: &[Section], flags: u
     header[0x0C..0x10].copy_from_slice(&flags.to_le_bytes());
     header[0x10..0x18].copy_from_slice(&directory_offset.to_le_bytes());
     header[0x18..0x1C].copy_from_slice(&(directory.len() as u32).to_le_bytes());
-    header[0x1C..0x20].copy_from_slice(&crc32c::crc32c(&directory).to_le_bytes());
+    header[0x1C..0x20].copy_from_slice(&crc32c::crc32c(directory).to_le_bytes());
     header[0x20..0x28].copy_from_slice(&file_len.to_le_bytes());
     let crc = crc32c::crc32c(&header[..0x3C]);
     header[0x3C..0x40].copy_from_slice(&crc.to_le_bytes());
+    header
+}
 
-    out.write_all(&header)?;
+/// Write a file of the container: its header (with `flags`, see
+/// [`FLAG_PATCH`]), the tile frames, the sections and their directory, then
+/// `spare` zeros. Returns the file's length.
+fn finish<'a, W: Write>(out: &mut W, frames: impl Iterator<Item = &'a Blob> + Clone, sections: &[Section], flags: u32, spare: u64) -> Result<u64> {
+    check_sections(sections)?;
+    // Sections follow the frames, the directory follows the sections.
+    let mut offset = HEADER_LEN as u64 + frames.clone().map(|f| f.len() as u64).sum::<u64>();
+    let directory = directory_of(sections, |s| {
+        let at = offset;
+        offset += s.payload.len() as u64;
+        at
+    });
+    let file_len = offset + directory.len() as u64 + spare;
+    out.write_all(&header_of(&directory, offset, file_len, flags))?;
     for frame in frames {
         out.write_all(frame)?;
     }
@@ -531,32 +625,30 @@ fn finish<W: Write>(out: &mut W, frames: &[Blob], sections: &[Section], flags: u
         out.write_all(&s.payload)?;
     }
     out.write_all(&directory)?;
+    io::copy(&mut io::Read::take(io::repeat(0), spare), out)?;
     out.flush()?;
     Ok(file_len)
 }
 
-/// Write a frozen world to `path` atomically: the data goes to a temporary
-/// file next to it, is synced, then renamed over the target. On any
-/// failure the file already at `path` is left as it was (see
+/// Write a frozen world to `path`. Over a large map saved before, only what
+/// changed is written, and the file is at every moment the map as it was or
+/// as it is now (see [`partial`]); otherwise the whole of it goes to a
+/// temporary file next to it, is synced, then renamed over the target. On
+/// any failure the file already at `path` is left as it was (see
 /// [`massif_core::atomic`]; [`describe`] words the error).
 pub fn save(world: &World, path: &Path) -> Result<Stats> {
-    let mut stats = None;
-    let written = massif_core::atomic::write_with(path, true, |out| match write(world, out) {
-        Ok(s) => {
-            stats = Some(s);
-            Ok(())
-        }
-        Err(FormatError::Io(e)) => Err(e),
-        Err(other) => Err(io::Error::other(other)),
-    });
-    match (written, stats) {
-        (Ok(()), Some(stats)) => Ok(stats),
-        (Err(e), _) => Err(match e.get_ref().is_some_and(|inner| inner.is::<FormatError>()) {
-            true => *e.into_inner().expect("checked").downcast::<FormatError>().expect("checked"),
-            false => FormatError::Io(e),
-        }),
-        (Ok(()), None) => corrupt("nothing was written"),
-    }
+    save_how(world, path, How::default())
+}
+
+/// [`save`] for a part of a map ([`massif_core::region_map`]): always all
+/// of it, as its save points are those of the map it is of, cut its way.
+pub fn save_part(world: &World, path: &Path) -> Result<Stats> {
+    save_how(world, path, How { whole: true, ..How::default() })
+}
+
+/// Whether `e` says the disk is full.
+pub fn is_full(e: &FormatError) -> bool {
+    matches!(e, FormatError::Io(e) if massif_core::atomic::is_full(e))
 }
 
 /// Why saving to `path` failed, in words a map maker can act on.
@@ -763,6 +855,27 @@ fn section_payload(src: &dyn Source, entry: &[u8], what: &str) -> Result<Vec<u8>
     }
 }
 
+/// The tiles of a tile index, in a file of `size` bytes.
+fn tile_entries(raw: &[u8], size: u64) -> Result<Vec<TileEntry>> {
+    if !raw.len().is_multiple_of(TILE_ENTRY_LEN) {
+        return corrupt("a tile index has a ragged length");
+    }
+    let mut entries = Vec::with_capacity(raw.len() / TILE_ENTRY_LEN);
+    for e in raw.as_chunks::<TILE_ENTRY_LEN>().0 {
+        let entry = TileEntry {
+            pos: TilePos::new(i32_at(e, 0), i32_at(e, 4)),
+            offset: u64_at(e, 8),
+            len: u32_at(e, 16),
+            crc: u32_at(e, 20),
+        };
+        if entry.offset.checked_add(entry.len as u64).is_none_or(|end| end > size) {
+            return corrupt("a tile lies outside the file");
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 /// A file's header and section directory, checked.
 struct Container<'a> {
     version: u16,
@@ -834,23 +947,7 @@ fn parse(src: &dyn Source) -> Result<Parsed<'_>> {
             }
             KIND_TILE_INDEX | KIND_POINT_INDEX => {
                 let raw = section_payload(src, entry, "a tile index")?;
-                if raw.len() % TILE_ENTRY_LEN != 0 {
-                    return corrupt("a tile index has a ragged length");
-                }
-                let mut entries = Vec::with_capacity(raw.len() / TILE_ENTRY_LEN);
-                for e in raw.as_chunks::<TILE_ENTRY_LEN>().0 {
-                    let entry = TileEntry {
-                        pos: TilePos::new(i32_at(e, 0), i32_at(e, 4)),
-                        offset: u64_at(e, 8),
-                        len: u32_at(e, 16),
-                        crc: u32_at(e, 20),
-                    };
-                    if entry.offset.checked_add(entry.len as u64).is_none_or(|end| end > src.size()) {
-                        return corrupt("a tile lies outside the file");
-                    }
-                    entries.push(entry);
-                }
-                indices.push((id, entries));
+                indices.push((id, tile_entries(&raw, src.size())?));
             }
             KIND_VOXELS | KIND_POINT_VOXELS => voxels.push((id, section_payload(src, entry, "the sculpted chunks")?)),
             KIND_SELECTION | KIND_POINT_SELECTION => selections.push((id, section_payload(src, entry, "the selection")?)),

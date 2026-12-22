@@ -4179,7 +4179,10 @@ on Windows, `~/.local/state/massif/Autosave` on Linux). It is taken between
 two strokes and written in the background, on threads that give way to the
 rest of Massif: on a map of 44,544 × 33,536 blocks (91,176 tiles, a 1 GB
 file), the editor stops for 3 to 8 milliseconds to take it, and the frames
-keep their pace while it is written (5 to 12 seconds).
+keep their pace while it is written. After the first, a copy writes only what
+changed since the one before, and one being written stops when you save. The
+last copy's file of a large map stays there while the map is open, for the
+next to write over, where the disk has three times its size free.
 
 ![The Restore unsaved changes? window after a forced quit](images/restore-unsaved.png)
 

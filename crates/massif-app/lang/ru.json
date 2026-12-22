@@ -520,6 +520,7 @@
  "Could not save it: {e}.": "Не удалось сохранить: {e}.",
  "Could not save the report. {why}": "Не удалось сохранить отчёт. {why}",
  "Could not save the report: {e}": "Не удалось сохранить отчёт: {e}",
+ "Your changes could not be backed up ({why}): save the map to keep them": "Не удалось сделать резервную копию изменений ({why}): сохраните карту, чтобы их не потерять",
  "Could not save {file}. {why}": "Не удалось сохранить {file}. {why}",
  "Cover": "Покров",
  "Cover {value}": "Покров {value}",

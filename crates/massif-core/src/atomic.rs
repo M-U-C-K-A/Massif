@@ -79,7 +79,7 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Make a rename in `path`'s folder last through a power cut (Unix; on
 /// Windows the rename itself is written through).
-fn sync_dir(path: &Path) {
+pub fn sync_dir(path: &Path) {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -104,20 +104,25 @@ pub fn describe(e: &io::Error, path: &Path) -> String {
     format!("{}; the file already there was not changed.", cause(e, path))
 }
 
-/// [`describe`] without its last words, for writes that replace nothing
-/// (an export into a new folder).
-pub fn cause(e: &io::Error, path: &Path) -> String {
-    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-    let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+/// Whether `e` says the disk is full.
+pub fn is_full(e: &io::Error) -> bool {
     // ENOSPC 28 and EDQUOT 69/122 on Unix; ERROR_DISK_FULL 112 and
     // ERROR_HANDLE_DISK_FULL 39 on Windows.
-    let full = e.kind() == io::ErrorKind::StorageFull
+    e.kind() == io::ErrorKind::StorageFull
         || e.kind() == io::ErrorKind::QuotaExceeded
         || match e.raw_os_error() {
             Some(n) if cfg!(windows) => n == 112 || n == 39,
             Some(n) => n == 28 || n == 69 || n == 122,
             None => false,
-        };
+        }
+}
+
+/// [`describe`] without its last words, for writes that replace nothing
+/// (an export into a new folder).
+pub fn cause(e: &io::Error, path: &Path) -> String {
+    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+    let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let full = is_full(e);
     let read_only = e.kind() == io::ErrorKind::ReadOnlyFilesystem || (cfg!(windows) && e.raw_os_error() == Some(19));
     if full {
         format!("There is not enough room on the disk to write {file}. Free some space, or save somewhere else")
