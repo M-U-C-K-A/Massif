@@ -18,6 +18,7 @@
 //! Tiles are rebuilt only where the world changed, nearest the camera first,
 //! a few at a time in parallel, within a time budget per frame.
 
+use crate::view3d_cells::{CELL, CELLS, ModelCells};
 use crate::doc::Document;
 use crate::map_render::{AutoBiome, ColumnSampler, MapMode, Sample, height_color, slope_color};
 use crate::theme::{self, Icon, Palette};
@@ -280,9 +281,23 @@ pub struct ChunkFaces {
     pub models: Vec<Face>,
     /// The plants whose model is among `models`, drawn crossed from afar.
     pub modelled_plants: Vec<Face>,
+    /// Where those of `cubes`, `models` and `modelled_plants` lie, once in
+    /// the order they do on the graphics card (see [`ChunkFaces::lay`]).
+    cells: Option<Box<ModelCells>>,
 }
 
 impl ChunkFaces {
+    /// Put the blocks with a model of their own in the order they are drawn
+    /// by: done where the chunk is built, away from the frames.
+    fn lay(&mut self) {
+        if !self.models.is_empty() {
+            ModelCells::sort_cubes(&mut self.cubes);
+            ModelCells::sort_models(&mut self.models);
+            ModelCells::sort_plants(&mut self.modelled_plants);
+            self.cells = Some(Box::new(ModelCells::of(&self.cubes, &self.models, &self.modelled_plants)));
+        }
+    }
+
     /// How many it holds, but for what the graphics card thins out.
     fn count(&self) -> usize {
         self.solid.len() + self.water.len() + self.models.len()
@@ -1817,12 +1832,12 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
             out.models.push(model_face(i as u8, j as u8, clamp16(m.y), m.model.first_at(m.x, m.y, m.z), m.model, 255 - 12 * hidden as u8));
         }
     }
-    // The cubes' faces side by side and alike make one.
+    // The cubes' faces side by side and alike make one, in a cell.
     let across = |f: &Face| if matches!(f.dir, EAST | WEST) { f.z } else { f.x };
     cubes.sort_unstable_by_key(|f| (f.dir, f.y, if matches!(f.dir, EAST | WEST) { f.x } else { f.z }, across(f)));
     for f in cubes {
         match out.cubes.last_mut() {
-            Some(l) if (l.dir, l.y, l.color, l.mat) == (f.dir, f.y, f.color, f.mat) && across(l) as u32 + l.len as u32 == across(&f) as u32 && (if matches!(f.dir, EAST | WEST) { l.x == f.x } else { l.z == f.z }) => l.len += 1,
+            Some(l) if across(&f) as i32 % CELL != 0 && (l.dir, l.y, l.color, l.mat) == (f.dir, f.y, f.color, f.mat) && across(l) as u32 + l.len as u32 == across(&f) as u32 && (if matches!(f.dir, EAST | WEST) { l.x == f.x } else { l.z == f.z }) => l.len += 1,
             _ => out.cubes.push(f),
         }
     }
@@ -2123,6 +2138,7 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
             }
         }
     }
+    out.lay();
     TileBuild {
         heights,
         colors: column_colors,
@@ -3560,13 +3576,10 @@ struct GpuChunk {
     /// How many of its plants, in the order they lie (by [`plant_rank`]),
     /// have a rank under each 64th: the first `plant_share[q]` are those
     /// the eyes see where q 64ths of them are drawn. Then the same of its
-    /// modelled plants.
+    /// modelled plants, which lie twice in their range: so, then by cell.
     plant_share: [[u32; 65]; 2],
-    /// Its models by class (see [`crate::view3d_models::CLASSES`]), one
-    /// after the other in their range: how many of each.
-    classes: [u32; crate::view3d_models::CLASSES.len()],
-    /// The heights its models lie between.
-    model_y: (i16, i16),
+    /// Where its blocks with a model of their own are, if it has some.
+    cells: Option<Box<ModelCells>>,
 }
 
 /// The kinds of faces of a chunk: solid, water, X-ray, plants, cubes,
@@ -3576,6 +3589,10 @@ const PLANTS: usize = 3;
 const CUBES: usize = 4;
 const MODELS: usize = 5;
 const MODELLED_PLANTS: usize = 6;
+
+/// Within this many blocks of the eyes, the cubes of the blocks with a model
+/// of their own are drawn cell by cell, those turned away left out.
+const CUBES_BY_CELL: f64 = 1600.0;
 
 /// Within this many blocks of the eyes every plant is drawn; beyond, a
 /// share falling as the square of the distance, each plant sinking into
@@ -3766,6 +3783,8 @@ pub struct Renderer3d {
     /// and how they are drawn, textured and in the game's look.
     model_table: crate::view3d_models::ModelTable,
     models: Option<std::sync::Arc<crate::view3d_models::Models>>,
+    /// The cells of each chunk whose models were drawn last, a bit each.
+    modelled: HashMap<TilePos, u16>,
     model_pipeline: [wgpu::RenderPipeline; 2],
     terrain: wgpu::Buffer,
     palette: wgpu::Texture,
@@ -4050,7 +4069,7 @@ impl Renderer3d {
         let water_pipeline = water_shaders.each_ref().map(|m| pipeline("massif 3d water", wgpu::BlendState::ALPHA_BLENDING, false, wgpu::CompareFunction::Greater, None, m));
         let xray_pipeline = mesh_shaders.each_ref().map(|m| pipeline("massif 3d x-ray", wgpu::BlendState::ALPHA_BLENDING, false, wgpu::CompareFunction::Always, None, m));
         let plant_pipeline = plant_shaders.each_ref().map(|m| pipeline("massif 3d plants", wgpu::BlendState::REPLACE, true, wgpu::CompareFunction::Greater, None, m));
-        let model_table = crate::view3d_models::ModelTable::new(device, queue);
+        let model_table = crate::view3d_models::ModelTable::new(device);
         let model_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("massif 3d models"),
             bind_group_layouts: &[Some(&layout), Some(&chunk_layout), Some(&look_layout), Some(&model_table.layout)],
@@ -4192,6 +4211,7 @@ impl Renderer3d {
             arenas: Default::default(),
             model_table,
             models: None,
+            modelled: HashMap::new(),
             model_pipeline,
             terrain,
             palette,
@@ -4942,13 +4962,6 @@ impl Renderer3d {
         // over the whole tile (see `render`).
         let rank = |f: &Face| plant_rank(tile.x * TILE_SIZE + f.x as i32, tile.z * TILE_SIZE + f.z as i32);
         let mut plant_share = [[0u32; 65]; 2];
-        // The models by class: each class is drawn on its own.
-        let class = |f: &Face| crate::view3d_models::Model::class(f.len);
-        let mut classes = [0u32; crate::view3d_models::CLASSES.len()];
-        for f in &faces.models {
-            classes[class(f)] += 1;
-        }
-        let model_y = faces.models.iter().fold((i16::MAX, i16::MIN), |(lo, hi), f| (lo.min(f.y), hi.max(f.y)));
         let mut ranges = [None; KINDS];
         for (kind, list) in lists.into_iter().enumerate() {
             let mut sorted = Vec::new();
@@ -4959,18 +4972,16 @@ impl Renderer3d {
                     for (q, share) in plant_share[(kind == MODELLED_PLANTS) as usize].iter_mut().enumerate() {
                         *share = sorted.partition_point(|f| ((rank(f) >> 26) as usize) < q) as u32;
                     }
-                    &sorted
-                }
-                MODELS => {
-                    sorted.clone_from(list);
-                    sorted.sort_by_key(class);
+                    if kind == MODELLED_PLANTS {
+                        sorted.extend_from_slice(list);
+                    }
                     &sorted
                 }
                 _ => list,
             };
             ranges[kind] = self.place(kind, list, slot);
         }
-        self.chunks.insert(tile, GpuChunk { slot, ranges, plant_share, classes, model_y });
+        self.chunks.insert(tile, GpuChunk { slot, ranges, plant_share, cells: faces.cells.clone() });
     }
 
     /// The models of the blocks read: those of another catalogue go, the
@@ -4982,6 +4993,7 @@ impl Renderer3d {
             return false;
         }
         self.models = models;
+        self.modelled.clear();
         for c in self.chunks.values_mut() {
             if let Some(r) = c.ranges[MODELS].take() {
                 self.arenas[MODELS][r.page as usize].free.give(r.start, r.count);
@@ -5105,9 +5117,29 @@ impl Renderer3d {
         self.model_table.update(&self.device, &self.queue, self.models.as_ref());
         let look = if self.looks_failed.is_some() { Look::Flat } else { Look::of(globals) };
         let ey = globals.eye[1] as f64;
-        let near = |t: &TilePos, c: &GpuChunk| -> bool {
-            let (lo, hi) = (c.model_y.0 as f64, c.model_y.1 as f64);
-            look != Look::Flat && c.ranges[MODELS].is_some() && away(t).hypot((lo - ey).max(ey - hi).max(0.0)) < crate::view3d_models::NEAR as f64
+        // As many of them, the nearest first, as the card draws in time:
+        // whichever way the eyes look, so that turning changes none.
+        let eye = [ex, ey, ez];
+        let mut close: Vec<crate::view3d_cells::Close> = Vec::new();
+        if look != Look::Flat {
+            let far = crate::view3d_models::NEAR as f64;
+            let (tx, tz) = ((ex / TILE_SIZE as f64).floor() as i32, (ez / TILE_SIZE as f64).floor() as i32);
+            let reach = (far / TILE_SIZE as f64).ceil() as i32;
+            for t in (tz - reach..=tz + reach).flat_map(|z| (tx - reach..=tx + reach).map(move |x| TilePos::new(x, z))) {
+                let Some(cells) = self.chunks.get(&t).filter(|c| c.ranges[MODELS].is_some()).and_then(|c| c.cells.as_deref()) else { continue };
+                close.extend((0..CELLS).map(|k| (crate::view3d_cells::distance(eye, cells.bounds(&t, k)), cells.faces(k), t, k)).filter(|&(d, faces, ..)| faces > 0 && d < far));
+            }
+        }
+        let close = crate::view3d_cells::within(close, &self.modelled, crate::view3d_cells::MOST_FACES);
+        let mut near: HashMap<TilePos, u16> = HashMap::new();
+        for (_, _, t, k) in &close {
+            *near.entry(*t).or_default() |= 1 << k;
+        }
+        let view_proj = Mat4::from_cols_array_2d(&globals.view_proj);
+        let in_sight = |(lo, hi): ([f64; 3], [f64; 3])| {
+            let from = |p: [f64; 3]| Vec3::new((p[0] - origin.0 as f64) as f32, p[1] as f32, (p[2] - origin.1 as f64) as f32);
+            // The leaves of a cell reach out of it, and out of the ground.
+            in_view(&view_proj, from(lo) - Vec3::splat(2.0), from(hi) + Vec3::splat(2.0))
         };
         let plant_count = |t: &TilePos, c: &GpuChunk, r: Range, modelled: bool| -> u32 {
             let d = away(t);
@@ -5118,21 +5150,44 @@ impl Renderer3d {
         #[cfg(test)]
         let plant_count = |t: &TilePos, c: &GpuChunk, r: Range, modelled: bool| if NO_PLANTS.load(std::sync::atomic::Ordering::Relaxed) { 0 } else { plant_count(t, c, r, modelled) };
         let runs = |kind: usize| -> Vec<Range> {
-            let mut ranges: Vec<Range> = tiles
-                .iter()
-                .filter_map(|t| self.chunks.get(t).map(|c| (t, c)))
-                .filter_map(|(t, c)| {
-                    let r = c.ranges[kind]?;
-                    if matches!(kind, CUBES | MODELLED_PLANTS) && near(t, c) {
-                        return None;
+            let mut ranges: Vec<Range> = Vec::new();
+            for (t, c) in tiles.iter().filter_map(|t| self.chunks.get(t).map(|c| (t, c))) {
+                let Some(r) = c.ranges[kind] else { continue };
+                let as_models = near.get(t).copied().unwrap_or(0);
+                match (kind, c.cells.as_deref()) {
+                    // The cubes of the cells in sight, turned to the eyes;
+                    // all of a chunk's from far, in fewer calls.
+                    (CUBES, Some(cells)) if as_models != 0 || away(t) < CUBES_BY_CELL => {
+                        let bounds: [_; CELLS] = std::array::from_fn(|k| cells.bounds(t, k));
+                        let shown: [bool; CELLS] = std::array::from_fn(|k| as_models >> k & 1 == 0 && cells.y[k].0 <= cells.y[k].1 && in_sight(bounds[k]));
+                        let mut start = r.start;
+                        for (dir, counts) in cells.cubes.iter().enumerate() {
+                            for (k, &count) in counts.iter().enumerate() {
+                                if count > 0 && shown[k] && crate::view3d_cells::facing(dir, eye, bounds[k]) {
+                                    ranges.push(Range { page: r.page, start, count });
+                                }
+                                start += count;
+                            }
+                        }
                     }
-                    if !matches!(kind, PLANTS | MODELLED_PLANTS) {
-                        return Some(r);
+                    (MODELLED_PLANTS, Some(cells)) if as_models != 0 => {
+                        let mut start = r.start + r.count / 2;
+                        for (k, &count) in cells.plants.iter().enumerate() {
+                            if count > 0 && as_models >> k & 1 == 0 {
+                                ranges.push(Range { page: r.page, start, count });
+                            }
+                            start += count;
+                        }
                     }
-                    let count = plant_count(t, c, r, kind == MODELLED_PLANTS);
-                    (count > 0).then_some(Range { count, ..r })
-                })
-                .collect();
+                    (PLANTS | MODELLED_PLANTS, _) => {
+                        let count = plant_count(t, c, r, kind == MODELLED_PLANTS);
+                        if count > 0 {
+                            ranges.push(Range { count, ..r });
+                        }
+                    }
+                    _ => ranges.push(r),
+                }
+            }
             ranges.sort_unstable_by_key(|r| (r.page, r.start));
             let mut runs: Vec<Range> = Vec::with_capacity(ranges.len());
             for r in ranges {
@@ -5146,13 +5201,20 @@ impl Renderer3d {
         // The plants with the solid faces, before the water.
         let draws = [0, CUBES, PLANTS, MODELLED_PLANTS, 1, 2].map(|kind| (kind, runs(kind)));
         let mut modelled: Vec<(usize, Range)> = Vec::new();
-        for (_, c) in tiles.iter().filter_map(|t| self.chunks.get(t).map(|c| (t, c))).filter(|(t, c)| near(t, c)) {
-            let Some(mut r) = c.ranges[MODELS] else { continue };
-            for (class, &count) in c.classes.iter().enumerate().filter(|(_, n)| **n > 0) {
-                modelled.push((class, Range { count, ..r }));
-                r.start += count;
+        // The nearest first: they hide some of the others.
+        for (_, _, t, k) in &close {
+            let Some(c) = self.chunks.get(t) else { continue };
+            let (Some(r), Some(cells)) = (c.ranges[MODELS], c.cells.as_deref()) else { continue };
+            if !in_sight(cells.bounds(t, *k)) {
+                continue;
+            }
+            let mut start = r.start + cells.models[..*k].iter().flatten().sum::<u32>();
+            for (class, &count) in cells.models[*k].iter().enumerate().filter(|(_, n)| **n > 0) {
+                modelled.push((class, Range { page: r.page, start, count }));
+                start += count;
             }
         }
+        self.modelled = near;
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(globals));
         let unit = |c: [u8; 3]| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
         let uniform = |tr: &Tracer, hole: [i32; 4]| {
@@ -5310,6 +5372,8 @@ impl Renderer3d {
         }
         target.shown.update(self.copier.as_ref(), &mut encoder);
         self.queue.submit([encoder.finish()]);
+        #[cfg(test)]
+        SUBMITTED.with_borrow_mut(|t| *t = Some(Instant::now()));
     }
 
     /// Wait until the graphics card has drawn what it was given.
@@ -6561,6 +6625,28 @@ impl Default for View3d {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When a 3D view last gave a frame to the graphics card.
+    static SUBMITTED: std::cell::RefCell<Option<Instant>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+impl View3d {
+    /// Wait for the frame given last: how long the graphics card took over
+    /// it, in ms (none if the view drew none).
+    pub fn wait_frame(&self) -> Option<f64> {
+        let at = SUBMITTED.with_borrow_mut(Option::take)?;
+        self.renderer.as_ref()?.wait();
+        Some(at.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    /// Draw again though nothing changed.
+    pub fn draw_again(&mut self) {
+        self.needs_render = true;
+    }
+}
+
 impl View3d {
     /// Whether the objects stand on the land in the view's mode: shown by
     /// default in Terrain and True Colour, hidden in the others.
@@ -7539,8 +7625,13 @@ impl View3d {
         if let Some(b) = &mut self.builder {
             let share = if budget.is_zero() { UPLOAD_BUDGET_MOVING } else { UPLOAD_BUDGET };
             let started = Instant::now();
+            // Not one more than fits: a chunk of dense woods takes 2 ms.
+            let (mut longest, mut before) = (Duration::ZERO, Duration::ZERO);
             loop {
-                if uploaded > 0 && started.elapsed() > share {
+                let spent = started.elapsed();
+                longest = longest.max(spent - before);
+                before = spent;
+                if uploaded > 0 && spent + longest > share {
                     more = true;
                     break;
                 }

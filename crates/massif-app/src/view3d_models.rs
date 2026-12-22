@@ -62,7 +62,9 @@ impl Model {
 struct Table {
     of: HashMap<String, Option<Model>>,
     quads: Vec<[f32; TEXELS * 4]>,
-    layers: Vec<Vec<u8>>,
+    /// Each texture and its smaller levels, made as it is met (away from
+    /// the frames).
+    layers: Vec<Vec<Vec<u8>>>,
     layer_of: HashMap<Arc<str>, Option<u16>>,
 }
 
@@ -144,7 +146,7 @@ impl Models {
             })
             .flatten()
             .map(|l| {
-                t.layers.push(l);
+                t.layers.push(crate::textures::mip_chain(&filled(&l), FINE));
                 (t.layers.len() - 1) as u16
             });
         t.layer_of.insert(key.clone(), k);
@@ -253,18 +255,20 @@ pub fn read(cat: &Arc<Catalogue>, ctx: Option<&egui::Context>) {
     }
 }
 
-/// The table and the textures on the graphics card.
+/// The table and the textures on the graphics card, with room for more: what
+/// the models gain is added to them, a few blocks at a time as tiles come.
 pub struct ModelTable {
     pub layout: wgpu::BindGroupLayout,
     pub group: wgpu::BindGroup,
+    table: wgpu::Texture,
+    textures: wgpu::Texture,
     /// Whose models it holds, and how many faces and layers of them.
     of: usize,
     held: (usize, usize),
-    bytes: u64,
 }
 
 impl ModelTable {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn new(device: &wgpu::Device) -> Self {
         let entry = |binding: u32, visibility: wgpu::ShaderStages, filterable: bool, view_dimension: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -275,85 +279,104 @@ impl ModelTable {
             label: Some("massif 3d models"),
             entries: &[entry(0, wgpu::ShaderStages::VERTEX, false, wgpu::TextureViewDimension::D2), entry(1, wgpu::ShaderStages::FRAGMENT, true, wgpu::TextureViewDimension::D2Array)],
         });
-        let (group, bytes) = Self::group(device, queue, &layout, &[], &[]);
-        Self { layout, group, of: 0, held: (0, 0), bytes }
+        // Two layers at least, for OpenGL (see `Renderer3d::set_grid`).
+        let (table, textures) = (Self::table(device, 1), Self::textures(device, 2));
+        let group = Self::group(device, &layout, &table, &textures);
+        Self { layout, group, table, textures, of: 0, held: (0, 0) }
     }
 
-    fn group(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, quads: &[[f32; TEXELS * 4]], layers: &[Vec<u8>]) -> (wgpu::BindGroup, u64) {
-        let rows = quads.len().div_ceil(ROW).max(1);
-        let mut data = vec![[0f32; TEXELS * 4]; rows * ROW];
-        data[..quads.len()].copy_from_slice(quads);
-        let extent = |w: usize, h: usize, d: usize| wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: d as u32 };
-        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        let table = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("massif 3d models"),
-            size: extent(ROW * TEXELS, rows, 1),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage,
-            view_formats: &[],
-        });
-        queue.write_texture(table.as_image_copy(), bytemuck::cast_slice(&data), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((ROW * TEXELS * 16) as u32), rows_per_image: Some(rows as u32) }, extent(ROW * TEXELS, rows, 1));
-        // Two layers at least, for OpenGL (see `Renderer3d::set_grid`).
-        let depth = layers.len().max(2);
-        let mips = FINE.trailing_zeros() + 1;
-        let textures = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("massif 3d models' textures"),
-            size: extent(FINE, FINE, depth),
+    fn table(device: &wgpu::Device, rows: usize) -> wgpu::Texture {
+        Self::texture(device, "massif 3d models", [ROW * TEXELS, rows, 1], 1, wgpu::TextureFormat::Rgba32Float)
+    }
+
+    fn textures(device: &wgpu::Device, layers: usize) -> wgpu::Texture {
+        Self::texture(device, "massif 3d models' textures", [FINE, FINE, layers], FINE.trailing_zeros() + 1, wgpu::TextureFormat::Rgba8UnormSrgb)
+    }
+
+    fn texture(device: &wgpu::Device, label: &str, [w, h, d]: [usize; 3], mips: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: d as u32 },
             mip_level_count: mips,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
-        for (k, layer) in layers.iter().enumerate() {
-            for (mip, level) in crate::textures::mip_chain(&filled(layer), FINE).iter().enumerate() {
-                let side = FINE >> mip;
-                let to = wgpu::TexelCopyTextureInfo { texture: &textures, mip_level: mip as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: k as u32 }, aspect: wgpu::TextureAspect::All };
-                queue.write_texture(to, level, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side as u32 * 4), rows_per_image: Some(side as u32) }, extent(side, side, 1));
-            }
-        }
+        })
+    }
+
+    fn group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, table: &wgpu::Texture, textures: &wgpu::Texture) -> wgpu::BindGroup {
         let array = textures.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("massif 3d models"),
             layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&table.create_view(&wgpu::TextureViewDescriptor::default())) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&array) },
             ],
-        });
-        (group, (data.len() * TEXELS * 16 + depth * FINE * FINE * 4 * 4 / 3) as u64)
+        })
     }
 
     /// Hold `models`, with what they gained. Whether they are another
     /// catalogue's than before: what was built with those is no longer good.
     pub fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, models: Option<&Arc<Models>>) -> bool {
         let of = models.map_or(0, |m| Arc::as_ptr(m) as usize);
-        let now = models.map_or((0, 0), |m| m.len());
         let other = of != self.of;
-        if !other && now == self.held {
-            return false;
+        if other {
+            (self.of, self.held) = (of, (0, 0));
         }
-        match models {
-            Some(m) => {
-                let t = m.table.read().unwrap_or_else(|e| e.into_inner());
-                (self.group, self.bytes) = Self::group(device, queue, &self.layout, &t.quads, &t.layers);
-                self.held = (t.quads.len(), t.layers.len());
+        let Some(m) = models else { return other };
+        if m.len() == self.held {
+            return other;
+        }
+        let t = m.table.read().unwrap_or_else(|e| e.into_inner());
+        // Room for all, twice over when it runs short: what is held is
+        // copied on the graphics card.
+        let (rows, layers) = (t.quads.len().div_ceil(ROW), t.layers.len());
+        let (room, most) = (self.table.height() as usize, device.limits().max_texture_dimension_2d as usize);
+        let deep = self.textures.depth_or_array_layers() as usize;
+        if rows > room || layers > deep {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif 3d models") });
+            if rows > room {
+                let larger = Self::table(device, rows.next_power_of_two().max(64).min(most.max(rows)));
+                encoder.copy_texture_to_texture(self.table.as_image_copy(), larger.as_image_copy(), self.table.size());
+                self.table = larger;
             }
-            None => {
-                (self.group, self.bytes) = Self::group(device, queue, &self.layout, &[], &[]);
-                self.held = (0, 0);
+            if layers > deep {
+                let larger = Self::textures(device, layers.next_power_of_two().clamp(32, MOST_LAYERS.max(layers)));
+                for mip in 0..self.textures.mip_level_count() {
+                    let side = (FINE >> mip) as u32;
+                    let at = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: mip, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
+                    encoder.copy_texture_to_texture(at(&self.textures), at(&larger), wgpu::Extent3d { width: side, height: side, depth_or_array_layers: deep as u32 });
+                }
+                self.textures = larger;
+            }
+            queue.submit([encoder.finish()]);
+            self.group = Self::group(device, &self.layout, &self.table, &self.textures);
+        }
+        // The rows from the one the faces held end in.
+        let from = self.held.0 / ROW;
+        if t.quads.len() > self.held.0 {
+            let mut data = t.quads[from * ROW..].to_vec();
+            data.resize((rows - from) * ROW, [0.0; TEXELS * 4]);
+            let to = wgpu::TexelCopyTextureInfo { texture: &self.table, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: from as u32, z: 0 }, aspect: wgpu::TextureAspect::All };
+            let size = wgpu::Extent3d { width: (ROW * TEXELS) as u32, height: (rows - from) as u32, depth_or_array_layers: 1 };
+            queue.write_texture(to, bytemuck::cast_slice(&data), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((ROW * TEXELS * 16) as u32), rows_per_image: None }, size);
+        }
+        for (k, levels) in t.layers.iter().enumerate().skip(self.held.1) {
+            for (mip, level) in levels.iter().enumerate() {
+                let side = (FINE >> mip) as u32;
+                let to = wgpu::TexelCopyTextureInfo { texture: &self.textures, mip_level: mip as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: k as u32 }, aspect: wgpu::TextureAspect::All };
+                queue.write_texture(to, level, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: None }, wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 });
             }
         }
-        self.of = of;
+        self.held = (t.quads.len(), layers);
         other
     }
 
     pub fn bytes(&self) -> u64 {
-        self.bytes
+        (self.table.height() as usize * ROW * TEXELS * 16 + self.textures.depth_or_array_layers() as usize * FINE * FINE * 4 * 4 / 3) as u64
     }
 }
 

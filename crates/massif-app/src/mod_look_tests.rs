@@ -184,3 +184,149 @@ fn a_layer_of_the_games_trees_takes_the_mods_blocks() {
     doc.history.undo(&mut doc.world);
     assert_eq!(doc.world.registry.objects[layer.objects[0].0 as usize].palette, before[layer.objects[0].0 as usize].palette);
 }
+
+/// What a dense forest of Conquest Reforged costs the 3D View (MASSIF_PERF,
+/// MASSIF_CONQUEST_DIR): in it, over it, and flown over, at one and two
+/// pixels a point. The best and the middle of the frames: the interface's
+/// time, then the graphics card's.
+#[test]
+fn a_dense_forest_costs() {
+    if std::env::var_os("MASSIF_PERF").is_none() {
+        return;
+    }
+    let Some(dir) = std::env::var_os("MASSIF_CONQUEST_DIR").map(PathBuf::from) else { return };
+    let Some(instance) = massif_assets::instance::with_mod_in(&dir, "conquest").into_iter().next() else { return };
+    let out = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from);
+    let jar = massif_assets::find_jars().into_iter().find(|j| Some(&j.version) == instance.minecraft.as_ref()).or_else(|| massif_assets::find_jars().into_iter().next()).expect("the game");
+    let cat = std::sync::Arc::new(massif_assets::load_with_mods(&jar.path, &jar.version, &instance.files()).unwrap());
+    // Woods over all of 1,536 blocks, spruces in the middle, on grass.
+    let mut world = generate(&GenParams { tiles_x: 12, tiles_z: 12, landform: massif_core::generate::Landform::Hills, seed: 5, ..GenParams::default() });
+    massif_assets::apply_colors(&mut world.registry, &cat);
+    let settings = massif_core::populate::Settings { replace: true, ..Default::default() };
+    let done = crate::populate_ui::populate(&mut world, 0, &settings, &Default::default(), None, &[], Some(&cat), &Default::default()).expect("populated");
+    if let Some(reg) = done.registry {
+        world.registry = reg;
+    }
+    let oaks = world.registry.object_layers.iter().position(|l| l.name == "Oak and birch forest").expect("woods") as u16 + 1;
+    let spruce = massif_core::species::find(&world.registry.species, "spruce").expect("a spruce");
+    let spruces = massif_core::species::install(&spruce, &mut world.registry);
+    let (lo, hi) = world.dims[0].bounds().unwrap();
+    let mid = (((lo.x + hi.x + 1) * 64) as f32, ((lo.z + hi.z + 1) * 64) as f32);
+    let mut history = massif_core::history::History::new(1);
+    history.begin("woods", 0);
+    let brush = |radius: f32| massif_core::Brush { radius, profile: massif_core::Profile::Constant, strength: 1.0, ..Default::default() };
+    massif_core::ops::paint_objects(&mut history.edit(&mut world, 0), &brush(1200.0), mid.0, mid.1, oaks, 1);
+    massif_core::ops::paint_objects(&mut history.edit(&mut world, 0), &brush(300.0), mid.0 + 300.0, mid.1, spruces, 1);
+    history.commit();
+    let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let say = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        if v.is_empty() { "none".to_owned() } else { format!("{:.1} best, {:.1} middle, {:.1} most", v[0], v[v.len() / 2], v[v.len() - 1]) }
+    };
+    for ppp in std::env::var("MASSIF_PERF_PPP").map_or(vec![1.0f32, 2.0], |v| vec![v.parse().unwrap()]) {
+        let map = world.clone();
+        let mut h: Harness<'static, MassifApp> = Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_pixels_per_point(ppp).with_accessibility_check(false).wgpu().build_eframe(move |cc| {
+            theme::install(&cc.egui_ctx);
+            MassifApp::for_tests(map)
+        });
+        h.state_mut().blocks.catalogue = Some(cat.clone());
+        h.run_steps(2);
+        crate::view3d_models::read(&cat, None);
+        h.state_mut().layout.show_side(crate::layout::Side::World);
+        h.state_mut().layout.activate(0);
+        h.run_steps(2);
+        let id = *h.state().maps.keys().next().expect("a map");
+        {
+            let app = h.state_mut();
+            let ws = app.layout.current_mut();
+            ws.root.set_editor(id, crate::layout::EditorKind::View3d);
+            ws.maximized = Some(id);
+        }
+        h.run_steps(3);
+        h.state_mut().slot3d(id).mode = crate::map_render::MapMode::Terrain;
+        h.state_mut().slot3d(id).reduce_while_moving = true;
+        h.run_steps(3);
+        let ground = massif_core::ops::height_at(h.state().doc.dimension(), 0, mid.0 as i32, mid.1 as i32, massif_core::ops::Surface::Top).unwrap_or(64.0) as f64;
+        // Flown over the woods while they are built, models and textures met
+        // as they come.
+        let built = std::time::Instant::now();
+        let mut done = built.elapsed();
+        let mut moving = Vec::new();
+        for k in 0.. {
+            if k < 300 {
+                let x = mid.0 as f64 - 450.0 + 3.0 * k as f64;
+                h.state_mut().slot3d(id).place(crate::view3d::Camera { target: [x, ground + 12.0, mid.1 as f64], yaw: 0.6, pitch: 0.25, distance: 40.0 });
+            }
+            let t = std::time::Instant::now();
+            h.step();
+            if k < 300 {
+                moving.push(ms(t));
+            }
+            let v = h.state_mut().slot3d(id);
+            v.wait_frame();
+            if v.pending() != 0 || v.is_building() {
+                done = built.elapsed();
+            } else if k >= 300 && (built.elapsed() - done).as_millis() > 500 {
+                break;
+            }
+            assert!(built.elapsed().as_secs() < 300, "still building");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let over = moving.iter().filter(|t| **t > 16.0).count();
+        eprintln!("{ppp}x flown over while built: interface {} ms ({over} frames over 16 ms)", say(&mut moving));
+        eprintln!("{ppp}x: whole map built in {:.2} s, {:.0} MB on the graphics card", done.as_secs_f64(), h.state_mut().slot3d(id).gpu_bytes() as f64 / 1e6);
+        for (name, target, yaw, pitch, distance) in [
+            ("in it", [mid.0 as f64, ground + 9.0, mid.1 as f64], 0.6f32, 0.05f32, 14.0f32),
+            ("in the spruces", [mid.0 as f64 + 300.0, ground + 9.0, mid.1 as f64], 0.6, 0.05, 14.0),
+            ("over it", [mid.0 as f64, ground + 10.0, mid.1 as f64], 0.6, 0.5, 110.0),
+            ("over the spruces", [mid.0 as f64 + 300.0, ground + 10.0, mid.1 as f64], 0.6, 0.5, 110.0),
+            ("from high", [mid.0 as f64, ground, mid.1 as f64], 0.6, 0.8, 420.0),
+        ] {
+            h.state_mut().slot3d(id).place(crate::view3d::Camera { target, yaw, pitch, distance });
+            // Still, then sharp again.
+            let still = std::time::Instant::now();
+            while still.elapsed().as_millis() < 700 {
+                h.step();
+                h.state_mut().slot3d(id).wait_frame();
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
+            for _ in 0..60 {
+                h.state_mut().slot3d(id).draw_again();
+                let t = std::time::Instant::now();
+                h.step();
+                cpu.push(ms(t));
+                gpu.extend(h.state_mut().slot3d(id).wait_frame());
+            }
+            eprintln!("{ppp}x {name}: interface {} ms; graphics card {} ms", say(&mut cpu), say(&mut gpu));
+            if let Some(dir) = &out {
+                std::fs::create_dir_all(dir).unwrap();
+                h.render().unwrap().save(dir.join(format!("forest-{}-{ppp}x.png", name.replace(' ', "-")))).unwrap();
+            }
+        }
+        // A chunk of the woods changed: built again and drawn, on the
+        // interface's thread, as under a brush.
+        let mut again = Vec::new();
+        for k in 0..12 {
+            let tile = massif_core::TilePos::new((mid.0 as i32).div_euclid(128) - 1 - k % 3, (mid.1 as i32).div_euclid(128) - k / 3 % 2);
+            h.state_mut().slot3d(id).invalidate(&[tile]);
+            let t = std::time::Instant::now();
+            h.step();
+            again.push(ms(t));
+            h.run_steps(3);
+        }
+        eprintln!("{ppp}x a chunk changed: interface {} ms", say(&mut again));
+        // Flown over the woods, low, 3 blocks a frame, from edge to edge.
+        let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
+        for k in 0..400 {
+            let x = mid.0 as f64 - 600.0 + 3.0 * k as f64;
+            h.state_mut().slot3d(id).place(crate::view3d::Camera { target: [x, ground + 12.0, mid.1 as f64], yaw: 0.6, pitch: 0.25, distance: 40.0 });
+            let t = std::time::Instant::now();
+            h.step();
+            cpu.push(ms(t));
+            gpu.extend(h.state_mut().slot3d(id).wait_frame());
+        }
+        let over = cpu.iter().filter(|t| **t > 16.0).count();
+        eprintln!("{ppp}x flown over: interface {} ms ({over} frames over 16 ms); graphics card {} ms", say(&mut cpu), say(&mut gpu));
+    }
+}
