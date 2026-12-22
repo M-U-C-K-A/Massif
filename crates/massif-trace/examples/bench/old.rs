@@ -9,7 +9,7 @@ pub const SIZE: [u32; 2] = [1280, 720];
 /// The samples of the image the engine's own noise is measured against.
 const SETTLED: u32 = 2048;
 
-pub fn settled() -> u32 {
+pub fn enough() -> u32 {
     std::env::var("MASSIF_BENCH_SETTLED").ok().and_then(|v| v.parse().ok()).unwrap_or(SETTLED)
 }
 
@@ -59,7 +59,7 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     eprintln!("  old: upload {upload:.0} ms, first {first:.0} ms, sample best {:.1} middle {:.1} ms, filter {:.1} ms, memory scene {:.1} textures {:.1} image {:.1} MB", still[0], still[10], filter[0], m.scene as f64 / 1048576.0, m.textures as f64 / 1048576.0, m.image as f64 / 1048576.0);
     // The settled image, then how near it so many samples come.
     r.restart();
-    while r.samples < settled() {
+    while r.samples < enough() {
         let c = r.render(&s.camera, &s.light, false).unwrap();
         gpu.time(c);
     }
@@ -102,7 +102,7 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     let moving = r.read_image().unwrap().2;
     save(&format!("{name}-old-moving.png"), w, h, &moving);
     r.restart();
-    while r.samples < settled().min(512) {
+    while r.samples < enough().min(512) {
         let c = r.render(&last, &s.light, false).unwrap();
         gpu.time(c);
     }

@@ -81,7 +81,7 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     eprintln!("  new jobs, best:{line}");
     // Settled: the plain mean, more bounces, nothing held back.
     let settled_path = out_dir().join(format!("{name}-new-settled.png"));
-    let count = crate::old::settled();
+    let count = crate::old::enough();
     e.options = Options { bounces: 12, clamp: false, passes: 0, every: 1, ..o };
     e.forget();
     for _ in 0..count {
