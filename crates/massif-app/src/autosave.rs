@@ -13,13 +13,21 @@
 //! process ends, however it ends. A backup whose session holds its lock no
 //! more was left by a run that did not close cleanly: the next start offers
 //! to restore it. Saving the map, or closing it (quitting, opening another),
-//! removes its backup; at most [`MAX_BACKUPS`] are kept, of at most
+//! removes its backup. A large map's file stays until the map is closed,
+//! without its description, where the disk has room to spare: the next
+//! backup writes over it what changed since (see
+//! [`massif_format::save`]), not the whole map again. A save
+//! asked for while a backup is written stops it: it is of no use any more,
+//! and the two do not fight over the disk. At most [`MAX_BACKUPS`] are kept, of at most
 //! [`MAX_BYTES`] together.
 
 use massif_core::World;
+use massif_format::Held;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +36,50 @@ pub const MAX_BACKUPS: usize = 5;
 /// Their size together at most; the newest backup of each running session
 /// is kept whatever its size.
 pub const MAX_BYTES: u64 = 4 << 30;
+
+/// A large map's file is kept for the next backup to write over only where
+/// this many times its size is free on the disk.
+const SPARE_ROOM: u64 = 3;
+
+/// What the last backup's file holds (see [`Held`]).
+type LastHeld = Mutex<Option<Held>>;
+
+/// The room left on the disk of the folder `dir`, in bytes; `None` when the
+/// system does not say.
+fn free_room(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: a C string and room for the answer, both outliving the
+        // call; read only once the call filled it in.
+        let stat = unsafe {
+            if libc::statvfs(dir.as_ptr(), stat.as_mut_ptr()) != 0 {
+                return None;
+            }
+            stat.assume_init()
+        };
+        // Their types are not the same from one system to the next.
+        #[allow(clippy::unnecessary_cast)]
+        Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: a string ended by a zero and room for one of the answers,
+        // both outliving the call; the others are not asked for.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = dir;
+        None
+    }
+}
 
 /// The folder of the backups, next to `startup.log`.
 /// How long reading the backups' folder takes in the tests: a slow disk.
@@ -152,20 +204,62 @@ fn prune(dir: &Path, keep: &Path) {
 }
 
 /// Write a backup of `copy` (see [`massif_core::World::copy_unfrozen`]) to
-/// `dir`, described by `info`; then keep the backups within bounds.
-pub fn write(dir: &Path, mut copy: World, info: Info) -> Result<Backup, String> {
+/// `dir`, described by `info`; then keep the backups within bounds. Over
+/// `over`, a backup of the map written before, only what changed is
+/// written. `cancel`, set, gives up: the backup before stays as it was.
+/// `held`: what `over` holds, then what the new one does; `own`: what the
+/// map's own file holds.
+fn write_over(dir: &Path, mut copy: World, info: Info, over: Option<&Path>, cancel: &AtomicBool, held: &LastHeld, own: Option<&Held>) -> Result<Backup, String> {
     let snapshot = copy.snapshot();
     drop(copy);
-    let stem = format!("{}-{}-{}", info.session, info.generation, info.revision);
-    let file = dir.join(stem).with_extension(massif_format::EXTENSION);
-    let stats = massif_format::save(&snapshot, &file).map_err(|e| e.to_string())?;
+    let file = match over {
+        Some(file) => file.to_owned(),
+        None => dir.join(format!("{}-{}-{}", info.session, info.generation, info.revision)).with_extension(massif_format::EXTENSION),
+    };
+    // Not known any more, should this fail half way.
+    let last = held.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let known: Vec<&Held> = last.iter().chain(own).collect();
+    let how = massif_format::How { held: &known, like: info.path.as_deref(), again: true, cancel: Some(cancel), check: true, ..Default::default() };
+    let stats = with_room(over, || massif_format::save_how(&snapshot, &file, how)).map_err(|e| e.to_string())?;
+    drop(last);
+    *held.lock().unwrap_or_else(|e| e.into_inner()) = Held::of(&file, &snapshot);
+    log::info!("autosave: {} of {} bytes written", stats.written, stats.file_len);
     let json = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
     if let Err(e) = write_atomic(&Backup::info_path(&file), &json) {
-        let _ = std::fs::remove_file(&file);
+        // Written over the backup before, whose description still stands,
+        // it is that backup, newer.
+        if over.is_none() {
+            let _ = std::fs::remove_file(&file);
+        }
         return Err(e.to_string());
+    }
+    if !file.exists() {
+        // Taken away by a save that found no room (see [`with_room`]).
+        let _ = std::fs::remove_file(Backup::info_path(&file));
+        return Err("its file was removed to make room for a save".into());
     }
     prune(dir, &file);
     Ok(Backup { file, info, bytes: stats.file_len })
+}
+
+/// `save`, and again if the disk is full once `spare` is removed: the file
+/// of a backup of no use any more, kept to write the next one over. One with
+/// its description is a backup still, and stays.
+pub fn with_room<T>(spare: Option<&Path>, mut save: impl FnMut() -> massif_format::Result<T>) -> massif_format::Result<T> {
+    let result = save();
+    match (&result, spare) {
+        (Err(e), Some(spare)) if massif_format::is_full(e) && !Backup::info_path(spare).exists() && std::fs::remove_file(spare).is_ok() => {
+            log::info!("autosave: the disk is full, the last backup's file was removed to make room");
+            save()
+        }
+        _ => result,
+    }
+}
+
+/// Write a new backup (see [`write_over`]).
+#[cfg(test)]
+pub fn write(dir: &Path, copy: World, info: Info) -> Result<Backup, String> {
+    write_over(dir, copy, info, None, &AtomicBool::new(false), &LastHeld::default(), None)
 }
 
 /// The threads backups are written on: two, given way to by the system
@@ -201,11 +295,11 @@ fn lower_priority() {
     }
 }
 
-/// Write a backup on the autosave's threads (see [`write`]).
-pub fn write_in_background(dir: PathBuf, copy: World, info: Info) -> Receiver<Result<Backup, String>> {
+/// Write a backup on the autosave's threads (see [`write_over`]).
+fn write_in_background(dir: PathBuf, copy: World, info: Info, over: Option<PathBuf>, cancel: Arc<AtomicBool>, held: Arc<LastHeld>, own: Option<Arc<Held>>) -> Receiver<Result<Backup, String>> {
     let (tx, rx) = channel();
     pool().spawn(move || {
-        let _ = tx.send(pool().install(|| write(&dir, copy, info)));
+        let _ = tx.send(pool().install(|| write_over(&dir, copy, info, over.as_deref(), &cancel, &held, own.as_deref())));
     });
     rx
 }
@@ -214,6 +308,13 @@ pub fn write_in_background(dir: PathBuf, copy: World, info: Info) -> Receiver<Re
 struct Running {
     rx: Receiver<Result<Backup, String>>,
     started: Instant,
+    /// Set to stop it (see [`Autosave::give_way`]).
+    cancel: Arc<AtomicBool>,
+    /// The revision it holds; what [`Autosave::covered`] and
+    /// [`Autosave::since`] were before it.
+    revision: u64,
+    covered: u64,
+    since: Instant,
 }
 
 /// The backups of this run of Massif.
@@ -225,6 +326,16 @@ pub struct Autosave {
     lock: Option<File>,
     /// The open map's backup, the newest written.
     current: Option<Backup>,
+    /// The file of a backup of the open map that a save made useless, kept
+    /// for the next one to write over; and from what size it is worth it.
+    spare: Option<PathBuf>,
+    spare_from: u64,
+    /// When the room left on the disk was last looked at, for the spare
+    /// file; and how it is (the tests say it themselves).
+    looked: Instant,
+    free_room: fn(&Path) -> Option<u64>,
+    /// What the file of `current`, or `spare`, holds.
+    held: Arc<LastHeld>,
     /// The map the backups and the clock are for (its document's
     /// generation).
     generation: u64,
@@ -244,6 +355,10 @@ pub struct Autosave {
     pub last: Option<(Duration, Duration)>,
     /// Keep the open map's backup when this run closes (after an error).
     keep: bool,
+    /// Why the last backup failed, to say once: not again at each one until
+    /// one succeeds.
+    pub failed: Option<String>,
+    failing: bool,
 }
 
 impl Autosave {
@@ -254,6 +369,11 @@ impl Autosave {
             session: String::new(),
             lock: None,
             current: None,
+            spare: None,
+            spare_from: massif_format::WHOLE_BELOW,
+            looked: Instant::now(),
+            free_room,
+            held: Default::default(),
             generation: 0,
             covered: 0,
             saved: 0,
@@ -262,6 +382,8 @@ impl Autosave {
             found: Vec::new(),
             last: None,
             keep: false,
+            failed: None,
+            failing: false,
         }
     }
 
@@ -312,6 +434,7 @@ impl Autosave {
         // What runs before left: their backups, their files half written,
         // the locks of runs that are over.
         me.found = list(&dir).into_iter().filter(|b| b.info.session != me.session && !running(&dir, &b.info.session)).collect();
+        let sessions: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".lock").map(str::to_owned)).collect();
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
                 let path = e.path();
@@ -319,7 +442,13 @@ impl Autosave {
                 // A file half written by a run that is over: another
                 // running one may be writing its own right now.
                 let stale = || e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(3600));
-                if name.ends_with(".tmp") || massif_core::atomic::is_temp(&path) && stale() {
+                // A spare file (see [`Autosave::spare`]) of a run that is over.
+                let spare = || {
+                    path.extension().is_some_and(|x| x == massif_format::EXTENSION)
+                        && !Backup::info_path(&path).exists()
+                        && !sessions.iter().any(|s| name.starts_with(&format!("{s}-")) && running(&dir, s))
+                };
+                if name.ends_with(".tmp") || massif_core::atomic::is_temp(&path) && stale() || spare() {
                     let _ = std::fs::remove_file(&path);
                 } else if let Some(session) = name.strip_suffix(".lock")
                     && session != me.session
@@ -339,6 +468,23 @@ impl Autosave {
         self.running.is_some()
     }
 
+    /// The map is about to be saved: stop the backup being written, if any.
+    /// Should the save fail, it is taken again right after.
+    pub fn give_way(&mut self) {
+        if let Some(run) = &self.running {
+            run.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The file the next backup of the open map writes over.
+    fn over(&self, generation: u64) -> Option<PathBuf> {
+        match &self.current {
+            Some(b) if b.info.generation == generation && b.bytes >= self.spare_from => Some(b.file.clone()),
+            Some(_) => None,
+            None => self.spare.clone(),
+        }
+    }
+
     /// The open map's backup, if one is written.
     #[cfg(test)]
     pub fn current(&self) -> Option<&Backup> {
@@ -356,12 +502,24 @@ impl Autosave {
             if self.current.as_ref().is_none_or(|b| b.info.generation != doc.generation) {
                 self.drop_current();
             }
+            self.drop_spare();
+            self.held = Default::default();
             self.generation = doc.generation;
             // Nothing of it backed up yet: a map just opened has no changes,
             // one with changes has them all to back up.
             self.covered = u64::MAX;
             self.saved = 0;
             self.since = None;
+        }
+        // The disk filled up since the spare file was kept.
+        if self.running.is_none()
+            && self.looked.elapsed() > Duration::from_secs(60)
+            && let Some(spare) = &self.spare
+        {
+            self.looked = Instant::now();
+            if !self.room_for_spare(std::fs::metadata(spare).map_or(0, |m| m.len())) {
+                self.drop_spare();
+            }
         }
         if !doc.is_modified() || doc.revision == self.covered {
             self.since = None;
@@ -390,9 +548,10 @@ impl Autosave {
             taken: now_secs(),
             revision: doc.revision,
         };
-        let rx = write_in_background(dir, copy, info);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rx = write_in_background(dir, copy, info, self.over(doc.generation), cancel.clone(), self.held.clone(), doc.held.clone());
         log::info!("autosave: backing up revision {} of “{}” ({:.1} ms to copy)", doc.revision, doc.world.meta.name, copied.as_secs_f64() * 1e3);
-        self.running = Some(Running { rx, started });
+        self.running = Some(Running { rx, started, cancel, revision: doc.revision, covered: self.covered, since });
         self.last = Some((Duration::ZERO, copied));
         self.covered = doc.revision;
         self.since = None;
@@ -410,22 +569,43 @@ impl Autosave {
             Err(TryRecvError::Disconnected) => Err("the thread writing it stopped".into()),
         };
         let took = run.started.elapsed();
-        self.running = None;
+        let Some(run) = self.running.take() else { return };
         match result {
             Ok(b) if b.info.generation == self.generation && b.info.revision > self.saved => {
                 log::info!("autosave: backed up “{}” ({} bytes) in {:.2} s", b.info.name, b.bytes, took.as_secs_f64());
-                if let Some(old) = self.current.replace(b)
-                    && Some(&old.file) != self.current.as_ref().map(|b| &b.file)
-                {
-                    old.remove();
-                }
+                self.make_current(b);
+                self.failing = false;
                 if let Some(last) = &mut self.last {
                     last.0 = took;
                 }
             }
             // Saved meanwhile, or another map opened.
+            Ok(b) if b.info.generation == self.generation => {
+                // Written over the backup before: that one is gone too.
+                self.current.take_if(|c| c.file == b.file);
+                self.set_aside(b);
+            }
             Ok(b) => b.remove(),
-            Err(e) => log::warn!("autosave: the backup failed: {e}"),
+            Err(_) if run.cancel.load(Ordering::Relaxed) => {
+                log::info!("autosave: the backup gave way to a save");
+                // Unless the map was saved: then nothing is left to back up.
+                if self.saved < run.revision {
+                    self.covered = run.covered;
+                    self.since = Some(run.since);
+                }
+            }
+            Err(e) => {
+                log::warn!("autosave: the backup failed: {e}");
+                // Tried again after as long, changed or not.
+                if self.saved < run.revision {
+                    self.covered = run.covered;
+                    self.since = Some(Instant::now());
+                }
+                if !self.failing {
+                    self.failing = true;
+                    self.failed = Some(e);
+                }
+            }
         }
     }
 
@@ -444,9 +624,15 @@ impl Autosave {
     pub fn rescue(&mut self, doc: &crate::doc::Document) -> Result<Option<Backup>, String> {
         let Some(dir) = self.dir.clone() else { return Err("backups are off".into()) };
         if let Some(run) = self.running.take() {
-            // The one being written is older: let it finish, then replace it.
+            // The one being written is older: stopped, or, if it is done
+            // already, replaced.
+            run.cancel.store(true, Ordering::Relaxed);
             if let Ok(Ok(b)) = run.rx.recv_timeout(Duration::from_secs(30)) {
-                b.remove();
+                if b.info.generation == doc.generation {
+                    self.make_current(b);
+                } else {
+                    b.remove();
+                }
             }
         }
         if !doc.is_modified() {
@@ -468,12 +654,8 @@ impl Autosave {
         };
         // The map as its last step left it: a stroke the error cut short
         // taken back, never half of it.
-        let backup = write(&dir, doc.history.copy_committed(&doc.world), info)?;
-        if let Some(old) = self.current.replace(backup.clone())
-            && old.file != backup.file
-        {
-            old.remove();
-        }
+        let backup = write_over(&dir, doc.history.copy_committed(&doc.world), info, self.over(doc.generation).as_deref(), &AtomicBool::new(false), &self.held, doc.held.as_deref())?;
+        self.make_current(backup.clone());
         self.generation = doc.generation;
         self.covered = doc.revision;
         self.since = None;
@@ -492,10 +674,27 @@ impl Autosave {
             return;
         }
         self.saved = self.saved.max(revision);
-        if self.current.as_ref().is_some_and(|b| b.info.revision <= revision) {
-            self.drop_current();
+        if let Some(b) = self.current.take_if(|b| b.info.revision <= revision) {
+            self.set_aside(b);
         }
         self.covered = self.covered.max(revision);
+    }
+
+    /// `b` is the open map's backup from now on: the one before goes, and the
+    /// spare file, unless `b` was written over it.
+    fn make_current(&mut self, b: Backup) {
+        if let Some(old) = self.current.take()
+            && old.file != b.file
+        {
+            old.remove();
+        }
+        self.current = Some(b);
+        self.drop_spare();
+    }
+
+    /// The spare file, for a save to remove should the disk be full.
+    pub fn spare_file(&self) -> Option<PathBuf> {
+        self.spare.clone()
     }
 
     fn drop_current(&mut self) {
@@ -504,17 +703,48 @@ impl Autosave {
         }
     }
 
+    /// Whether the disk has room to keep a spare file of `bytes`.
+    fn room_for_spare(&self, bytes: u64) -> bool {
+        self.dir.as_deref().and_then(self.free_room).is_some_and(|free| free / SPARE_ROOM >= bytes)
+    }
+
+    /// A backup the map's own file makes useless: removed, or, a large one
+    /// on a disk with room, kept for the next to write over. Without its description, no start
+    /// offers it.
+    fn set_aside(&mut self, b: Backup) {
+        if b.bytes < self.spare_from || !self.room_for_spare(b.bytes) {
+            b.remove();
+            return;
+        }
+        let _ = std::fs::remove_file(Backup::info_path(&b.file));
+        if self.spare.as_ref() != Some(&b.file) {
+            self.drop_spare();
+            self.spare = Some(b.file);
+        }
+    }
+
+    fn drop_spare(&mut self) {
+        if let Some(file) = self.spare.take()
+            && self.current.as_ref().is_none_or(|b| b.file != file)
+        {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
     /// Massif closes cleanly: the open map's backup goes, and so does the
     /// lock of this run.
     pub fn close(&mut self) {
         self.poll();
-        // One being written is removed once written; a run that ends first
-        // leaves its half-written file, removed at the next start.
+        // One being written is stopped, or removed once written; a run that
+        // ends first leaves its half-written file, removed at the next start.
+        if !self.keep {
+            self.give_way();
+        }
         if let Some(run) = self.running.take()
             && let Ok(Ok(b)) = run.rx.recv_timeout(Duration::from_secs(10))
         {
             if self.keep {
-                self.current = Some(b);
+                self.make_current(b);
             } else {
                 b.remove();
             }
@@ -522,6 +752,7 @@ impl Autosave {
         if !self.keep {
             self.drop_current();
         }
+        self.drop_spare();
         if let (Some(dir), Some(lock)) = (&self.dir, self.lock.take()) {
             drop(lock);
             let _ = std::fs::remove_file(dir.join(format!("{}.lock", self.session)));
@@ -544,6 +775,7 @@ impl Autosave {
             let _ = write_atomic(&Backup::info_path(&backup.file), &json);
         }
         self.drop_current();
+        self.drop_spare();
         self.current = Some(backup);
         self.generation = generation;
         self.covered = revision;
@@ -723,6 +955,175 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A large map's backup is written over by the next, before and after a
+    /// save; the file a save made useless is offered to nobody, and goes
+    /// when the map is closed, or at the next start after a crash.
+    #[test]
+    fn a_large_maps_backup_is_written_over() {
+        let dir = temp_dir("over");
+        let mut a = Autosave::open(dir.clone());
+        a.spare_from = 0;
+        let mut doc = Document::new(small_world(), None, 1);
+        let back_up = |a: &mut Autosave, doc: &mut Document| {
+            edit(doc);
+            a.tick(doc, true, Duration::ZERO, false);
+            a.finish();
+            let b = a.current().unwrap().clone();
+            assert_eq!(b.info.revision, doc.revision);
+            let mut bytes = Vec::new();
+            massif_format::write(&doc.world.snapshot(), &mut bytes).unwrap();
+            assert_eq!(std::fs::read(&b.file).unwrap(), bytes);
+            b
+        };
+        let first = back_up(&mut a, &mut doc);
+        assert_eq!(back_up(&mut a, &mut doc).file, first.file);
+        doc.mark_saved(doc.revision, dir.join("saved.massif"));
+        a.saved(doc.generation, doc.revision);
+        assert!(a.current().is_none() && first.file.exists() && list(&dir).is_empty());
+        let again = back_up(&mut a, &mut doc);
+        assert!(again.file == first.file && a.spare.is_none() && list(&dir).len() == 1);
+        // Another run starting leaves this one's spare file alone; once this
+        // one died, it goes.
+        a.saved(doc.generation, doc.revision);
+        assert!(Autosave::open(dir.clone()).found.is_empty() && first.file.exists());
+        drop(a);
+        assert!(Autosave::open(dir.clone()).found.is_empty() && !first.file.exists());
+        let mut a = Autosave::open(dir.clone());
+        a.spare_from = 0;
+        let last = back_up(&mut a, &mut doc);
+        a.saved(doc.generation, doc.revision);
+        a.close();
+        assert!(!last.file.exists());
+        // A disk with little room keeps no spare file, and lets go of the
+        // one it has when it fills up.
+        let mut a = Autosave::open(dir.clone());
+        a.spare_from = 0;
+        let kept = back_up(&mut a, &mut doc);
+        a.free_room = |_| Some(u64::MAX);
+        a.saved(doc.generation, doc.revision);
+        assert!(kept.file.exists());
+        a.free_room = |_| Some(0);
+        a.looked = Instant::now() - Duration::from_secs(61);
+        a.tick(&doc, true, Duration::from_secs(300), false);
+        assert!(!kept.file.exists() && a.spare.is_none());
+        let gone = back_up(&mut a, &mut doc);
+        a.saved(doc.generation, doc.revision);
+        assert!(!gone.file.exists() && a.spare.is_none() && a.current().is_none());
+        a.free_room = |_| Some(300);
+        assert!(a.room_for_spare(100) && !a.room_for_spare(101));
+        assert!(free_room(&dir).unwrap() > 0 && free_room(&dir.join("none")).is_none());
+        a.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After an error, the backup is written over the spare file; the user
+    /// quits keeping it: it is there at the next start. So is one a running
+    /// backup had just written over the spare file.
+    #[test]
+    fn a_backup_over_the_spare_file_is_kept_on_quitting() {
+        for rescued in [true, false] {
+            let dir = temp_dir(if rescued { "rescued" } else { "running" });
+            let mut a = Autosave::open(dir.clone());
+            a.spare_from = 0;
+            a.free_room = |_| Some(u64::MAX);
+            let mut doc = Document::new(small_world(), None, 1);
+            edit(&mut doc);
+            a.tick(&doc, true, Duration::ZERO, false);
+            a.finish();
+            let file = a.current().unwrap().file.clone();
+            a.saved(doc.generation, doc.revision);
+            assert_eq!(a.spare_file().as_ref(), Some(&file));
+            edit(&mut doc);
+            if rescued {
+                assert_eq!(a.rescue(&doc).unwrap().unwrap().file, file);
+            } else {
+                a.tick(&doc, true, Duration::ZERO, false);
+                assert!(a.writing());
+            }
+            a.keep();
+            a.close();
+            drop(a);
+            let next = Autosave::open(dir.clone());
+            assert_eq!(next.found.len(), 1, "rescued: {rescued}");
+            assert!(next.found[0].file == file && next.found[0].info.revision == doc.revision);
+            massif_format::load(&file).unwrap();
+            drop(next);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A save that finds the disk full is tried again without the spare
+    /// file, never without a backup; a backup that fails is said once, and
+    /// tried again.
+    #[test]
+    fn a_full_disk_costs_the_spare_file_and_is_said() {
+        let dir = temp_dir("full");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("spare").with_extension(massif_format::EXTENSION);
+        let full = || massif_format::FormatError::Io(std::io::ErrorKind::StorageFull.into());
+        let save = || if file.exists() { Err(full()) } else { Ok(()) };
+        std::fs::write(&file, b"spare").unwrap();
+        assert!(with_room(None, save).is_err() && file.exists());
+        std::fs::write(Backup::info_path(&file), b"{}").unwrap();
+        assert!(with_room(Some(&file), save).is_err() && file.exists());
+        std::fs::remove_file(Backup::info_path(&file)).unwrap();
+        assert!(with_room(Some(&file), save).is_ok() && !file.exists());
+
+        let mut a = Autosave::open(dir.clone());
+        let mut doc = Document::new(small_world(), None, 1);
+        edit(&mut doc);
+        a.tick(&doc, true, Duration::from_secs(300), false);
+        for said in [true, false] {
+            let (tx, rx) = channel();
+            a.running = Some(Running { rx, started: Instant::now(), cancel: Default::default(), revision: doc.revision, covered: u64::MAX, since: Instant::now() });
+            (a.covered, a.since) = (doc.revision, None);
+            tx.send(Err("the disk is full".into())).unwrap();
+            // Not covered: tried again in a while.
+            assert!(a.tick(&doc, true, Duration::from_secs(300), false).is_some());
+            assert_eq!(a.failed.take().is_some(), said);
+        }
+        a.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save stops the backup being written; if the save fails, the map is
+    /// backed up at once.
+    #[test]
+    fn a_backup_gives_way_to_a_save() {
+        let dir = temp_dir("way");
+        let mut a = Autosave::open(dir.clone());
+        let mut doc = Document::new(small_world(), None, 1);
+        edit(&mut doc);
+        let every = Duration::from_secs(300);
+        let run = |a: &mut Autosave, doc: &Document| {
+            // A backup that was stopped, as its thread says it.
+            let (tx, rx) = channel();
+            a.running = Some(Running { rx, started: Instant::now(), cancel: Default::default(), revision: doc.revision, covered: u64::MAX, since: Instant::now() - every });
+            a.covered = doc.revision;
+            a.since = None;
+            a.give_way();
+            assert!(a.running.as_ref().unwrap().cancel.load(Ordering::Relaxed));
+            tx.send(Err("the save was given up".into())).unwrap();
+        };
+        a.tick(&doc, true, every, false);
+        run(&mut a, &doc);
+        // The save under way, then failed.
+        assert!(a.tick(&doc, true, every, true).is_some() && !a.writing());
+        a.tick(&doc, true, every, false);
+        assert!(a.writing());
+        a.finish();
+        assert_eq!(a.current().unwrap().info.revision, doc.revision);
+        // Saved before its end is known: the next changes wait their time.
+        edit(&mut doc);
+        run(&mut a, &doc);
+        doc.mark_saved(doc.revision, dir.join("saved.massif"));
+        a.saved(doc.generation, doc.revision);
+        edit(&mut doc);
+        assert!(a.tick(&doc, true, every, false).is_some() && !a.writing());
+        a.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn another_map_drops_the_last_ones_backup() {
         let dir = temp_dir("another");
@@ -794,7 +1195,7 @@ mod tests {
         let info = Info { session: "huge".into(), generation: 1, name: "huge".into(), path: None, taken: now_secs(), revision: 1 };
         let copy = world.copy_unfrozen();
         let started = Instant::now();
-        let writer = write_in_background(dir.clone(), copy, info);
+        let writer = write_in_background(dir.clone(), copy, info, None, Default::default(), Default::default(), None);
         let mut busy = Vec::new();
         let b = loop {
             match writer.try_recv() {

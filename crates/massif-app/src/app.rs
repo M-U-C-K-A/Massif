@@ -4382,8 +4382,11 @@ impl MassifApp {
         if let Some(p) = &mut self.terrain_panel {
             p.keep_view(&mut self.doc);
         }
-        let snapshot = self.doc.world.snapshot();
-        self.jobs.push(Job::save(ctx, snapshot, path, self.doc.revision).on(self.doc.generation));
+        // A backup under way is of no use any more: the disk is the save's.
+        self.autosave.give_way();
+        // Nothing is encoded here: a map painted at length held the window.
+        let copy = self.doc.world.copy_unfrozen();
+        self.jobs.push(Job::save(ctx, copy, path, self.doc.path.clone(), self.doc.held.take(), self.autosave.spare_file(), self.doc.revision).on(self.doc.generation));
     }
 
     /// File ▸ Import Pack…: pack files to add to the packs.
@@ -4696,7 +4699,10 @@ impl MassifApp {
                 Outcome::World { world, path, note } => {
                     self.next_generation += 1;
                     let name = world.meta.name.clone();
+                    // Before the map's check changes anything of it.
+                    let held = path.as_ref().and_then(|p| massif_format::Held::of(p, &world));
                     self.doc = Document::new(world, path.clone(), self.next_generation);
+                    self.doc.held = held.map(std::sync::Arc::new);
                     self.rename = None;
                     self.home = None;
                     self.has_map = true;
@@ -4750,11 +4756,15 @@ impl MassifApp {
                     self.say(ctx, tr!("Restored “{name}”: save it to keep it", name), false, None);
                     self.task_done(ctx, Cue::Ready, tr!("Map restored"), &name, secs);
                 }
-                Outcome::Saved { path, revision, bytes } => {
+                Outcome::Saved { path, revision, bytes, held } => {
                     if !other_map {
                         self.doc.mark_saved(revision, path.clone());
+                        self.doc.held = held.map(std::sync::Arc::new);
                         self.doc.read_only = None;
                         self.autosave.saved(self.doc.generation, revision);
+                    } else if self.doc.path.as_ref() == Some(&path) {
+                        // Opened again while it was being saved.
+                        self.doc.held = None;
                     }
                     self.remember(path.clone());
                     let msg = tr!("Saved {display_name} ({human}) in {secs:.1} s", display_name = jobs::display_name(&path), human = panels::human(bytes), secs);
@@ -9270,6 +9280,9 @@ impl MassifApp {
         let on = self.settings.autosave && self.has_map;
         if let Some(after) = self.autosave.tick(&self.doc, on, every, busy) {
             ctx.request_repaint_after(after);
+        }
+        if let Some(why) = self.autosave.failed.take() {
+            self.say(ctx, tr!("Your changes could not be backed up ({why}): save the map to keep them", why), true, None);
         }
         if self.autosave.writing() {
             // Its end looked at a moment after it.

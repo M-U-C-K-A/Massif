@@ -153,6 +153,10 @@ pub struct Document {
     pub world: World,
     pub history: History,
     pub path: Option<PathBuf>,
+    /// The tiles the map's file held when it was opened or saved last;
+    /// `None` when that is not known (while a save is under way, after one
+    /// that failed): the next save reads the file's tiles to compare them.
+    pub held: Option<std::sync::Arc<massif_format::Held>>,
     /// Index of the dimension being edited.
     pub dim: usize,
     /// Index of the level tools act on.
@@ -220,6 +224,7 @@ impl Document {
             world,
             history: History::default(),
             path,
+            held: None,
             dim: 0,
             active_level: 0,
             revision: 0,

@@ -515,6 +515,7 @@
  "Could not save it: {e}.": "Não foi possível salvar: {e}.",
  "Could not save the report. {why}": "Não foi possível salvar o relatório. {why}",
  "Could not save the report: {e}": "Não foi possível salvar o relatório: {e}",
+ "Your changes could not be backed up ({why}): save the map to keep them": "Não foi possível fazer backup das suas alterações ({why}): salve o mapa para mantê-las",
  "Could not save {file}. {why}": "Não foi possível salvar {file}. {why}",
  "Cover": "Cobertura",
  "Cover {value}": "Cobertura {value}",

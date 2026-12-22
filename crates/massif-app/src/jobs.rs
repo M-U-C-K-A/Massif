@@ -27,6 +27,8 @@ pub enum Outcome {
         path: PathBuf,
         revision: u64,
         bytes: u64,
+        /// What the file holds, for the next save over it.
+        held: Option<massif_format::Held>,
     },
     Exported {
         dir: PathBuf,
@@ -290,6 +292,16 @@ pub struct Job {
     rx: Receiver<Outcome>,
 }
 
+/// The threads a save works on, two cores short of the computer's: not the
+/// pool the interface's brushes wait for, nor the one scenes are built in.
+fn save_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 16);
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("massif save {i}")).build().expect("the save's threads")
+    })
+}
+
 impl Job {
     fn spawn(kind: JobKind, label: String, progress: Option<Arc<dyn JobProgress>>, ctx: &egui::Context, work: impl FnOnce() -> Outcome + Send + 'static) -> Job {
         let (tx, rx) = channel();
@@ -438,16 +450,30 @@ impl Job {
         })
     }
 
-    /// Save a cold snapshot taken at `revision`.
-    pub fn save(ctx: &egui::Context, snapshot: World, path: PathBuf, revision: u64) -> Job {
+    /// Save a copy of the map taken at `revision` (see
+    /// [`massif_core::World::copy_unfrozen`]: its changed tiles are encoded
+    /// here, away from the frames). `own`: the file the map is saved in
+    /// already, which a Save As starts from where the disk can clone it;
+    /// `held`: what it holds, if known. `spare`: a backup of no use any
+    /// more, removed should the disk be full (see [`crate::autosave`]).
+    pub fn save(ctx: &egui::Context, mut copy: World, path: PathBuf, own: Option<PathBuf>, held: Option<Arc<massif_format::Held>>, spare: Option<PathBuf>, revision: u64) -> Job {
         let label = tr!("Saving {file}", file = display_name(&path));
-        Job::spawn(JobKind::Save, label, None, ctx, move || match massif_format::save(&snapshot, &path) {
-            Ok(stats) => Outcome::Saved {
-                path,
-                revision,
-                bytes: stats.file_len,
-            },
-            Err(e) => Outcome::Failed(tr!("Could not save {file}. {why}", file = display_name(&path), why = massif_format::describe(&e, &path))),
+        Job::spawn(JobKind::Save, label, None, ctx, move || {
+            let started = Instant::now();
+            let known: Vec<&massif_format::Held> = held.as_deref().into_iter().collect();
+            let how = massif_format::How { held: &known, like: own.as_deref(), check: own.as_ref() != Some(&path), ..Default::default() };
+            let saved = save_pool().install(|| {
+                let snapshot = copy.snapshot();
+                drop(copy);
+                crate::autosave::with_room(spare.as_deref(), || massif_format::save_how(&snapshot, &path, how)).map(|stats| (stats, massif_format::Held::of(&path, &snapshot)))
+            });
+            match saved {
+                Ok((stats, held)) => {
+                    log::info!("saved {}: {} of {} bytes written in {:.2} s", display_name(&path), stats.written, stats.file_len, started.elapsed().as_secs_f64());
+                    Outcome::Saved { path, revision, bytes: stats.file_len, held }
+                }
+                Err(e) => Outcome::Failed(tr!("Could not save {file}. {why}", file = display_name(&path), why = massif_format::describe(&e, &path))),
+            }
         })
     }
 
@@ -865,7 +891,7 @@ impl Job {
             let region = massif_core::region_map::RegionOf::around(dim, rect, border);
             let mut part = massif_core::region_map::crop(&snapshot, region);
             part.meta.name = format!("{} ({}, {})", snapshot.meta.name, rect.x0, rect.z0);
-            match massif_format::save(&part, &path) {
+            match massif_format::save_part(&part, &path) {
                 Ok(_) => Outcome::RegionMapWritten { path, tiles: region.size(), point },
                 Err(e) => Outcome::Failed(tr!("Could not save {file}. {why}", file = display_name(&path), why = massif_format::describe(&e, &path))),
             }
@@ -1454,11 +1480,12 @@ mod tests {
         assert_eq!(world.meta.name, "Jobs");
 
         let path = dir.join("jobs.massif");
-        let job = Job::save(&ctx, world.snapshot(), path.clone(), 7);
+        let job = Job::save(&ctx, world.copy_unfrozen(), path.clone(), None, None, None, 7);
         match wait(&job) {
-            Outcome::Saved { path: p, revision, bytes } => {
+            Outcome::Saved { path: p, revision, bytes, held } => {
                 assert_eq!((p, revision), (path.clone(), 7));
                 assert_eq!(bytes, std::fs::metadata(&path).unwrap().len());
+                assert!(held.is_some());
             }
             _ => panic!("save failed"),
         }

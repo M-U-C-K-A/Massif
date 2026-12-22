@@ -142,6 +142,7 @@ pub fn write_patch<W: Write>(patch: &Patch, mut out: W) -> Result<u64> {
                 id,
                 flags: 0,
                 payload: dim.voxels.encode(),
+                kept: None,
             });
             id
         });
@@ -174,6 +175,7 @@ pub fn write_patch<W: Write>(patch: &Patch, mut out: W) -> Result<u64> {
             id: 0,
             flags: FLAG_ZSTD,
             payload: codec::zstd_compress(&serde_json::to_vec(&doc)?),
+            kept: None,
         },
     );
     sections.insert(
@@ -183,9 +185,10 @@ pub fn write_patch<W: Write>(patch: &Patch, mut out: W) -> Result<u64> {
             id: 1,
             flags: FLAG_ZSTD,
             payload: codec::zstd_compress(&serde_json::to_vec(&patch.registry)?),
+            kept: None,
         },
     );
-    finish(&mut out, &frames, &sections, FLAG_PATCH)
+    finish(&mut out, frames.iter(), &sections, FLAG_PATCH, 0)
 }
 
 /// Write a contribution to `path` atomically (see [`save`]). Returns the

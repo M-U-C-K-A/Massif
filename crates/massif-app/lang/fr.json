@@ -533,6 +533,7 @@
  "Could not save it: {e}.": "Impossible de l'enregistrer : {e}.",
  "Could not save the report. {why}": "Impossible d'enregistrer le rapport. {why}",
  "Could not save the report: {e}": "Impossible d'enregistrer le rapport : {e}",
+ "Your changes could not be backed up ({why}): save the map to keep them": "La copie de secours de vos changements n'a pas pu être écrite ({why}) : enregistrez la carte pour les garder",
  "Could not save {file}. {why}": "Impossible d'enregistrer {file}. {why}",
  "Cover": "Couverture",
  "Cover {value}": "Couvert {value}",

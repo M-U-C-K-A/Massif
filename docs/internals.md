@@ -58,7 +58,25 @@ directory           32 bytes per section: kind, id, offset, length, CRC32C, flag
 
 Every tile and section has its own checksum. Unknown section kinds and tile
 planes are skipped, so the format can grow without breaking older files or
-older readers. Saving is atomic (a temporary file renamed over the target).
+older readers.
+
+A small map is written whole, to a temporary file renamed over the target.
+Over a file of 32 MB or more, only what changed is written: the new tiles and
+sections and a new directory go to parts of the file that nothing uses, and
+the header, written last, points at them. Where the disk clones files (APFS,
+Btrfs, XFS), this is done to a clone, renamed over the file. Elsewhere (NTFS,
+ext4), on a disk that stays in the machine, it is done in place, the new parts
+synced before the header (64 bytes, one sector) is replaced: the file's length
+never changes, and stopped anywhere it is the map as it was or as it is now.
+On a stick, a card or a disk on USB that does not clone (exFAT), the whole
+file is written, as before: there is no second header to fall back on. A file
+with too little room is written whole, with a sixteenth of its size to spare.
+Save points already in the file are kept as they lie. A tile is taken as in
+the file already only when its bytes, read back, are the same; those not
+touched since the file was last written or opened are not read, their length
+and CRC32C are enough. One save in ten, and every backup, reads all that is
+kept and checks it, and writes the file whole where the disk damaged it. See
+`crates/massif-format/src/partial.rs`.
 
 ## WorldPainter import
 
