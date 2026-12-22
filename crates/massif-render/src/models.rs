@@ -166,12 +166,45 @@ impl Library {
     /// space; empty when it has no model with elements (an entity's block:
     /// a chest, a sign, a bed).
     pub fn quads(&self, name: &str, properties: &[(&str, &str)]) -> Vec<Quad> {
-        let Some(state) = self.json(&format!("state {name}"), self.states.get(name)) else { return Vec::new() };
+        let Some(state) = self.state(name) else { return Vec::new() };
         let mut out = Vec::new();
         for (model, x, y) in models_of(&state, properties) {
             self.model_quads(&model, x, y, &mut out);
         }
         out
+    }
+
+    /// The states' file of block `name`; short grass by its name of before
+    /// 1.20.3 (`grass`) in a game of then.
+    fn state(&self, name: &str) -> Option<Arc<Value>> {
+        let file = self.states.get(name).or_else(|| self.states.get(massif_assets::other_name(name)?));
+        self.json(&format!("state {name}"), file)
+    }
+
+    /// The faces of the block state for each of the models the game picks
+    /// among by the block's place (a mod's leaves turned every way, grass in
+    /// a few shapes), at most `most` of them, turned by any angle, as a mod
+    /// may ask (about x, y and z; the game's own turn by quarters).
+    pub fn variants(&self, name: &str, properties: &[(&str, &str)], most: usize) -> Vec<Vec<Quad>> {
+        let Some(state) = self.state(name) else { return Vec::new() };
+        let picked = variant_of(&state, properties).and_then(Value::as_array).filter(|a| a.len() > 1);
+        let Some(models) = picked else { return vec![self.quads(name, properties)] };
+        models
+            .iter()
+            .take(most)
+            .filter_map(|m| {
+                let mut out = Vec::new();
+                self.model_quads(m.get("model")?.as_str()?, 0, 0, &mut out);
+                let angle = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let turns = [(2, angle("z")), (0, angle("x")), (1, angle("y"))];
+                for q in &mut out {
+                    for (axis, degrees) in turns.into_iter().filter(|t| t.1 != 0.0) {
+                        turn_any(q, axis, degrees);
+                    }
+                }
+                Some(out)
+            })
+            .collect()
     }
 
     fn model_quads(&self, model: &str, x: i32, y: i32, out: &mut Vec<Quad>) {
@@ -402,6 +435,45 @@ fn face_st(uv: [f32; 4], turn: u8) -> [[f32; 2]; 3] {
     [at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0)]
 }
 
+/// `q` (its block 0 to 1) turned `degrees` about `axis` through the
+/// block's middle, the way a state's file turns its model (see
+/// [`turn_state`]).
+fn turn_any(q: &mut Quad, axis: usize, degrees: f32) {
+    let (sin, cos) = (-degrees).to_radians().sin_cos();
+    let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+    let turn = |p: [f32; 3], c: f32| {
+        let mut out = p;
+        let (u, v) = (p[a] - c, p[b] - c);
+        out[a] = u * cos - v * sin + c;
+        out[b] = u * sin + v * cos + c;
+        out
+    };
+    q.origin = turn(q.origin, 0.5);
+    q.u = turn(q.u, 0.0);
+    q.v = turn(q.v, 0.0);
+}
+
+/// The variant a state's file has for `properties`, if it has variants.
+fn variant_of<'a>(state: &'a Value, properties: &[(&str, &str)]) -> Option<&'a Value> {
+    let prop = |k: &str| properties.iter().find(|(p, _)| *p == k).map(|(_, v)| *v);
+    let variants = state.get("variants").and_then(Value::as_object)?;
+    // A property the state leaves out takes the game's default where
+    // it has a usual one (stairs straight, not waterlogged…): a
+    // structure that writes `facing=east,half=bottom` has straight
+    // stairs, not the first corner listed. Others match any value.
+    let matches = |k: &str, defaults: bool| {
+        k.is_empty()
+            || k.split(',').all(|pair| match pair.split_once('=') {
+                Some((p, want)) => match prop(p) {
+                    Some(have) => have == want,
+                    None => !defaults || default_value(p).is_none_or(|d| d == want),
+                },
+                None => true,
+            })
+    };
+    [true, false].into_iter().find_map(|defaults| variants.iter().find(|(k, _)| matches(k, defaults)).map(|(_, v)| v))
+}
+
 /// The models a state's file picks for `properties`: the first variant
 /// that matches, or every part of a multipart that applies, each with its
 /// turns around x and y (degrees).
@@ -415,27 +487,8 @@ fn models_of(state: &Value, properties: &[(&str, &str)]) -> Vec<(String, i32, i3
             _ => one(v).into_iter().collect(),
         }
     };
-    if let Some(variants) = state.get("variants").and_then(Value::as_object) {
-        // A property the state leaves out takes the game's default where
-        // it has a usual one (stairs straight, not waterlogged…): a
-        // structure that writes `facing=east,half=bottom` has straight
-        // stairs, not the first corner listed. Others match any value.
-        let matches = |k: &str, defaults: bool| {
-            k.is_empty()
-                || k.split(',').all(|pair| match pair.split_once('=') {
-                    Some((p, want)) => match prop(p) {
-                        Some(have) => have == want,
-                        None => !defaults || default_value(p).is_none_or(|d| d == want),
-                    },
-                    None => true,
-                })
-        };
-        for defaults in [true, false] {
-            if let Some((_, v)) = variants.iter().find(|(k, _)| matches(k, defaults)) {
-                return refs(v);
-            }
-        }
-        return Vec::new();
+    if state.get("variants").is_some_and(Value::is_object) {
+        return variant_of(state, properties).map(refs).unwrap_or_default();
     }
     let Some(parts) = state.get("multipart").and_then(Value::as_array) else { return Vec::new() };
     let mut out = Vec::new();
@@ -591,6 +644,27 @@ mod tests {
         let stairs: Value = serde_json::from_str(r#"{"variants":{"facing=east,half=bottom,shape=inner_left":{"model":"block/stairs_inner","y":270},"facing=east,half=bottom,shape=straight":{"model":"block/stairs"},"facing=east,half=top,shape=straight":{"model":"block/stairs","x":180}}}"#).unwrap();
         assert_eq!(models_of(&stairs, props(&[("facing", "east"), ("half", "bottom")])), vec![("block/stairs".to_owned(), 0, 0)]);
         assert_eq!(models_of(&stairs, props(&[("facing", "east"), ("half", "bottom"), ("shape", "inner_left")])), vec![("block/stairs_inner".to_owned(), 0, 270)]);
+    }
+
+    /// A model turned by any angle turns as the game's by quarters.
+    #[test]
+    fn any_angle_turns_as_quarters_do() {
+        let (origin, u, v, _) = face_frame("north", [0.0, 2.0, 1.0], [16.0, 8.0, 16.0]).unwrap();
+        let q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: false };
+        let block = |mut q: Quad| {
+            (q.origin, q.u, q.v) = (q.origin.map(|c| c / 16.0), q.u.map(|c| c / 16.0), q.v.map(|c| c / 16.0));
+            q
+        };
+        for (x, y) in [(90, 0), (0, 90), (270, 180), (0, 270), (180, 90)] {
+            let mut a = q.clone();
+            turn_state(&mut a, x, y);
+            let mut b = block(q.clone());
+            turn_any(&mut b, 0, x as f32);
+            turn_any(&mut b, 1, y as f32);
+            for (a, b) in block(a).corners().iter().zip(b.corners()) {
+                assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-4), "{x} {y}: {a:?} {b:?}");
+            }
+        }
     }
 
     #[test]

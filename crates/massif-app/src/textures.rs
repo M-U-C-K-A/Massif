@@ -230,7 +230,7 @@ pub fn atlas_after(reg: &Registry, cat: &Catalogue, most: usize, held: Option<&H
     for state in states {
         let name = state.split('[').next().unwrap_or(state);
         let mut faces = [0u16; 4];
-        if let Some(block) = cat.block(name) {
+        if let Some(block) = cat.drawn(name) {
             // Leaves and glass dark between their leaves and panes: what
             // is behind them shows dark through them, as rooms do through
             // windows.
