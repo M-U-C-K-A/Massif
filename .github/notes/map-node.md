@@ -1,0 +1,3 @@
+**The Map node shows the whole of a large map**
+
+In the Terrain Generator, the **Map** node could show a large map cut along straight edges and squares, with a flat plain at the sea level in their place. Squares made before the map had been read were kept, and are now made again; another map or dimension opened no longer shows the one before. Past the edges of a map longer than wide, a new Map node carries its land and water on; the plain of before is one choice of its new setting, **Beyond the map**, and graphs already made keep it. A map is also read once, by all the processor's cores, and never held whole in memory. The viewer says how far the picture being made is, and how much of the map the one shown reads: **1 block in 64 of the map**.

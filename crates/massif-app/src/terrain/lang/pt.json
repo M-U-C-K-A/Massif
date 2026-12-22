@@ -399,7 +399,6 @@
   "Your own colours": "As suas próprias cores",
   "Colours the preview; blocks follow the palette (Terrain output)": "Colore a pré-visualização; os blocos seguem a paleta (saída Terrain)",
   "Colours the preview; Apply lays the blocks nearest to them": "Colore a pré-visualização; Aplicar coloca os blocos mais próximos",
-  "Computing: {what}, region {k} of {n}": "Calculando: {what}, região {k} de {n}",
   "{n} samples a side: about {gb} GB of memory": "{n} amostras de lado: cerca de {gb} GB de memória",
   ", about {time} at the pace of the last picture": ", cerca de {time} ao ritmo da última imagem",
   ". Made in {k} regions of {region}²; the simulations run whole at {shown} and refine their result region by region. Shown at {shown}: the 3D view at {shown}, the 2D view finer only zoomed in": ". Calculado em {k} regiões de {region}²; as simulações correm inteiras a {shown} e refinam o resultado região a região. Mostrado em {shown}: a vista 3D em {shown}, a vista 2D mais fina só com zoom",
@@ -451,5 +450,15 @@
   "A mesh back as heights: the ground, and the rock it holds over the ground.": "Uma malha de volta como alturas: o solo e a rocha que ela mantém sobre o solo.",
   "Level top": "Topo do nível",
   "Level bottom": "Base do nível",
-  "Strokes": "Traços"
+  "Strokes": "Traços",
+  "region {k} of {n}": "região {k} de {n}",
+  "Beyond the map": "Além do mapa",
+  "Goes on": "Continua",
+  "Flat": "Plano",
+  "1 block in {n} of the map": "1 em cada {n} blocos do mapa",
+  "the map's blocks, {n} samples wide": "os blocos do mapa, com {n} amostras de largura",
+  ". The map the graph reads has {map} blocks a side: past that, its blocks are drawn larger, not finer": ". O mapa que o grafo lê tem {map} blocos de lado: além disso, seus blocos são desenhados maiores, não mais finos",
+  "What is read past the map's edges and where it has no land.": "O que é lido além das bordas do mapa e onde ele não tem terreno.",
+  "The land and the water of the map's edge go on: no step where the map ends.": "O terreno e a água da borda do mapa continuam: sem degrau onde o mapa termina.",
+  "Flat, dry ground at the sea level, as the first Map node gave it.": "Solo plano e seco ao nível do mar, como dava o primeiro nó Mapa."
 }

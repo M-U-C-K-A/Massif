@@ -465,13 +465,19 @@ pub struct TerrainPanel {
     /// map's revision, the world, the folder files are read from.
     env_key: Option<(bool, u64, u64, std::path::PathBuf)>,
     env_at: Option<std::time::Instant>,
+    /// The map changed since the environment was made, which waits (see
+    /// `sync`): another frame is asked for.
+    env_late: bool,
     /// A node being baked in the background (see `start_bake`).
     pub(super) baking: Option<super::edit::Baking>,
     /// Bumped whenever the environment is made again.
     pub env_revision: u64,
     /// The document's revision the panel last saw or made.
     doc_seen: u64,
-    /// Bumped when the document changed otherwise than by the panel.
+    /// The world open and its dimension, as last seen.
+    map_seen: Option<(u64, usize)>,
+    /// Bumped when the document changed otherwise than by the panel, and
+    /// when another map is shown; from 1, 0 standing for no map.
     pub map_revision: u64,
     /// What reading the world's graph said (a graph of 1.2 migrated).
     pub notes: Vec<String>,
@@ -663,10 +669,12 @@ impl TerrainPanel {
             viewer_px: [640, 360],
             env_key: None,
             env_at: None,
+            env_late: false,
             baking: None,
             env_revision: 0,
             doc_seen: 0,
-            map_revision: 0,
+            map_seen: None,
+            map_revision: 1,
             notes: Vec::new(),
             updated: None,
             packages_seen: 0,
@@ -865,7 +873,6 @@ impl TerrainPanel {
                 }
                 self.written = Some(stored);
                 self.dirty = false;
-                self.doc_seen = doc.revision;
                 self.update_opened();
             }
         } else if self.written.as_ref() != Some(&doc.world.meta.terrain_graph) {
@@ -886,7 +893,6 @@ impl TerrainPanel {
             }
             self.written = Some(doc.world.meta.terrain_graph.clone());
             self.dirty = false;
-            self.doc_seen = doc.revision;
             self.update_opened();
         }
         self.follow_workshop();
@@ -906,9 +912,12 @@ impl TerrainPanel {
         });
         self.y_range = (dim.min_y, dim.max_y);
         // Another change to the document than the panel's own: the map may
-        // have changed under the graph's Map nodes.
-        if doc.revision != self.doc_seen {
+        // have changed under the graph's Map nodes. So has it when another
+        // world or dimension is open, whose revision can be the same.
+        let map = Some((doc.generation, doc.dim));
+        if doc.revision != self.doc_seen || self.map_seen != map {
             self.doc_seen = doc.revision;
+            self.map_seen = map;
             self.map_revision += 1;
         }
         // Another area, or the area changed: what the Map node reads too.
@@ -918,7 +927,7 @@ impl TerrainPanel {
             self.area_seen = area_key;
             self.map_revision += 1;
         }
-        let has_map = self.border_eroded || self.root_nodes().values().any(|n| n.kind == "input.map");
+        let has_map = self.border_eroded || massif_terrain::world::reads_map(self.root_graph()) || massif_terrain::world::reads_map(&self.graph);
         let folder = doc.path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
         // Without a map, the world's terrains still: terrains named in
         // the graph and the blocks of its palettes are found among them.
@@ -928,7 +937,8 @@ impl TerrainPanel {
             // four times a second.
             let same_map = self.env_key.as_ref().is_some_and(|k| k.0 && has_map && k.2 == doc.generation && k.3 == folder);
             let recent = self.env_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250));
-            if !(same_map && recent) {
+            self.env_late = same_map && recent;
+            if !self.env_late {
                 self.env = if has_map {
                     let env = massif_terrain::world::MapEnv::of(doc.world.dims[doc.dim].snapshot(), &doc.world.registry, self.map_revision, folder).seeded(doc.world.meta.seed);
                     match (&area, self.graph_area.and_then(|id| super::apply::area_weights(doc, id))) {
@@ -1001,8 +1011,13 @@ impl TerrainPanel {
         let value = serde_json::to_value(self.saved()).ok();
         if self.written.as_ref() != Some(&value) {
             self.store(doc, value.clone());
+            // The panel's own change, not the map's; one of the map's made
+            // since it was last seen is still to be seen.
+            let seen = self.doc_seen == doc.revision;
             doc.mark_changed();
-            self.doc_seen = doc.revision;
+            if seen {
+                self.doc_seen = doc.revision;
+            }
             self.written = Some(value);
         }
     }
@@ -1391,6 +1406,9 @@ impl TerrainPanel {
     fn after_frame(&mut self, ctx: &egui::Context, viewer_px: [usize; 2]) {
         let thumb_px = if ctx.pixels_per_point() > 1.5 { 256 } else { 128 };
         self.update_previews(ctx, viewer_px, thumb_px);
+        if self.env_late {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let held = ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some());
         if !held {
             self.editing = false;
@@ -1512,6 +1530,29 @@ impl TerrainPanel {
     /// previews work on: it is being made again.
     pub fn thumb_stale(&self, id: &str, revision: u64) -> bool {
         self.thumb_key(id).is_some_and(|k| self.thumbs.get(k).is_none_or(|(_, pic)| pic.revision < revision))
+    }
+
+    /// What to say while the viewer's picture is made: "Computing…", with
+    /// how far it is.
+    pub fn computing_text(&self) -> String {
+        let said = t!("Computing…");
+        self.status().progress().map_or(said.to_owned(), |p| format!("{said} {p}"))
+    }
+
+    /// Whether output of node `node` of the graph open is made from the map:
+    /// a Map node, or one fed by one.
+    pub fn made_from_map(&self, node: &str) -> bool {
+        let mut queue = vec![node.to_owned()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = queue.pop() {
+            let Some(n) = self.graph.nodes.get(&id).filter(|_| !seen.contains(&id)) else { continue };
+            if massif_terrain::registry::spec(&n.kind).is_some_and(|s| matches!(s.reads, massif_terrain::registry::Reads::Map)) {
+                return true;
+            }
+            queue.extend(n.inputs.values().map(|s| massif_terrain::model::Source::parse(s).node.to_owned()));
+            seen.insert(id);
+        }
+        false
     }
 
     pub fn previews_idle(&self) -> bool {
@@ -2565,10 +2606,8 @@ impl TerrainPanel {
         let s = self.status();
         let mut parts = Vec::new();
         if s.busy {
-            match s.regions {
-                Some((k, n)) => parts.push(t!("Computing: {what}, region {k} of {n}", what = s.doing, k = k + 1, n = n)),
-                None => parts.push(t!("Computing: {what}", what = s.doing)),
-            }
+            let what = t!("Computing: {what}", what = s.doing);
+            parts.push(s.progress().map_or(what.clone(), |p| format!("{what} · {p}")));
         } else if let Some((node, e)) = &s.error {
             parts.push(t!("{node}: {why}", node = node, why = e));
         } else {

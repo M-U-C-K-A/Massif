@@ -399,7 +399,6 @@
   "Your own colours": "Eigene Farben",
   "Colours the preview; blocks follow the palette (Terrain output)": "Färbt die Vorschau; die Blöcke folgen der Palette (Ausgang Terrain)",
   "Colours the preview; Apply lays the blocks nearest to them": "Färbt die Vorschau; Anwenden setzt die nächstliegenden Blöcke",
-  "Computing: {what}, region {k} of {n}": "Berechne: {what}, Bereich {k} von {n}",
   "{n} samples a side: about {gb} GB of memory": "{n} Samples pro Seite: etwa {gb} GB Speicher",
   ", about {time} at the pace of the last picture": ", etwa {time} im Tempo des letzten Bildes",
   ". Made in {k} regions of {region}²; the simulations run whole at {shown} and refine their result region by region. Shown at {shown}: the 3D view at {shown}, the 2D view finer only zoomed in": ". In {k} Regionen von {region}² berechnet; die Simulationen laufen ganz bei {shown} und verfeinern ihr Ergebnis Region für Region. Gezeigt in {shown}: die 3D-Ansicht in {shown}, die 2D-Ansicht feiner nur beim Zoomen",
@@ -451,5 +450,15 @@
   "A mesh back as heights: the ground, and the rock it holds over the ground.": "Ein Netz zurück als Höhen: der Boden und der Fels, den es über dem Boden hält.",
   "Level top": "Ebene oben",
   "Level bottom": "Ebene unten",
-  "Strokes": "Striche"
+  "Strokes": "Striche",
+  "region {k} of {n}": "Bereich {k} von {n}",
+  "Beyond the map": "Jenseits der Karte",
+  "Goes on": "Geht weiter",
+  "Flat": "Flach",
+  "1 block in {n} of the map": "1 von {n} Blöcken der Karte",
+  "the map's blocks, {n} samples wide": "die Blöcke der Karte, je {n} Abtastpunkte breit",
+  ". The map the graph reads has {map} blocks a side: past that, its blocks are drawn larger, not finer": ". Die Karte, die der Graph liest, ist {map} Blöcke breit: Darüber werden ihre Blöcke größer gezeichnet, nicht feiner",
+  "What is read past the map's edges and where it has no land.": "Was jenseits der Kartenränder und dort gelesen wird, wo die Karte kein Land hat.",
+  "The land and the water of the map's edge go on: no step where the map ends.": "Land und Wasser des Kartenrands gehen weiter: keine Stufe, wo die Karte endet.",
+  "Flat, dry ground at the sea level, as the first Map node gave it.": "Flacher, trockener Boden auf Meereshöhe, wie ihn der erste Karten-Knoten gab."
 }

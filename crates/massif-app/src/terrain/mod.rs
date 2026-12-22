@@ -30,4 +30,8 @@ pub mod viewer_prefs;
 pub use panel::TerrainPanel;
 
 #[cfg(test)]
+mod map_node_live_tests;
+#[cfg(test)]
+mod map_node_tests;
+#[cfg(test)]
 pub(crate) mod tests;

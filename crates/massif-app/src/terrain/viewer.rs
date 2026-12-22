@@ -136,9 +136,9 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
                 egui::Image::new((tex.id(), shown.size())).uv(uv).corner_radius(theme::nested(theme::card_radius(ui.ctx()), INSET)).paint_at(ui, shown);
             }
             // Over the bar at the picture's foot, as in 3D.
-            let r = legend(ui, &painter, Rect::from_min_max(pic.min, pos2(pic.max.x, pic.max.y - 44.0)), picture, p.space.size);
+            let r = legend(ui, &painter, Rect::from_min_max(pic.min, pos2(pic.max.x, pic.max.y - 44.0)), picture, p.space.size, p.made_from_map(&picture.what.node).then(|| p.space.world_side()));
             if let (Some(r), Some(_)) = (r, p.computing(ui.ctx())) {
-                computing_chip(ui, &painter, r.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 1.0);
+                progress_chip(ui, &painter, r.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 1.0, &p.computing_text());
             }
             if !picture.sharp {
                 chip(&painter, pic.right_top() + vec2(-10.0, 46.0), Align2::RIGHT_TOP, t!("refining…"));
@@ -224,6 +224,10 @@ fn quick_bar(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
                 let mut help = resolution_help(res, size, &cost(res, size, planes, last));
                 if res != 0 && made < made_at(res, size) {
                     help.push_str(&t!(". This graph's simulations need more memory than this computer can give at {asked}: made at {made}", asked = samples_label(res), made = samples_label(made)));
+                }
+                // A map holds a column a block, however fine it is asked.
+                if let Some(map) = p.map_side.filter(|m| res != 0 && made as f64 > p.space.world_side() && *m > 0 && p.viewer.as_ref().is_some_and(|v| p.made_from_map(&v.1.what.node))) {
+                    help.push_str(&t!(". The map the graph reads has {map} blocks a side: past that, its blocks are drawn larger, not finer", map = crate::home::thousands(map as i32)));
                 }
                 help
             });
@@ -350,16 +354,16 @@ fn three_d(p: &mut TerrainPanel, ui: &mut Ui, pic: Rect, pal: &Palette) {
         } else if p.previews_idle() {
             t!("Connect a node to the Map Output's Height to see the terrain.")
         } else {
-            t!("Computing…")
+            &p.computing_text()
         };
         painter.text(pic.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), pal.weak);
     }
     // What the view turned is the viewer's.
     p.look.sun = [p.view3d.render.sun_azimuth, p.view3d.render.sun_elevation.clamp(4.0, 85.0)];
     if let Some(picture) = &p.viewer3d {
-        let r = legend(ui, &painter, Rect::from_min_max(pic.min, pos2(pic.max.x, pic.max.y - 44.0)), picture, p.space.size);
+        let r = legend(ui, &painter, Rect::from_min_max(pic.min, pos2(pic.max.x, pic.max.y - 44.0)), picture, p.space.size, p.made_from_map(&picture.what.node).then(|| p.space.world_side()));
         if let (Some(r), Some(_)) = (r, p.computing(ui.ctx())) {
-            computing_chip(ui, &painter, r.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 1.0);
+            progress_chip(ui, &painter, r.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 1.0, &p.computing_text());
         }
         if !picture.sharp {
             chip(&painter, pic.right_top() + vec2(-10.0, 46.0), Align2::RIGHT_TOP, t!("refining…"));
@@ -440,12 +444,16 @@ fn chip(painter: &egui::Painter, at: Pos2, align: Align2, text: &str) {
     painter.galley(r.min + vec2(7.0, 3.0), g, Color32::WHITE);
 }
 
-/// What the picture shows, its kind and range, at its bottom left.
 /// "Computing…" in a pill at `at` (`z` the zoom), after a turning arc unless
 /// reduced motion is on, which keeps it still.
 pub fn computing_chip(ui: &Ui, painter: &egui::Painter, at: Pos2, align: Align2, z: f32) -> Rect {
+    progress_chip(ui, painter, at, align, z, t!("Computing…"))
+}
+
+/// [`computing_chip`] saying `text`.
+fn progress_chip(ui: &Ui, painter: &egui::Painter, at: Pos2, align: Align2, z: f32, text: &str) -> Rect {
     let still = theme::reduce_motion(ui.ctx());
-    let g = painter.layout_no_wrap(t!("Computing…").to_owned(), FontId::proportional(11.0 * z), Color32::WHITE);
+    let g = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.0 * z), Color32::WHITE);
     let spin = if still { 0.0 } else { 14.0 * z };
     let r = align.anchor_size(at, g.size() + vec2(14.0 * z + spin, 6.0 * z));
     painter.rect_filled(r, theme::PILL, Color32::from_black_alpha(150));
@@ -460,7 +468,9 @@ pub fn computing_chip(ui: &Ui, painter: &egui::Painter, at: Pos2, align: Align2,
     r
 }
 
-fn legend(_ui: &Ui, painter: &egui::Painter, pic: Rect, picture: &super::eval::Picture, side: u32) -> Option<Rect> {
+/// What the picture shows, its kind and range, at its bottom left; made from
+/// a map `map` blocks a side, how many of its blocks a sample stands for.
+fn legend(_ui: &Ui, painter: &egui::Painter, pic: Rect, picture: &super::eval::Picture, side: u32, map: Option<f64>) -> Option<Rect> {
     let kind = picture.kind?;
     let range = match kind {
         PortKind::Height => format!("{} · {}", sockets::kind_label(kind), super::props::height_range(picture.range, side)),
@@ -481,7 +491,8 @@ fn legend(_ui: &Ui, painter: &egui::Painter, pic: Rect, picture: &super::eval::P
         String::new()
     };
     let time = if picture.ms >= 10_000.0 { duration(picture.ms / 1000.0) } else { format!("{:.0} ms", picture.ms) };
-    let text = format!("{range}{made} · {time}");
+    let read = map.filter(|_| picture.read > 0).map_or(String::new(), |m| map_step(m / picture.read as f64));
+    let text = format!("{range}{made}{read} · {time}");
     let at = pic.left_bottom() + vec2(10.0, -10.0);
     let g = painter.layout_no_wrap(text, FontId::proportional(11.0), Color32::WHITE);
     let r = Align2::LEFT_BOTTOM.anchor_size(at, g.size() + vec2(26.0, 6.0));
@@ -490,6 +501,19 @@ fn legend(_ui: &Ui, painter: &egui::Painter, pic: Rect, picture: &super::eval::P
     painter.galley(r.min + vec2(19.0, 3.0), g, Color32::WHITE);
     let _ = StrokeKind::Inside;
     Some(r)
+}
+
+/// How a picture `step` blocks of the map between samples reads the map: a
+/// column out of so many, or its blocks drawn larger; nothing at about a
+/// sample a block.
+fn map_step(step: f64) -> String {
+    if step >= 1.5 {
+        format!(" · {}", t!("1 block in {n} of the map", n = format!("{step:.0}")))
+    } else if step < 0.75 {
+        format!(" · {}", t!("the map's blocks, {n} samples wide", n = format!("{:.0}", 1.0 / step)))
+    } else {
+        String::new()
+    }
 }
 
 /// The viewer's resolutions: as its pixels need, or as many samples a

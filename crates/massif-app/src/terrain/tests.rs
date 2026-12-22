@@ -215,9 +215,9 @@ fn the_panel_renders() {
 }
 
 /// The panel as the app runs it, its graphics at hand for the 3D view.
-struct PanelApp {
-    panel: super::TerrainPanel,
-    theme: egui::Theme,
+pub(super) struct PanelApp {
+    pub(super) panel: super::TerrainPanel,
+    pub(super) theme: egui::Theme,
 }
 
 impl eframe::App for PanelApp {
@@ -4285,7 +4285,7 @@ fn a_terrain_made_by_regions_is_brought_down_sample_by_sample() {
     let engine = Engine::new(Default::default());
     let (h, w) = (c.output("height").unwrap(), c.output("water").unwrap());
     let done = std::sync::Mutex::new(Vec::new());
-    let made = by_regions(&engine, &c, &[(h, Reduce::Mean), (w, Reduce::Water)], Some(0), 0, 2, &never, &|k, n| done.lock().unwrap().push((k, n))).unwrap();
+    let made = by_regions(&engine, &c, &[(h, Reduce::Mean), (w, Reduce::Water)], Some(0), 0, 2, &never, &|k, n| done.lock().unwrap().push((k, n)), &Arc::default()).unwrap();
     assert_eq!(done.lock().unwrap().last(), Some(&(4, 4)), "four regions of 4,096², then done");
     let direct = engine.region(&c, h, 2, c.space.whole(2), &never).unwrap();
     let down = &made[&h];

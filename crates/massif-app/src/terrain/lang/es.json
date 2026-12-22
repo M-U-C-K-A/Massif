@@ -399,7 +399,6 @@
   "Your own colours": "Tus propios colores",
   "Colours the preview; blocks follow the palette (Terrain output)": "Colorea la vista previa; los bloques siguen la paleta (salida Terrain)",
   "Colours the preview; Apply lays the blocks nearest to them": "Colorea la vista previa; Aplicar pone los bloques más cercanos",
-  "Computing: {what}, region {k} of {n}": "Calculando: {what}, región {k} de {n}",
   "{n} samples a side: about {gb} GB of memory": "{n} muestras de lado: unos {gb} GB de memoria",
   ", about {time} at the pace of the last picture": ", unos {time} al ritmo de la última imagen",
   ". Made in {k} regions of {region}²; the simulations run whole at {shown} and refine their result region by region. Shown at {shown}: the 3D view at {shown}, the 2D view finer only zoomed in": ". Calculado en {k} regiones de {region}²; las simulaciones se ejecutan enteras a {shown} y afinan su resultado región por región. Mostrado en {shown}: la vista 3D en {shown}, la vista 2D más fina solo al hacer zoom",
@@ -451,5 +450,15 @@
   "A mesh back as heights: the ground, and the rock it holds over the ground.": "Una malla de vuelta como alturas: el suelo y la roca que sostiene sobre el suelo.",
   "Level top": "Parte superior del nivel",
   "Level bottom": "Parte inferior del nivel",
-  "Strokes": "Trazos"
+  "Strokes": "Trazos",
+  "region {k} of {n}": "región {k} de {n}",
+  "Beyond the map": "Más allá del mapa",
+  "Goes on": "Continúa",
+  "Flat": "Llano",
+  "1 block in {n} of the map": "1 de cada {n} bloques del mapa",
+  "the map's blocks, {n} samples wide": "los bloques del mapa, de {n} muestras de ancho",
+  ". The map the graph reads has {map} blocks a side: past that, its blocks are drawn larger, not finer": ". El mapa que lee el grafo tiene {map} bloques de lado: más allá, sus bloques se dibujan más grandes, no más finos",
+  "What is read past the map's edges and where it has no land.": "Lo que se lee más allá de los bordes del mapa y donde no tiene terreno.",
+  "The land and the water of the map's edge go on: no step where the map ends.": "El terreno y el agua del borde del mapa continúan: sin escalón donde acaba el mapa.",
+  "Flat, dry ground at the sea level, as the first Map node gave it.": "Suelo llano y seco al nivel del mar, como lo daba el primer nodo Mapa."
 }

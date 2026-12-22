@@ -711,7 +711,6 @@
   "Your own colours": "Vos propres couleurs",
   "Colours the preview; blocks follow the palette (Terrain output)": "Colore l'aperçu ; les blocs suivent la palette (sortie Terrain)",
   "Colours the preview; Apply lays the blocks nearest to them": "Colore l'aperçu ; Appliquer pose les blocs les plus proches",
-  "Computing: {what}, region {k} of {n}": "Calcul : {what}, région {k} sur {n}",
   "{n} samples a side: about {gb} GB of memory": "{n} échantillons de côté : environ {gb} Go de mémoire",
   ", about {time} at the pace of the last picture": ", environ {time} au rythme de la dernière image",
   ". Made in {k} regions of {region}²; the simulations run whole at {shown} and refine their result region by region. Shown at {shown}: the 3D view at {shown}, the 2D view finer only zoomed in": ". Calculé en {k} régions de {region}² ; les simulations tournent entières à {shown} et affinent leur résultat région par région. Affiché en {shown} : la vue 3D en {shown}, la vue 2D plus fine seulement en zoomant",
@@ -848,5 +847,15 @@
   "A mesh back as heights: the ground, and the rock it holds over the ground.": "Un maillage ramené en hauteurs : le sol, et la roche qu'il tient au-dessus du sol.",
   "Level top": "Haut du niveau",
   "Level bottom": "Bas du niveau",
-  "Strokes": "Traits"
+  "Strokes": "Traits",
+  "region {k} of {n}": "région {k} sur {n}",
+  "Beyond the map": "Au-delà de la carte",
+  "Goes on": "Continue",
+  "Flat": "Plat",
+  "1 block in {n} of the map": "1 bloc sur {n} de la carte",
+  "the map's blocks, {n} samples wide": "les blocs de la carte, larges de {n} échantillons",
+  ". The map the graph reads has {map} blocks a side: past that, its blocks are drawn larger, not finer": ". La carte lue par le graphe fait {map} blocs de côté : au-delà, ses blocs sont dessinés plus grands, pas plus fins",
+  "What is read past the map's edges and where it has no land.": "Ce qui est lu au-delà des bords de la carte et là où elle n'a pas de terrain.",
+  "The land and the water of the map's edge go on: no step where the map ends.": "Le terrain et l'eau du bord de la carte se prolongent : pas de marche là où la carte s'arrête.",
+  "Flat, dry ground at the sea level, as the first Map node gave it.": "Un sol plat et sec au niveau de la mer, comme le donnait le premier nœud Carte."
 }

@@ -6,7 +6,7 @@
 
 use super::shade::{self, Camera, Look, Overlay, Relief, Surface};
 use massif_terrain::compile::{Compiled, compile_in};
-use massif_terrain::engine::Engine;
+use massif_terrain::engine::{Engine, Meter};
 use massif_terrain::kernel::{Env, Grid, NoEnv};
 use massif_terrain::model::Graph;
 use massif_terrain::registry::PortKind;
@@ -136,6 +136,9 @@ pub struct Picture {
     /// whole run; 0 for a thumbnail.
     pub made: u32,
     pub sims: u32,
+    /// The samples of the whole terrain read for it: fewer than `made` where
+    /// the 2D viewer's window holds fewer.
+    pub read: u32,
     /// The viewer's resolution asked (0 for Auto and thumbnails): finer
     /// than `made` when this computer's memory could not give it.
     pub asked: u32,
@@ -159,8 +162,32 @@ pub struct Status {
     pub last_ms: f64,
     /// Regions of a picture made by regions: done, of how many.
     pub regions: Option<(usize, usize)>,
+    /// How far the viewer's picture under way is (of its region, when it is
+    /// made by regions).
+    pub meter: Option<Arc<Meter>>,
     pub cache_mb: f64,
     pub gpu: Option<String>,
+}
+
+impl Status {
+    /// How far the viewer's picture under way is, 0 to 1; `None` when none
+    /// is or nothing is known of it yet.
+    pub fn done(&self) -> Option<f32> {
+        let part = self.meter.as_ref()?.fraction();
+        let f = match self.regions {
+            Some((k, n)) => (k as f32 + part) / n.max(1) as f32,
+            None => part,
+        };
+        (f > 0.0).then_some(f)
+    }
+
+    /// [`Status::done`] in words, with the region: "region 3 of 36 · 7 %".
+    pub fn progress(&self) -> Option<String> {
+        let percent = self.done().map(|f| format!("{:.0} %", (f * 100.0).floor().min(99.0)));
+        let region = self.regions.map(|(k, n)| t!("region {k} of {n}", k = k + 1, n = n));
+        let said: Vec<String> = region.into_iter().chain(percent).collect();
+        (!said.is_empty()).then(|| said.join(" · "))
+    }
 }
 
 struct Shared {
@@ -330,6 +357,7 @@ fn work(shared: &Shared, engine: &Engine, req: Request) {
         let mut relief_x = 1.0;
         let mut window = [0.0, 0.0, 1.0, 1.0];
         let mut at = (0, 0);
+        let mut read = 0;
         let mut asked = 0;
         let (what, viewer, sharp, made) = match step {
             Step::Viewer { k, sharp } => {
@@ -353,20 +381,26 @@ fn work(shared: &Shared, engine: &Engine, req: Request) {
                     samples /= 2;
                 }
                 at = (c.space.samples(c.space.lod_for_fine(samples)), c.space.samples(c.sim_lod()));
+                read = if window == [0.0, 0.0, 1.0, 1.0] { at.0 } else { c.space.samples(window_lod(&c.space, samples, window)) };
                 if let Some((.., p)) = made_for.iter().find(|m| m.0 == what && m.1 == look && m.2 == samples) {
                     push(Picture { viewer: Some(slot), rgba: p.rgba.clone(), relief: p.relief.clone(), what: p.what.clone(), ..*p });
                     continue;
                 }
                 shared.status.lock().expect("lock").doing = format!("{}{}", what.node, if sharp { "" } else { " (coarse)" });
                 let regions = |k: usize, n: usize| shared.status.lock().expect("lock").regions = (k < n).then_some((k, n));
-                let made = picture(engine, c, &what, samples, Some(&look), &req, &cancel, &regions);
-                shared.status.lock().expect("lock").regions = None;
+                let meter = Arc::new(Meter::default());
+                shared.status.lock().expect("lock").meter = Some(meter.clone());
+                let made = picture(engine, c, &what, samples, Some(&look), &req, &cancel, &regions, &meter);
+                {
+                    let mut s = shared.status.lock().expect("lock");
+                    (s.regions, s.meter) = (None, None);
+                }
                 if let Ok(Some((size, rgba, range, kind, relief))) = &made
                     && req.viewers.iter().skip(k + 1).any(|v| v.1 == what && v.2 == look)
                 {
                     let auto = relief.as_ref().map_or(1.0, |r| r.exaggeration / look.relief);
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    made_for.push((what.clone(), look, samples, Picture { revision, what: what.clone(), viewer: None, sharp, size: *size, rgba: rgba.clone(), range: *range, kind: *kind, ms, relief: relief.clone(), auto, window, made: at.0, sims: at.1, asked, sim_planes: sim_planes(c) }));
+                    made_for.push((what.clone(), look, samples, Picture { revision, what: what.clone(), viewer: None, sharp, size: *size, rgba: rgba.clone(), range: *range, kind: *kind, ms, relief: relief.clone(), auto, window, made: at.0, read, sims: at.1, asked, sim_planes: sim_planes(c) }));
                 }
                 (what.clone(), Some(slot), sharp, made)
             }
@@ -376,7 +410,7 @@ fn work(shared: &Shared, engine: &Engine, req: Request) {
                     continue;
                 }
                 shared.status.lock().expect("lock").doing = what.node.clone();
-                (what.clone(), None, true, picture(engine, c, &what, req.thumb_px as u32, None, &req, &cancel, &|_, _| {}))
+                (what.clone(), None, true, picture(engine, c, &what, req.thumb_px as u32, None, &req, &cancel, &|_, _| {}, &Arc::default()))
             }
         };
         match made {
@@ -384,7 +418,7 @@ fn work(shared: &Shared, engine: &Engine, req: Request) {
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 shared.status.lock().expect("lock").last_ms = ms;
                 let auto = relief.as_ref().map_or(1.0, |r| r.exaggeration / relief_x);
-                push(Picture { revision, what, viewer, sharp, size, rgba, range, kind, ms, relief, auto, window, made: at.0, sims: at.1, asked, sim_planes: sim_planes(c) });
+                push(Picture { revision, what, viewer, sharp, size, rgba, range, kind, ms, relief, auto, window, made: at.0, read, sims: at.1, asked, sim_planes: sim_planes(c) });
             }
             Ok(None) => {}
             Err(e) => {
@@ -479,7 +513,7 @@ pub(super) enum Reduce {
 /// at most one region's samples are held at a time. `ground` is the index
 /// in `wanted` of the heights the water stands on.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn by_regions(engine: &Engine, c: &Compiled, wanted: &[((usize, u8), Reduce)], ground: Option<usize>, lod: i8, shown: i8, cancel: &(dyn Fn() -> bool + Sync), regions: &dyn Fn(usize, usize)) -> Result<HashMap<(usize, u8), Grid>, String> {
+pub(super) fn by_regions(engine: &Engine, c: &Compiled, wanted: &[((usize, u8), Reduce)], ground: Option<usize>, lod: i8, shown: i8, cancel: &(dyn Fn() -> bool + Sync), regions: &dyn Fn(usize, usize), meter: &Arc<Meter>) -> Result<HashMap<(usize, u8), Grid>, String> {
     let f = 1usize << (shown - lod) as u32;
     let (n, m) = (c.space.samples(lod) as usize, c.space.samples(shown) as usize);
     let srcs: Vec<(usize, u8)> = wanted.iter().map(|w| w.0).collect();
@@ -495,10 +529,11 @@ pub(super) fn by_regions(engine: &Engine, c: &Compiled, wanted: &[((usize, u8), 
         if cancel() {
             return Err("cancelled".into());
         }
+        meter.reset();
         regions(k, total);
         let (x0, z0) = ((k % per) * side, (k / per) * side);
         let rect = massif_terrain::space::Rect::new(x0 as i32, z0 as i32, side.min(n - x0) as u32, side.min(n - z0) as u32);
-        let made = engine.regions(c, &srcs, lod, rect, cancel).map_err(|e| e.to_string())?;
+        let made = engine.regions_watched(c, &srcs, lod, rect, cancel, meter).map_err(|e| e.to_string())?;
         let (w, h) = (rect.w as usize, rect.h as usize);
         let cell = |i: usize| ((z0 + i / w) / f).min(m - 1) * m + ((x0 + i % w) / f).min(m - 1);
         for i in 0..w * h {
@@ -548,8 +583,16 @@ pub(super) fn by_regions(engine: &Engine, c: &Compiled, wanted: &[((usize, u8), 
     Ok(out)
 }
 
+/// The level the part `window` of a terrain is made at in 2D: as sharp as
+/// asked, the window holding at most the samples a picture keeps, so that
+/// zoomed in a terrain made finer shows its detail.
+fn window_lod(space: &Space, samples: u32, window: [f32; 4]) -> i8 {
+    let span = (window[2] - window[0]).max(window[3] - window[1]).max(1e-3);
+    space.lod_for_fine((samples as f32 / span) as u32).max(space.lod_for_fine((SHOWN_MAX as f32 / span) as u32))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Option<&ViewerLook>, req: &Request, cancel: &(dyn Fn() -> bool + Sync), regions: &dyn Fn(usize, usize)) -> Result<Made, String> {
+fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Option<&ViewerLook>, req: &Request, cancel: &(dyn Fn() -> bool + Sync), regions: &dyn Fn(usize, usize), meter: &Arc<Meter>) -> Result<Made, String> {
     let (thumb_surface, cats) = (req.thumb_surface, &*req.categories);
     let n = c.node(&what.node).ok_or("no such node")?;
     let whole_map = c.nodes[n].spec.is_output() && what.port.is_none();
@@ -564,10 +607,7 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
     let whole = c.space.whole(lod);
     // The samples the 2D viewer's window covers, at a level sharp for it.
     let (lod, rect) = if look.is_some_and(|l| !l.three_d) && window != [0.0, 0.0, 1.0, 1.0] {
-        let span = (window[2] - window[0]).max(window[3] - window[1]).max(1e-3);
-        // As sharp as asked, the window holding at most the samples a
-        // picture keeps: zoomed in, a terrain made finer shows its detail.
-        let lod = lod_for((samples as f32 / span) as u32).max(lod_for((SHOWN_MAX as f32 / span) as u32));
+        let lod = window_lod(&c.space, samples, window);
         let n = c.space.samples(lod) as f32;
         // Only the terrain: beyond its edges the picture shows the ground
         // of the card.
@@ -626,11 +666,11 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
         }
         want(water_src, Reduce::Water);
         let ground = whole_map.then(|| c.output("height")).flatten().and_then(|g| wanted.iter().position(|w| w.0 == g));
-        made = by_regions(engine, c, &wanted, ground, full, shown, cancel, regions)?;
+        made = by_regions(engine, c, &wanted, ground, full, shown, cancel, regions, meter)?;
     }
     let eval = |s: (usize, u8)| match made.get(&s) {
         Some(g) => Ok(g.clone()),
-        None => engine.region(c, s, lod, rect, cancel).map_err(|e| e.to_string()),
+        None => engine.regions_watched(c, &[s], lod, rect, cancel, meter).map(|mut g| g.remove(0)).map_err(|e| e.to_string()),
     };
     // Geometry is drawn over the relief it stands on; a volume shows as its
     // cut under the sea's level, laid on that relief.

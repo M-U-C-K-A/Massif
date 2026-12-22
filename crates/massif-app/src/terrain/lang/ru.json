@@ -15,5 +15,15 @@
   "Orbit": "Орбита",
   "Left drag turns the view.": "Перетаскивание левой кнопкой вращает вид.",
   "Drag the surface to pull it; [ and ] change the radius.": "Тяните поверхность, чтобы вытянуть её; [ и ] меняют радиус.",
-  "Paint to smooth the surface; [ and ] change the radius.": "Рисуйте, чтобы сгладить поверхность; [ и ] меняют радиус."
+  "Paint to smooth the surface; [ and ] change the radius.": "Рисуйте, чтобы сгладить поверхность; [ и ] меняют радиус.",
+  "region {k} of {n}": "область {k} из {n}",
+  "Beyond the map": "За пределами карты",
+  "Goes on": "Продолжается",
+  "Flat": "Плоско",
+  "1 block in {n} of the map": "1 блок карты из {n}",
+  "the map's blocks, {n} samples wide": "блоки карты по {n} отсчётов",
+  ". The map the graph reads has {map} blocks a side: past that, its blocks are drawn larger, not finer": ". Карта, которую читает граф, — {map} блоков в стороне: дальше её блоки рисуются крупнее, а не подробнее",
+  "What is read past the map's edges and where it has no land.": "Что читается за краями карты и там, где на ней нет земли.",
+  "The land and the water of the map's edge go on: no step where the map ends.": "Земля и вода края карты продолжаются: без уступа там, где карта кончается.",
+  "Flat, dry ground at the sea level, as the first Map node gave it.": "Плоская сухая земля на уровне моря, как давал первый узел «Карта»."
 }
