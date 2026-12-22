@@ -1095,9 +1095,16 @@ pub fn read(bytes: &[u8]) -> Result<World> {
 fn read_from(src: &dyn Source) -> Result<World> {
     let mut parsed = parse(src)?;
     let mut frames = Frames::new();
-    let dims = read_dims(&parsed, &parsed.meta.dimensions, &mut frames, !parsed.points.is_empty())?;
+    let mut dims = read_dims(&parsed, &parsed.meta.dimensions, &mut frames, !parsed.points.is_empty())?;
     // The built-in species of a map of before 1.5.1 keep their grand trees.
     massif_core::species::migrate(&mut parsed.meta.registry);
+    // The streams of 1.4 and 1.5 were cut into the land: it is given back,
+    // the streams made on export. The save points' too: restored, one would
+    // have them cut and made on top.
+    let mut streams = massif_core::streams::Migrated::default();
+    for dim in &mut dims {
+        massif_core::streams::migrate(dim, &parsed.meta.registry.streams, &mut streams);
+    }
     let mut points: Vec<SavePoint> = Vec::with_capacity(parsed.points.len());
     for (i, doc) in std::mem::take(&mut parsed.points).into_iter().enumerate() {
         // A point saved before versions had identifiers: its identifier is
@@ -1107,7 +1114,7 @@ fn read_from(src: &dyn Source) -> Result<World> {
         let parents = doc.parents.unwrap_or_else(|| points.last().map(|p| p.id).into_iter().collect());
         let mut meta = doc.world;
         meta.head = Some(id);
-        let world = World {
+        let mut world = World {
             meta,
             registry: doc.registry.map(|mut r| {
                 massif_core::species::migrate(&mut r);
@@ -1116,6 +1123,10 @@ fn read_from(src: &dyn Source) -> Result<World> {
             dims: read_dims(&parsed, &doc.dimensions, &mut frames, true)?,
             points: Vec::new(),
         };
+        for dim in &mut world.dims {
+            massif_core::streams::migrate(dim, &world.registry.streams, &mut streams);
+            dim.ground_mut().take_dirty();
+        }
         let thumbnail = doc
             .thumbnail
             .and_then(|id| parsed.point_thumbnails.iter().find(|(i, _)| *i == id))
@@ -1135,12 +1146,6 @@ fn read_from(src: &dyn Source) -> Result<World> {
     // A map saved before versions stands on its last point.
     if meta.head.is_none() {
         meta.head = points.last().map(|p| p.id);
-    }
-    let mut dims = dims;
-    // The streams of 1.4 and 1.5 were cut into the land: it is given back,
-    // the streams made on export.
-    for dim in &mut dims {
-        massif_core::streams::migrate(dim, &parsed.meta.registry.streams);
     }
     Ok(World {
         meta,
@@ -1282,6 +1287,43 @@ pub(crate) mod tests {
     use massif_core::history::History;
     use massif_core::ops::{self, Anchor};
     use massif_core::{Brush, BrushShape, Profile};
+
+    /// A map of Massif 1.4 or 1.5, its stream cut into its land, with a save
+    /// point: the point gets its land back as the map does, and shares the
+    /// tiles it shared.
+    #[test]
+    fn a_save_point_with_streams_cut_gets_its_land_back() {
+        use massif_core::streams::StreamDef;
+        use massif_core::tile::{NO_FLUID, Tile};
+        let mut world = World::new(Default::default());
+        world.registry.streams = vec![StreamDef::default()];
+        // Cut three blocks deep at (5, 5): Grass there (terrain 1), sand
+        // laid, water in it.
+        let mut tile = Tile::ground(64.0, 1, NO_FLUID);
+        let i = massif_core::coords::local_index(5, 5);
+        tile.top.set(i, 61.0);
+        tile.terrain.set(i, 2);
+        tile.fluid.set(i, 63);
+        tile.streams.set(i, 1);
+        tile.stream_cut.set(i, 3 * 64);
+        tile.stream_was.set(i, 2);
+        tile.stream_marks.set(i, 1);
+        world.dims[0].ground_mut().insert(TilePos::new(0, 0), tile);
+        world.dims[0].ground_mut().insert(TilePos::new(1, 0), Tile::ground(70.0, 1, NO_FLUID));
+        let point = SavePoint::new(&mut world, "Before", 1);
+        world.points.push(point);
+
+        let mut back = read(&to_bytes(&mut world)).unwrap();
+        let then = back.points[0].world.clone();
+        for (what, dim) in [("the map", &back.dims[0]), ("the save point", &then.dims[0])] {
+            let t = dim.ground().view(TilePos::new(0, 0)).unwrap();
+            assert_eq!((t.top.get(i), t.terrain.get(i), t.fluid.get(i), t.streams.get(i), t.stream_cut.get(i)), (64.0, 1, NO_FLUID, 1, 0), "{what}");
+        }
+        for pos in [TilePos::new(0, 0), TilePos::new(1, 0)] {
+            let (a, b) = (back.dims[0].ground_mut().blob(pos).unwrap(), then.dims[0].ground().cached_blob(pos).unwrap());
+            assert!(std::sync::Arc::ptr_eq(&a, &b), "{pos:?} held twice");
+        }
+    }
 
     fn sample_world() -> World {
         let mut world = generate(&GenParams {

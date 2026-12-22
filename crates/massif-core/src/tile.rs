@@ -453,6 +453,28 @@ impl Tile {
         codec::zstd_compress(&raw)
     }
 
+    /// Whether the tile `blob` holds anything a stream left in its land (as
+    /// Massif 1.4 and 1.5 did, see [`crate::streams::migrate`]), without
+    /// decoding a plane.
+    pub(crate) fn holds_cut_streams(blob: &[u8]) -> Result<bool> {
+        let raw = codec::zstd_decompress(blob)?;
+        let mut r = Reader::new(&raw);
+        let version = r.u8()?;
+        if version != VERSION {
+            return Err(CodecError::Version(version));
+        }
+        loop {
+            match r.u8()? {
+                TAG_END => return Ok(false),
+                TAG_STREAM_CUT | TAG_STREAM_WAS | TAG_STREAM_MARKS | TAG_FLUID_EIGHTHS => return Ok(true),
+                _ => {
+                    let len = r.varu()? as usize;
+                    r.bytes(len)?;
+                }
+            }
+        }
+    }
+
     /// Decode a cold blob produced by [`Tile::encode`].
     pub fn decode(blob: &[u8]) -> Result<Self> {
         let raw = codec::zstd_decompress(blob)?;

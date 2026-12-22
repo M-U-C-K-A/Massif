@@ -34,7 +34,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::coords::{BlockRect, TilePos, local_index};
-use crate::level::Level;
+use crate::level::{Blob, Level};
 use crate::tile::{NO_FLUID, Tile};
 use crate::world::Dimension;
 
@@ -436,46 +436,76 @@ pub fn baked_excerpt(dim: &Dimension, pos: TilePos, defs: &[StreamDef]) -> Optio
     Some(out)
 }
 
+/// The tiles [`migrate`] has seen: the map and its save points share most of
+/// theirs, each read once and shared again as it comes out. By which streams
+/// of the profiles are deleted, then by where the tile's bytes are.
+#[derive(Default)]
+pub struct Migrated(std::collections::HashMap<Vec<bool>, SeenTiles>);
+
+/// A tile seen, and what it becomes (`None`: as it is), by where its bytes
+/// are.
+type SeenTiles = std::collections::HashMap<usize, (Blob, Option<Blob>)>;
+
 /// Give a map saved by Massif 1.4 or 1.5, whose streams were cut into its
 /// land, its land back: each column of a stream its height, its terrain and
 /// no water of the stream's, the stream's layer kept, to be made again on
 /// export. A stream whose profile was deleted stays cut, as it was left.
-/// Tiles changed.
-pub fn migrate(dim: &mut Dimension, defs: &[StreamDef]) -> usize {
+/// Its save points take it too, each with the profiles it holds. Tiles
+/// changed.
+pub fn migrate(dim: &mut Dimension, defs: &[StreamDef], seen: &mut Migrated) -> usize {
     use rayon::prelude::*;
     if defs.is_empty() {
         return 0;
     }
-    let ground = dim.ground();
-    let positions: Vec<TilePos> = ground.positions().collect();
-    let old = |t: &Tile| t.stream_cut.uniform_value() != Some(0) || t.stream_was.uniform_value() != Some(0) || t.stream_marks.uniform_value() != Some(0) || t.fluid_eighths.uniform_value() != Some(0);
-    let found: Vec<TilePos> = positions.par_iter().copied().filter(|&p| ground.view(p).is_some_and(|t| old(&t))).collect();
-    for &pos in &found {
-        let Some(t) = dim.ground_mut().tile_mut(pos) else { continue };
-        for i in 0..crate::TILE_AREA {
-            let (cut, was, marks) = (t.stream_cut.get(i), t.stream_was.get(i), t.stream_marks.get(i));
-            let s = t.streams.get(i);
-            let kept = s != 0 && defs.get(s as usize - 1).is_none_or(|d| d.removed);
-            if (cut != 0 || was != 0) && !kept {
-                let land = t.top.get(i) + cut as f32 / OLD_CUT_SCALE;
-                t.top.set(i, crate::codec::snap_height(land));
-                if was != 0 {
-                    t.terrain.set(i, was - 1);
-                }
-                if marks & LAKE == 0 && t.fluid.get(i) != NO_FLUID && (t.fluid.get(i) as i32) <= crate::ops::wet_top(land) + 1 {
-                    t.fluid.set(i, NO_FLUID);
-                }
-            }
-            if cut != 0 || was != 0 || marks != 0 {
-                t.fluid_eighths.set(i, 0);
-            }
-            t.stream_cut.set(i, 0);
-            t.stream_was.set(i, 0);
-            t.stream_marks.set(i, 0);
+    let ground = dim.ground_mut();
+    ground.freeze();
+    let tiles = ground.blobs().unwrap_or_default();
+    let known = seen.0.entry(defs.iter().map(|d| d.removed).collect()).or_default();
+    let place = |b: &Blob| b.as_ptr() as usize;
+    let new: Vec<(usize, (Blob, Option<Blob>))> = tiles.par_iter().filter(|(_, b)| !known.contains_key(&place(b))).map(|(_, b)| (place(b), (b.clone(), migrate_tile(b, defs)))).collect();
+    known.extend(new);
+    let mut changed = 0;
+    for (pos, blob) in &tiles {
+        if let Some((_, Some(now))) = known.get(&place(blob)) {
+            ground.insert_blob(*pos, now.clone());
+            changed += 1;
         }
-        t.compact();
     }
-    found.len()
+    changed
+}
+
+/// A tile as [`migrate`] leaves it; `None`: as it is.
+fn migrate_tile(blob: &Blob, defs: &[StreamDef]) -> Option<Blob> {
+    if !Tile::holds_cut_streams(blob).unwrap_or(false) {
+        return None;
+    }
+    let mut t = Tile::decode(blob).ok()?;
+    if [&t.stream_cut, &t.stream_was, &t.stream_marks, &t.fluid_eighths].iter().all(|p| p.uniform_value() == Some(0)) {
+        return None;
+    }
+    for i in 0..crate::TILE_AREA {
+        let (cut, was, marks) = (t.stream_cut.get(i), t.stream_was.get(i), t.stream_marks.get(i));
+        let s = t.streams.get(i);
+        let kept = s != 0 && defs.get(s as usize - 1).is_none_or(|d| d.removed);
+        if (cut != 0 || was != 0) && !kept {
+            let land = t.top.get(i) + cut as f32 / OLD_CUT_SCALE;
+            t.top.set(i, crate::codec::snap_height(land));
+            if was != 0 {
+                t.terrain.set(i, was - 1);
+            }
+            if marks & LAKE == 0 && t.fluid.get(i) != NO_FLUID && (t.fluid.get(i) as i32) <= crate::ops::wet_top(land) + 1 {
+                t.fluid.set(i, NO_FLUID);
+            }
+        }
+        if cut != 0 || was != 0 || marks != 0 {
+            t.fluid_eighths.set(i, 0);
+        }
+        t.stream_cut.set(i, 0);
+        t.stream_was.set(i, 0);
+        t.stream_marks.set(i, 0);
+    }
+    t.compact();
+    Some(Blob::from(t.encode()))
 }
 
 #[cfg(test)]
@@ -722,7 +752,7 @@ mod tests {
                 t.stream_cut.set(i, (t.stream_cut.get(i) as f32 * OLD_CUT_SCALE / CUT_SCALE).round() as u16);
             }
         }
-        assert_eq!(migrate(&mut old.dims[0], &defs), 4);
+        assert_eq!(migrate(&mut old.dims[0], &defs, &mut Migrated::default()), 4);
         for z in -5..6 {
             assert_eq!(at(&old, 0, z), at(&w, 0, z), "z {z}");
         }

@@ -3135,7 +3135,7 @@ fn smoothing_over_a_stream_rubbed_out_leaves_no_steps() {
             }
         }
     }
-    assert_eq!(massif_core::streams::migrate(&mut old.dims[0], &old.registry.streams), 1);
+    assert_eq!(massif_core::streams::migrate(&mut old.dims[0], &old.registry.streams, &mut Default::default()), 1);
     {
         let tile = old.dims[0].ground_mut().tile_mut(pos).unwrap();
         for i in 0..massif_core::TILE_AREA {
