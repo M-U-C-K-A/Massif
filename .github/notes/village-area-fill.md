@@ -9,3 +9,7 @@ A village whose Gardens setting is off is now built without its fenced gardens b
 **Oak and Calcite walls under an upper storey**
 
 A room given Oak or Calcite walls in the Building Designer now has them even with another storey above it. Before, every storey but the top one was built in stone whatever its Wall said.
+
+**A pasted copy stays**
+
+A building copied and pasted into a village now stays where it was pasted when the village is built again. Before, a copy of one of the village's own houses was taken away with them.

@@ -1350,6 +1350,9 @@ impl Settlements {
             let mut b = b.clone();
             b.id = self.take_id();
             b.locked = false;
+            // Laid by hand: kept where it is when the village it lands in
+            // is built again (not taken back as one of its own).
+            b.moved = true;
             b.origin[0] += dx;
             b.origin[2] += dz;
             let id = b.id;
@@ -1714,6 +1717,7 @@ mod tests {
         assert_eq!(s.buildings.len(), 3);
         let Item::Building(c) = copies[0] else { panic!() };
         assert_eq!(s.building(c).unwrap().village, None);
+        assert!(s.building(c).unwrap().moved, "a copy is kept when a village is built again");
     }
 
     #[test]
