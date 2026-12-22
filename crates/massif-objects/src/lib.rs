@@ -124,7 +124,7 @@ const MAX_NBT_DEPTH: usize = 512;
 /// reads it: tags nested deeper than [`MAX_NBT_DEPTH`] would overflow the
 /// stack and abort the app, and a list may not claim more elements than
 /// the bytes left could hold.
-fn check_nbt(raw: &[u8]) -> Result<(), String> {
+pub fn check_nbt(raw: &[u8]) -> Result<(), String> {
     let mut at = 0usize;
     let take = |at: &mut usize, n: usize| -> Result<&[u8], String> {
         let part = at.checked_add(n).and_then(|end| raw.get(*at..end)).ok_or("the tags are cut short")?;

@@ -114,14 +114,23 @@ impl McWorld {
     }
 }
 
+/// The most a level.dat, or a file of a zip archive read here, may inflate
+/// to: far more than any world's.
+const MAX_LEVEL_DAT: u64 = 256 << 20;
+
 /// The level.dat of a world, read.
 fn read_level(path: &Path) -> Option<fastnbt::Value> {
     use std::io::Read;
     let raw = std::fs::read(path).ok()?;
     let mut out = Vec::new();
-    if flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut out).is_err() {
+    let read = flate2::read::GzDecoder::new(&raw[..]).take(MAX_LEVEL_DAT + 1).read_to_end(&mut out);
+    if out.len() as u64 > MAX_LEVEL_DAT {
+        return None;
+    }
+    if read.is_err() {
         out = raw;
     }
+    massif_objects::check_nbt(&out).ok()?;
     fastnbt::from_bytes(&out).ok()
 }
 
@@ -302,8 +311,8 @@ fn zip_entry(zip: &[u8], name: &str) -> Option<Vec<u8>> {
                 0 => Some(data.to_vec()),
                 8 => {
                     let mut out = Vec::new();
-                    flate2::read::DeflateDecoder::new(data).read_to_end(&mut out).ok()?;
-                    Some(out)
+                    flate2::read::DeflateDecoder::new(data).take(MAX_LEVEL_DAT + 1).read_to_end(&mut out).ok()?;
+                    (out.len() as u64 <= MAX_LEVEL_DAT).then_some(out)
                 }
                 _ => None,
             };

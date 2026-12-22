@@ -106,22 +106,24 @@ impl Region {
     }
 }
 
+/// The most a chunk may inflate to: the game's own hold a few MB, those
+/// full of written books some tens.
+const MAX_CHUNK: u64 = 128 << 20;
+
 /// A chunk's record, uncompressed: 1 gzip, 2 zlib, 3 none, 4 LZ4 (from
 /// 24w04a).
 pub fn decompress(kind: u8, body: &[u8]) -> io::Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(body.len() * 4);
+    let mut out = Vec::with_capacity(body.len().saturating_mul(4).min(16 << 20));
+    let limit = MAX_CHUNK + 1;
     match kind {
-        1 => {
-            flate2::read::GzDecoder::new(body).read_to_end(&mut out)?;
-        }
-        2 => {
-            flate2::read::ZlibDecoder::new(body).read_to_end(&mut out)?;
-        }
-        3 => out.extend_from_slice(body),
-        4 => {
-            lz4_java_wrc::Lz4BlockInput::new(body).read_to_end(&mut out)?;
-        }
+        1 => flate2::read::GzDecoder::new(body).take(limit).read_to_end(&mut out)?,
+        2 => flate2::read::ZlibDecoder::new(body).take(limit).read_to_end(&mut out)?,
+        3 => body.take(limit).read_to_end(&mut out)?,
+        4 => lz4_java_wrc::Lz4BlockInput::new(body).take(limit).read_to_end(&mut out)?,
         k => return Err(io::Error::other(format!("unknown chunk compression {k}"))),
+    };
+    if out.len() as u64 > MAX_CHUNK {
+        return Err(io::Error::other(format!("a chunk of more than {} MB", MAX_CHUNK >> 20)));
     }
     Ok(out)
 }
@@ -135,6 +137,18 @@ mod tests {
         assert_eq!(region_coords(Path::new("/w/region/r.-1.3.mca")), Some((-1, 3)));
         assert_eq!(region_coords(Path::new("r.0.0.mcr")), None);
         assert_eq!(region_coords(Path::new("c.0.0.mcc")), None);
+    }
+
+    /// A small record that inflates to more than any chunk is an error.
+    #[test]
+    fn a_chunk_too_large_is_refused() {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let zeros = vec![0u8; 1 << 20];
+        for _ in 0..(MAX_CHUNK >> 20) + 1 {
+            z.write_all(&zeros).unwrap();
+        }
+        assert!(decompress(2, &z.finish().unwrap()).is_err());
     }
 
     #[test]

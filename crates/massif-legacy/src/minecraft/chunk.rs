@@ -263,6 +263,7 @@ fn section_blocks(palette: &[u16], data: Option<&[i64]>, least_bits: usize) -> B
 /// Read a chunk's NBT. `legacy` turns a block number and its data (before
 /// 1.13) into a state.
 pub fn decode(nbt: &[u8], legacy: &dyn Fn(u16, u8) -> Option<String>, biome_name: &dyn Fn(i32) -> String) -> Result<Decoded, ChunkError> {
+    massif_objects::check_nbt(nbt).map_err(ChunkError::Damaged)?;
     let root: Root = fastnbt::from_bytes(nbt).map_err(|e| ChunkError::Damaged(e.to_string()))?;
     let data_version = root.data_version.unwrap_or(0);
     let mut states: Vec<String> = Vec::new();
@@ -423,6 +424,17 @@ pub fn decode(nbt: &[u8], legacy: &dyn Fn(u16, u8) -> Option<String>, biome_name
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chunk whose tags nest without end is a damaged chunk.
+    #[test]
+    fn a_chunk_nested_too_deep_is_damaged() {
+        let mut nbt = vec![10, 0, 0];
+        for _ in 0..200_000 {
+            nbt.extend([10, 0, 0]);
+        }
+        nbt.extend(vec![0; 200_001]);
+        assert!(matches!(decode(&nbt, &|_, _| None, &|_| String::new()), Err(ChunkError::Damaged(_))));
+    }
 
     #[test]
     fn unpacks_both_ways() {

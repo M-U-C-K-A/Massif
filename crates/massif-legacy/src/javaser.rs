@@ -674,6 +674,17 @@ impl<'a, R: Read> Parser<'a, R> {
     }
 
     fn class_desc_tagged(&mut self, tag: u8) -> Result<Option<Handle>> {
+        // A class's super class is read within it.
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return corrupt("classes nested too deeply");
+        }
+        let result = self.class_desc_inner(tag);
+        self.depth -= 1;
+        result
+    }
+
+    fn class_desc_inner(&mut self, tag: u8) -> Result<Option<Handle>> {
         match tag {
             TC_NULL => Ok(None),
             TC_REFERENCE => {
@@ -1000,6 +1011,20 @@ pub(crate) mod tests {
         pub fn reference(&mut self, handle: i32) -> &mut Self {
             self.u8(TC_REFERENCE).i32(BASE_HANDLE + handle)
         }
+    }
+
+    /// A class whose super classes never end is a damaged file, not a crash.
+    #[test]
+    fn super_classes_without_end_are_refused() {
+        let mut w = StreamWriter::new();
+        w.u8(TC_OBJECT);
+        for _ in 0..200_000 {
+            w.class("A", SC_SERIALIZABLE, &[], |_| {});
+        }
+        w.u8(TC_NULL);
+        // On the stack the import gives it.
+        let read = std::thread::Builder::new().stack_size(64 << 20).spawn(move || Parser::new(&w.out[..]).unwrap().next_object().is_err()).unwrap().join();
+        assert!(matches!(read, Ok(true)));
     }
 
     #[test]

@@ -80,6 +80,7 @@ fn section_biome(b: &Biomes, qx: usize, qy: usize, qz: usize) -> usize {
 
 /// The surface of a chunk's NBT, if it is a whole chunk (fully generated).
 pub fn chunk_surface(nbt: &[u8], min_y: i32) -> Option<ChunkSurface> {
+    massif_objects::check_nbt(nbt).ok()?;
     let chunk: Chunk = fastnbt::from_bytes(nbt).ok()?;
     if !chunk.status.ends_with("full") {
         return None;
