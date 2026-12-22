@@ -28,6 +28,7 @@ struct Plane {
     n: vec3<f32>,
     x: vec3<f32>,
     leaf: bool,
+    water: bool,
     foot: f32,
 }
 
@@ -37,6 +38,7 @@ fn plane_at(px: vec2<i32>, g: vec4<u32>) -> Plane {
     p.n = oct_decode(unpack2x16snorm(g.y));
     p.x = ray_of(vec2<f32>(px) + F.jitter.xy, vec2<f32>(F.size.xy)) * z;
     p.leaf = (g.w >> 31u) == 1u;
+    p.water = is_water(g);
     p.foot = z * P.eye.w * 2.0 / f32(F.size.y);
     return p;
 }
@@ -47,7 +49,7 @@ fn same(p: Plane, q: vec2<i32>, g: vec4<u32>, step: f32) -> f32 {
     }
     let x = ray_of(vec2<f32>(q) + F.jitter.xy, vec2<f32>(F.size.xy)) * bitcast<f32>(g.x);
     let leaf = (g.w >> 31u) == 1u;
-    if (p.leaf != leaf) {
+    if (p.leaf != leaf || p.water != is_water(g)) {
         return 0.0;
     }
     if (leaf) {
@@ -163,7 +165,8 @@ fn smooth_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let kd = 1.0 / (W.direct_strength * sqrt(max(vd / vw, 0.0)) + 1e-4);
-    let ki = 1.0 / (6.0 * W.indirect_strength * sqrt(max(vi / vw, 0.0)) + 1e-4);
+    // (What water mirrors and shows has edges of its own: smoothed less.)
+    let ki = 1.0 / (select(W.indirect_strength, W.direct_strength, p.water) * sqrt(max(vi / vw, 0.0)) + 1e-4);
     let ld = lum(d0.rgb);
     li /= max(ln, 1e-4);
     let blind = i0.w < 0.0;

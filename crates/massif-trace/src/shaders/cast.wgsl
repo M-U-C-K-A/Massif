@@ -6,6 +6,9 @@
 
 const MOST_STEPS: i32 = 1536;
 
+// Whether rays go through water, as those from under it do, or stop there.
+var<private> UNDER_WATER: bool;
+
 struct Hit {
     found: bool,
     t: f32,
@@ -14,6 +17,8 @@ struct Hit {
     axis: i32,
     quad: u32,
     cell: vec3<i32>,
+    // The blocks of water gone through.
+    wet: f32,
 }
 
 // Whether the 2 × 2 × 2 group of cell w (0 to 3 each) of a 64-bit mask is
@@ -68,6 +73,7 @@ fn walk(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> Hit {
         var lo = v;
         var size = vec3<i32>(1);
         var mat = 0u;
+        var wet = false;
         if (v.y >= top) {
             // From the level the last step was at, up or down.
             var high = top;
@@ -157,6 +163,9 @@ fn walk(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> Hit {
                     h.cell = q.cell;
                     return h;
                 }
+            } else if (sort == CLASS_WATER && UNDER_WATER) {
+                wet = true;
+                stops = false;
             } else if (sort == CLASS_CUTOUT && stops) {
                 let uvl = face_uv(m, ro + rd * t, axis, rd);
                 stops = covers(textureSampleLevel(atlas, atlas_sampler, uvl.xy, i32(uvl.z), texture_lod(t, abs(rd[axis]))).a, v);
@@ -172,7 +181,11 @@ fn walk(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> Hit {
         }
         let bound = (select(vec3<f32>(lo), vec3<f32>(lo + size), positive) - ro) * inv;
         axis = select(select(2, 1, bound.y <= bound.z), 0, bound.x <= bound.y && bound.x <= bound.z);
-        t = max(t, bound[axis]);
+        let on = max(t, bound[axis]);
+        if (wet) {
+            h.wet += min(on, t_out) - t;
+        }
+        t = on;
         if (t >= t_out) {
             break;
         }

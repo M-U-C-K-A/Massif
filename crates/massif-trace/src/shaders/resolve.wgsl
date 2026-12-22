@@ -15,6 +15,9 @@
 @group(1) @binding(12) var shown_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(13) var image_out: texture_storage_2d<rgba8unorm, write>;
 @group(1) @binding(14) var<storage, read_write> settled: array<vec4<f32>>;
+// The light found so far and its square's mean, not smoothed.
+@group(1) @binding(15) var direct_mean: texture_2d<f32>;
+@group(1) @binding(16) var indirect_mean: texture_2d<f32>;
 
 fn lum(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -92,7 +95,13 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     var light = textureLoad(direct_in, px, 0).rgb + textureLoad(indirect_in, px, 0).rgb;
     textureStore(colour_out, px, vec4<f32>((plain * light + glow) * a.through + a.light, e.z));
     light = textureLoad(direct_raw, px, 0).rgb + textureLoad(indirect_raw, px, 0).rgb * f32(F.options.w);
-    textureStore(raw_out, px, vec4<f32>((plain * light + glow) * a.through + a.light, e.z));
+    // Beside it, how much one sample's light strays from the mean.
+    let d = textureLoad(direct_mean, px, 0);
+    let i = textureLoad(indirect_mean, px, 0);
+    let ld = lum(d.rgb);
+    let li = lum(i.rgb);
+    let strays = sqrt(max(d.w - ld * ld, 0.0) + max(i.w - li * li, 0.0)) / max(ld + li, 1e-4);
+    textureStore(raw_out, px, vec4<f32>((plain * light + glow) * a.through + a.light, strays));
 }
 
 // Bright pixels held down while they are averaged, not to flicker.
@@ -147,6 +156,7 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
     var z = 1e30;
+    var strays = 0.0;
     let wide = 1.0 / (2.0 * 0.25 * max(scale.x * scale.x, 1.0));
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
@@ -154,6 +164,8 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             let d = (vec2<f32>(p) + F.jitter.xy) * scale - centre;
             let c = textureLoad(colour_in, p, 0);
             let h = held(c.rgb);
+            let r = textureLoad(raw_in, p, 0);
+            strays += r.w / 9.0;
             let w = exp(-dot(d, d) * wide);
             sum += w * c.rgb;
             weight += w;
@@ -169,7 +181,7 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             // at a pixel and a half.
             if (all(abs(d) <= vec2<f32>(1.5))) {
                 let s = exp(-dot(d, d) * 2.0);
-                raw += s * textureLoad(raw_in, p, 0).rgb;
+                raw += s * r.rgb;
                 fine += s;
             }
         }
@@ -213,9 +225,12 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         total += settled[i];
     }
     settled[i] = total;
-    // Past some hundreds of samples the plain mean is nearer the truth
-    // than anything smoothed; and it is all there is where nothing is.
-    let share = select(smoothstep(7.0, 11.0, log2(f32(still) + 1.0)), 1.0, F.options.y == 0u);
+    // Once the plain mean has little noise left it is nearer the truth than
+    // anything smoothed: soon in the sun, late in a dark hall; and it is all
+    // there is where nothing is smoothed.
+    let noise = strays / sqrt(max(total.w, 1.0));
+    let sure = smoothstep(3.0, 5.0, log2(f32(still) + 1.0));
+    let share = select(sure * (1.0 - smoothstep(0.04, 0.12, noise)), 1.0, F.options.y == 0u);
     if (share > 0.0 && total.w > 0.0) {
         image = mix(image, total.rgb / total.w, share);
     }

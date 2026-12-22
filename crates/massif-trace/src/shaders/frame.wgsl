@@ -94,13 +94,22 @@ struct Seen {
     metal: f32,
     glow: f32,
     leaf: bool,
+    water: bool,
+}
+
+// A quarter: the second highest bit of the sample's last number, as leaves
+// have the highest.
+const WATER_MARK: f32 = 64.0 / 255.0;
+
+fn is_water(g: vec4<u32>) -> bool {
+    return (g.w >> 30u) == 1u;
 }
 
 fn pack_seen(z: f32, s: Surface) -> vec4<u32> {
     let a = vec3<u32>(round(sqrt(clamp(s.albedo, vec3<f32>(0.0), vec3<f32>(1.0))) * vec3<f32>(2047.0, 2047.0, 1023.0)));
     let most = max(s.albedo.r, max(s.albedo.g, s.albedo.b)) * 8.0 * GLOW * P.media.z;
     let glow = select(0.0, max(s.emission.r, max(s.emission.g, s.emission.b)) / max(most, 1e-9), s.glows);
-    let w = pack4x8unorm(vec4<f32>(s.rough, s.metal, glow, select(0.0, 1.0, s.leaf)));
+    let w = pack4x8unorm(vec4<f32>(s.rough, s.metal, glow, select(select(0.0, WATER_MARK, s.water), 1.0, s.leaf)));
     return vec4<u32>(bitcast<u32>(z), pack2x16snorm(oct_encode(s.n)), a.x | (a.y << 11u) | (a.z << 22u), w);
 }
 
@@ -115,6 +124,7 @@ fn unpack_seen(g: vec4<u32>) -> Seen {
     s.metal = w.y;
     s.glow = w.z;
     s.leaf = w.w > 0.5;
+    s.water = is_water(g);
     return s;
 }
 

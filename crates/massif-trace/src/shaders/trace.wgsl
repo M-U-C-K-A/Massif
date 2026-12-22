@@ -20,10 +20,20 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rd = normalize(along);
     let h = walk(P.eye.xyz, rd, 1e30);
     if (!h.found) {
+        // Out of the map: the sea around it, or the sky.
+        let to_sea = (P.media.y - P.eye.y) / rd.y;
+        if (P.lens.y > 0.5 && rd.y < -1e-4 && to_sea > 0.0) {
+            let s = water_seen(P.eye.xyz + rd * to_sea, vec3<f32>(0.0, 1.0, 0.0), to_sea, rd);
+            textureStore(seen_out, id, pack_seen(to_sea / length(along), s));
+            return;
+        }
         textureStore(seen_out, id, vec4<u32>(0u));
         return;
     }
-    let s = surface(h, P.eye.xyz, rd);
+    var s = surface(h, P.eye.xyz, rd);
+    if (P.water.w > 0.0 && class_of(materials[h.mat * 3u]) == CLASS_WATER) {
+        s = water_seen(P.eye.xyz + rd * h.t, s.n, h.t, rd);
+    }
     textureStore(seen_out, id, pack_seen(h.t / length(along), s));
 }
 
@@ -86,8 +96,12 @@ fn sun_on(x: vec3<f32>, s: Lit, v: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let side = select(-1.0, 1.0, dot(s.n, l) > 0.0);
-    if (walk(x + s.n * side * off(x), l, 1e30).found) {
+    let h = walk(x + s.n * side * off(x), l, 1e30);
+    if (h.found) {
         return vec3<f32>(0.0);
+    }
+    if (h.wet > 0.0) {
+        return f * light * water_through(h.wet) * (1.0 - fresnel(max(P.sun.y, 0.05), 1.0 / 1.33));
     }
     return f * light;
 }
@@ -134,10 +148,11 @@ fn blocks_on(x: vec3<f32>, s: Lit, v: vec3<f32>, tries: u32) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let side = select(-1.0, 1.0, dot(s.n, kept_l) > 0.0);
-    if (walk(x + s.n * side * off(x), kept_l, max(kept_d, 0.0)).found) {
+    let h = walk(x + s.n * side * off(x), kept_l, max(kept_d, 0.0));
+    if (h.found) {
         return vec3<f32>(0.0);
     }
-    return kept_light * (total / kept_weight) * (f32(count) / f32(n));
+    return kept_light * water_through(h.wet) * (total / kept_weight) * (f32(count) / f32(n));
 }
 
 struct Next {
@@ -209,9 +224,73 @@ fn direct(@builtin(global_invocation_id) gid: vec3<u32>) {
     let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.xy));
     let x = P.eye.xyz + along * e.z;
     let v = -normalize(along);
-    let s = lit(e.albedo, e.n, e.rough, e.metal, e.leaf);
+    var s = lit(e.albedo, e.n, e.rough, e.metal, e.leaf);
+    if (e.water) {
+        // The sun's glitter; what is lit below is `indirect`'s to find.
+        s.f0 = vec3<f32>(0.02);
+    }
     let c = sun_on(x, s, v, pair(1u)) + blocks_on(x, s, v, 8u);
     textureStore(light_out, id, sound(c, plain_colour(e.albedo, e.metal)));
+}
+
+// The light that comes to `ro` from where rd goes, by `through`: what it
+// meets lit by the sun and the glowing blocks, and on from bounce to bounce.
+// `k0`: the first of its random numbers. `straight`: seen in a mirror, so
+// that nothing else counts the light of what glows there.
+fn follow(from_x: vec3<f32>, from_d: vec3<f32>, share: vec3<f32>, k0: u32, straight: bool) -> vec3<f32> {
+    var ro = from_x;
+    var rd = from_d;
+    var through = share;
+    var sum = vec3<f32>(0.0);
+    for (var b = 0u; b < F.options.x; b++) {
+        let k = k0 + b * 4u;
+        let h = walk(ro, rd, 1e30);
+        if (UNDER_WATER) {
+            var wet = h.wet;
+            let across = vec2<f32>(P.grid.xy) * 16.0;
+            if (b == 0u && (any(ro.xz < vec2<f32>(0.0)) || any(ro.xz > across) || (!h.found && rd.y < 0.0))) {
+                // The sea around the map has no floor, nor has its edge.
+                wet = select(1e4, h.t, h.found);
+            }
+            if (wet > 0.0) {
+                sum += through * water_glow(wet);
+                through *= water_through(wet);
+            }
+        }
+        if (!h.found) {
+            sum += through * sky(rd);
+            break;
+        }
+        let m = surface(h, ro, rd);
+        let last = floor(ro.xz / 16.0);
+        let x = ro + rd * h.t;
+        if (m.glows && ((straight && b == 0u) || any(abs(floor(x.xz / 16.0) - last) > vec2<f32>(1.0)))) {
+            // Too far for the lights drawn there to count it.
+            sum += through * m.emission;
+        }
+        let v = -rd;
+        let s = lit(m.albedo, m.n, select(m.rough, max(m.rough, 0.3), F.options.z == 1u), m.metal, m.leaf);
+        sum += through * (sun_on(x, s, v, pair(k + 2u)) + blocks_on(x, s, v, 4u));
+        if (b + 1u >= F.options.x) {
+            break;
+        }
+        let pick = pair(k + 5u);
+        let n = next(s, v, pair(k + 4u), pick);
+        if (lum(n.weight) <= 0.0) {
+            break;
+        }
+        through *= n.weight;
+        if (b > 0u) {
+            let q = clamp(max(through.r, max(through.g, through.b)), 0.05, 1.0);
+            if (pick.y > q) {
+                break;
+            }
+            through /= q;
+        }
+        ro = x + s.n * select(-1.0, 1.0, dot(s.n, n.d) > 0.0) * off(x);
+        rd = n.d;
+    }
+    return sum;
 }
 
 @compute @workgroup_size(8, 8)
@@ -231,43 +310,25 @@ fn indirect(@builtin(global_invocation_id) gid: vec3<u32>) {
     LOD_U = pair(0u).x;
     let e = unpack_seen(g);
     let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.xy));
-    var x = P.eye.xyz + along * e.z;
-    var v = -normalize(along);
-    var s = lit(e.albedo, e.n, e.rough, e.metal, e.leaf);
-    var through = vec3<f32>(1.0);
+    let x = P.eye.xyz + along * e.z;
+    let rd = normalize(along);
     var sum = vec3<f32>(0.0);
-    for (var b = 0u; b < F.options.x; b++) {
-        let k = 3u + b * 4u;
-        let pick = pair(k + 1u);
-        let n = next(s, v, pair(k), pick);
-        if (lum(n.weight) <= 0.0) {
-            break;
+    if (e.water) {
+        let face = select(e.n, vec3<f32>(0.0, 1.0, 0.0), e.n.y > 0.5);
+        let f = fresnel(clamp(-dot(rd, e.n), 0.0, 1.0), 1.0 / 1.33);
+        var up = reflect(rd, e.n);
+        // A wave's far side would send it under the water.
+        up += face * 2.0 * max(-dot(up, face), 0.0);
+        sum = follow(x + face * off(x), normalize(up), vec3<f32>(f), 3u, true);
+        UNDER_WATER = true;
+        sum += follow(x - face * off(x), normalize(refract(rd, e.n, 1.0 / 1.33)), vec3<f32>(1.0 - f), 19u, true);
+        UNDER_WATER = false;
+    } else {
+        let s = lit(e.albedo, e.n, e.rough, e.metal, e.leaf);
+        let n = next(s, -rd, pair(3u), pair(4u));
+        if (lum(n.weight) > 0.0) {
+            sum = follow(x + s.n * select(-1.0, 1.0, dot(s.n, n.d) > 0.0) * off(x), n.d, n.weight, 3u, false);
         }
-        through *= n.weight;
-        if (b > 1u) {
-            let q = clamp(max(through.r, max(through.g, through.b)), 0.05, 1.0);
-            if (pick.y > q) {
-                break;
-            }
-            through /= q;
-        }
-        let away = select(-1.0, 1.0, dot(s.n, n.d) > 0.0);
-        let ro = x + s.n * away * off(x);
-        let h = walk(ro, n.d, 1e30);
-        if (!h.found) {
-            sum += through * sky(n.d);
-            break;
-        }
-        let m = surface(h, ro, n.d);
-        let last = floor(x.xz / 16.0);
-        x = ro + n.d * h.t;
-        if (m.glows && any(abs(floor(x.xz / 16.0) - last) > vec2<f32>(1.0))) {
-            // Too far for the lights drawn there to count it.
-            sum += through * m.emission;
-        }
-        v = -n.d;
-        s = lit(m.albedo, m.n, select(m.rough, max(m.rough, 0.3), F.options.z == 1u), m.metal, m.leaf);
-        sum += through * (sun_on(x, s, v, pair(k + 2u)) + blocks_on(x, s, v, 4u));
     }
     textureStore(light_out, id, sound(sum, plain_colour(e.albedo, e.metal)));
 }

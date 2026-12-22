@@ -60,7 +60,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             continue;
                         }
                         let b = textureLoad(seen_before, p, 0);
-                        if (b.x == 0u) {
+                        if (b.x == 0u || is_water(b) != e.water) {
                             continue;
                         }
                         let bn = oct_decode(unpack2x16snorm(b.y));
@@ -86,7 +86,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Light moved from pixel to pixel smears where the surfaces are finer
     // than those: there, and once the view stops, less of it is kept.
     var most = f32(F.counts.z);
-    if (F.counts.y == 0u && (e.leaf || weight < 0.98)) {
+    if (F.counts.y == 0u && (e.leaf || e.water || weight < 0.98)) {
         most = min(most, 10.0);
     } else if (F.counts.y == 1u) {
         most = min(most, 3.0);

@@ -85,3 +85,25 @@ fn the_filter_keeps_the_light() {
     let plain = mean(&drawn(&device, &queue, &h, Options { clamp: false, passes: 0, ..Options::default() }, 96));
     assert!((quick - plain).abs() < 3.0, "{quick:.1} filtered, {plain:.1} settled");
 }
+
+/// Around the map lies the sea, as real water or not: a mirror of the sky,
+/// deep, never black nor white.
+#[test]
+fn the_sea_mirrors_the_sky() {
+    let Some((device, queue)) = device() else { return eprintln!("no graphics card, skipped") };
+    let mut h = hills();
+    // From over the map's edge, out to the sea.
+    let c = h.extent.center();
+    h.camera = Camera::orbit([c[0] + 400.0, 80.0, c[2]], std::f32::consts::FRAC_PI_2, -0.25, 60.0, 50f32.to_radians());
+    let without = drawn(&device, &queue, &h, Options::default(), 4);
+    h.light.sea = true;
+    h.light.real_water = true;
+    let with = drawn(&device, &queue, &h, Options::default(), 4);
+    if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+        image::save_buffer(std::path::Path::new(&dir).join("trace-sea.png"), &with, SIZE[0], SIZE[1], image::ColorType::Rgba8).expect("written");
+    }
+    let last_row = |i: &[u8]| i[i.len() - SIZE[0] as usize * 4..].to_vec();
+    assert_ne!(last_row(&without), last_row(&with), "no sea");
+    let m = mean(&last_row(&with));
+    assert!((3.0..220.0).contains(&m), "the sea at {m}");
+}

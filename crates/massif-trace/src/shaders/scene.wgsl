@@ -548,6 +548,7 @@ struct Surface {
     rough: f32,
     metal: f32,
     leaf: bool,
+    water: bool,
     glows: bool,
     // The light it gives itself.
     emission: vec3<f32>,
@@ -600,6 +601,13 @@ fn surface(h: Hit, ro: vec3<f32>, rd: vec3<f32>) -> Surface {
         uvl = vec3<f32>(quad_uv(q, clamp(ab, vec2<f32>(0.0), vec2<f32>(1.0))), f32(q.layer));
         fine = q.fine;
         tint = select(vec3<f32>(1.0), unpack_rgb(m.z), q.tinted);
+    }
+    if (class_of(m) == CLASS_WATER && P.water.w > 0.0) {
+        // Real water where light bounces: as dark and blue as the deep.
+        s.albedo = vec3<f32>(0.018, 0.065, 0.075);
+        s.n = n;
+        s.rough = 0.1;
+        return s;
     }
     let facing = abs(dot(n, rd));
     var tex: vec4<f32>;

@@ -35,6 +35,7 @@ fn shaders(names: &[&str]) -> String {
         let built_in = match *name {
             "cast" => include_str!("shaders/cast.wgsl"),
             "scene" => include_str!("shaders/scene.wgsl"),
+            "water" => include_str!("shaders/water.wgsl"),
             "frame" => include_str!("shaders/frame.wgsl"),
             "trace" => include_str!("shaders/trace.wgsl"),
             "temporal" => include_str!("shaders/temporal.wgsl"),
@@ -213,7 +214,7 @@ impl Engine {
         let (band_layout, bands) = band_group(device, queue);
         let made = std::cell::Cell::new(0);
         let stage = |label: &'static str, body: &str, entry: &str, slots: &[(u32, Slot)]| make_stage(device, [&scene_layout, &band_layout], made.replace(made.get() + 1), label, body, entry, slots);
-        let of = |name| shaders(&["cast", "scene", "frame", name]);
+        let of = |name| shaders(&["cast", "scene", "water", "frame", name]);
         let (trace, temporal, filter, resolve) = (of("trace"), of("temporal"), of("filter"), of("resolve"));
         use Slot::*;
         let smooth_slots = [(2, Seen), (3, Tex), (4, Tex), (5, Tex), (6, Out(F16)), (7, Out(F16)), (8, Uniform)];
@@ -235,7 +236,7 @@ impl Engine {
             temporal: stage("temporal", &temporal, "main", &[(2, Seen), (3, Seen), (4, Tex), (5, Tex), (6, Tex), (7, Tex), (8, Tex), (9, Out(F32)), (10, Out(F32)), (11, Out(F16))]),
             spread: stage("spread", &filter, "spread", &smooth_slots),
             smooth: stage("smooth", &filter, "smooth_pass", &smooth_slots),
-            compose: stage("compose", &resolve, "compose", &[(2, Seen), (3, Tex), (4, Tex), (5, Tex), (6, Tex), (7, Out(F16)), (8, Out(F16))]),
+            compose: stage("compose", &resolve, "compose", &[(2, Seen), (3, Tex), (4, Tex), (5, Tex), (6, Tex), (7, Out(F16)), (8, Out(F16)), (15, Tex), (16, Tex)]),
             resolve: stage("resolve", &resolve, "resolve", &[(9, Tex), (10, Tex), (11, Tex), (12, Out(F16)), (13, Out(wgpu::TextureFormat::Rgba8Unorm)), (14, Buffer)]),
             scene: Scene::new(device, queue, extent),
             sky: Sky::new(device),
@@ -341,6 +342,7 @@ impl Engine {
         p.fog = [light.fog, light.fog_height - origin[1] as f32, light.fog_falloff.max(0.5), light.fog_g];
         p.media = [light.shafts as u8 as f32, (self.sea_level - origin[1]) as f32, light.emission, light.aperture];
         p.lens = [light.focus.max(0.1), light.sea as u8 as f32, self.scene.quad_base as f32, 0.0];
+        p.water = [light.waves, 1.0 / light.wave_size.max(0.5), light.time, if light.real_water { light.water_clarity.max(0.01) } else { 0.0 }];
         p.size = [size[0], size[1], self.frames, self.still];
         p.grid = [e.width as i32, e.depth as i32, e.sections as i32 * 16, e.sections as i32];
         p.info = [self.scene.stride(), self.scene.levels.len() as u32, self.options.bounces, 0];
@@ -439,7 +441,7 @@ impl Engine {
             run(&self.smooth, "smooth", &[&i.seen[now], &i.smooth[a][0], &i.smooth[a][1], &i.counts[now], &i.smooth[b][0], &i.smooth[b][1]], Some(&self.passes[k as usize]), taken);
         }
         let end = &i.smooth[(passes & 1) as usize];
-        run(&self.compose, "compose", &[&i.seen[now], &end[0], &end[1], &i.raw[0], &i.raw[1], &i.colour, &i.plain], None, taken);
+        run(&self.compose, "compose", &[&i.seen[now], &end[0], &end[1], &i.raw[0], &i.raw[1], &i.colour, &i.plain, &i.direct[now], &i.indirect[now]], None, taken);
         run(&self.resolve, "resolve", &[&i.colour, &i.plain, &i.shown[was], &i.shown[now], &i.view], Some(&i.settled), [size[2], size[3]]);
         self.before = Some((*camera, *light, jitter));
         self.frames = self.frames.wrapping_add(1);
