@@ -43,7 +43,7 @@ top left.
 | Import ▸ Existing Minecraft map | **Import Minecraft World…**: see [Importing a Minecraft world](import-minecraft.md) | File menu, home screen |
 | Height (`⌥H`), Raise Mountain (`⌥M`), Raise Pyramid | **Raise / Lower**; the brush gives the shape | Tools ▸ Sculpt terrain; shapes in Brushes |
 | Smooth (`⌥S`), Flatten (`⌥A`) | **Smooth**, **Flatten** | Tools ▸ Sculpt terrain |
-| Path | **Road** | Tools ▸ Sculpt terrain |
+| Path | **Path** | Tools ▸ Sculpt terrain |
 | Pencil (`⌥P`), Spray Paint (`⌥R`) with a terrain | **Paint terrain** | Tools ▸ Paint; terrain in the Terrain panel, every block in Blocks |
 | Fill | Select the area, then paint it; or **Auto paint** for the whole map by rules | Tools ▸ Select, Edit menu |
 | Paint a biome; Automatic Biomes | **Paint biome**; **Auto biome** | Tools ▸ Paint; Biomes panel |

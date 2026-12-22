@@ -6684,6 +6684,9 @@ impl MassifApp {
                 if let Some(at) = view.pointed {
                     self.hover = Some(at);
                 }
+                if let Some(note) = view.feedback.take() {
+                    self.feedback = Some(note);
+                }
                 // What it shows is kept with the layout.
                 let look = crate::layout::View3dLook { mode: view.mode, water: view.water };
                 if look == Default::default() {
@@ -9526,6 +9529,16 @@ impl MassifApp {
         self.tour_ui(&ctx);
         self.autosave_tick(&ctx);
 
+        // The path being laid out, as the map and the 3D views show it.
+        let laying = self.tools.tool == Tool::Road;
+        let drafted = self.tools.path_preview.tick(&self.doc, self.tools.road_draft.as_mut().filter(|_| laying), &self.tools.road, &ctx);
+        if !drafted.is_empty() {
+            self.map_cache.invalidate(&drafted);
+            for v in std::iter::once(&mut self.view3d).chain(&mut self.extra3d).chain([&mut self.sculpt3d]) {
+                v.invalidate_only(&drafted);
+            }
+            ctx.request_repaint();
+        }
         let dirty = self.doc.take_dirty();
         crate::streams_ui::track(&self.doc, &dirty);
         if !dirty.is_empty() {
@@ -10842,6 +10855,10 @@ mod populate_village_tests;
 #[cfg(test)]
 #[path = "view3d_structure_shots.rs"]
 mod view3d_structure_shots;
+
+#[cfg(test)]
+#[path = "path_shots.rs"]
+mod path_shots;
 
 #[cfg(test)]
 #[path = "view3d_house_shots.rs"]
@@ -20779,7 +20796,7 @@ mod tests {
         image::save_buffer(dir.join("river-dug-3d.png"), &rgba, w, hgt, image::ColorType::Rgba8).unwrap();
     }
 
-    /// The Road tool: points clicked on the map, the road edited (a point
+    /// The Path tool: points clicked on the map, the road edited (a point
     /// added by dragging the road, one taken off with a right-click, one
     /// with Delete), Enter, and the road is graded and painted in one step
     /// to undo. Needs a GPU: runs with MASSIF_SNAPSHOT_DIR.
@@ -20801,7 +20818,9 @@ mod tests {
             app.map_cache.invalidate_all();
             app.view3d.invalidate_all();
             app.tools.select(Tool::Road);
+            app.tools.road.style = crate::path_draft::PAINTED.into();
             app.tools.road.width = 7.0;
+            app.tools.road.slope = 12.0;
         }
         h.run_steps(5);
         h.render().unwrap().save(dir.join("road-start.png")).unwrap();
@@ -20845,10 +20864,10 @@ mod tests {
             modifiers: Modifiers::NONE,
         });
         h.run_steps(10);
-        assert_eq!(h.state().doc.history.undo_label(), Some("Road"));
+        assert_eq!(h.state().doc.history.undo_label(), Some("Path"));
         assert!(h.state().tools.road_draft.is_none());
         let note = h.state().tools.road_note.clone().unwrap_or_default();
-        assert!(note.starts_with("Built a road"), "{note}");
+        assert!(note.starts_with("Built a path"), "{note}");
         // Painted with its surface along its middle.
         let path = h.state().doc.world.registry.terrain_by_name("Trodden path").expect("the mix was added");
         let mid = draft.plan.course[draft.plan.course.len() / 2];

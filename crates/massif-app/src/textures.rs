@@ -140,6 +140,19 @@ static STRUCTURE_STATES: std::sync::RwLock<States> = std::sync::RwLock::new((Vec
 /// States in order, and their numbers.
 type States = (Vec<String>, Option<HashMap<String, u32>>);
 
+/// The colour a structure's block is drawn in: the game's own, a plant
+/// crossed over its block (grass, ferns) tinted as its faces are.
+pub fn structure_color(cat: &Catalogue, state: &str) -> [u8; 3] {
+    match cat.block(state.split('[').next().unwrap_or(state)) {
+        Some(b) if (crate::block_shapes::is_cross(state) || b.cross) && b.top_tint == Tint::None && b.side_tint != Tint::None => {
+            let t = b.side_tint.color();
+            std::array::from_fn(|k| (b.color[k] as u32 * t[k] as u32 / 255) as u8)
+        }
+        Some(b) => b.color,
+        None => massif_core::objects::guess_color(state),
+    }
+}
+
 /// The first material of the structures' blocks: after the registry's
 /// blocks and its objects' palettes.
 pub fn structure_base(reg: &Registry) -> u32 {
@@ -211,14 +224,7 @@ pub fn atlas_after(reg: &Registry, cat: &Catalogue, most: usize, held: Option<&H
     // draw it (see `view3d::object_runs`).
     // A plant crossed over its block is tinted as its faces, its sides
     // (grass and ferns by the plains' grass), as its layer is.
-    let structure_colors = structures.iter().map(|s| match cat.block(s) {
-        Some(b) if (crate::block_shapes::is_cross(s) || b.cross) && b.top_tint == Tint::None && b.side_tint != Tint::None => {
-            let t = b.side_tint.color();
-            std::array::from_fn(|k| (b.color[k] as u32 * t[k] as u32 / 255) as u8)
-        }
-        Some(b) => b.color,
-        None => massif_core::objects::guess_color(s),
-    });
+    let structure_colors = structures.iter().map(|s| structure_color(cat, s));
     out.colors = reg.blocks.iter().map(|b| b.color).chain(reg.objects.iter().flat_map(|o| (0..o.palette.len()).map(|k| o.color(k as u16)))).chain(structure_colors).collect();
     let mut materials = Vec::with_capacity(reg.blocks.len());
     for state in states {

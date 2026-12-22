@@ -1,0 +1,997 @@
+//! The Path tool: points clicked on the map or in the 3D views, a path
+//! through them to edit (drag a point, pull the path itself to add one, the
+//! wheel over a point bends it, right-click or Delete takes one off), shown
+//! as it will be built ([`crate::path_preview`]) and built with Enter
+//! ([`massif_core::path`]), dropped with Escape. Its settings, in Tool
+//! Settings. (It was the Road tool: a road graded and painted as it was
+//! then is one of its styles, [`PAINTED`].)
+
+use crate::doc::Document;
+use crate::theme::{self, Icon, Palette};
+use crate::tools::{Feedback, ToolState};
+use egui::{Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke as Line, StrokeKind, Ui, pos2, vec2};
+use massif_core::path::{CurveKind, PathPlan, PathPoint, PathSpec, Style};
+use massif_core::registry::{Registry, TerrainId};
+use massif_core::road::{RoadPlan, RoadSpec};
+use serde::{Deserialize, Serialize};
+
+/// How near a point of the path the pointer takes hold of it, in points.
+const HANDLE_REACH: f32 = 11.0;
+
+/// The style of a road graded into the land and painted with a terrain, as
+/// the Road tool built them.
+pub const PAINTED: &str = "painted";
+
+/// The surfaces offered first, from the material mixes: added to the map
+/// when a road is built with one.
+pub const SURFACES: [&str; 5] = [tn!("Trodden path"), tn!("Gravel mix"), tn!("Cobblestone mix"), tn!("Stone bricks"), tn!("Wooden deck")];
+/// The decks of bridges.
+pub const DECKS: [&str; 2] = [tn!("Wooden deck"), tn!("Stone bricks")];
+
+/// What a painted road is paved with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RoadSurface {
+    /// The ground left as it is.
+    Keep,
+    /// A terrain by name: one of the map's, or one of [`SURFACES`].
+    Terrain(String),
+    /// The noise of the Paint tool.
+    Noise,
+}
+
+/// The settings of the Path tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Saved")]
+pub struct RoadSettings {
+    /// The style, one of [`massif_core::path::styles`], or [`PAINTED`].
+    pub style: String,
+    /// Width of the way, in blocks.
+    pub width: f32,
+    pub curve: CurveKind,
+    /// How natural its edges are, 0 (clean) to 1.
+    pub edges: f32,
+    /// How much stands beside it, 0 to 1.
+    pub decoration: f32,
+    /// Blocks between its lamps (0: none).
+    pub lamps: u16,
+    /// Go round the trees in its way.
+    pub avoid_trees: bool,
+    pub seed: u64,
+    /// Width of each bank, in blocks.
+    pub banks: f32,
+    /// The steepest it climbs, in percent (blocks up per 100 along).
+    pub slope: f32,
+    /// Cross water on a bridge rather than filling it.
+    pub bridges: bool,
+    /// What a painted road is paved with, and its bridges' deck, one of
+    /// [`DECKS`].
+    pub surface: RoadSurface,
+    pub deck: String,
+}
+
+impl Default for RoadSettings {
+    fn default() -> Self {
+        Self {
+            style: "country".into(),
+            width: 3.0,
+            curve: CurveKind::Smooth,
+            edges: 0.75,
+            decoration: 0.5,
+            lamps: 0,
+            avoid_trees: true,
+            seed: 1,
+            banks: 5.0,
+            slope: 40.0,
+            bridges: true,
+            surface: RoadSurface::Terrain(tn!("Trodden path").into()),
+            deck: DECKS[0].into(),
+        }
+    }
+}
+
+/// The settings as they are saved: those of the Road tool have no style.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Saved {
+    style: Option<String>,
+    width: Option<f32>,
+    curve: Option<CurveKind>,
+    edges: Option<f32>,
+    decoration: Option<f32>,
+    lamps: Option<u16>,
+    avoid_trees: Option<bool>,
+    seed: Option<u64>,
+    banks: Option<f32>,
+    slope: Option<f32>,
+    bridges: Option<bool>,
+    surface: Option<RoadSurface>,
+    deck: Option<String>,
+}
+
+impl From<Saved> for RoadSettings {
+    fn from(s: Saved) -> Self {
+        let d = Self::default();
+        // The Road tool's settings: a surface of the user's own is painted
+        // as it was; what was left as it came takes the new tool's.
+        let old = s.style.is_none();
+        let own = old && s.surface.as_ref().is_some_and(|t| *t != d.surface);
+        let kept = |v: Option<f32>, was: f32, now: f32| v.filter(|v| !old || own || *v != was).unwrap_or(if own { was } else { now });
+        Self {
+            style: s.style.unwrap_or(if own { PAINTED.into() } else { d.style }),
+            width: kept(s.width, 5.0, d.width),
+            banks: kept(s.banks, 6.0, d.banks),
+            slope: kept(s.slope, 12.0, d.slope),
+            curve: s.curve.unwrap_or(d.curve),
+            edges: s.edges.unwrap_or(d.edges),
+            decoration: s.decoration.unwrap_or(d.decoration),
+            lamps: s.lamps.unwrap_or(d.lamps),
+            avoid_trees: s.avoid_trees.unwrap_or(d.avoid_trees),
+            seed: s.seed.unwrap_or(d.seed),
+            bridges: s.bridges.unwrap_or(d.bridges),
+            surface: s.surface.unwrap_or(d.surface),
+            deck: s.deck.unwrap_or(d.deck),
+        }
+    }
+}
+
+/// The terrain called `name` in `reg`, the mix of that name added if the
+/// map has none.
+fn terrain_named(reg: &mut Registry, name: &str) -> Option<TerrainId> {
+    if let Some(t) = reg.terrain_by_name(name) {
+        return Some(t);
+    }
+    massif_core::packs::MATERIAL_MIXES.iter().find(|m| m.name == name).map(|m| m.install(reg))
+}
+
+/// Whether the game has a block: the version whose blocks are read, else
+/// the oldest one maps are made for.
+pub fn has_block(cat: Option<&massif_assets::Catalogue>, state: &str) -> bool {
+    let id = state.split('[').next().unwrap_or(state);
+    match cat {
+        Some(c) => c.block(id).is_some(),
+        None => massif_anvil::Target::default().has_block(id.trim_start_matches("minecraft:")),
+    }
+}
+
+impl RoadSettings {
+    /// The style it is laid in; `None`: a painted road.
+    pub fn path_style(&self) -> Option<&'static Style> {
+        (self.style != PAINTED).then(|| massif_core::path::style(&self.style).unwrap_or(&massif_core::path::styles()[0]))
+    }
+
+    /// Take style `id`, as wide and as worn as it is meant.
+    pub fn pick(&mut self, id: &str) {
+        self.style = id.into();
+        if let Some(s) = self.path_style() {
+            self.width = s.width;
+            self.edges = EDGES.iter().copied().min_by(|a, b| (a - s.edges).abs().total_cmp(&(b - s.edges).abs())).unwrap_or(s.edges);
+        }
+    }
+
+    /// How the path is laid, `None` for a painted road.
+    pub fn path_spec(&self, cat: Option<&massif_assets::Catalogue>) -> Option<PathSpec> {
+        let style = self.path_style()?.resolved(&|b| has_block(cat, b));
+        Some(PathSpec {
+            style,
+            width: self.width.max(1.0),
+            curve: self.curve,
+            edges: self.edges,
+            decoration: self.decoration,
+            lamps: self.lamps,
+            bridges: self.bridges,
+            avoid_trees: self.avoid_trees,
+            banks: self.banks.max(0.0),
+            grade: (self.slope / 100.0).max(0.005),
+            seed: self.seed,
+        })
+    }
+
+    /// How a painted road is built, leaving the deck to [`Self::resolve`].
+    pub fn spec(&self) -> RoadSpec {
+        RoadSpec {
+            width: self.width.max(1.0),
+            banks: self.banks.max(0.0),
+            grade: (self.slope / 100.0).max(0.005),
+            bridges: self.bridges,
+            deck: None,
+        }
+    }
+
+    /// The spec with its deck, and the terrain of the surface, the mixes
+    /// they name added to the map if need be.
+    fn resolve(&self, reg: &mut Registry) -> (RoadSpec, Option<TerrainId>) {
+        let mut spec = self.spec();
+        if spec.bridges {
+            spec.deck = terrain_named(reg, &self.deck);
+        }
+        let surface = match &self.surface {
+            RoadSurface::Terrain(name) => terrain_named(reg, name),
+            _ => None,
+        };
+        (spec, surface)
+    }
+}
+
+/// A path being laid out: its points, and the way they give.
+#[derive(Debug, Clone, Default)]
+pub struct RoadDraft {
+    pub points: Vec<PathPoint>,
+    /// The way: its line at once, on the land as it is; the whole of it,
+    /// graded, once worked out.
+    pub plan: RoadPlan,
+    /// Where each point lies on the course (indices into it).
+    pub stops: Vec<usize>,
+    /// The height of the land at each point.
+    pub feet: Vec<f32>,
+    /// Whether the plan is the whole of it.
+    pub graded: bool,
+    /// The point being dragged, and the one last taken hold of (Delete
+    /// takes it off).
+    pub grab: Option<usize>,
+    pub picked: Option<usize>,
+    /// The view a point was last taken hold of in: it is dragged there, and
+    /// the bar shows there.
+    held_in: Option<egui::Id>,
+    planned: Option<u64>,
+}
+
+impl PartialEq for RoadDraft {
+    fn eq(&self, other: &Self) -> bool {
+        self.points == other.points
+    }
+}
+
+/// What the pointer is over, on a path being laid out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RoadHit {
+    Point(usize),
+    /// The path, at this point of its course.
+    Course(usize),
+}
+
+/// Where a place `(x, z)` of the map, at a height, shows in a view.
+pub type Screen<'a> = &'a dyn Fn((f32, f32), f32) -> Option<Pos2>;
+
+impl RoadDraft {
+    /// One through `points`.
+    #[cfg(test)]
+    pub fn of(points: impl IntoIterator<Item = (f32, f32)>) -> Self {
+        Self { points: points.into_iter().map(PathPoint::new).collect(), ..Self::default() }
+    }
+
+    /// What the draft lays out on the map as it is.
+    pub fn key(&self, doc: &Document, settings: &RoadSettings) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}{settings:?}", self.points).hash(&mut h);
+        (doc.generation, doc.revision, doc.dim).hash(&mut h);
+        // (Blocks the game read does not have are replaced.)
+        crate::true_color::catalogue().map(|c| std::sync::Arc::as_ptr(&c) as usize).hash(&mut h);
+        h.finish()
+    }
+
+    /// Work out its line again if its points, its settings or the map
+    /// changed.
+    pub fn plan(&mut self, doc: &Document, settings: &RoadSettings) {
+        let key = self.key(doc, settings);
+        if self.planned == Some(key) {
+            return;
+        }
+        self.planned = Some(key);
+        let mut tops = Tops::default();
+        self.feet = self.points.iter().map(|p| tops.at(doc, p.at)).collect();
+        let (course, stops) = massif_core::path::course::course(&self.points, settings.curve, settings.width);
+        self.stops = stops;
+        self.graded = settings.path_style().is_none();
+        self.plan = if self.graded {
+            massif_core::road::plan_course(doc.dimension(), course, &settings.spec(), &[])
+        } else {
+            let profile = course.iter().map(|&c| tops.at(doc, c)).collect();
+            RoadPlan { bridge: vec![false; course.len()], profile, course, within: true, ..RoadPlan::default() }
+        };
+    }
+
+    /// The whole plan of what `key` lays out, worked out.
+    pub fn planned(&mut self, key: u64, plan: &PathPlan) {
+        if self.planned == Some(key) && !self.graded {
+            self.plan = plan.road.clone();
+            self.stops.clone_from(&plan.stops);
+            self.graded = true;
+        }
+    }
+
+    /// Its length, steepest climb and bridges, in words.
+    pub fn summary(&self) -> String {
+        if self.points.len() < 2 {
+            return tr!("Click where the path goes next").to_owned();
+        }
+        if !self.graded {
+            return tr!("{length:.0} blocks", length = self.plan.length());
+        }
+        let mut s = tr!("{length:.0} blocks · steepest {value:.0}%", length = self.plan.length(), value = self.plan.steepest * 100.0);
+        let bridged = self.plan.bridged();
+        if bridged >= 1.0 {
+            s += &tr!(" · {bridged:.0} on bridges", bridged);
+        }
+        if !self.plan.within {
+            s += tr!(" · too steep between bridges");
+        }
+        s
+    }
+
+    /// What the pointer at `p` is over.
+    pub fn hit(&self, screen: Screen, width: f32, p: Pos2) -> Option<RoadHit> {
+        for (k, a) in self.points.iter().enumerate().rev() {
+            if screen(a.at, self.feet.get(k).copied().unwrap_or(0.0)).is_some_and(|s| s.distance(p) <= HANDLE_REACH) {
+                return Some(RoadHit::Point(k));
+            }
+        }
+        let reach = (width / 2.0).max(8.0);
+        let mut best: Option<(usize, f32)> = None;
+        for (i, (&c, &y)) in self.plan.course.iter().zip(&self.plan.profile).enumerate() {
+            let Some(d) = screen(c, y).map(|s| s.distance(p)) else { continue };
+            if d <= reach && best.is_none_or(|b| d < b.1) {
+                best = Some((i, d));
+            }
+        }
+        best.map(|(i, _)| RoadHit::Course(i))
+    }
+
+    /// Take point `k` off.
+    fn remove(&mut self, k: usize) {
+        if k < self.points.len() {
+            self.points.remove(k);
+        }
+        self.grab = None;
+        self.picked = None;
+    }
+
+    /// Bend point `k` by `by` more (rounder) or less (sharper).
+    fn bend(&mut self, k: usize, by: f32, curve: CurveKind) {
+        if let Some(p) = self.points.get_mut(k) {
+            p.bend = Some((p.bend.unwrap_or(curve.bend()) + by).clamp(0.0, 1.0));
+        }
+    }
+}
+
+/// The heights of the land, a tile looked up once.
+#[derive(Default)]
+struct Tops(std::collections::HashMap<massif_core::TilePos, Vec<f32>>);
+
+impl Tops {
+    /// The land's or the water's top at a place.
+    fn at(&mut self, doc: &Document, p: (f32, f32)) -> f32 {
+        let (x, z) = (p.0.floor() as i32, p.1.floor() as i32);
+        let pos = massif_core::TilePos::containing(x, z);
+        let t = self.0.entry(pos).or_insert_with(|| {
+            let Some(v) = doc.dimension().ground().view(pos) else { return Vec::new() };
+            (0..128 * 128)
+                .map(|i| {
+                    let (h, f) = (v.top.get(i), v.fluid.get(i));
+                    if f == massif_core::tile::NO_FLUID { h } else { h.max(f as f32) }
+                })
+                .collect()
+        });
+        t.get(massif_core::coords::local_index(x, z)).copied().unwrap_or(0.0)
+    }
+}
+
+/// A press of a button in view `id` at block `at`, the pointer at `p`.
+/// `width`: that of the way on the screen.
+#[allow(clippy::too_many_arguments)]
+pub fn press(doc: &Document, tools: &mut ToolState, at: Option<(f32, f32)>, p: Pos2, secondary: bool, screen: Screen, width: f32, id: egui::Id) {
+    let draft = tools.road_draft.get_or_insert_with(RoadDraft::default);
+    draft.plan(doc, &tools.road);
+    let mut held = None;
+    match (draft.hit(screen, width, p), secondary, at) {
+        (Some(RoadHit::Point(k)), false, _) => held = Some(k),
+        (Some(RoadHit::Point(k)), true, _) => draft.remove(k),
+        // The path itself, held: a point it passes, to pull.
+        (Some(RoadHit::Course(i)), false, _) => {
+            let k = draft.stops.iter().filter(|&&s| s <= i).count().clamp(1, draft.points.len());
+            draft.points.insert(k, PathPoint::new(draft.plan.course[i]));
+            held = Some(k);
+        }
+        (None, false, Some(at)) => {
+            draft.points.push(PathPoint::new(at));
+            held = Some(draft.points.len() - 1);
+        }
+        _ => {}
+    }
+    if held.is_some() {
+        (draft.grab, draft.picked, draft.held_in) = (held, held, Some(id));
+    }
+    if draft.points.is_empty() {
+        tools.road_draft = None;
+        return;
+    }
+    draft.plan(doc, &tools.road);
+}
+
+/// Each frame of the Path tool in view `id`: a point held in it follows the
+/// pointer (at block `at`); Enter builds the path, Escape drops it, Delete
+/// takes off the point last taken hold of.
+pub fn follow(doc: &mut Document, tools: &mut ToolState, at: Option<(f32, f32)>, held: bool, ui: &Ui, id: egui::Id) -> Feedback {
+    let draft = tools.road_draft.as_mut()?;
+    if let Some(k) = draft.grab
+        && draft.held_in == Some(id)
+    {
+        if held {
+            if let (Some(at), true) = (at, k < draft.points.len()) {
+                draft.points[k].at = at;
+            }
+            ui.ctx().request_repaint();
+        } else {
+            draft.grab = None;
+        }
+    }
+    draft.plan(doc, &tools.road);
+    if ui.ctx().egui_wants_keyboard_input() {
+        return None;
+    }
+    use crate::keymap::{Action, peek, take};
+    let (enter, escape) = (ui.input(|i| i.key_pressed(egui::Key::Enter)), peek(ui.ctx(), Action::Cancel));
+    if enter {
+        build(doc, tools)
+    } else if escape {
+        tools.road_draft = None;
+        Some(tr!("Path dropped").into())
+    } else if take(ui.ctx(), Action::Delete).is_some() {
+        // (Taken: once a press, whichever of the views on screen sees it first.)
+        let k = draft.picked.unwrap_or(draft.points.len().saturating_sub(1));
+        draft.remove(k);
+        if draft.points.is_empty() {
+            tools.road_draft = None;
+        } else {
+            draft.plan(doc, &tools.road);
+        }
+        None
+    } else {
+        None
+    }
+}
+
+/// The wheel in view `id`, the pointer at `p`: over a point of the path (or
+/// one held) it bends it, rounder up, sharper down. Whether it did, the
+/// view then left as it is. What a turn of the wheel does is settled as it
+/// begins: a view zooming does not stop on a point that comes by.
+pub fn wheel(doc: &Document, tools: &mut ToolState, p: Pos2, screen: Screen, width: f32, ui: &Ui, id: egui::Id) -> bool {
+    let (scroll, zoom, now, other) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.time, i.modifiers.any()));
+    if scroll == 0.0 && zoom == 1.0 {
+        return false;
+    }
+    let slot = id.with("path wheel");
+    let last: Option<(f64, Option<usize>)> = ui.data(|d| d.get_temp(slot));
+    let on = match last.filter(|l| now - l.0 < 0.25) {
+        Some((_, on)) => on,
+        None if other || zoom != 1.0 => None,
+        None => tools.road_draft.as_ref().and_then(|d| {
+            d.grab.or(match d.hit(screen, width, p) {
+                Some(RoadHit::Point(k)) => Some(k),
+                _ => None,
+            })
+        }),
+    };
+    ui.data_mut(|d| d.insert_temp(slot, (now, on)));
+    let (Some(k), Some(draft)) = (on, &mut tools.road_draft) else { return false };
+    draft.bend(k, scroll * 0.004, tools.road.curve);
+    draft.picked = Some(k);
+    draft.plan(doc, &tools.road);
+    ui.ctx().request_repaint();
+    true
+}
+
+/// Build the path being laid out (one undoable step).
+pub fn build(doc: &mut Document, tools: &mut ToolState) -> Feedback {
+    let mut draft = tools.road_draft.take()?;
+    draft.plan(doc, &tools.road);
+    if draft.points.len() < 2 || draft.plan.course.len() < 3 {
+        tools.road_draft = Some(draft);
+        let note = tr!("A path needs two points at least").to_owned();
+        tools.road_note = Some(note.clone());
+        return Some(note);
+    }
+    let cat = crate::true_color::catalogue();
+    if let Some(spec) = tools.road.path_spec(cat.as_deref()) {
+        let plan = massif_core::path::plan_path(&doc.world, doc.dim, &draft.points, &spec);
+        doc.history.begin(tr!("Path"), doc.dim);
+        let report = lay(&mut doc.history, &mut doc.world, doc.dim, &plan, &spec, cat.as_deref());
+        doc.commit();
+        let mut note = tr!("Built a path of {length:.0} blocks", length = plan.road.length());
+        if report.deck > 0 {
+            note += &tr!(" · {bridged:.0} on bridges", bridged = plan.road.bridged());
+        }
+        tools.road_note = Some(note.clone());
+        return Some(note);
+    }
+    let (spec, surface) = tools.road.resolve(&mut doc.world.registry);
+    let noise = matches!(tools.road.surface, RoadSurface::Noise).then(|| tools.pattern.sampler(&doc.world.registry)).flatten();
+    let paint = |x: i32, z: i32| match &noise {
+        Some(n) => n.terrain(x, z),
+        None => surface,
+    };
+    let filter = tools.filter.clone();
+    doc.history.begin(tr!("Path"), doc.dim);
+    let report = massif_core::road::build_road(&mut doc.history, &mut doc.world, doc.dim, &draft.plan, &spec, &paint, Some(&filter));
+    doc.commit();
+    let mut note = tr!("Built a path of {length:.0} blocks · {cut:.0} blocks cut, {fill:.0} filled", length = draft.plan.length(), cut = report.cut, fill = report.fill);
+    if report.deck > 0 {
+        note += &tr!(" · {bridged:.0} on bridges", bridged = draft.plan.bridged());
+    }
+    tools.road_note = Some(note.clone());
+    Some(note)
+}
+
+/// Lay a path worked out: what Build does and what the preview shows.
+pub fn lay(history: &mut massif_core::history::History, world: &mut massif_core::World, dim: usize, plan: &PathPlan, spec: &PathSpec, cat: Option<&massif_assets::Catalogue>) -> massif_core::path::PathReport {
+    massif_core::path::build_path(history, world, dim, plan, spec, &|b| has_block(cat, b), &|s| crate::structure_tool::colors_of(s, cat))
+}
+
+/// Draw the path being laid out, its handles and its bar; before a first
+/// point, a hint. `scale`: points a block on the screen (`None` in 3D, where
+/// it changes over the view); `hover`: the pointer, when it is over the view.
+#[allow(clippy::too_many_arguments)]
+pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, screen: Screen, scale: Option<f32>, hover: Option<Pos2>, doc: &mut Document, tools: &mut ToolState, feedback: &mut Option<String>) {
+    let Some(draft) = &tools.road_draft else {
+        hint(painter, canvas, tr!("Click where the path starts"));
+        return;
+    };
+    let settings = &tools.road;
+    let width = settings.width.max(1.0) * scale.unwrap_or(0.0);
+    let plan = &draft.plan;
+    let n = plan.course.len();
+    // Its blocks are drawn by the view itself: a line over them says where
+    // to take hold of it. A painted road, or blocks not worked out yet, as a
+    // ribbon.
+    let shown = settings.path_style().is_some() && tools.path_preview.shows();
+    if n >= 2 {
+        // Points a pixel and a half apart at least, each with whether it is
+        // on a bridge; in runs, broken where the eyes do not see it.
+        let mut runs: Vec<Vec<(Pos2, bool)>> = vec![Vec::new()];
+        for (k, (&c, &y)) in plan.course.iter().zip(&plan.profile).enumerate() {
+            let Some(p) = screen(c, y) else {
+                runs.push(Vec::new());
+                continue;
+            };
+            let run = runs.last_mut().expect("a run");
+            if k + 1 == n || run.last().is_none_or(|q| q.0.distance(p) >= 1.5) {
+                run.push((p, plan.bridge.get(k).copied().unwrap_or(false)));
+            }
+        }
+        for pts in runs.iter().filter(|r| r.len() >= 2) {
+            let all: Vec<Pos2> = pts.iter().map(|p| p.0).collect();
+            if shown || scale.is_none() {
+                painter.add(egui::Shape::line(all.clone(), Line::new(3.5, Color32::from_black_alpha(90))));
+                painter.add(egui::Shape::line(all, Line::new(1.5, Color32::from_white_alpha(220))));
+                continue;
+            }
+            let road = Color32::from_rgb(226, 210, 168);
+            let deck = Color32::from_rgb(176, 124, 70);
+            let banks = width + 2.0 * settings.banks * scale.unwrap_or(0.0);
+            painter.add(egui::Shape::line(all.clone(), Line::new(banks, Color32::from_white_alpha(26))));
+            painter.add(egui::Shape::line(all.clone(), Line::new(width.max(2.5) + 2.0, Color32::from_black_alpha(150))));
+            painter.add(egui::Shape::line(all, Line::new(width.max(2.5), road.gamma_multiply(0.92))));
+            // Bridges over it, in the colour of their deck.
+            let mut run: Vec<Pos2> = Vec::new();
+            for (k, &(p, on)) in pts.iter().enumerate() {
+                if on {
+                    run.push(p);
+                }
+                if (!on || k + 1 == pts.len()) && run.len() >= 2 {
+                    painter.add(egui::Shape::line(std::mem::take(&mut run), Line::new(width.max(2.5), deck)));
+                } else if !on {
+                    run.clear();
+                }
+            }
+        }
+    }
+    let hit = match (draft.grab, hover) {
+        (None, Some(p)) => draft.hit(screen, width, p),
+        _ => None,
+    };
+    let accent = theme::accent();
+    for (k, a) in draft.points.iter().enumerate() {
+        let Some(p) = screen(a.at, draft.feet.get(k).copied().unwrap_or(0.0)) else { continue };
+        let lit = hit == Some(RoadHit::Point(k)) || draft.grab == Some(k);
+        let grow = if lit { 2.0 } else { 0.0 };
+        painter.circle_filled(p + vec2(0.0, 1.0), 8.0 + grow, Color32::from_black_alpha(70));
+        if draft.picked == Some(k) {
+            painter.circle(p, 6.0 + grow, accent, Line::new(2.0, Color32::WHITE));
+        } else {
+            painter.circle(p, 5.0 + grow, Color32::WHITE, Line::new(2.0, accent));
+        }
+    }
+    // Where a pull would take hold of it.
+    if let Some(RoadHit::Course(i)) = hit
+        && let Some(p) = screen(plan.course[i], plan.profile[i])
+    {
+        painter.circle(p, 4.0, Color32::from_white_alpha(150), Line::new(1.5, accent));
+    }
+    if hover.is_some() {
+        ui.ctx().set_cursor_icon(match (draft.grab, hit) {
+            (Some(_), _) => CursorIcon::Grabbing,
+            (None, Some(_)) => CursorIcon::Grab,
+            (None, None) => CursorIcon::Crosshair,
+        });
+    }
+    // One bar, in the view it was last laid out in.
+    if draft.held_in.is_some_and(|v| v != id) {
+        return;
+    }
+    match draft_bar(ui, painter, canvas, id, &draft.summary(), tr!("Build path"), draft.points.len() >= 2) {
+        Some(true) => *feedback = build(doc, tools),
+        Some(false) => {
+            tools.road_draft = None;
+            *feedback = Some(tr!("Path dropped").into());
+        }
+        None => {}
+    }
+}
+
+/// A hint at the foot of the map.
+pub(crate) fn hint(painter: &egui::Painter, canvas: Rect, text: &str) {
+    let at = canvas.center_bottom() - vec2(0.0, 22.0);
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(12.5), Color32::from_gray(235));
+    let back = Rect::from_center_size(at, galley.size() + vec2(24.0, 12.0));
+    painter.rect_filled(back.translate(vec2(0.0, 2.0)), theme::TILE_RADIUS, Color32::from_black_alpha(60));
+    painter.rect(back, theme::TILE_RADIUS, Color32::from_rgba_unmultiplied(20, 22, 27, 235), Line::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
+    painter.galley(back.min + vec2(12.0, 6.0), galley, Color32::from_gray(235));
+}
+
+/// The bar over a draft laid out on the map (a road, a curve): what it
+/// gives, its button `go` (Enter) and Cancel (Escape). `Some(true)`: go;
+/// `Some(false)`: drop it.
+pub(crate) fn draft_bar(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, summary: &str, go: &str, ready: bool) -> Option<bool> {
+    let font = FontId::proportional(12.5);
+    let text = painter.layout_no_wrap(summary.to_owned(), font.clone(), Color32::from_gray(225));
+    let go = painter.layout_no_wrap(go.to_owned(), font.clone(), Color32::WHITE);
+    let enter = painter.layout_no_wrap("⏎".to_owned(), FontId::proportional(11.0), Color32::from_white_alpha(170));
+    let cancel = painter.layout_no_wrap(tr!("Cancel").to_owned(), font, Color32::from_gray(210));
+    let esc = painter.layout_no_wrap("esc".to_owned(), FontId::proportional(10.5), Color32::from_gray(130));
+    let (pad, gap, h) = (12.0, 8.0, 28.0);
+    let go_w = go.size().x + enter.size().x + 26.0;
+    let cancel_w = cancel.size().x + esc.size().x + 24.0;
+    let width = pad + text.size().x + 16.0 + go_w + gap + cancel_w + 6.0;
+    let bar = Rect::from_center_size(canvas.center_bottom() - vec2(0.0, 30.0), vec2(width, h + 12.0));
+    painter.rect_filled(bar.translate(vec2(0.0, 3.0)).expand(1.0), theme::CARD_RADIUS, Color32::from_black_alpha(70));
+    painter.rect(bar, theme::CARD_RADIUS, Color32::from_rgba_unmultiplied(19, 21, 26, 242), Line::new(1.0, Color32::from_white_alpha(20)), StrokeKind::Inside);
+    let mid = bar.center().y;
+    painter.galley(pos2(bar.min.x + pad, mid - text.size().y / 2.0), text.clone(), Color32::from_gray(225));
+    let go_rect = Rect::from_min_size(pos2(bar.min.x + pad + text.size().x + 16.0, mid - h / 2.0), vec2(go_w, h));
+    let cancel_rect = Rect::from_min_size(pos2(go_rect.max.x + gap, mid - h / 2.0), vec2(cancel_w, h));
+    // The bar takes the pointer, under its buttons too: a click or a drag
+    // begun on it never reaches the map.
+    ui.interact(bar, id.with("road bar"), Sense::click_and_drag());
+    let go_hit = ui.interact(go_rect, id.with("build road"), if ready { Sense::click() } else { Sense::hover() });
+    let cancel_hit = ui.interact(cancel_rect, id.with("drop road"), Sense::click());
+    let accent = theme::accent();
+    let fill = match (ready, go_hit.hovered()) {
+        (false, _) => accent.gamma_multiply(0.4),
+        (true, true) => theme::mix(accent, Color32::WHITE, 0.15),
+        (true, false) => accent,
+    };
+    painter.rect_filled(go_rect, theme::TILE_RADIUS, fill);
+    painter.galley(pos2(go_rect.min.x + 12.0, mid - go.size().y / 2.0), go, Color32::WHITE);
+    painter.galley(pos2(go_rect.max.x - 12.0 - enter.size().x, mid - enter.size().y / 2.0), enter, Color32::from_white_alpha(170));
+    if cancel_hit.hovered() {
+        painter.rect_filled(cancel_rect, theme::TILE_RADIUS, Color32::from_white_alpha(16));
+    }
+    painter.galley(pos2(cancel_rect.min.x + 10.0, mid - cancel.size().y / 2.0), cancel, Color32::from_gray(210));
+    painter.galley(pos2(cancel_rect.max.x - 10.0 - esc.size().x, mid - esc.size().y / 2.0 + 0.5), esc, Color32::from_gray(130));
+    if (ready && go_hit.hovered()) || cancel_hit.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if go_hit.clicked() {
+        Some(true)
+    } else if cancel_hit.clicked() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The choices of Tool Settings: how natural the edges are, how much stands
+/// beside the path, how far apart its lamps are.
+const EDGES: [f32; 3] = [0.0, 0.35, 0.75];
+const DECORATION: [f32; 3] = [0.0, 0.5, 1.0];
+const LAMPS: [u16; 3] = [0, 28, 14];
+
+/// One of `values`, the nearest to `now` raised, as a segmented control
+/// under its name.
+fn choice(ui: &mut Ui, name: &str, labels: &[&str], values: &[f32], now: f32) -> Option<usize> {
+    let near = (0..values.len()).min_by(|&a, &b| (values[a] - now).abs().total_cmp(&(values[b] - now).abs()));
+    let on: Vec<bool> = (0..values.len()).map(|k| Some(k) == near).collect();
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(name).size(12.0).color(Palette::of(ui).weak));
+    crate::widgets::button_group(ui, name, labels, &on)
+}
+
+/// How many blocks a style's picture shows, across and down.
+const PICTURE: (usize, usize) = (8, 6);
+
+/// The blocks of a stretch of `style` seen from above, for its picture, a
+/// row after the other.
+fn picture(style: &Style, cat: Option<&massif_assets::Catalogue>) -> Vec<String> {
+    use massif_core::path::style::{Mix, Pattern};
+    let style = style.resolved(&|b| has_block(cat, b));
+    let (w, h) = PICTURE;
+    let from = |mix: &Mix, at: usize| -> String {
+        let total: usize = mix.iter().map(|m| m.1 as usize).sum();
+        let mut k = at * 7 % total.max(1);
+        for (b, n) in mix {
+            if k < *n as usize {
+                return b.clone();
+            }
+            k -= *n as usize;
+        }
+        String::new()
+    };
+    let shift = [0, 0, 0, 1, 1, 1, 0, 0];
+    let ground = match style.id.as_str() {
+        "desert" => "minecraft:sand",
+        "snow" => "minecraft:snow_block",
+        _ => "minecraft:grass_block",
+    };
+    let mut out = vec![ground.to_owned(); w * h];
+    for (x, &down) in shift.iter().enumerate() {
+        for v in 0..4 {
+            let rim = v == 0 || v == 3;
+            let b = if let Some(b) = style.border.as_ref().filter(|_| rim) {
+                from(&b.blocks, x + v)
+            } else {
+                match style.pattern {
+                    Pattern::Stepping if x % 3 < 2 && !rim => style.surface[0].0.clone(),
+                    Pattern::Stepping => from(&style.sides, x + v),
+                    Pattern::Tiles if v == 1 && !style.middle.is_empty() => style.middle[0].0.clone(),
+                    Pattern::Tiles => style.surface[(x / 2) % style.surface.len()].0.clone(),
+                    Pattern::Boards => from(&style.surface, x),
+                    _ if rim && style.edges > 0.3 && (x * 5 + v) % 7 == 0 => String::new(),
+                    _ if rim && !style.sides.is_empty() => from(&style.sides, x / 2 + v),
+                    _ => from(&style.surface, x / 2 + v * 3),
+                }
+            };
+            if !b.is_empty() {
+                out[(v + down) * w + x] = b;
+            }
+        }
+    }
+    out
+}
+
+/// The blocks of the picture of a style (`None`: [`PAINTED`], the noise of a
+/// terrain on grass).
+fn pictured(style: Option<&Style>, cat: Option<&massif_assets::Catalogue>) -> Vec<String> {
+    match style {
+        Some(s) => picture(s, cat),
+        None => (0..PICTURE.0 * PICTURE.1).map(|i| if (PICTURE.0..PICTURE.0 * 5).contains(&i) { ["minecraft:dirt_path", "minecraft:coarse_dirt", "minecraft:dirt"][(i * 7 + i / 8) % 3] } else { "minecraft:grass_block" }.to_owned()).collect(),
+    }
+}
+
+/// Draw the picture of a style in `rect`, its corners rounded by `round`.
+fn paint_picture(ui: &Ui, rect: Rect, round: u8, style: Option<&Style>, blocks: &mut crate::blocks::BlockLibrary) {
+    let cat = blocks.catalogue.clone();
+    let cell = vec2(rect.width() / PICTURE.0 as f32, rect.height() / PICTURE.1 as f32);
+    for (i, state) in pictured(style, cat.as_deref()).iter().enumerate() {
+        let (x, y) = (i % PICTURE.0, i / PICTURE.0);
+        let at = Rect::from_min_size(rect.min + vec2(x as f32 * cell.x, y as f32 * cell.y), cell);
+        let corner = |a: bool, b: bool| if a && b { round } else { 0 };
+        let (l, r, t, b) = (x == 0, x + 1 == PICTURE.0, y == 0, y + 1 == PICTURE.1);
+        let corners = egui::CornerRadius { nw: corner(l, t), ne: corner(r, t), sw: corner(l, b), se: corner(r, b) };
+        let block = cat.as_ref().and_then(|c| c.block(state.split('[').next().unwrap_or(state))).cloned();
+        let shape = match block.and_then(|b| blocks.top(ui.ctx(), &b)) {
+            Some(t) => egui::epaint::RectShape::filled(at, corners, Color32::WHITE).with_texture(t, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+            None => egui::epaint::RectShape::filled(at, corners, theme::rgb(massif_core::objects::guess_color(state))),
+        };
+        ui.painter().add(shape);
+    }
+}
+
+/// The styles and their names, painted roads last.
+fn all_styles() -> impl Iterator<Item = (&'static str, &'static str, Option<&'static Style>)> {
+    massif_core::path::styles().iter().map(|s| (s.id.as_str(), s.name.as_str(), Some(s))).chain([(PAINTED, tn!("Painted ground"), None)])
+}
+
+/// The style in hand, as a button as wide as the panel: its picture, its
+/// name, a chevron. A click opens the others under it, each with its
+/// picture: the one clicked.
+fn style_button(ui: &mut Ui, now: &str, blocks: &mut crate::blocks::BlockLibrary) -> Option<String> {
+    let pal = Palette::of(ui);
+    const PAD: f32 = 4.0;
+    let (_, name, style) = all_styles().find(|s| s.0 == now).unwrap_or_else(|| {
+        let s = massif_core::path::style(now).unwrap_or(&massif_core::path::styles()[0]);
+        (s.id.as_str(), s.name.as_str(), Some(s))
+    });
+    let name = crate::i18n::tr_name(name);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("Style: {name}", name)));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let fill = if open || response.hovered() { theme::mix(pal.panel, pal.text, 0.08) } else { theme::mix(pal.panel, pal.text, 0.04) };
+    ui.painter().rect(rect, theme::TILE_RADIUS, fill, Line::new(1.0, pal.border), StrokeKind::Inside);
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let pic = Rect::from_min_size(rect.min + vec2(PAD, PAD), vec2(38.0, 28.0));
+    paint_picture(ui, pic, theme::inner_radius(theme::TILE_RADIUS, vec2(PAD, PAD), theme::TILE_RADIUS), style, blocks);
+    ui.painter().text(pos2(pic.right() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, name, FontId::proportional(13.5), pal.text);
+    ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, theme::glyph(Icon::ChevronDown), FontId::proportional(13.0), pal.weak);
+    egui::Popup::from_toggle_button_response(&response).show(|ui| {
+        ui.set_width(312.0);
+        styles(ui, now, blocks)
+    })?.inner
+}
+
+/// The styles, each with its picture: the one clicked.
+fn styles(ui: &mut Ui, now: &str, blocks: &mut crate::blocks::BlockLibrary) -> Option<String> {
+    let pal = Palette::of(ui);
+    const GAP: f32 = 6.0;
+    const PAD: f32 = 4.0;
+    const COLUMNS: usize = 3;
+    let w = ((ui.available_width() - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32).floor();
+    let pic = vec2(w - 2.0 * PAD, (w - 2.0 * PAD) * PICTURE.1 as f32 / PICTURE.0 as f32);
+    let tall = PAD + pic.y + 20.0;
+    let round = theme::inner_radius(theme::TILE_RADIUS, vec2(PAD, PAD), theme::TILE_RADIUS);
+    let mut clicked = None;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        for row in all_styles().collect::<Vec<_>>().chunks(COLUMNS) {
+            ui.horizontal(|ui| {
+                for &(id, name, style) in row {
+                    let name = crate::i18n::tr_name(name);
+                    let on = now == id;
+                    let (rect, response) = ui.allocate_exact_size(vec2(w, tall), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+                    let fill = if on || response.hovered() { pal.accent_soft } else { pal.well() };
+                    let line = if on { Line::new(1.5, theme::accent()) } else { Line::new(1.0, pal.border) };
+                    ui.painter().rect(rect, theme::TILE_RADIUS, fill, line, StrokeKind::Inside);
+                    paint_picture(ui, Rect::from_min_size(rect.min + vec2(PAD, PAD), pic), round, style, blocks);
+                    let color = if on { pal.text } else { pal.weak };
+                    let g = ui.painter().layout_no_wrap(name.to_owned(), FontId::proportional(11.5), color);
+                    ui.painter().with_clip_rect(rect.shrink(3.0)).galley(pos2((rect.center().x - g.size().x / 2.0).max(rect.left() + 4.0), rect.bottom() - 10.0 - g.size().y / 2.0), g, color);
+                    if response.clicked() {
+                        clicked = Some(id.to_owned());
+                    }
+                }
+            });
+        }
+    });
+    clicked
+}
+
+/// The Path tool's part of Tool Settings.
+pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: &mut crate::blocks::BlockLibrary) {
+    use crate::panels::{hint, section};
+    use crate::widgets::{Field, button_group, checkbox, combo, row, well};
+    let pal = Palette::of(ui);
+    let r = &mut tools.road;
+    if let Some(id) = style_button(ui, &r.style.clone(), blocks) {
+        r.pick(&id);
+    }
+    let painted = r.path_style().is_none();
+    ui.add_space(8.0);
+    let field = |ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, unit: &str| {
+        ui.add(Field::new(v, range).suffix(unit).max_decimals(0).width((ui.available_width() * 0.55).min(120.0)));
+    };
+    well(ui, |ui| {
+        row(ui, tr!("Width"), |ui| field(ui, &mut r.width, 1.0..=64.0, tr!(" blocks")));
+        row(ui, tr!("Banks"), |ui| field(ui, &mut r.banks, 0.0..=64.0, tr!(" blocks")));
+        row(ui, tr!("Steepest slope"), |ui| field(ui, &mut r.slope, 1.0..=100.0, "%"));
+        if painted {
+            row(ui, tr!("Surface"), |ui| {
+                let shown = match &r.surface {
+                    RoadSurface::Keep => tr!("As it is").to_owned(),
+                    RoadSurface::Noise => tr!("Paint tool's noise").to_owned(),
+                    RoadSurface::Terrain(name) => name.clone(),
+                };
+                combo("road surface").selected_text(shown).width((ui.available_width() * 0.55).min(150.0)).truncate().show_ui(ui, |ui| {
+                    let mut pick = |ui: &mut Ui, s: RoadSurface, label: &str| {
+                        if ui.selectable_label(r.surface == s, label).clicked() {
+                            r.surface = s;
+                        }
+                    };
+                    for name in SURFACES {
+                        pick(ui, RoadSurface::Terrain(name.into()), name);
+                    }
+                    pick(ui, RoadSurface::Noise, tr!("Paint tool's noise"));
+                    pick(ui, RoadSurface::Keep, tr!("As it is"));
+                    ui.separator();
+                    for t in &doc.world.registry.terrains {
+                        if !SURFACES.contains(&t.name.as_str()) {
+                            pick(ui, RoadSurface::Terrain(t.name.clone()), &t.name);
+                        }
+                    }
+                });
+            });
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(tr!("Curves")).size(12.0).color(pal.weak));
+    let kinds = [CurveKind::RightAngles, CurveKind::Straight, CurveKind::Smooth];
+    if let Some(k) = button_group(ui, "path curves", &[tr!("Angled"), tr!("Straight"), tr!("Curved")], &kinds.map(|k| k == r.curve)) {
+        r.curve = kinds[k];
+    }
+    if !painted {
+        if let Some(k) = choice(ui, tr!("Edges"), &[tr!("Clean"), tr!("Worn"), tr!("Natural")], &EDGES, r.edges) {
+            r.edges = EDGES[k];
+        }
+        if let Some(k) = choice(ui, tr!("Decoration"), &[tr!("None"), tr!("Some"), tr!("A lot")], &DECORATION, r.decoration) {
+            r.decoration = DECORATION[k];
+        }
+        if let Some(k) = choice(ui, tr!("Lights"), &[tr!("None"), tr!("Few"), tr!("Many")], &LAMPS.map(f32::from), r.lamps as f32) {
+            r.lamps = LAMPS[k];
+        }
+    }
+    ui.add_space(8.0);
+    checkbox(ui, &mut r.bridges, tr!("Bridges over water"));
+    if painted {
+        if r.bridges {
+            ui.add_space(4.0);
+            well(ui, |ui| {
+                row(ui, tr!("Deck"), |ui| {
+                    combo("bridge deck").selected_text(r.deck.clone()).width((ui.available_width() * 0.55).min(150.0)).truncate().show_ui(ui, |ui| {
+                        for d in DECKS {
+                            if ui.selectable_label(r.deck == d, d).clicked() {
+                                r.deck = d.into();
+                            }
+                        }
+                    });
+                });
+            });
+            hint(ui, tr!("A deck a block over the water, on a level of its own (Bridges); the water stays under it."));
+        } else {
+            hint(ui, tr!("Over water, the road is built up a block over it."));
+        }
+        if tools.filter.is_active() {
+            hint(ui, tr!("The brush filters choose where its surface is painted."));
+        }
+    } else {
+        checkbox(ui, &mut r.avoid_trees, tr!("Avoid trees")).on_hover_text(tr!("The path goes round the trees in its way. Off, those on it are cleared."));
+        ui.add_space(6.0);
+        if crate::widgets::button(ui, theme::with_icon(Icon::Dices, tr!("Shuffle"))).on_hover_text(tr!("Its blocks and what stands beside it, drawn anew")).clicked() {
+            r.seed = r.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        }
+    }
+    if doc.selection().is_some() {
+        hint(ui, tr!("It changes only what is selected."));
+    }
+
+    section(ui, Icon::Signpost, tr!("Path"));
+    if let Some(draft) = &mut tools.road_draft {
+        draft.plan(doc, &tools.road);
+    }
+    let curve = tools.road.curve;
+    match &mut tools.road_draft {
+        None => hint(ui, tr!("Click where the path starts, then where it goes, on the map or in a 3D view.")),
+        Some(draft) => {
+            ui.label(egui::RichText::new(draft.summary()).strong().color(pal.text));
+            if let Some(p) = draft.picked.and_then(|k| draft.points.get_mut(k)) {
+                well(ui, |ui| {
+                    row(ui, tr!("Bend of the point"), |ui| {
+                        let was = p.bend.unwrap_or(curve.bend()) * 100.0;
+                        let mut v = was;
+                        field(ui, &mut v, 0.0..=100.0, "%");
+                        if v != was {
+                            p.bend = Some(v / 100.0);
+                        }
+                    });
+                });
+            }
+            hint(ui, tr!("Drag a point to move it, scroll over it to bend it rounder or sharper · pull the path anywhere to curve it · right-click or Delete: take a point off."));
+            let ready = draft.points.len() >= 2;
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ready, egui::Button::new(theme::with_icon(Icon::Signpost, tr!("Build path")))).on_hover_text(tr!("Enter")).clicked() {
+                    crate::path_draft::build(doc, tools);
+                }
+                if crate::widgets::button(ui, tr!("Clear points")).on_hover_text(tr!("Esc")).clicked() {
+                    tools.road_draft = None;
+                }
+            });
+        }
+    }
+    if let Some(note) = &tools.road_note {
+        hint(ui, note);
+    }
+    if tools.road_draft.is_none() && doc.history.undo_label() == Some(tr!("Path")) && crate::widgets::button(ui, theme::with_icon(Icon::Undo2, tr!("Undo last path"))).clicked() {
+        doc.undo();
+        tools.road_note = None;
+    }
+}

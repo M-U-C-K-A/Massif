@@ -107,7 +107,7 @@ pub struct RoadReport {
 /// The heights over `desired` that climb at most `rise` a step, halfway
 /// between the highest under it and the lowest over it, kept to the heights
 /// `pins` hold where they hold one (as near as `rise` lets).
-fn grade(desired: &[f32], pins: &[Option<f32>], rise: f32) -> Vec<f32> {
+pub(crate) fn grade(desired: &[f32], pins: &[Option<f32>], rise: f32) -> Vec<f32> {
     let n = desired.len();
     // The largest function under `v` (min) or the smallest over it (max)
     // that climbs at most `rise` a step.
@@ -132,7 +132,7 @@ fn grade(desired: &[f32], pins: &[Option<f32>], rise: f32) -> Vec<f32> {
 }
 
 /// `line` again with a point every [`STEP`] blocks along it, its ends kept.
-fn even(line: &[(f32, f32)]) -> Vec<(f32, f32)> {
+pub(crate) fn even(line: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let Some(&first) = line.first() else { return Vec::new() };
     let mut out = vec![first];
     let mut want = STEP;
@@ -158,7 +158,13 @@ fn even(line: &[(f32, f32)]) -> Vec<(f32, f32)> {
 /// Work out the road through `points` (block coordinates) over the ground
 /// of `dim`.
 pub fn plan_road(dim: &Dimension, points: &[(f32, f32)], spec: &RoadSpec) -> RoadPlan {
-    let course = even(&smooth_course(points));
+    plan_course(dim, even(&smooth_course(points)), spec, &[])
+}
+
+/// [`plan_road`] along a course of its own, a point every [`STEP`] blocks,
+/// kept to the heights `held` gives some of its points (where it meets
+/// another way).
+pub fn plan_course(dim: &Dimension, course: Vec<(f32, f32)>, spec: &RoadSpec, held: &[Option<f32>]) -> RoadPlan {
     let n = course.len();
     if n < 2 {
         return RoadPlan {
@@ -217,6 +223,9 @@ pub fn plan_road(dim: &Dimension, points: &[(f32, f32)], spec: &RoadSpec) -> Roa
     // the water.
     let bridge: Vec<bool> = water.iter().map(|w| spec.bridges && w.is_some()).collect();
     let mut pins: Vec<Option<f32>> = (0..n).map(|k| bridge[k].then(|| water[k].expect("wet") as f32 + 2.0)).collect();
+    for (pin, h) in pins.iter_mut().zip(held) {
+        *pin = pin.or(*h);
+    }
     for k in [0, n - 1] {
         if pins[k].is_none() {
             pins[k] = Some(across[k]);

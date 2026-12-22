@@ -284,14 +284,15 @@ impl TrueColors {
     }
 
     /// The colour of any block given by its state (a structure's block):
-    /// its own, `color` without a texture read.
+    /// its own, `color` without a texture read. Grass and ferns take the
+    /// tint of their sides, the only faces they have.
     pub fn any_state(&self, state: &str, color: [u8; 3], biome: u16, y: i32) -> Rgb {
-        if let Some(t) = self.states.get(state) {
-            return self.tinted(t, biome, y);
+        if let Some(c) = self.plant(state, biome, y) {
+            return c;
         }
         let mut others = self.others.lock().unwrap_or_else(|e| e.into_inner());
         let t = others.entry(state.to_owned()).or_insert_with(|| top_of(self.cat.as_deref(), &self.rules, state, color));
-        self.tinted(t, biome, y)
+        self.sides(t, state, self.tinted(t, biome, y), biome)
     }
 
     /// The colour of a plant given by its state, as [`TrueColors::state`],
@@ -299,17 +300,22 @@ impl TrueColors {
     /// faces of its model: a cross's faces are its sides (grass, ferns).
     pub fn plant(&self, state: &str, biome: u16, y: i32) -> Option<Rgb> {
         let t = self.states.get(state)?;
-        let c = self.tinted(t, biome, y);
-        if t.kind.is_some() {
-            return Some(c);
+        Some(self.sides(t, state, self.tinted(t, biome, y), biome))
+    }
+
+    /// `c`, the colour of `top`, with the tint of the block's sides where
+    /// its top has none.
+    fn sides(&self, top: &Top, state: &str, c: Rgb, biome: u16) -> Rgb {
+        if top.kind.is_some() {
+            return c;
         }
         let side = self.cat.as_ref().and_then(|cat| cat.block(state)).map(|b| b.side_tint);
         let tint = match (side, self.tints.get(biome as usize).or(self.tints.get(1))) {
             (Some(massif_assets::Tint::Grass), Some(t)) => t.grass,
             (Some(massif_assets::Tint::Foliage), Some(t)) => t.foliage,
-            _ => return Some(c),
+            _ => return c,
         };
-        Some(std::array::from_fn(|k| c[k] * tint[k] / 255.0))
+        std::array::from_fn(|k| c[k] * tint[k] / 255.0)
     }
 
     /// The colour of a block given by its state (a cover's plant, an

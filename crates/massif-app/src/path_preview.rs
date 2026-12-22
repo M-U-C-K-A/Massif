@@ -1,0 +1,191 @@
+//! The path being laid out, shown as it will be built: laid by the very
+//! functions Build calls, on a copy of the map, away from the interface's
+//! thread. The map and the 3D views draw the tiles it changes from that
+//! copy ([`Preview::swap`]); the map itself is not touched.
+
+use crate::doc::Document;
+use crate::path_draft::{RoadDraft, RoadSettings};
+use massif_core::path::PathPlan;
+use massif_core::{TilePos, World};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
+
+/// How far what stands on a block reaches past it, in blocks.
+const CROWN: i32 = 32;
+
+/// The state of the map a copy was taken of.
+type State = (u64, u64, usize);
+
+fn state(doc: &Document) -> State {
+    (doc.generation, doc.revision, doc.dim)
+}
+
+/// The map with the path on it.
+struct Ghost {
+    of: State,
+    world: World,
+    /// The tiles that are not the map's, and those beside them where they
+    /// show in it.
+    tiles: Vec<TilePos>,
+}
+
+/// A path worked out.
+struct Done {
+    key: u64,
+    ghost: Ghost,
+    plan: PathPlan,
+    took: Duration,
+}
+
+/// See the module.
+#[derive(Default)]
+pub struct Preview {
+    /// The map the path is laid on, copied once for each state of it.
+    base: Option<(State, Arc<World>)>,
+    ghost: Option<Box<Ghost>>,
+    /// What the ghost shows, and what is being worked out.
+    shown: Option<u64>,
+    work: Option<Receiver<Done>>,
+    /// The time the last one took, away from the frames.
+    pub took: Duration,
+}
+
+impl Clone for Preview {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Preview {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Preview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Preview({:?})", self.took)
+    }
+}
+
+impl Preview {
+    /// Whether the views show the path's blocks.
+    pub fn shows(&self) -> bool {
+        self.ghost.is_some()
+    }
+
+    /// Whether one is being worked out.
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.work.is_some()
+    }
+
+    /// The map as the views show it, while it is as the path was laid on it.
+    pub fn world(&self, doc: &Document) -> Option<&World> {
+        self.ghost.as_ref().filter(|g| g.of == state(doc)).map(|g| &g.world)
+    }
+
+    /// Put the map with the path in the place of the map, or back: called
+    /// before and after what draws the views' tiles.
+    pub fn swap(&mut self, doc: &mut Document) {
+        let of = state(doc);
+        if let Some(g) = self.ghost.as_mut().filter(|g| g.of == of) {
+            std::mem::swap(&mut g.world, &mut doc.world);
+        }
+    }
+
+    /// Once a frame: take what was worked out, ask for what is not. The
+    /// tiles to draw again.
+    pub fn tick(&mut self, doc: &Document, draft: Option<&mut RoadDraft>, settings: &RoadSettings, ctx: &egui::Context) -> Vec<TilePos> {
+        let mut dirty = Vec::new();
+        let now = state(doc);
+        let draft = draft.filter(|d| d.points.len() >= 2 && settings.path_style().is_some());
+        let key = draft.as_ref().map(|d| d.key(doc, settings));
+        if let Some(rx) = &self.work {
+            match rx.try_recv() {
+                Ok(done) => {
+                    self.work = None;
+                    if let Some(d) = draft
+                        && done.ghost.of == now
+                    {
+                        dirty.extend(done.ghost.tiles.iter().copied());
+                        self.drop_ghost(&mut dirty);
+                        self.ghost = Some(Box::new(done.ghost));
+                        self.shown = Some(done.key);
+                        self.took = done.took;
+                        d.planned(done.key, &done.plan);
+                    }
+                    ctx.request_repaint();
+                }
+                Err(TryRecvError::Disconnected) => self.work = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        } else if let (Some(d), Some(key)) = (draft, key)
+            && self.shown != Some(key)
+        {
+            self.ask(doc, d, settings, key, ctx);
+        }
+        // Dropped, built, or the map changed under it.
+        if key.is_none() || self.ghost.as_ref().is_some_and(|g| g.of != now) {
+            self.drop_ghost(&mut dirty);
+            self.shown = None;
+        }
+        if key.is_none() {
+            self.base = None;
+        }
+        dirty.sort_unstable();
+        dirty.dedup();
+        dirty
+    }
+
+    fn drop_ghost(&mut self, dirty: &mut Vec<TilePos>) {
+        if let Some(old) = self.ghost.take() {
+            dirty.extend(old.tiles.iter().copied());
+            // (A map's worth of tiles to free.)
+            rayon::spawn(move || drop(old));
+        }
+    }
+
+    fn ask(&mut self, doc: &Document, draft: &RoadDraft, settings: &RoadSettings, key: u64, ctx: &egui::Context) {
+        let cat = crate::true_color::catalogue();
+        let Some(spec) = settings.path_spec(cat.as_deref()) else { return };
+        let of = state(doc);
+        if self.base.as_ref().is_none_or(|b| b.0 != of) {
+            self.base = Some((of, Arc::new(doc.world.copy_unfrozen())));
+        }
+        let Some((_, base)) = &self.base else { return };
+        let (base, points, dim, ctx) = (base.clone(), draft.points.clone(), doc.dim, ctx.clone());
+        let (tx, rx) = channel();
+        self.work = Some(rx);
+        rayon::spawn(move || {
+            let started = std::time::Instant::now();
+            let plan = massif_core::path::plan_path(&base, dim, &points, &spec);
+            let mut world = base.copy_unfrozen();
+            let before = world.dims[dim].structures.clone();
+            let mut history = massif_core::history::History::new(1);
+            history.begin("Path", dim);
+            crate::path_draft::lay(&mut history, &mut world, dim, &plan, &spec, cat.as_deref());
+            history.commit();
+            let d = &mut world.dims[dim];
+            let mut tiles: Vec<TilePos> = d.levels.iter_mut().flat_map(|l| l.take_dirty()).collect();
+            for s in d.structures.iter().filter(|s| !before.iter().any(|b| Arc::ptr_eq(b, s))) {
+                tiles.extend(s.columns().tiles());
+            }
+            // Those near enough for its banks, or for the crown of a tree
+            // it fells: not every neighbour of the tiles it changes, which
+            // the 3D views would build again at every move of the hand.
+            let reach = (spec.width / 2.0 + spec.banks).ceil() as i32 + CROWN;
+            let ground = d.ground();
+            tiles.extend(plan.road.course.iter().flat_map(|&(x, z)| {
+                let (x, z) = (x.floor() as i32, z.floor() as i32);
+                [(-reach, -reach), (reach, -reach), (-reach, reach), (reach, reach)].map(|(dx, dz)| TilePos::containing(x + dx, z + dz))
+            }));
+            tiles.sort_unstable();
+            tiles.dedup();
+            tiles.retain(|t| ground.contains(*t));
+            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles }, plan, took: started.elapsed() });
+            ctx.request_repaint();
+        });
+    }
+}

@@ -415,7 +415,7 @@ fn doc_captures_generator() {
 }
 
 /// An oak of `trunk` blocks under a crown of `crown` blocks' radius.
-fn tree(name: &str, trunk: usize, crown: usize) -> massif_core::objects::ObjectDef {
+pub(super) fn tree(name: &str, trunk: usize, crown: usize) -> massif_core::objects::ObjectDef {
     let w = 2 * crown + 1;
     let h = trunk + crown + 1;
     let palette = vec!["minecraft:air".to_owned(), "minecraft:oak_log[axis=y]".to_owned(), "minecraft:oak_leaves[distance=1,persistent=true]".to_owned()];
@@ -503,6 +503,14 @@ fn doc_captures_tools() {
         h.state_mut().tools.select(tool);
         if let Some(view) = h.state_mut().maps.get_mut(&id) {
             view.cut_y = 62;
+            (view.center, view.zoom) = if tool == Tool::Road { ([0.0, 12.0], 8.0) } else { ([0.0, 0.0], 1.5) };
+        }
+        if tool == Tool::Road {
+            // A path laid out, one of its points held.
+            let mut draft = crate::path_draft::RoadDraft::of([(-40.0, 2.0), (-14.0, 32.0), (14.0, -6.0), (40.0, 18.0)]);
+            draft.picked = Some(1);
+            h.state_mut().tools.road_draft = Some(draft);
+            h.run_steps(40);
         }
         h.run_steps(6);
         if tool == Tool::SelectLasso {
@@ -522,6 +530,7 @@ fn doc_captures_tools() {
         h.run_steps(6);
         let r = areas_of(&h, &[EditorKind::Tools, EditorKind::ToolSettings, EditorKind::Map]);
         save(&mut h, name, Some(r));
+        h.state_mut().tools.road_draft = None;
     }
     // Paint terrain in Noise mode.
     {

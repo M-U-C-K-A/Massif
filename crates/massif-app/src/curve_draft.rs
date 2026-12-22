@@ -7,7 +7,7 @@
 //! exported), Escape drops it.
 //!
 //! The curve itself is [`massif_core::curve::Curve`], kept apart from what
-//! it is used for, so that the River and Road tools can follow one later.
+//! it is used for, so that the River and Path tools can follow one later.
 
 use crate::doc::Document;
 use crate::theme;
@@ -219,7 +219,7 @@ pub fn commit(doc: &mut Document, tools: &mut ToolState) -> Feedback {
 #[allow(clippy::too_many_arguments)]
 pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, screen: &dyn Fn([f32; 2]) -> Pos2, zoom: f32, hover: Option<Pos2>, doc: &mut Document, tools: &mut ToolState, feedback: &mut Option<String>) {
     let Some(draft) = &tools.curve_draft else {
-        crate::road_draft::hint(painter, canvas, tr!("Click on the map: where the curve starts"));
+        crate::path_draft::hint(painter, canvas, tr!("Click on the map: where the curve starts"));
         return;
     };
     let palette = &doc.world.registry.annotations;
@@ -313,7 +313,7 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
             (None, None) => CursorIcon::Crosshair,
         });
     }
-    match crate::road_draft::draft_bar(ui, painter, canvas, id, &draft.summary(), tr!("Paint curve"), curve.points.len() >= 2) {
+    match crate::path_draft::draft_bar(ui, painter, canvas, id, &draft.summary(), tr!("Paint curve"), curve.points.len() >= 2) {
         Some(true) => *feedback = commit(doc, tools),
         Some(false) => {
             tools.curve_draft = None;

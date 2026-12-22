@@ -86,7 +86,7 @@ fn worldpainter_steps() -> Vec<Step> {
         Step {
             targets: &[Target::Tools(crate::tools::SCULPT_GROUP)],
             title: tr!("Height brushes"),
-            body: tr!("WorldPainter's Height and Raise Mountain are Raise / Lower here ({raise}); Smooth and Flatten keep their names, and Path is Road. The brushes, WorldPainter's shapes and your custom ones, are in the Brushes panel on the right; size and intensity in Brush Settings, under the tools.", raise = key(Action::Tool(Tool::Raise)))
+            body: tr!("WorldPainter's Height and Raise Mountain are Raise / Lower here ({raise}); Smooth, Flatten and Path keep their names. The brushes, WorldPainter's shapes and your custom ones, are in the Brushes panel on the right; size and intensity in Brush Settings, under the tools.", raise = key(Action::Tool(Tool::Raise)))
             .into(),
         },
         Step {

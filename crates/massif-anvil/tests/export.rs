@@ -3924,3 +3924,61 @@ fn ground_plants_on_moss_are_exported() {
     assert!(n("minecraft:moss_block", false) + n("minecraft:moss_block", true) > 3000, "moss on the ground: {counts:?}");
     assert!(grass > 0.1 && on_moss > grass * 0.6, "plants on moss {on_moss} as on grass {grass}");
 }
+
+/// A path built, saved and opened again is the same, and is exported block
+/// for block; undone before the export, nothing is left of it.
+#[test]
+fn a_built_path_is_kept_and_exported() {
+    use massif_core::path::{self, CurveKind, PathPoint, PathSpec};
+    let target = Target::release("1.21.11").unwrap();
+    let exists = |b: &str| target.has_block(b.trim_start_matches("minecraft:"));
+    let options = || ExportOptions { target: Target::release("1.21.11").unwrap(), ..ExportOptions::default() };
+    let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Hills, seed: 3, ..GenParams::default() });
+    let bare = w.snapshot();
+    let mut history = History::default();
+    for (k, id) in ["town", "forest"].into_iter().enumerate() {
+        let st = path::style(id).unwrap();
+        let spec = PathSpec { style: st.resolved(&exists), width: st.width, curve: CurveKind::Smooth, edges: st.edges, decoration: 1.0, lamps: 14, bridges: true, avoid_trees: true, banks: 5.0, grade: 0.4, seed: 5 };
+        let z = k as f32 * 90.0 - 45.0;
+        let points = [(-90.0, z), (0.0, z + 15.0), (90.0, z - 10.0)].map(PathPoint::new);
+        let plan = path::plan_path(&w, 0, &points, &spec);
+        history.begin("Path", 0);
+        path::build_path(&mut history, &mut w, 0, &plan, &spec, &exists, &|_| {});
+        history.commit();
+    }
+    let dir = temp_dir("path");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("path.massif");
+    massif_format::save(&w.snapshot(), &file).unwrap();
+    let mut again = massif_format::load(&file).unwrap();
+    assert_eq!(again.dims[0].structures, w.dims[0].structures);
+    let out = dir.join("world");
+    export(&again.snapshot(), &out, &options(), &Progress::default()).unwrap();
+    let mut r = Reader::new(&out);
+    let mut n = 0;
+    for s in &w.dims[0].structures {
+        for sec in &s.sections {
+            for &(i, k) in &sec.blocks {
+                let [x, y, z] = sec.block(i);
+                let name = s.palette[k as usize].split('[').next().unwrap().to_owned();
+                assert_eq!(r.block(x, y, z), name, "at {x}, {y}, {z}");
+                n += 1;
+            }
+        }
+    }
+    assert!(n > 1000, "{n} blocks");
+    // Undone, the world is the one before, to the block.
+    assert!(history.undo(&mut w).is_some() && history.undo(&mut w).is_some());
+    let (a, b) = (dir.join("bare"), dir.join("undone"));
+    export(&bare, &a, &options(), &Progress::default()).unwrap();
+    export(&w.snapshot(), &b, &options(), &Progress::default()).unwrap();
+    let (mut a, mut b) = (Reader::new(&a), Reader::new(&b));
+    for z in (-120..120).step_by(3) {
+        for x in (-120..120).step_by(3) {
+            for y in 50..110 {
+                assert_eq!(a.block(x, y, z), b.block(x, y, z));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

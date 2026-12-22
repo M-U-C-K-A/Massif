@@ -690,7 +690,7 @@ pub fn colors_of(s: &mut massif_core::structures::Structure, catalogue: Option<&
             if name == "minecraft:dirt_path" {
                 return PATH_COLOR;
             }
-            catalogue.and_then(|cat| cat.block(name)).map_or_else(|| massif_core::objects::guess_color(state), |b| b.color)
+            catalogue.map_or_else(|| massif_core::objects::guess_color(state), |cat| crate::textures::structure_color(cat, state))
         })
         .collect();
 }

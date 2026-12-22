@@ -356,7 +356,7 @@ The **Tools** panel holds every tool of the World side, a row for each theme. Ho
 | | **Flatten** | Flatten to the height where the stroke starts. |
 | | **Set height** | Set the ground to the target height. |
 | | **Roughen** | Roughen the ground; right button: smoother. |
-| | **Road** | Click points: a road runs through them, Enter builds it. See [Roads](#roads). |
+| | **Path** | Click points: a path runs through them, Enter builds it. See [Paths](#paths). |
 | **Paint** | **Paint terrain** (⌥P) | Paint a terrain, or several mixed by a noise; right button: back to the map's own terrain. See [Painting terrain](#painting-terrain). |
 | | **Gradient brush** | Paint over the edge between two terrains: they blend through the gradient's bands. |
 | | **Paint biome** | Paint a biome; right button: back to automatic. |
@@ -602,7 +602,7 @@ The tools that lower the ground keep water where it was: land lowered beside a l
 - **Flatten**: levels the land to the height where the stroke starts (below).
 - **Set height**: sets the ground to the **Target height** of Tool Settings (the eyedropper beside it takes the height under the cursor).
 - **Roughen**: roughens the ground; the right button smooths it.
-- **Road**: a road graded into the land (see [Roads](#roads)).
+- **Path**: a path laid in a style and graded into the land (see [Paths](#paths)).
 
 Each stroke is one step to undo. Brushes run tile by tile in parallel, so a brush thousands of blocks across stays smooth. The same tools sculpt in 3D in the 3D Sculpt panel, where Raise / Lower pushes the surface along its slope into overhangs (see [3D Sculpt](#3d-sculpt)).
 
@@ -1232,7 +1232,7 @@ exported. The right button rubs them out.
   other, rubbed out the same way. Escape drops it.
 
 The curve is a shape of its own in Massif's core (`massif_core::curve`), apart
-from the annotations: the River and Road tools are meant to follow one later,
+from the annotations: the River and Path tools are meant to follow one later,
 a river or a road laid along a curve drawn first.
 
 ### Base layers, sub-canopy and tree sizes
@@ -2078,46 +2078,60 @@ custom objects that stand in still water and can hold it (fences, slabs,
 stairs, leaves…) are written waterlogged, with no pocket of air. A world
 of lava is written as before.
 
-## Roads
+## Paths
 
-The **Road** tool (Sculpt terrain group) lays a road through points
-clicked on the 2D map and builds it into the land:
+The **Path** tool (Sculpt terrain group) lays a path in a style through
+points clicked on the 2D map or in the 3D views. It shows at once, in the
+blocks it will be made of, and nothing is placed until you build it:
 
-![The Road tool in hand: its Tool Settings beside the map](images/road-tool.png)
+![The Path tool in hand: its Tool Settings beside the map](images/road-tool.png)
 
-- **Click** on the map: where the road starts; each click after adds a
-  point at its end. A smooth curve runs through all of them.
-- **Drag a point** to move it; **drag the road** anywhere between two points
-  to add one there and move it. **Right-click** a point, or press
-  **Delete** (the point last taken hold of), to take it off.
-- **Build road** (or Enter) builds it, one undoable step; **Cancel** (or
-  Esc) drops it. The bar over the map says how long it is, the steepest it
-  climbs and how much of it is on bridges.
+- **Click** where the path starts, then where it goes; each click after adds
+  a point at its end. In 3D, dragging elsewhere still turns the view.
+- **Pull the path** anywhere to curve it: a point is added there and follows
+  the pointer. **Drag a point** to move it.
+- **Turn the wheel over a point** to bend the path rounder or sharper there;
+  **Bend of the point**, in Tool Settings, does it by the number.
+- **Right-click** a point, or press **Delete** (the point last taken hold
+  of), to take it off.
+- **Build path** (or Enter) builds it, one undoable step, just as shown;
+  **Cancel** (or Esc) drops it. The bar over the view says how long it is,
+  the steepest it climbs and how much of it is on bridges.
 
-Its settings, in Tool Settings: **Width** of the level way, **Banks** (how
-far its sides ease back into the land), **Steepest slope** (in percent:
-12 % climbs a block every eight), **Surface** and **Bridges over water**
-with the **Deck** they are made of.
+Its settings, in Tool Settings:
 
-- The road follows the land where the land is gentle. Where it is steeper
-  than the limit, the road cuts through the humps and fills the hollows,
-  halfway between, so that it never climbs steeper than the limit. Its two
-  ends meet the land as it is.
-- Across its width the road is level; past it, the banks blend back into
-  the land.
-- **Surface**: a trodden path, a gravel mix, a cobblestone mix, stone
-  bricks or a wooden deck (added to the map's terrains when a road is built
-  with them), any terrain of the map, the noise of the Paint tool, or the
-  ground left as it is. Nothing grows on the road (its ground cover goes),
-  and no object stands on it or along its edges.
-- **Over water**, with bridges, the road crosses on a deck one block thick,
-  a block above the water's surface, laid on a level of its own named
-  **Bridges** (added with the first bridge); the water and the bed stay under
-  it, and the road climbs down to the deck's height on either shore.
-  Without bridges, the road is built up a block over the water.
-- A **selection** holds the road: only what is selected changes, faded along
-  a feathered edge. The **brush filters** choose where its surface is
-  painted (only on grass, not above a height…); the grading ignores them.
+- **The style**, a button with its picture; a click opens the others:
+  Country, Town, Royal, Boardwalk, Forest, Flower, Desert, Snow, Garden
+  stones, Stone and Painted ground (below). Picking one sets its width and
+  its edges. A block your version of the game does not have is replaced by a
+  near one.
+- **Width** of the way, **Banks** (how far its sides ease back into the
+  land), **Steepest slope** (in percent).
+- **Curves**: **Angled** (right angles), **Straight** from point to point, or
+  **Curved**.
+- **Edges**: **Clean**, **Worn** or **Natural**, with ground spilt past them.
+- **Decoration** (**None**, **Some**, **A lot**): plants, bushes, rocks,
+  fences and benches of the style, always clear of the way.
+- **Lights** (**None**, **Few**, **Many**): lamps on alternate sides.
+- **Bridges over water**: a bridge in the style, its railings and piles;
+  without them, the path is built up a block over the water.
+- **Avoid trees**: the path goes round those in its way. Off, they are
+  cleared.
+- **Shuffle** draws its blocks and what stands beside it anew.
+
+It follows the land where the land is gentle; where it is steeper than the
+limit, it cuts through the humps and fills the hollows. It climbs each block
+by a row of slabs, or by stairs where it is steep. A path that crosses
+another joins it. A **selection** holds it: only what is selected changes.
+
+**Painted ground** is the road of earlier versions: graded the same way and
+painted with a terrain rather than laid in blocks. Its **Surface** is a
+trodden path, a gravel mix, a cobblestone mix, stone bricks or a wooden deck
+(added to the map's terrains when a road is built with them), any terrain of
+the map, the noise of the Paint tool, or the ground left as it is. Over
+water, it crosses on a **Deck** one block thick, on a level of its own named
+**Bridges**. The **brush filters** choose where its surface is painted; the
+grading ignores them. Roads of maps made before stay as they are.
 
 ## Levels
 
@@ -2594,7 +2608,8 @@ to the shared one.)
   tree sizes, pockets, combined layers, the Water brush, the slabs — act on
   the columns around the point under the cursor, as they do on the map;
   the Eyedropper and Flood act where
-  the click points. A tool of the map only — the selections, Pan, Road,
+  the click points. The **Path** tool lays its path out here as on the map
+  (see [Paths](#paths)). A tool of the map only — the selections, Pan,
   River, annotations — says so at the top of the view, where the left
   button then turns the view and the right one moves it.
 - The brush faces the way the land faces over its whole area — the mean

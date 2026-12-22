@@ -59,6 +59,7 @@ pub mod objects;
 pub mod ores;
 pub mod ops;
 pub mod patch;
+pub mod path;
 pub mod pattern;
 pub mod pack_file;
 pub mod paint_rules;

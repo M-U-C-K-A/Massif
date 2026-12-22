@@ -389,7 +389,7 @@ fn structure_look(st: &massif_core::structures::Structure, k: u16, s: &Standing,
     let mat = material(base + crate::textures::structure_state(state));
     // The colour of the block in the game, as the atlas has it (its
     // textures take no tint then); a guess without the game's blocks.
-    let own = cat.and_then(|c| c.block(state)).map_or_else(|| st.color(k), |b| b.color);
+    let own = cat.map_or_else(|| st.color(k), |c| crate::textures::structure_color(c, state));
     let color = match s.truth {
         Some(t) => t.any_state(state, own, biome, 64).map(|v| v.round().clamp(0.0, 255.0) as u8),
         None => own,
@@ -5978,6 +5978,9 @@ pub struct View3d {
     /// The annotations show (the tools', set every frame).
     pub annotations: bool,
     pub camera: Camera,
+    /// What it last saw with the Path tool in hand.
+    #[cfg(test)]
+    pub seen: Option<crate::path_3d::Sight>,
     renderer: Option<Renderer3d>,
     texture: Option<egui::TextureId>,
     tiles: HashMap<TilePos, TileInfo>,
@@ -6233,6 +6236,8 @@ impl Default for View3d {
             water: true,
             annotations: true,
             camera: Camera::default(),
+            #[cfg(test)]
+            seen: None,
             renderer: None,
             texture: None,
             tiles: HashMap::new(),
@@ -6528,10 +6533,19 @@ impl View3d {
     /// Terrain changed: rebuild the tiles showing it, and their neighbours
     /// (whose walls and slopes depend on it).
     pub fn invalidate(&mut self, tiles: &[TilePos]) {
+        // Walls look at the neighbours; objects reach over the corners.
+        self.invalidate_round(tiles, &[(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]);
+    }
+
+    /// The same for `tiles` that count the neighbours it shows in already.
+    pub fn invalidate_only(&mut self, tiles: &[TilePos]) {
+        self.invalidate_round(tiles, &[(0, 0)]);
+    }
+
+    fn invalidate_round(&mut self, tiles: &[TilePos], round: &[(i32, i32)]) {
         let stride = self.grid.as_ref().map_or(1, |g| g.stride);
         for t in tiles {
-            // Walls look at the neighbours; objects reach over the corners.
-            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            for &(dx, dz) in round {
                 let cell = grid_tile(t.offset(dx, dz), stride);
                 if let Some(c) = self.tiles.get_mut(&cell) {
                     c.stale = true;
@@ -7605,6 +7619,11 @@ impl View3d {
         }
     }
 
+    /// What it sees, for what is drawn over it.
+    pub fn sight(&self, rect: Rect) -> crate::path_3d::Sight {
+        crate::path_3d::Sight { eye: self.camera.eye(), target: self.camera.target, fov: self.camera.fov(), rect }
+    }
+
     /// The ray through screen point `p` of the view `rect`: origin and
     /// direction in block coordinates.
     fn ray(&self, rect: Rect, p: egui::Pos2) -> ([f64; 3], [f64; 3]) {
@@ -7815,6 +7834,19 @@ impl View3d {
                 response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle),
             )
         };
+        // The Path tool takes hold of its path; the rest is the camera's.
+        let paths = drive.is_none() && crate::path_3d::active(tools, walking);
+        let taken = if paths {
+            let (reach, water, camera) = ((self.camera.distance as f64 + extent as f64) * 1.5, self.water, self.camera);
+            let land = |doc: &Document, p: egui::Pos2| {
+                let (o, d) = camera_ray(&camera, rect, p);
+                zoom_point(doc.dimension(), o, d, reach, water)
+            };
+            crate::path_3d::pointer(ui, &response, self.sight(rect), doc, tools, &land, &mut self.feedback)
+        } else {
+            Default::default()
+        };
+        let (orbit, pan) = (orbit && !taken.drag, pan && !taken.drag);
         let (now, dt) = ui.input(|i| (i.time, i.stable_dt.clamp(1.0 / 240.0, 0.1)));
         // Reduce motion (Settings ▸ Accessibility): no coasting, no easing,
         // looking somewhere goes straight there.
@@ -7900,7 +7932,7 @@ impl View3d {
             if scroll != 0.0 {
                 self.fly_speed = (self.fly_speed * (scroll * 0.004).exp()).clamp(FLY_SLOWEST, FLY_FASTEST);
             }
-        } else if response.hovered() && input {
+        } else if response.hovered() && input && !taken.wheel {
             let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y + i.smooth_scroll_delta.x));
             let far = (extent * 3.0).max(30000.0);
             if sculpting && command && zoom != 1.0 {
@@ -8199,12 +8231,15 @@ impl View3d {
             BUILD_BUDGET
         };
         // (Steering the Render's path tracer only, nothing to build.)
+        // (With the path being laid out, where there is one.)
+        tools.path_preview.swap(doc);
         if draw && self.build_tiles(doc, budget, &mut renderer, ui.ctx()) {
             ui.ctx().request_repaint();
         }
         if draw && self.update_near(doc, &mut renderer, budget.is_zero(), ui.ctx()) {
             ui.ctx().request_repaint();
         }
+        tools.path_preview.swap(doc);
 
         // ---- render ----------------------------------------------------------
         drop(section);
@@ -8421,6 +8456,14 @@ impl View3d {
         }
         if inside {
             vignette(&painter, rect);
+        }
+        if paths {
+            let sight = self.sight(rect);
+            #[cfg(test)]
+            {
+                self.seen = Some(sight);
+            }
+            crate::path_3d::draw(ui, &response, sight, doc, tools, &mut self.feedback);
         }
         if let Some(err) = &self.error {
             painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(13.0), pal.danger);

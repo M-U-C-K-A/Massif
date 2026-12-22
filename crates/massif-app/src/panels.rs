@@ -194,7 +194,7 @@ pub fn sculpt_toolbar(ui: &mut Ui, tools: &mut ToolState, library: &mut BrushLib
         ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
         ui.spacing_mut().interact_size.y = 22.0;
         let name = crate::i18n::tr_name(tools.tool.label());
-        crate::cards::tool(tool_tag(ui, tools.tool, name, use3d != Use3d::MapOnly), tools.tool);
+        crate::cards::tool(tool_tag(ui, tools.tool, name, use3d != Use3d::MapOnly || tools.tool == Tool::Road), tools.tool);
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -239,6 +239,7 @@ pub fn sculpt_toolbar(ui: &mut Ui, tools: &mut ToolState, library: &mut BrushLib
             ui.label(RichText::new(what).size(12.0)).on_hover_text(tr!("Pick it in Terrain or Blocks"));
         }
         let hint = match use3d {
+            Use3d::MapOnly if tools.tool == Tool::Road => std::borrow::Cow::Borrowed(tr!("Click: add a point · drag a point or the path: move it, curve it · wheel over a point: its bend · drag elsewhere: turn")),
             Use3d::MapOnly => tr!("{name} works on the map: here the left button turns the view, the right one moves it", name).into(),
             _ if tools.sculpt.player => std::borrow::Cow::Borrowed(tr!("The keys and buttons: along the bottom of the view")),
             Use3d::Paint if tools.unpaint == crate::tools::Unpaint::MapTerrain => tr!("Left: paint · right: back to the map's terrain · Shift+drag: move · Alt+drag: turn · ⌘+wheel: size · Alt+wheel: fly to the point").into(),
@@ -529,7 +530,7 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
                 hint(ui, tr!("Repaints the land it flattens with the terrain its new height calls for."));
             }
         }
-        Tool::Road => crate::road_draft::settings(ui, tools, doc),
+        Tool::Road => crate::path_draft::settings(ui, tools, doc, blocks),
         Tool::Roughen => {
             slider_row(ui, tr!("Amplitude"), |ui| ui.add(crate::widgets::Field::new(&mut tools.roughness, 0.5..=40.0).suffix(tr!(" blocks"))));
         }

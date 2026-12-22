@@ -201,14 +201,15 @@ pub fn tool_card(tool: Tool) -> Card<'static> {
             Some(Demo::Roughen),
         ),
         Tool::Road => card(
-            tr!("Lays out a road: graded into the land, its sides eased, its surface painted, bridged over water."),
+            tr!("Lays out a path in a style: its blocks, edges, lamps and bridges, graded into the land, shown before it is built."),
             vec![
                 (tr!("Click"), tr!("Add a point")),
-                (tr!("Drag"), tr!("Move a point, or the road to add one")),
+                (tr!("Drag"), tr!("Move a point, or pull the path to curve it")),
+                (tr!("Wheel"), tr!("Over a point: rounder or sharper")),
                 (tr!("Right-click"), tr!("Take a point off")),
                 (tr!("Enter"), tr!("Build it")),
             ],
-            Some(tr!("Its width, banks, steepest slope and surface are in its settings.")),
+            Some(tr!("On the map and in the 3D views. Its style, width, curves and lights are in its settings.")),
             Some(Demo::Road),
         ),
         Tool::PaintTerrain => card(

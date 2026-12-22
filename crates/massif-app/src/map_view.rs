@@ -1640,7 +1640,14 @@ impl MapView {
             } else {
                 self.turn = 0.0;
                 let (zoom_delta, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
-                if zoom_delta != 1.0 {
+                let bent = tools.tool == Tool::Road && {
+                    let screen = |q: (f32, f32), _: f32| Some(self.to_screen(canvas, q.0 as f64, q.1 as f64));
+                    let width = tools.road.width * self.zoom;
+                    crate::path_draft::wheel(doc, tools, p, &screen, width, ui, response.id)
+                };
+                if bent {
+                    // The point under the pointer bends.
+                } else if zoom_delta != 1.0 {
                     self.goal = None;
                     self.zoom_at(canvas, p, zoom_delta);
                 } else if scroll != Vec2::ZERO {
@@ -1744,8 +1751,9 @@ impl MapView {
                 }
             } else if tools.tool == Tool::Road {
                 if let Some(p) = pointer {
-                    let screen = |q: (f32, f32)| self.to_screen(canvas, q.0 as f64, q.1 as f64);
-                    *feedback = crate::road_draft::press(doc, tools, (x as f32, z as f32), p, secondary, &screen, self.zoom).or(feedback.take());
+                    let screen = |q: (f32, f32), _: f32| Some(self.to_screen(canvas, q.0 as f64, q.1 as f64));
+                    let width = tools.road.width * self.zoom;
+                    crate::path_draft::press(doc, tools, Some((x as f32, z as f32)), p, secondary, &screen, width, response.id);
                 }
             } else if tools.tool == Tool::River {
                 let at = (x as f32, z as f32);
@@ -1992,7 +2000,7 @@ impl MapView {
             *feedback = Some(msg);
         }
         if tools.tool == Tool::Road
-            && let Some(msg) = crate::road_draft::follow(doc, tools, world_pointer.map(|(x, z)| (x as f32, z as f32)), down[0], ui)
+            && let Some(msg) = crate::path_draft::follow(doc, tools, world_pointer.map(|(x, z)| (x as f32, z as f32)), down[0], ui, response.id)
         {
             *feedback = Some(msg);
         }
@@ -2295,7 +2303,7 @@ impl MapView {
                 }
                 self.last_view = (self.center, self.zoom);
                 let budget = Duration::from_millis(if crate::map_render::moved_lately(ui.ctx()) { 5 } else { 12 });
-                let more = cache.update(ui.ctx(), dim, &doc.world.registry, doc.world.meta.sea_level as f32, style, &keys, budget);
+                let more = cache.update(ui.ctx(), tools.path_preview.world(doc).map_or(dim, |w| &w.dims[doc.dim]), &doc.world.registry, doc.world.meta.sea_level as f32, style, &keys, budget);
                 if more {
                     ui.ctx().request_repaint();
                 }
@@ -2562,9 +2570,9 @@ impl MapView {
             crate::curve_draft::draw(ui, &painter, canvas, response.id, &screen, self.zoom, hover, doc, tools, feedback);
         }
         if tools.tool == Tool::Road {
-            let screen = |q: (f32, f32)| self.to_screen(canvas, q.0 as f64, q.1 as f64);
+            let screen = |q: (f32, f32), _: f32| Some(self.to_screen(canvas, q.0 as f64, q.1 as f64));
             let hover = pointer.filter(|_| response.hovered());
-            crate::road_draft::draw(ui, &painter, canvas, response.id, &screen, self.zoom, hover, doc, tools, feedback);
+            crate::path_draft::draw(ui, &painter, canvas, response.id, &screen, Some(self.zoom), hover, doc, tools, feedback);
         }
         if tools.tool == Tool::River && tools.river_draft.is_some() {
             self.river_bar(ui, &painter, canvas, response.id, doc, tools, feedback);

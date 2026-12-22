@@ -197,7 +197,7 @@ impl Tool {
             Tool::Flatten => tr!("Flatten"),
             Tool::SetHeight => tr!("Set height"),
             Tool::Roughen => tr!("Roughen"),
-            Tool::Road => tr!("Road"),
+            Tool::Road => tr!("Path"),
             Tool::PaintTerrain => tr!("Paint terrain"),
             Tool::Gradient => tr!("Gradient brush"),
             Tool::PaintBiome => tr!("Paint biome"),
@@ -324,7 +324,7 @@ impl Tool {
             Tool::Flatten => tr!("Flatten to the height where the stroke starts."),
             Tool::SetHeight => tr!("Set the ground to the target height."),
             Tool::Roughen => tr!("Roughen the ground. Right button: smoother."),
-            Tool::Road => tr!("Click points: a road runs through them. Enter builds it."),
+            Tool::Road => tr!("Click points: a path runs through them. Enter builds it."),
             Tool::PaintTerrain => {
                 tr!("Paint a terrain, or several mixed by a noise. Right button: back to the map's own terrain, or to the one the height calls for (below).")
             }
@@ -740,12 +740,15 @@ pub struct ToolState {
     #[serde(skip)]
     pub river_note: Option<String>,
     /// How roads are built, and the road being laid out.
-    pub road: crate::road_draft::RoadSettings,
+    pub road: crate::path_draft::RoadSettings,
     #[serde(skip)]
-    pub road_draft: Option<crate::road_draft::RoadDraft>,
+    pub road_draft: Option<crate::path_draft::RoadDraft>,
     /// What the last road built.
     #[serde(skip)]
     pub road_note: Option<String>,
+    /// The path being laid out, as it will be built.
+    #[serde(skip)]
+    pub path_preview: crate::path_preview::Preview,
     /// What the last import of objects read.
     #[serde(skip)]
     pub objects_note: Option<String>,
@@ -1558,6 +1561,7 @@ impl Default for ToolState {
             road: Default::default(),
             road_draft: None,
             road_note: None,
+            path_preview: Default::default(),
             objects_note: None,
             pattern: PatternSettings::default(),
             gradient: Default::default(),
