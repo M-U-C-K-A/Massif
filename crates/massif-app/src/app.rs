@@ -5102,9 +5102,7 @@ impl MassifApp {
                             let mut edit = self.doc.history.edit(&mut self.doc.world, 0);
                             for r in &remove {
                                 if let Some(k) = edit.dim().structures.iter().position(|s| s.id == *r) {
-                                    let ground = edit.dim().structures[k].ground.clone();
-                                    massif_core::structures::restore_ground(&mut edit, &ground);
-                                    edit.structures_mut().remove(k);
+                                    massif_core::structures::take_away(&mut edit, k);
                                 }
                             }
                             crate::structure_tool::apply_placed(&mut edit, &mut built, replace);
@@ -7082,8 +7080,9 @@ impl MassifApp {
             self.tools.structure.rt.ensure_library(ctx, self.settings.minecraft_jar.clone(), self.settings.mod_jars.clone());
             if let Some((recipe, replace, lib)) = self.tools.structure.rt.take_pending() {
                 let snapshot = self.doc.world.snapshot();
-                let id = massif_core::structures::next_id(&self.doc.dimension().structures);
-                let old = replace.and_then(|r| self.doc.dimension().structures.iter().find(|s| s.id == r)).map(|s| s.ground.clone()).unwrap_or_default();
+                let list = &self.doc.dimension().structures;
+                let id = massif_core::structures::next_id(list);
+                let old = replace.and_then(|r| list.iter().position(|s| s.id == r)).map(|k| massif_core::structures::ground_back(list, k)).unwrap_or_default();
                 match (crate::structure_tool::request_of(&recipe, id), lib) {
                     (Some(req), Some(lib)) => self.jobs.push(Job::structure(ctx, snapshot, self.doc.dim, lib, req, replace, old, recipe).on(self.doc.generation)),
                     (None, _) if matches!(recipe, massif_structures::placed::Recipe::Schematic { .. }) => {
@@ -7130,9 +7129,10 @@ impl MassifApp {
                     Some(t) => {
                         if let Some(job) = self.tools.village.rt.take_pending() {
                             let snapshot = self.doc.world.snapshot();
-                            let id = massif_core::structures::next_id(&self.doc.dimension().structures);
+                            let list = &self.doc.dimension().structures;
+                            let id = massif_core::structures::next_id(list);
                             let replaced: Vec<u32> = job.replace.into_iter().chain(job.parts.iter().filter_map(|p| p.replace)).collect();
-                            let old: Vec<(i32, i32, f32)> = self.doc.dimension().structures.iter().filter(|s| replaced.contains(&s.id)).flat_map(|s| s.ground.iter().copied()).collect();
+                            let old: Vec<(i32, i32, f32)> = (0..list.len()).filter(|&k| replaced.contains(&list[k].id)).flat_map(|k| massif_core::structures::ground_back(list, k)).collect();
                             self.jobs.push(Job::village(ctx, snapshot, self.doc.dim, lib, t, job, old, id).on(self.doc.generation));
                         }
                     }

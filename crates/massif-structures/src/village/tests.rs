@@ -73,6 +73,19 @@ fn request<'a>(theme: &'a Theme, rect: BlockRect, inside: &'a (dyn Fn(i32, i32) 
     Request { theme, rect, inside, seed: 3, params, id: 1 }
 }
 
+/// The same request builds the same village, to the byte: else, which part
+/// of it is another.
+fn built_the_same(what: &str, first: &Built, again: &Built) {
+    let (a, b) = (&first.structure, &again.structure);
+    let other = a.palette.iter().zip(&b.palette).find(|(a, b)| a != b);
+    assert!(other.is_none() && a.palette.len() == b.palette.len(), "{what} built again: its blocks laid in another order, {other:?}");
+    assert!(a.sections == b.sections, "{what} built again: other blocks");
+    assert!(a.block_entities == b.block_entities, "{what} built again: other block entities");
+    assert!(a.entities == b.entities, "{what} built again: other villagers");
+    assert!(a == b, "{what} built again: another structure");
+    assert!(first.heights == again.heights && first.land == again.land, "{what} built again: other land");
+}
+
 /// Every placement's box inside the area, none over another.
 fn apart(placed: &[&buildings::Placement], area: &Area) {
     for (i, a) in placed.iter().enumerate() {
@@ -619,7 +632,7 @@ fn counts_asked_for_are_built() {
 }
 
 /// Each enclosure runs round the village in its own blocks: fences joined
-/// along their run, gates where the roads cross.
+/// along their run, gates where the roads cross; built again, the same.
 #[test]
 fn every_enclosure_runs_round_the_village() {
     use super::walls::Enclosure;
@@ -631,6 +644,7 @@ fn every_enclosure_runs_round_the_village() {
         assert_eq!(Enclosure::parse(e.name()), Some(e));
         let req = request(&th, rect, &inside, Params { walls: true, enclosure: e, ..Params::default() });
         let built = build(None, &flat(), &req).unwrap();
+        built_the_same(e.name(), &built, &build(None, &flat(), &req).unwrap());
         let s = &built.structure;
         let has = |part: &str| s.palette.iter().any(|p| p.contains(part));
         // The block of its plain run.
@@ -1053,6 +1067,100 @@ fn the_medieval_square_is_paved_and_its_houses_have_gardens() {
     }
     assert!(has("minecraft:poppy") || has("minecraft:dandelion") || has("minecraft:cornflower"), "flower beds");
     assert!(has("minecraft:oak_leaves[distance=1,persistent=true"), "bushes");
+}
+
+/// Nothing of village `s` is in the columns of `paths` but high over them:
+/// more than three blocks over the topmost of those `laid` has there, or
+/// over the land at 70 that shows between two stones.
+fn off_the_paths(s: &massif_core::structures::Structure, paths: &Paths, laid: &massif_core::world::World) {
+    let mut tops: HashMap<(i32, i32), i32> = HashMap::new();
+    for (c, (y, _)) in laid.dims[0].structures.iter().flat_map(|p| p.tops()) {
+        let top = tops.entry(c).or_insert(y);
+        *top = y.max(*top);
+    }
+    for sec in &s.sections {
+        for &(i, k) in &sec.blocks {
+            let [x, y, z] = sec.block(i);
+            assert!(!paths.has((x, z)) || y > tops.get(&(x, z)).copied().unwrap_or(69) + 3, "{} at {x}, {y}, {z}, on a path", s.palette[k as usize]);
+        }
+    }
+}
+
+/// A Medieval village over two paths of the Path tool, the land showing
+/// between the stones of one: it leaves both as they lie. Nothing of it
+/// stands in their columns, nor is the land there moved, or said to be
+/// wild; no house is in their way or against a lamp; its lanes come out on
+/// them; and built again, it is the same.
+#[test]
+fn a_village_goes_round_the_paths_across_it() {
+    use super::plan::Plan;
+    use super::roads::RoadKind;
+    use crate::ground::{MapGround, tests::crossed};
+    let t = Temp::new("crossed");
+    let root = super::medieval::write_medieval_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let rect = BlockRect::new(0, 0, 240, 240);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mark = massif_core::settlements::Mark { step: "square".into(), shape: massif_core::settlements::Shape::Point([120, 120]) };
+    let plan: Plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
+    let req = request(th, rect, &inside, Params { density: 0.7, plan: Some(Box::new(plan)), ..Params::default() });
+    let (bare, laid) = (crossed(&[]), crossed(&[("town", [(4.0, 92.0), (250.0, 100.0)]), ("japanese", [(88.0, 4.0), (84.0, 250.0)])]));
+    let ground = MapGround::new(&laid, 0);
+    let (st, _) = stages(None, &ground, &req).unwrap();
+    let paths = &st.area.paths;
+    // (Without them it takes their place.)
+    let taken = build(None, &MapGround::new(&bare, 0), &req).unwrap().structure.tops().into_keys().filter(|c| paths.has(*c)).count();
+    assert!(taken > 200, "{taken} columns of theirs in a village without them");
+    let built = build(None, &ground, &req).unwrap();
+    let s = &built.structure;
+    off_the_paths(s, paths, &laid);
+    let theirs = |q: &[i32; 3]| !built.land.contains(q) && st.buildings.placed.iter().chain(&st.props.placed).any(|p| (0..3).all(|k| (p.min[k]..=p.max[k]).contains(&q[k])));
+    let loose: Vec<[i32; 3]> = super::land::tests::Laid::new(&built, &ground).loose().into_iter().filter(|q| !theirs(q)).collect();
+    assert!(loose.is_empty(), "branches cut off by a path: {loose:?}");
+    assert!(built.heights.keys().all(|c| !paths.has(*c)), "the land under a path moved");
+    let wild = s.wild_in(rect);
+    assert!(wild.contains(&true), "no ground left wild");
+    assert!(paths.ways().chain(paths.stands()).filter(|c| rect.contains(c.0, c.1)).all(|c| !wild[(c.1 * rect.width() + c.0) as usize]), "a path on ground left wild");
+    assert!(st.buildings.placed.len() > 8, "{} buildings", st.buildings.placed.len());
+    for p in st.buildings.placed.iter().chain(&st.props.placed) {
+        assert!(!paths.under(p.min, p.max), "a {} at {:?} on a path", p.kind, p.min);
+    }
+    assert!(st.props.builtin.iter().all(|b| !paths.has((b.at[0], b.at[2]))), "a lamp or a bench on a path");
+    // From the square, one walks along its lanes to both.
+    let cells = st.roads.cells(&st.area);
+    let from = *cells.iter().filter(|c| *c.1 == RoadKind::Square).map(|c| c.0).min().expect("a square");
+    let (mut seen, mut todo) = (HashSet::from([from]), vec![from]);
+    while let Some((x, z)) = todo.pop() {
+        todo.extend([(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)].into_iter().filter(|q| cells.contains_key(q) && seen.insert(*q)));
+    }
+    let (ways, walked) = (paths.ways().filter(|c| cells.contains_key(c)).count(), paths.ways().filter(|c| seen.contains(c)).count());
+    assert!(ways > 1000 && walked * 10 > ways * 9, "{walked} of {ways} columns of path reached from the square");
+    built_the_same("A village round two paths", &built, &build(None, &ground, &req).unwrap());
+}
+
+/// The houses of the game's villages keep off a path of the Path tool, and
+/// their streets run on to it.
+#[test]
+fn the_houses_of_the_game_s_villages_keep_off_a_path() {
+    use crate::ground::{MapGround, tests::crossed};
+    let lib = crate::testing::village();
+    let mut theme = built_in().remove(0);
+    theme.vanilla = Some("village_plains".into());
+    let rect = BlockRect::new(0, 0, 250, 250);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mut streets = 0;
+    for z in [112.0, 124.0, 136.0] {
+        let laid = crossed(&[("town", [(4.0, z), (246.0, z)])]);
+        let ground = MapGround::new(&laid, 0);
+        let paths = Paths::of(&ground, rect);
+        let req = Request { theme: &theme, rect, inside: &inside, seed: 9, params: Params { density: 1.0, ..Params::default() }, id: 1 };
+        let s = build(Some(&lib), &ground, &req).unwrap().structure;
+        assert!(s.pieces.iter().any(|p| p.template == "t:house"), "no house");
+        assert!(s.pieces.iter().filter(|p| p.template == "t:house").all(|p| !paths.under(p.min, p.max)), "a house on the path at z {z}");
+        streets += s.pieces.iter().filter(|p| p.template == "t:street" && paths.under(p.min, p.max)).count();
+        off_the_paths(&s, &paths, &laid);
+    }
+    assert!(streets > 0, "no street met the path");
 }
 
 /// Stony wooded hills, as the user's maps are: rolling slopes of up to

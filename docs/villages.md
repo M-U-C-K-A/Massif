@@ -277,16 +277,27 @@ roads leave, each thing where it has a cause:
   the game has no crop that stands in water.
 - **The ground between**: worn to the earth by the doors and where people
   cut across from one to another, grown over along the walls and fences,
-  flowers in drifts; trees where they have room, no branch over a house
-  (the Japanese pack's cherries along its main lane and round its temple),
-  small copses farther out; against the walls what a house keeps outside.
-  All of it thins out away from the houses and stays inside the Area.
+  flowers in drifts; trees where they have room, no branch over a house or
+  a path (the Japanese pack's cherries along its main lane and round its
+  temple), small copses farther out; against the walls what a house keeps
+  outside. All of it thins out away from the houses and stays inside the
+  Area.
 
 What is planted holds in the game: farmland has water within four blocks,
 in the open or under a dark slab full of water that the crop hides, and no
 pond, paddy or ditch runs out. A pack says what its land is like (see
 [Village packs](village-packs.md)). A village built before keeps the land it
 has until it is built again.
+
+A village keeps the paths of the **Path** tool that cross it, each time it
+is built: their blocks, what stands beside them and the land they lie on. Its
+houses, gardens, fields and trees go round them, its walls leave them a gate,
+and its lanes join them where they meet. (Of the villages of the game's
+themes, the houses keep off a path and the streets run up to it.) Lay a path
+before the village to have it run through whole: one laid across a village
+already built stops at its lanes, its gardens and its fields, and those gaps
+stay when the village is built again. A road of the **Painted ground** style
+is paint on the land, and a village lies over it.
 
 ## The Building Designer
 

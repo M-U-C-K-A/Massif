@@ -1015,6 +1015,7 @@ pub fn structure_of(id: u32, name: &str, owner: Item, blocks: &[([i32; 3], &str)
         ground: Vec::new(),
         owner: Some(owner),
         wild: Vec::new(),
+        way: Vec::new(),
     };
     s.finish();
     s

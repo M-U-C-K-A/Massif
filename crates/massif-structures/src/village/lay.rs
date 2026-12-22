@@ -12,7 +12,7 @@ use super::walls::{Enclosure, Walls};
 use super::{Params, RoadType, Side, Theme, height};
 use crate::build::{self, Builder};
 use crate::geom::place;
-use crate::ground::Ground;
+use crate::ground::{Ground, Paths};
 use crate::library::Library;
 use crate::nbt::Compound;
 use crate::rng::Rng;
@@ -254,8 +254,8 @@ fn enclosure_state(id: &str, beside: [Option<&str>; 4], along_x: bool, beam: boo
 
 /// A fence, hedge or low wall along the walls' line, as `style` makes it:
 /// each column on the land, gates where the roads cross, nothing over
-/// water.
-fn lay_enclosure(b: &mut Builder, ground: &dyn Ground, style: Enclosure, walls: &Walls, seed: u64) {
+/// water nor on `paths`.
+fn lay_enclosure(b: &mut Builder, ground: &dyn Ground, style: Enclosure, walls: &Walls, paths: &Paths, seed: u64) {
     let line = four_connected(&walls.line);
     let on: std::collections::HashSet<(i32, i32)> = line.iter().map(|p| (p[0], p[1])).collect();
     let mut cols: HashMap<(i32, i32), (i32, Vec<&'static str>, bool)> = HashMap::new();
@@ -267,14 +267,22 @@ fn lay_enclosure(b: &mut Builder, ground: &dyn Ground, style: Enclosure, walls: 
         let gate = walls.in_gate(x, z);
         let edge = !gate && [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|d| on.contains(&(x + d[0], z + d[1])) && walls.in_gate(x + d[0], z + d[1]));
         let r = Rng::at(seed ^ 0x656e_636c, [x, 0, z]).next_u64() as u32;
-        cols.insert((x, z), (base, style.column(k, r, gate, edge), gate));
+        let mut col = style.column(k, r, gate, edge);
+        if paths.has((x, z)) {
+            // (An arch over the way stays.)
+            col.iter_mut().take(3).for_each(|id| *id = "");
+        }
+        cols.insert((x, z), (base, col, gate));
     }
     let at = |x: i32, y: i32, z: i32| -> Option<&'static str> {
         let (base, col, _) = cols.get(&(x, z))?;
         let i = usize::try_from(y - base).ok()?;
         col.get(i).copied().filter(|s| !s.is_empty())
     };
-    for (&(x, z), (base, col, gate)) in &cols {
+    let mut order: Vec<(i32, i32)> = cols.keys().copied().collect();
+    order.sort_unstable();
+    for (x, z) in order {
+        let (base, col, gate) = &cols[&(x, z)];
         let along_x = on.contains(&(x + 1, z)) || on.contains(&(x - 1, z));
         for (i, id) in col.iter().enumerate() {
             if id.is_empty() {
@@ -468,6 +476,10 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
             heights.entry(*k).or_insert(*v);
         }
     }
+    // The paths of the Path tool across it stay as they are, blocks and
+    // land: nothing of it below is laid in their place.
+    let paths = &stages.area.paths;
+    heights.retain(|c, _| !paths.has(*c));
     let adapted = Adapted { inner: ground, heights };
     let mut b = Builder::new(&adapted, seed);
     let mut plans = Plans { source: plans, failed: Default::default() };
@@ -510,6 +522,9 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
     let landed = params.plan.is_some() && theme.vanilla.is_none() && theme.land.is_some();
     let mut spills: Vec<(i32, i32)> = Vec::new();
     for &((x, z), kind) in &inside {
+        if paths.has((x, z)) {
+            continue;
+        }
         // (The land levelled round a building, grass or earth, takes the
         // road over it: its door's path reaches it.)
         let ground_top = |s: &str| ["minecraft:grass_block", "minecraft:dirt", "minecraft:coarse_dirt", "minecraft:podzol"].iter().any(|g| s.starts_with(g));
@@ -656,7 +671,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         if params.enclosure == Enclosure::Ramparts {
             lay_walls(&mut b, &adapted, theme, w, &mut plans, &mut unknown);
         } else {
-            lay_enclosure(&mut b, &adapted, params.enclosure, w, seed);
+            lay_enclosure(&mut b, &adapted, params.enclosure, w, paths, seed);
         }
     }
     // Its gardens, its fields and the ground between, round all that.
@@ -666,12 +681,16 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         let empty: Vec<[i32; 3]> = stages.buildings.placed.iter().chain(&stages.props.placed).flat_map(|p| (p.min[1]..=p.max[1]).flat_map(move |y| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| [x, y, z])))).filter(|q| b.get(*q).is_none()).collect();
         let mut kept = stages.walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
         kept.extend(stages.props.builtin.iter().map(|b| (b.at[0], b.at[2])));
+        kept.extend(paths.stands());
         let v = super::land::Village { area: &stages.area, placed: &stages.buildings.placed, props: &stages.props.placed, roads: &road, kept: &kept, theme, density: params.density, seed };
         wild = super::land::lay(&mut b, &adapted, &v, &stages.land, theme.land.as_ref().expect("landed"));
         land = empty.into_iter().filter(|q| b.get(*q).is_some()).collect();
     }
     let name = if theme.pack.is_empty() { format!("{} village", theme.name) } else { theme.name.clone() };
     let mut s = b.finish(id, &name, "", true, lib.map_or(0, |l| l.data_version()));
+    // (What is not laid column by column: a wall, a branch, a building moved
+    // there by hand, a piece of the game's.)
+    paths.clear(&mut s);
     if s.sections.is_empty() {
         return Err("nothing could be built there: too steep, too wet, or too small".into());
     }

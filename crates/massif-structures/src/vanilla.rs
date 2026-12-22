@@ -200,6 +200,10 @@ impl Ground for Adapted<'_> {
             None => self.inner.block(x, y, z),
         }
     }
+
+    fn structures(&self) -> &[Arc<Structure>] {
+        self.inner.structures()
+    }
 }
 
 /// How the game fits a structure into the land around it.

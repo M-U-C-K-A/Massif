@@ -52,6 +52,7 @@ fn house_at(id: u32, blocks: &[([i32; 3], String)], turn: u8, cx: i32, cz: i32, 
         ground: Vec::new(),
         owner: None,
         wild: Vec::new(),
+        way: Vec::new(),
     };
     st.finish();
     st

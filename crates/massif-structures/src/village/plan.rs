@@ -470,7 +470,8 @@ pub fn centre_door(c: [i32; 2], side: super::Side, sides: &[super::Side], square
 }
 
 /// Keep the relative arrangement and try the other rotations when an
-/// actual footprint would be in a pond, over a stroke or out of bounds.
+/// actual footprint would be in a pond, over a stroke or a path of the
+/// Path tool, or out of bounds.
 /// Ties favour the pack's seeded choice. The fitter still checks slope,
 /// neighbours, walls and the final variant before building.
 pub fn fit_centre(ground: &dyn Ground, area: &Area, theme: &super::pack::Theme, roads: &Roads, c: [i32; 2], mut sides: Vec<(String, super::Side)>) -> Vec<(String, super::Side)> {
@@ -488,7 +489,7 @@ pub fn fit_centre(ground: &dyn Ground, area: &Area, theme: &super::pack::Theme, 
             let door = centre_door(c, *side, &all, theme.square_width());
             t.variants.iter().any(|v| {
                 let b = super::buildings::fit(v, door, 0, side.opposite()).2;
-                (b.min[2]..=b.max[2]).all(|z| (b.min[0]..=b.max[0]).all(|x| area.contains(x, z) && !fixed.contains_key(&(x, z)) && !super::height(ground, x, z).1))
+                !area.paths.under(b.min, b.max) && (b.min[2]..=b.max[2]).all(|z| (b.min[0]..=b.max[0]).all(|x| area.contains(x, z) && !fixed.contains_key(&(x, z)) && !super::height(ground, x, z).1))
             })
         }).count();
         if fits == sides.len() {
@@ -614,7 +615,7 @@ pub fn organic(ground: &dyn Ground, area: &Area, blocked: &Cells, centre: [i32; 
 
 /// The walls drawn: the line through the points clicked round, closed, a
 /// tower at each, a gate at each gate drawn near the line and wherever a
-/// main road or a lane drawn crosses it.
+/// main road, a lane drawn or a path of the Path tool crosses it.
 pub fn walls(area: &Area, roads: &Roads, plan: &Plan) -> Option<Walls> {
     if plan.walls.len() < 3 {
         return None;
@@ -643,7 +644,7 @@ pub fn walls(area: &Area, roads: &Roads, plan: &Plan) -> Option<Walls> {
     let lanes: HashSet<(i32, i32)> = plan.drawn(area, 3, 3).1.into_iter().flatten().map(|p| (p[0], p[1])).collect();
     for p in &line {
         let lane = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| lanes.contains(&(p[0] + dx, p[1] + dz)));
-        if main.contains(&(p[0], p[1])) || lane {
+        if main.contains(&(p[0], p[1])) || lane || area.paths.is_way((p[0], p[1])) {
             add(*p, &mut gates);
         }
     }

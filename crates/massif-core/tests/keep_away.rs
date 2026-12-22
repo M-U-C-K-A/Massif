@@ -52,6 +52,7 @@ fn structure(blocks: &[(i32, i32, i32, &str)]) -> Structure {
         ground: Vec::new(),
         owner: None,
         wild: Vec::new(),
+        way: Vec::new(),
     }
 }
 

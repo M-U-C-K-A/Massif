@@ -520,19 +520,14 @@ pub fn paste(tools: &mut ToolState, recipe: Recipe, at: Option<(f64, f64)>) -> F
     Some(tr!("Pasting it…").to_owned())
 }
 
-/// Take away structure `id`, the land it levelled given back, as one step
-/// to undo.
+/// Take away structure `id`, the land it levelled given back (but where a
+/// path stands on it), as one step to undo.
 pub fn remove(doc: &mut Document, tools: &mut ToolState, id: u32) -> Feedback {
     let dim = doc.dim;
     let found = doc.world.dims[dim].structures.iter().position(|s| s.id == id)?;
-    let s = doc.world.dims[dim].structures[found].clone();
-    let shown = crate::i18n::tr_name(&s.name).to_owned();
+    let shown = crate::i18n::tr_name(&doc.world.dims[dim].structures[found].name).to_owned();
     doc.history.begin(tr!("Remove {name}", name = shown.clone()), dim);
-    {
-        let mut edit = doc.history.edit(&mut doc.world, 0);
-        massif_core::structures::restore_ground(&mut edit, &s.ground);
-        edit.structures_mut().remove(found);
-    }
+    massif_core::structures::take_away(&mut doc.history.edit(&mut doc.world, 0), found);
     doc.commit();
     if tools.structure.selected == Some(id) {
         tools.structure.selected = None;
@@ -659,15 +654,14 @@ pub fn release(doc: &Document, tools: &mut ToolState) -> Feedback {
 }
 
 /// Place `built` in the map as one edit: the structure it takes the place
-/// of (`replace`) gone with the land it levelled given back, the land
-/// under `built` levelled, its heights before kept with it.
+/// of (`replace`) gone with the land it levelled given back (but where a
+/// path stands on it), the land under `built` levelled, its heights before
+/// kept with it.
 pub fn apply_placed(edit: &mut massif_core::history::Edit, built: &mut vanilla::Built, replace: Option<u32>) {
     if let Some(r) = replace
         && let Some(k) = edit.dim().structures.iter().position(|s| s.id == r)
     {
-        let old = edit.dim().structures[k].clone();
-        massif_core::structures::restore_ground(edit, &old.ground);
-        edit.structures_mut().remove(k);
+        massif_core::structures::take_away(edit, k);
     }
     built.structure.ground = massif_core::structures::heights_before(edit.dim(), &built.heights);
     vanilla::apply(edit, built);

@@ -383,7 +383,7 @@ pub fn round_buildings(area: &Area, roads: &Roads, boxes: &[([i32; 2], [i32; 2])
 }
 
 /// Walls `inset` blocks inside the hull of `samples`, gates where main
-/// roads cross.
+/// roads and paths of the Path tool cross.
 fn around(area: &Area, roads: &Roads, samples: &[[i32; 2]], inset: i32) -> Walls {
     let mean = samples.iter().fold((0i64, 0i64), |a, p| (a.0 + p[0] as i64, a.1 + p[1] as i64));
     let n = samples.len().max(1) as i64;
@@ -411,7 +411,8 @@ fn around(area: &Area, roads: &Roads, samples: &[[i32; 2]], inset: i32) -> Walls
     // A gate where a main road crosses: on the line, and on both sides of
     // it (a road beside the wall is no way through).
     let cells = roads.cells(area);
-    let main = |x: i32, z: i32| (-1..=1).any(|d| cells.get(&(x + d, z)) == Some(&RoadKind::Main) || cells.get(&(x, z + d)) == Some(&RoadKind::Main));
+    let road = |x: i32, z: i32| cells.get(&(x, z)) == Some(&RoadKind::Main) || area.paths.is_way((x, z));
+    let main = |x: i32, z: i32| (-1..=1).any(|d| road(x + d, z) || road(x, z + d));
     let mut gates: Vec<[i32; 2]> = Vec::new();
     for &[x, z] in &line {
         if !main(x, z) {

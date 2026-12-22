@@ -288,7 +288,7 @@ fn standing(dim: &Dimension, near: &Near) -> Standing {
         if !near.tiles.keys().any(|t| !t.rect().intersect(&r).is_empty()) {
             continue;
         }
-        let path = s.pieces.iter().any(|p| p.template == WAY);
+        let path = s.is_path();
         let mut boxes: HashSet<Cell> = HashSet::new();
         for (i, p) in s.pieces.iter().enumerate().filter(|(_, p)| p.template == BESIDE) {
             out.beside.push((n, i));
@@ -502,6 +502,20 @@ impl Layer<'_> {
             self.pieces.push(piece(BESIDE, lo, hi));
         }
     }
+}
+
+/// Columns in rows along x: the first one's x and z, and how many.
+fn rows(cells: impl Iterator<Item = Cell>) -> Vec<[i32; 3]> {
+    let mut cells: Vec<Cell> = cells.collect();
+    cells.sort_unstable_by_key(|c| (c.1, c.0));
+    let mut out: Vec<[i32; 3]> = Vec::new();
+    for (x, z) in cells {
+        match out.last_mut() {
+            Some(r) if r[1] == z && r[0] + r[2] == x => r[2] += 1,
+            _ => out.push([x, z, 1]),
+        }
+    }
+    out
 }
 
 fn piece(template: &str, min: [i32; 3], max: [i32; 3]) -> Piece {
@@ -899,6 +913,7 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
     let mut s = structure(id, &format!("{} path", if spec.style.name.is_empty() { "Custom" } else { &spec.style.name }), spec.seed, blocks);
     s.pieces = pieces;
     s.ground = ground;
+    s.way = rows(way.into_keys());
     dress(&mut s);
     let list = edit.structures_mut();
     let mut gone: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -969,6 +984,7 @@ fn structure(id: u32, name: &str, seed: u64, blocks: BTreeMap<[i32; 3], String>)
         ground: Vec::new(),
         owner: None,
         wild: Vec::new(),
+        way: Vec::new(),
     };
     s.finish();
     s
@@ -1386,7 +1402,7 @@ mod tests {
 
     /// Every style is laid over a hill and a lake; no block floats, nothing
     /// stands on the way nor in the water, and it is walked end to end
-    /// without a jump.
+    /// without a jump. It keeps which columns are its way.
     #[test]
     fn every_style_sits_on_the_land() {
         for st in styles() {
@@ -1396,6 +1412,7 @@ mod tests {
             sp.width = st.width;
             let (plan, r) = lay(&mut w, &ROUTE, &sp);
             assert!(r.columns > 700 && r.deck > 60 && r.beside > 5, "{}: {r:?}", st.id);
+            assert_eq!(w.dims[0].structures[0].way.iter().map(|row| row[2] as usize).sum::<usize>(), r.columns, "{}: its way", st.id);
             let b = blocks(&w);
             let mut g = Ground::new(w.dims[0].ground());
             for (p, s) in &b {
@@ -1507,6 +1524,56 @@ mod tests {
         assert!(through.iter().all(|c| !left.contains_key(c)), "something of the village's on the way");
         assert_eq!(left.keys().filter(|c| c.0 == 45).count(), 60);
         assert!(left.len() > 1000, "{} columns of the village left", left.len());
+    }
+
+    /// A village that levelled its land, taken away from under a path laid
+    /// over it since: the path stays as it is, and the land it lies on; the
+    /// rest of that land is given back. Both gone, whichever went first, the
+    /// land is as it was before them.
+    #[test]
+    fn a_path_keeps_the_land_it_lies_on() {
+        use crate::settlements::{Item, structure_of};
+        use crate::structures::{heights_before, set_heights, take_away};
+        let all = |w: &World| -> HashMap<Cell, f32> {
+            let tile = w.dims[0].ground().view(TilePos::new(0, 0)).expect("land");
+            (0..128).flat_map(|z| (0..128).map(move |x| (x, z))).map(|c| (c, tile.top.get(local_index(c.0, c.1)))).collect()
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let was = all(&land());
+        let levelled: HashMap<Cell, i32> = (30..90).flat_map(|z| (40..80).map(move |x| ((x, z), 75))).collect();
+        for first in [0, 1] {
+            let mut w = land();
+            let mut history = History::new(10);
+            history.begin("Village", 0);
+            {
+                let mut edit = history.edit(&mut w, 0);
+                let mut village = structure_of(1, "Village", Item::Village(1), &[([41, 75, 31], "minecraft:oak_planks")]);
+                village.ground = heights_before(edit.dim(), &levelled);
+                set_heights(&mut edit, &levelled);
+                edit.structures_mut().push(Arc::new(village));
+            }
+            history.commit();
+            lay(&mut w, &[(10.0, 60.0), (110.0, 60.0)], &spec("town"));
+            let (path, lain) = (w.dims[0].structures[1].clone(), all(&w));
+            let own: HashSet<Cell> = path.ground.iter().map(|g| (g.0, g.1)).chain(path.tops().into_keys()).collect();
+            assert!(own.iter().filter(|c| levelled.contains_key(*c)).count() > 100, "the path crosses the village's land");
+            history.begin("Taken away", 0);
+            take_away(&mut history.edit(&mut w, 0), first);
+            if first == 0 {
+                let left = &w.dims[0].structures[0];
+                assert!(left.sections == path.sections && left.palette == path.palette, "the path's blocks");
+                for (c, h) in all(&w) {
+                    let to = if own.contains(&c) { lain[&c] } else { was[&c] };
+                    assert!(near(h, to), "{h} at {c:?}, where {to} was to be");
+                }
+            }
+            take_away(&mut history.edit(&mut w, 0), 0);
+            history.commit();
+            assert!(w.dims[0].structures.is_empty());
+            for (c, h) in all(&w) {
+                assert!(near(h, was[&c]), "structure {first} gone first: {h} at {c:?}, {} before them", was[&c]);
+            }
+        }
     }
 
     fn heights(w: &World) -> Vec<f32> {

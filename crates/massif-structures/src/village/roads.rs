@@ -53,7 +53,8 @@ pub struct Roads {
 
 impl Roads {
     /// Every column of road, with its kind (the main one where two meet),
-    /// within the area.
+    /// within the area: the paths of the Path tool across it too, which
+    /// they join, and none where something stands beside one of those.
     pub fn cells(&self, area: &Area) -> HashMap<(i32, i32), RoadKind> {
         let mut out: HashMap<(i32, i32), RoadKind> = HashMap::new();
         for c in &self.extra {
@@ -97,16 +98,23 @@ impl Roads {
                 }
             }
         }
+        let paths = &area.paths;
+        if !paths.is_empty() {
+            out.retain(|c, _| !paths.stands_at(*c));
+            out.extend(paths.ways().filter(|c| area.contains(c.0, c.1)).map(|c| (c, RoadKind::Side)));
+        }
         if self.joined {
             // Where two of its blocks meet corner to corner only (a lane
             // joining another road on the slant), both corners between
-            // them too, of the lesser road.
+            // them too, of the lesser road. (Not along the ragged edge of a
+            // path of the Path tool.)
             let mut add = Vec::new();
             for (&(x, z), &k) in &out {
                 for dz in [-1, 1] {
                     if let Some(&j) = out.get(&(x + 1, z + dz))
                         && !out.contains_key(&(x + 1, z))
                         && !out.contains_key(&(x, z + dz))
+                        && !(paths.is_way((x, z)) && paths.is_way((x + 1, z + dz)))
                     {
                         add.push(((x + 1, z), k.min(j)));
                         add.push(((x, z + dz), k.min(j)));
@@ -114,7 +122,7 @@ impl Roads {
                 }
             }
             for (c, k) in add {
-                if area.contains(c.0, c.1) {
+                if area.contains(c.0, c.1) && !paths.stands_at(c) {
                     let e = out.entry(c).or_insert(k);
                     *e = (*e).min(k);
                 }

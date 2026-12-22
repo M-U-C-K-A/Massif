@@ -54,6 +54,10 @@ The land round a village's houses is no longer bare grass with a square plot beh
 
 The ground a village leaves wild, between and round its houses, its gardens and its fields, now takes the map's trees: a forest goes on over it, and Populate whole map, the brushes and the Path tool work there as on any other land. Before, no tree of the map stood anywhere in the rectangle round a village. A village built before keeps its clearing until it is built again.
 
+**A village keeps the paths that cross it**
+
+A village built over a path of the Path tool, or built again with one across it, leaves the path as it lies, with its lamps, its hedges and its flowers. The houses, the gardens, the fields and the trees go round it, and the village's lanes join it where they meet.
+
 **Crops at their age in the 3D view**
 
 The 3D view shows a structure's crops as they stand, ripe wheat gold, instead of all freshly sown, its wet farmland dark, and lily pads, petals and fallen leaves flat rather than as whole blocks.

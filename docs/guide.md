@@ -2131,7 +2131,9 @@ limit, it cuts through the humps and fills the hollows. It climbs each block
 by a row of slabs, or by stairs where it is steep. A path that crosses
 another joins it. It stops at a building, a village's road, its gardens and
 its fields, and runs through the flowers a village sows on the ground it
-leaves wild. A **selection** holds it: only what is selected changes.
+leaves wild. A village built over a path, or built again with one across it,
+keeps it as it lies and joins its lanes to it. A **selection** holds it: only
+what is selected changes.
 
 **Painted ground** is the road of earlier versions: graded the same way and
 painted with a terrain rather than laid in blocks. Its **Surface** is a

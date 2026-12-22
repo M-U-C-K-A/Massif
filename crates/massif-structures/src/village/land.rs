@@ -8,7 +8,7 @@ use super::buildings::Placement;
 use super::roads::{Cells, RoadKind};
 use super::{Area, Side, Theme};
 use crate::build::{Builder, is_air};
-use crate::ground::Ground;
+use crate::ground::{Ground, Paths};
 use crate::rng::Rng;
 use massif_core::blockset::SIDES;
 use massif_core::objects::{ObjectDef, set_property};
@@ -1095,6 +1095,8 @@ struct Pen<'a, 'b> {
     style: &'a LandStyle,
     /// The columns people walk: the roads, before the doors, the tracks.
     way: &'a [bool],
+    /// The Path tool's paths, whose columns no branch reaches into.
+    paths: &'a Paths,
 }
 
 const GRASS: &str = "minecraft:grass_block[snowy=false]";
@@ -1248,7 +1250,7 @@ impl Pen<'_, '_> {
                         whole += usize::from(p[1] >= f);
                         // No branch in the way of who walks under it, nor
                         // lying on a path or a bed.
-                        if own.is_some_and(|j| self.way[j] && p[1] < self.c.floor[j] + 3 || p[1] == self.c.floor[j] && (p[0], p[2]) != (x, z) && !self.earthy(j)) {
+                        if self.paths.clears(p) || own.is_some_and(|j| self.way[j] && p[1] < self.c.floor[j] + 3 || p[1] == self.c.floor[j] && (p[0], p[2]) != (x, z) && !self.earthy(j)) {
                             continue;
                         }
                         // Over a house, its leaves alone, and over the roof.
@@ -2247,7 +2249,7 @@ pub fn lay(b: &mut Builder, ground: &dyn Ground, v: &Village, land: &Land, style
     for i in land.tracks.iter().filter_map(|q| c.g.idx(q[0], q[1])) {
         way[i] = true;
     }
-    let mut p = Pen { b, c: &c, style, way: &way };
+    let mut p = Pen { b, c: &c, style, way: &way, paths: &v.area.paths };
     // (A road's shoulders, a bench, a hay bale.)
     let laid: Vec<bool> = (0..c.g.len()).map(|i| (-1..3).any(|k| p.get(i, k).is_some())).collect();
     let fruit = saplings(&style.fruit, 3, 0.7);
@@ -2263,7 +2265,7 @@ pub fn lay(b: &mut Builder, ground: &dyn Ground, v: &Village, land: &Land, style
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::plan::Plan;
     use super::super::{Params, Request, Stages, layout, pack, stages};
     use super::*;
@@ -2332,14 +2334,14 @@ mod tests {
 
     /// What stands at each place, the village's blocks over the land as it
     /// leaves it.
-    struct Laid<'a> {
+    pub struct Laid<'a> {
         blocks: HashMap<[i32; 3], &'a str>,
         heights: &'a HashMap<(i32, i32), i32>,
         ground: &'a dyn Ground,
     }
 
     impl<'a> Laid<'a> {
-        fn new(b: &'a crate::vanilla::Built, ground: &'a dyn Ground) -> Self {
+        pub fn new(b: &'a crate::vanilla::Built, ground: &'a dyn Ground) -> Self {
             let mut blocks = HashMap::new();
             for s in &b.structure.sections {
                 for &(k, v) in &s.blocks {
@@ -2356,7 +2358,7 @@ mod tests {
         /// The leaves, the branches and the vines nothing holds: from side
         /// to side, through the village's blocks, none leads to one that
         /// rests on the land.
-        fn loose(&self) -> Vec<[i32; 3]> {
+        pub fn loose(&self) -> Vec<[i32; 3]> {
             let solid = |p: &[i32; 3]| self.blocks.get(p).is_some_and(|s| !s.ends_with("air"));
             let mut todo: Vec<[i32; 3]> = self.blocks.keys().filter(|p| solid(p) && p[1] <= self.floor(p[0], p[2])).copied().collect();
             let mut held: HashSet<[i32; 3]> = todo.iter().copied().collect();
@@ -2526,7 +2528,7 @@ mod tests {
                 }
             }
             let (before, foot, way) = (there(&b), c.g.idx(20, 20).unwrap(), vec![false; c.g.len()]);
-            let stands = Pen { b: &mut b, c: &c, style: &style, way: &way }.tree(foot, def);
+            let stands = Pen { b: &mut b, c: &c, style: &style, way: &way, paths: &area.paths }.tree(foot, def);
             let after = there(&b);
             assert!(stands || before == after, "a {} that does not stand leaves blocks behind", def.name);
             let has: HashSet<[i32; 3]> = after.iter().filter(|(p, s)| p[1] >= 80 && !fell(s) && before.get(*p) != Some(*s)).map(|(p, _)| *p).collect();

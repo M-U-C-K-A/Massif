@@ -1610,7 +1610,7 @@ pub fn delete(doc: &mut Document, tools: &mut ToolState) -> Feedback {
     tools.settle.selected.retain(|i| s.is_locked(*i));
     if n > 0 {
         // What the villages deleted had built goes with them, the land it
-        // levelled given back.
+        // levelled given back (but where a path stands on it).
         let gone: Vec<Id> = doc.dimension().settlements.villages.iter().filter(|v| s.village(v.id).is_none()).map(|v| v.id).collect();
         let gone_d: Vec<Id> = doc.dimension().settlements.villages.iter().flat_map(|v| &v.districts).filter(|d| s.district(d.id).is_none()).map(|d| d.id).collect();
         if *doc.dimension().settlements != s {
@@ -1623,9 +1623,7 @@ pub fn delete(doc: &mut Document, tools: &mut ToolState) -> Feedback {
                     Some(Item::District(d)) => gone_d.contains(&d),
                     _ => false,
                 }) {
-                    let ground = edit.dim().structures[k].ground.clone();
-                    massif_core::structures::restore_ground(&mut edit, &ground);
-                    edit.structures_mut().remove(k);
+                    massif_core::structures::take_away(&mut edit, k);
                 }
                 edit.set_settlements(s);
             }

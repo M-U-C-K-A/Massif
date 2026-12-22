@@ -1672,6 +1672,91 @@ fn houses_of_a_village_changed_by_hand_are_kept_when_it_is_built_again() {
     assert!(s.building(left).is_none(), "the others built again");
 }
 
+/// A path of the Path tool in the style `id` between two points, laid on
+/// the map: its structure's number (0: none).
+fn a_path(h: &mut Harness<'_, MassifApp>, id: &str, points: [(f32, f32); 2]) -> u32 {
+    use massif_core::path::{CurveKind, PathPoint, PathSpec, plan_path, style};
+    let doc = &mut h.state_mut().doc;
+    let spec = PathSpec { style: style(id).unwrap().resolved(&|b| crate::path_draft::has_block(None, b)), width: 3.0, curve: CurveKind::Smooth, edges: 0.5, decoration: 1.0, lamps: 16, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.4, seed: 7 };
+    let plan = plan_path(&doc.world, doc.dim, &points.map(PathPoint::new), &spec);
+    doc.history.begin("Path", doc.dim);
+    let laid = crate::path_draft::lay(&mut doc.history, &mut doc.world, doc.dim, &plan, &spec, None);
+    doc.commit();
+    h.run_steps(2);
+    laid.id
+}
+
+/// The paths of the Path tool across a village stay as they lie each time
+/// it is built: the one it is built over, and one laid through it since.
+/// Their blocks do not change, nor the land under them; nothing of the
+/// village nor of its houses takes their place; and its own roads come out
+/// on the first.
+#[test]
+fn a_village_built_again_keeps_the_paths_across_it() {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+    // A path, and the height of the land in each of its columns.
+    type Lain = (Arc<massif_core::structures::Structure>, HashMap<(i32, i32), f32>);
+    let lie = |h: &Harness<'_, MassifApp>, id: u32| -> Lain {
+        let dim = h.state().doc.dimension();
+        let path = dim.structures.iter().find(|s| s.id == id).expect("the path").clone();
+        let way = path.way.iter().flat_map(|&[x, z, n]| (x..x + n).map(move |x| (x, z)));
+        let land = path.tops().into_keys().chain(way).filter_map(|c| massif_core::ops::height_at(dim, 0, c.0, c.1, massif_core::ops::Surface::Top).map(|y| (c, y))).collect();
+        (path, land)
+    };
+    let check = |h: &Harness<'_, MassifApp>, was: &Lain, when: &str| {
+        let (path, land) = lie(h, was.0.id);
+        assert!(path.sections == was.0.sections && path.palette == was.0.palette && path.way == was.0.way, "{when}: the path's blocks");
+        assert!(land == was.1, "{when}: the land under the path");
+        let tops = path.tops();
+        for st in h.state().doc.dimension().structures.iter().filter(|s| !s.is_path()) {
+            let house = matches!(st.owner, Some(Item::Building(_)));
+            for sec in &st.sections {
+                for &(i, k) in &sec.blocks {
+                    let [x, y, z] = sec.block(i);
+                    let Some(ground) = land.get(&(x, z)) else { continue };
+                    let top = tops.get(&(x, z)).map_or((ground + 0.5).floor() as i32 - 1, |t| t.0);
+                    assert!(!house && y > top + 3, "{when}: {} of {} at {x}, {y}, {z}, on a path", st.palette[k as usize], st.name);
+                }
+            }
+        }
+    };
+    let mut h = app(Tool::Structure);
+    let first = a_path(&mut h, "town", [(110.0, 222.0), (350.0, 234.0)]);
+    let lain = lie(&h, first);
+    let vid = a_built_medieval_village(&mut h);
+    check(&h, &lain, "built over it");
+    // It lies along it, and its roads come out on it.
+    let st = structure_of(&h, vid).expect("built");
+    let street: Vec<bool> = st.palette.iter().map(|p| massif_core::settlements::street_kind(p) == 1).collect();
+    let way: HashSet<(i32, i32)> = lain.0.way.iter().flat_map(|&[x, z, n]| (x..x + n).map(move |x| (x, z))).collect();
+    let near = |c: (i32, i32), r: i32| (-r..=r).any(|dz| (-r..=r).any(|dx| way.contains(&(c.0 + dx, c.1 + dz))));
+    let tops = st.tops();
+    let along = tops.keys().filter(|c| near(**c, 4)).count();
+    let meet = tops.iter().filter(|(c, t)| street[t.1 as usize] && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|d| way.contains(&(c.0 + d.0, c.1 + d.1)))).count();
+    eprintln!("{along} columns of the village within 4 blocks of the path, {meet} of its roads against it");
+    assert!(along > 100 && meet > 0, "{along} columns of the village along the path, {meet} of its roads against it");
+    // Another through the village as it stands, then the village again.
+    let second = a_path(&mut h, "country", [(206.0, 150.0), (214.0, 350.0)]);
+    let lain = [lie(&h, first), lie(&h, second)];
+    for when in ["built again", "built once more"] {
+        let before = built_of(&h, vid);
+        {
+            let app = h.state_mut();
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        }
+        h.run_steps(2);
+        settle_jobs(&mut h, 240);
+        let now = built_of(&h, vid);
+        assert!(!now.is_empty() && !now.iter().any(|s| before.iter().any(|b| Arc::ptr_eq(s, b))), "{when}: not built");
+        for p in &lain {
+            check(&h, p, when);
+        }
+        let houses = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid)).count();
+        assert!(houses >= 6, "{when}: {houses} houses");
+    }
+}
+
 /// Two villages of the test pack side by side, the first twice as wide as
 /// deep, built (both asked for at once, built in turn): the harness, the
 /// pack's folder and their ids.
