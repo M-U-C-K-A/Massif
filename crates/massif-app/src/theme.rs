@@ -139,6 +139,26 @@ pub const POPUP_RADIUS: u8 = 12;
 pub const GROUP_RADIUS: u8 = 10;
 pub const TILE_RADIUS: u8 = 8;
 pub const PILL: u8 = 255;
+/// The lane a scroll bar has beside what it scrolls, and the bar in it:
+/// thin at rest, wide under the pointer. 6 points clear of the content,
+/// then 2.
+pub const SCROLL_LANE: f32 = 9.0;
+pub const SCROLL_BAR_THIN: f32 = 3.0;
+pub const SCROLL_BAR_WIDE: f32 = 7.0;
+
+/// The scroll bars of `ui`, in the padding its content already has on the
+/// right ([`PAD`] or so) rather than in a lane taken from its width: a
+/// panel's. [`scroll_lane`] in it gives the lane back to what scrolls
+/// inside.
+pub fn scroll_in_padding(ui: &mut egui::Ui) {
+    let s = &mut ui.spacing_mut().scroll;
+    (s.floating_allocated_width, s.bar_outer_margin) = (0.0, 2.0);
+}
+
+pub fn scroll_lane(ui: &mut egui::Ui) {
+    let s = &mut ui.spacing_mut().scroll;
+    (s.floating_allocated_width, s.bar_outer_margin) = (SCROLL_LANE, 0.0);
+}
 /// The smallest radius a nested corner takes: below it, corners read as
 /// square ones drawn badly.
 pub const MIN_RADIUS: u8 = 4;
@@ -748,7 +768,11 @@ pub fn set_typeface(ctx: &egui::Context, face: Typeface) {
     // before egui's own fonts, whose few icons sit where some of its are.
     let mut lucide = FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES);
     lucide.tweak.scale = 1.08;
-    lucide.tweak.y_offset_factor = 0.07;
+    // An icon's middle on the middle of the capitals beside it, which is
+    // the row's within 0.03 of the size in every typeface here: an icon
+    // alone in a button or a field is then centred too (at 0.07 it stood
+    // 1 point low).
+    lucide.tweak.y_offset_factor = 0.02;
     fonts.font_data.insert("lucide".to_owned(), Arc::new(lucide));
 
     let family = |first: Typeface| -> Vec<String> {
@@ -853,6 +877,11 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.icon_width = 15.0;
         style.spacing.icon_width_inner = 9.0;
         style.spacing.icon_spacing = 6.0;
+        // Scroll bars float, and stand in a lane of their own: nothing
+        // scrolled ends under them (see `scroll_in_padding` too).
+        style.spacing.scroll.floating_width = SCROLL_BAR_THIN;
+        style.spacing.scroll.bar_width = SCROLL_BAR_WIDE;
+        style.spacing.scroll.floating_allocated_width = SCROLL_LANE;
         style.interaction.selectable_labels = false;
     });
     ctx.set_visuals_of(Theme::Light, Palette::light().visuals());
@@ -1010,6 +1039,32 @@ mod geometry_tests {
         assert_eq!(inner_radius(TILE_RADIUS, vec2(4.0, 20.0), GROUP_RADIUS), TILE_RADIUS);
         // Far from the corner: its own.
         assert_eq!(inner_radius(WINDOW_RADIUS, vec2(22.0, 22.0), GROUP_RADIUS), GROUP_RADIUS);
+    }
+
+    /// An icon laid out alone stands in the middle of its line, within
+    /// half a point, in every typeface: the magnifier of a search field,
+    /// the cross of a dialog.
+    #[test]
+    fn an_icon_alone_is_centred() {
+        for face in Typeface::ALL {
+            for size in [11.0, 14.0, 17.0] {
+                let off = std::rc::Rc::new(std::cell::Cell::new(f32::NAN));
+                let seen = off.clone();
+                let mut h = egui_kittest::Harness::builder().with_pixels_per_point(2.0).build_ui(move |ui| {
+                    if ui.ctx().cumulative_frame_nr() == 0 {
+                        install(ui.ctx());
+                        set_typeface(ui.ctx(), face);
+                    } else if ui.ctx().fonts(|f| f.definitions().font_data.contains_key("lucide")) {
+                        let g = ui.painter().layout_no_wrap(glyph(Icon::Circle).to_string(), FontId::proportional(size), Color32::WHITE);
+                        seen.set(g.mesh_bounds.center().y - g.rect.center().y);
+                    }
+                });
+                h.run_steps(3);
+                // A pixel and a half at 2x, each edge being on a whole one.
+                assert!(off.get().abs() <= 0.75, "{face:?} at {size}: {:+.2} off", off.get());
+            }
+        }
+        set_typeface(&egui::Context::default(), Typeface::System);
     }
 
     #[test]

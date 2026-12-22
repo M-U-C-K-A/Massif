@@ -89,7 +89,8 @@ impl RegionForm {
         // and its buttons scrolled out of it with the rest.
         let key = egui::Id::unique("export region buttons");
         let buttons = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(44.0);
-        let room = (crate::app::modal_room(ui.ctx()) - (ui.min_rect().bottom() - top) - buttons).max(120.0);
+        // From where the settings start: the gap after the title counts.
+        let room = (crate::app::modal_room(ui.ctx()) - (ui.cursor().top() - top) - buttons).max(120.0);
         let r = egui::ScrollArea::vertical().id_salt("export region settings").max_height(room).auto_shrink([false, true]).show(ui, |ui| self.settings(ui)).inner;
         let from = ui.min_rect().bottom();
         ui.add_space(12.0);

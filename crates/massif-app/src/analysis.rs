@@ -329,7 +329,7 @@ impl AnalysisView {
     fn side(&mut self, ui: &mut Ui, pal: &Palette, choice: &mut Choice) {
         let height = ui.available_height();
         egui::ScrollArea::vertical().id_salt("analysis side").auto_shrink([false, false]).max_height(height).show(ui, |ui| {
-            ui.set_width(SIDE - 8.0);
+            ui.set_width(SIDE - theme::SCROLL_LANE);
             // The map's picture, in place of a portrait.
             let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
             match &self.picture {

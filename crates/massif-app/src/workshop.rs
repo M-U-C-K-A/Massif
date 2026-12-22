@@ -1310,7 +1310,7 @@ fn browse_ui(ui: &mut Ui, w: &mut Workshop, body: f32) {
 /// Packages as cards, as many abreast as fit; `bool`: put here by hand.
 fn grid(ui: &mut Ui, w: &mut Workshop, shown: &[(IndexPackage, bool)], salt: &str, body: f32) {
     let gap = 14.0;
-    let width = ui.available_width() - 12.0;
+    let width = ui.available_width() - theme::SCROLL_LANE;
     let cols = (((width + gap) / (240.0 + gap)).floor() as usize).clamp(1, 4);
     let card_w = (width - gap * (cols - 1) as f32) / cols as f32;
     let card_h = card_w * 9.0 / 16.0 + FOOTER * 0.75;
@@ -1715,23 +1715,23 @@ fn index_like(e: &massif_packages::Entry) -> IndexPackage {
 }
 
 fn details_ui(ui: &mut Ui, p: &IndexPackage, v: Option<&IndexVersion>, entry: Option<&massif_packages::Entry>) {
-    use crate::widgets::{row, well};
+    use crate::widgets::{text_row, well};
     let pal = Palette::of(ui);
     let weak = |ui: &mut Ui, t: String| {
         ui.label(RichText::new(t).color(pal.text));
     };
     well(ui, |ui| {
         if let Some(v) = v {
-            row(ui, tr!("Works with"), |ui| weak(ui, crate::i18n::fill(tr!("Massif {range}"), &[("range", &v.massif)])));
+            text_row(ui, tr!("Works with"), |ui| weak(ui, crate::i18n::fill(tr!("Massif {range}"), &[("range", &v.massif)])));
             if let Some(mc) = &v.minecraft {
-                row(ui, tr!("Minecraft"), |ui| weak(ui, mc.clone()));
+                text_row(ui, tr!("Minecraft"), |ui| weak(ui, mc.clone()));
             }
             if !v.dependencies.is_empty() {
                 let deps = v.dependencies.iter().map(|(id, r)| format!("{id} {r}")).collect::<Vec<_>>().join(", ");
-                row(ui, tr!("Needs"), |ui| weak(ui, deps));
+                text_row(ui, tr!("Needs"), |ui| weak(ui, deps));
             }
             if !v.mods.is_empty() {
-                row(ui, tr!("Mods"), |ui| {
+                text_row(ui, tr!("Mods"), |ui| {
                     for m in &v.mods {
                         match &m.url {
                             Some(url) => {
@@ -1744,21 +1744,21 @@ fn details_ui(ui: &mut Ui, p: &IndexPackage, v: Option<&IndexVersion>, entry: Op
             }
             if p.kind.has_code() {
                 let may = if v.permissions.is_empty() { tr!("Nothing beyond its own folder").to_owned() } else { v.permissions.iter().map(|x| crate::i18n::tr_name(x.describe())).collect::<Vec<_>>().join(" · ") };
-                row(ui, tr!("May"), |ui| weak(ui, may));
+                text_row(ui, tr!("May"), |ui| weak(ui, may));
             }
         }
         if let Some(e) = entry {
-            row(ui, tr!("Installed"), |ui| weak(ui, e.record.version.clone()));
+            text_row(ui, tr!("Installed"), |ui| weak(ui, e.record.version.clone()));
         }
         if !p.tags.is_empty() {
-            row(ui, tr!("Tags"), |ui| weak(ui, p.tags.join(", ")));
+            text_row(ui, tr!("Tags"), |ui| weak(ui, p.tags.join(", ")));
         }
         if !p.versions.is_empty() {
             let made = created(p);
             if !made.is_empty() {
-                row(ui, tr!("Created"), |ui| weak(ui, made));
+                text_row(ui, tr!("Created"), |ui| weak(ui, made));
             }
-            row(ui, tr!("Rating"), |ui| {
+            text_row(ui, tr!("Rating"), |ui| {
                 let votes = if p.votes >= MIN_VOTES { format!("{} ({})", rating_text(p), crate::i18n::fill(tr!("{n} votes"), &[("n", &p.votes)])) } else { rating_text(p) };
                 weak(ui, votes);
                 if let Some(url) = &p.rate {
@@ -1768,7 +1768,7 @@ fn details_ui(ui: &mut Ui, p: &IndexPackage, v: Option<&IndexVersion>, entry: Op
         }
         for (label, link) in [(tr!("Source"), &p.source), (tr!("Homepage"), &p.homepage)] {
             if let Some(url) = link {
-                row(ui, label, |ui| {
+                text_row(ui, label, |ui| {
                     ui.hyperlink_to(url.trim_start_matches("https://"), url);
                 });
             }
@@ -1778,7 +1778,7 @@ fn details_ui(ui: &mut Ui, p: &IndexPackage, v: Option<&IndexVersion>, entry: Op
 
 fn list_row(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage, version: &str, local: bool) {
     let pal = Palette::of(ui);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width() - 12.0, 52.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &p.name));
     if response.hovered() {
         ui.painter().rect_filled(rect, theme::GROUP_RADIUS, pal.header);

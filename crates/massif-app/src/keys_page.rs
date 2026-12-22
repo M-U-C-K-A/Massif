@@ -148,7 +148,7 @@ pub fn page(ui: &mut Ui, saved: &mut Saved) {
     // columns end about level. A search opens every group.
     let width = ui.available_width();
     let n = (((width + GAP) / (NARROWEST + GAP)).floor() as usize).clamp(1, 3);
-    let column = ((width - (n - 1) as f32 * GAP) / n as f32).min(COLUMN);
+    let column = (width - (n - 1) as f32 * GAP) / n as f32;
     let open: Vec<bool> = shown.iter().map(|(g, _)| !query.is_empty() || !state.closed.contains(g.key)).collect();
     let mut heights = vec![0.0f32; n];
     let mut columns: Vec<Vec<usize>> = vec![Vec::new(); n];

@@ -561,10 +561,10 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
     let near = tools.select_near.clone().filter(|k| k.is_active());
     ui.add_space(4.0);
     let grow = ui
-        .add_enabled(near.is_some(), egui::Button::new(theme::with_icon(Icon::Plus, tr!("Grow around"))))
+        .add_enabled(near.is_some(), egui::Button::new(theme::with_icon(Icon::Plus, tr!("Grow around"))).truncate())
         .on_hover_text(tr!("Add the columns within the distance of these to the selection"));
     let exclude = ui
-        .add_enabled(near.is_some() && any, egui::Button::new(theme::with_icon(Icon::Minus, tr!("Exclude around"))))
+        .add_enabled(near.is_some() && any, egui::Button::new(theme::with_icon(Icon::Minus, tr!("Exclude around"))).truncate())
         .on_hover_text(tr!("Take the columns within the distance of these out of the selection"));
     if let Some(keep) = &near {
         if grow.clicked() {

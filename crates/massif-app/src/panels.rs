@@ -500,7 +500,9 @@ fn title_of(ui: &mut Ui, tool: Tool, name: &str, accent: Color32) {
             .fold(0.0, f32::max);
         let room = ui.available_width() - 2.0;
         let size = if longest > room { (14.0 * room / longest).floor().clamp(10.0, 14.0) } else { 14.0 };
-        ui.add(egui::Label::new(RichText::new(name).bold().size(size)).wrap());
+        let label = egui::Label::new(RichText::new(name).bold().size(size));
+        // Too long at the smallest too: cut (whole on hover), not broken.
+        ui.add(if longest * size / 14.0 > room { label.truncate() } else { label.wrap() });
     });
 }
 
@@ -1912,7 +1914,13 @@ fn annotation_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) {
     use massif_core::annotations::PRESETS;
     use massif_core::curve::Interp;
     ui.horizontal(|ui| {
-        if let Some(k) = crate::widgets::button_group(ui, "annotation shape", &[tr!("Brush"), tr!("Curve")], &[!tools.annotation_curve, tools.annotation_curve]) {
+        // The eye's room kept: in a narrow panel the group folds beside it.
+        let room = (ui.available_width() - ui.spacing().interact_size.y - 2.0 * ui.spacing().item_spacing.x).max(40.0);
+        let picked = ui.scope(|ui| {
+            ui.set_max_width(room);
+            crate::widgets::button_group(ui, "annotation shape", &[tr!("Brush"), tr!("Curve")], &[!tools.annotation_curve, tools.annotation_curve])
+        });
+        if let Some(k) = picked.inner {
             tools.annotation_curve = k == 1;
             if !tools.annotation_curve {
                 tools.curve_draft = None;
@@ -2679,8 +2687,8 @@ pub fn cover_editor(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, bloc
     // The names take the room the icon, weight, share and × leave.
     // Too narrow for all: the shares go (each weight says it on hover).
     let shares = ui.available_width() >= 190.0;
-    let name_w = (ui.available_width() - 20.0 - 44.0 - if shares { 32.0 + 6.0 } else { 0.0 } - 18.0 - 3.0 * 6.0).clamp(30.0, 118.0);
-    egui::Grid::new("cover plants").num_columns(if shares { 5 } else { 4 }).spacing([6.0, 3.0]).show(ui, |ui| {
+    let name_w = (ui.available_width() - 20.0 - 44.0 - if shares { 32.0 + 6.0 } else { 0.0 } - ui.spacing().interact_size.y.clamp(22.0, 26.0) - 3.0 * 6.0).clamp(30.0, 118.0);
+    egui::Grid::new("cover plants").num_columns(if shares { 5 } else { 4 }).min_col_width(0.0).spacing([6.0, 3.0]).show(ui, |ui| {
         for (k, (state, weight)) in def.plants.iter_mut().enumerate() {
             let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
             let icon = catalogue.as_ref().and_then(|cat| cat.block(state)).and_then(|b| blocks.icon(&ctx, b));
@@ -4654,7 +4662,7 @@ pub fn blocks_panel(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, bloc
         if blocks.is_loading() {
             crate::loader::loader(ui, 16.0);
         }
-        if ui.add(egui::Button::new(theme::with_icon(Icon::Puzzle, tr!("Game & mods…"))).small().truncate()).on_hover_text(tr!("The version of the game, the mods, the modpack instances and the resource packs whose blocks are read (also File ▸ Game & mods…)")).clicked() {
+        if ui.add(egui::Button::new(theme::with_icon(Icon::Puzzle, tr!("Game & mods…"))).truncate()).on_hover_text(tr!("The version of the game, the mods, the modpack instances and the resource packs whose blocks are read (also File ▸ Game & mods…)")).clicked() {
             blocks.open_setup = true;
         }
     });

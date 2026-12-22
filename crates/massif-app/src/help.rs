@@ -241,7 +241,7 @@ pub fn ui(ui: &mut Ui, state: &mut HelpState) -> bool {
 
 /// One topic: its title, then what it says.
 fn topic_ui(ui: &mut Ui, topic: &Topic) {
-    ui.set_width(ui.available_width() - 12.0);
+    ui.set_width(ui.available_width());
     ui.label(RichText::new(&topic.title).size(22.0).medium());
     ui.add_space(6.0);
     blocks_ui(ui, &topic.blocks);

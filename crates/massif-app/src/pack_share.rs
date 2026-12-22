@@ -360,10 +360,10 @@ fn export_ui(ui: &mut Ui, form: &mut ExportForm, reg: &massif_core::Registry, cl
     ui.add_space(10.0);
     crate::widgets::well(ui, |ui| {
         crate::widgets::row(ui, tr!("Name"), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut form.name).hint_text(tr!("The pack's name")).desired_width(f32::INFINITY).char_limit(pack_file::MAX_NAME));
+            ui.add(egui::TextEdit::singleline(&mut form.name).hint_text(tr!("The pack's name")).desired_width(320.0).char_limit(pack_file::MAX_NAME));
         });
         crate::widgets::row(ui, tr!("Author"), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut form.author).hint_text(tr!("Your name")).desired_width(f32::INFINITY).char_limit(pack_file::MAX_NAME));
+            ui.add(egui::TextEdit::singleline(&mut form.author).hint_text(tr!("Your name")).desired_width(320.0).char_limit(pack_file::MAX_NAME));
         });
     });
     ui.add_space(6.0);
@@ -468,7 +468,11 @@ pub fn library_ui(ui: &mut Ui, library: &mut PackLibrary, needle: &str, tools: &
     ui.horizontal(|ui| {
         // The button first, the title in the room it leaves.
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if ui.small_button(theme::with_icon(Icon::Import, tr!("Import…"))).on_hover_text(tr!("Add a .massifpack file someone shared")).clicked() {
+            // Its icon alone in a narrow panel, the title readable beside it.
+            let words = if ui.available_width() < 200.0 { theme::glyph(Icon::Import).to_string() } else { theme::with_icon(Icon::Import, tr!("Import…")) };
+            let import = crate::widgets::button(ui, words);
+            import.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("Import…")));
+            if import.on_hover_text(tr!("Add a .massifpack file someone shared")).clicked() {
                 library.request = Some(Request::Import);
             }
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {

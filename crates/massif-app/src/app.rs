@@ -5780,9 +5780,13 @@ impl MassifApp {
             self.side_switch(ui, false);
             ui.add_space(4.0);
             self.workspace_pills(ui, false);
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(maximise_hint()).size(11.5).color(pal.weak));
-            });
+            // Only where it fits: a narrow window's tabs reach that far.
+            let hint = ui.painter().layout_no_wrap(maximise_hint(), FontId::proportional(11.5), pal.weak);
+            if ui.available_width() >= hint.size().x + 12.0 {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(maximise_hint()).size(11.5).color(pal.weak));
+                });
+            }
         });
     }
 
@@ -6618,12 +6622,16 @@ impl MassifApp {
                 .layout(egui::Layout::top_down(Align::Min)),
         );
         cui.set_clip_rect(content.intersect(ui.clip_rect()));
+        // The bar in the panel's own padding: it takes nothing from the
+        // width of a narrow panel, and nothing moves as it comes.
         let scrolled = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui)| {
+            theme::scroll_in_padding(ui);
             egui::ScrollArea::vertical()
                 .id_salt(("scroll", id))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(theme::PAD as i8 - 1, 8)).show(ui, |ui| {
+                        theme::scroll_lane(ui);
                         ui.set_width(ui.available_width());
                         f(ui);
                     });
@@ -7468,13 +7476,10 @@ impl MassifApp {
                         ui.vertical(|ui| {
                             ui.set_width(content);
                             ui.set_min_height(height);
-                            // As wide as the room, its bar in the margin
-                            // left at the right: shrunk to its content, the
-                            // area put its bar over the content's edge (the
-                            // keyboard's buttons and columns).
-                            let bar = ui.spacing().scroll.bar_width + 6.0;
+                            // As wide as the room, the bar's lane left at
+                            // the right whether the section scrolls or not.
                             egui::ScrollArea::vertical().id_salt(("settings", section as u8)).auto_shrink([false, true]).max_height(height).show(ui, |ui| {
-                                ui.set_width(content - bar);
+                                ui.set_width(content - theme::SCROLL_LANE);
                                 match section {
                                     PrefsSection::Appearance => self.prefs_appearance(ui, ctx),
                                     PrefsSection::Accessibility => self.prefs_accessibility(ui),
@@ -8352,7 +8357,7 @@ impl MassifApp {
                     });
                     ui.separator();
                     egui::ScrollArea::vertical()
-                        .max_height(440.0)
+                        .max_height((modal_room(ctx) - 150.0).min(440.0))
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             if paint {
@@ -9116,7 +9121,7 @@ impl MassifApp {
                         let height = (window.height() - 300.0).clamp(120.0, 720.0);
                         crate::widgets::well(ui, |ui| {
                             egui::ScrollArea::vertical().id_salt("update notes").max_height(height).min_scrolled_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                                ui.set_width(ui.available_width() - 10.0);
+                                ui.set_width(ui.available_width());
                                 crate::help::blocks_ui(ui, &notes);
                             });
                         });
@@ -9623,6 +9628,10 @@ impl MassifApp {
         };
         crate::startup::step(&format!("a frame stopped on an error ({}): {said}", if copy.is_some() { "the map backed up" } else { "no backup" }));
         if self.panics.len() > 3 {
+            // A test says which error it was, rather than end all of them.
+            if cfg!(test) {
+                panic!("the same error every frame: {said}");
+            }
             // The same error every frame: nothing to carry on with. The
             // copy stays for the next start.
             self.autosave.keep();
@@ -12163,7 +12172,8 @@ mod tests {
                         assert!(title_menu >= 1, "the title as a menu ({width})");
                     } else {
                         assert!(layout.center().y > open.bottom(), "the workspaces on a row of their own");
-                        assert_eq!(hint, 1, "the hint in normal mode");
+                        // The tabs reach its place in the narrowest window.
+                        assert_eq!(hint, usize::from(width > 1000.0), "the hint in normal mode ({width})");
                     }
                     // The favourite tools: in the bar and the Tools panel,
                     // or in the panel alone.
@@ -13070,6 +13080,19 @@ mod tests {
                 image::imageops::crop_imm(&full, full.width() - w, 0, w, hh).to_image().save(dir.join(format!("bar-group-{tag}.png"))).unwrap();
             }
         }
+    }
+
+    /// The theme the walks through every panel and dialog are drawn in:
+    /// dark, or light with MASSIF_SNAPSHOT_THEME=light.
+    fn snapshot_theme() -> ThemeChoice {
+        if std::env::var("MASSIF_SNAPSHOT_THEME").is_ok_and(|t| t == "light") { ThemeChoice::Light } else { ThemeChoice::Dark }
+    }
+
+    /// The languages those walks go through: every one, or those of
+    /// MASSIF_SNAPSHOT_LANGUAGES (fr,de) when only their images are wanted.
+    fn walked_languages() -> Vec<crate::i18n::Language> {
+        let named = std::env::var("MASSIF_SNAPSHOT_LANGUAGES").ok();
+        crate::i18n::Language::ALL.into_iter().filter(|l| named.as_ref().is_none_or(|n| n.split(',').any(|c| c == l.code()))).collect()
     }
 
     fn harness(theme: ThemeChoice) -> egui_kittest::Harness<'static, MassifApp> {
@@ -24163,7 +24186,9 @@ mod tests {
         form.test_blocks = [-64, -32, 128, 96];
         form.test_regions = [(0, 0), (-1, 0)].into_iter().collect();
         form.datapacks = vec![pack.clone(), gone.clone()];
-        h.run_steps(4);
+        // The dialog grows to the Rules' height and centres itself again over
+        // a few frames: its button is clicked once it has settled.
+        h.run_steps(8);
         h.get_by_label("Export").click();
         h.run_steps(2);
         while !h.state().jobs.is_empty() {
@@ -25987,6 +26012,33 @@ mod tests {
         assert!(app.layout.current().terrain && app.layout.current().root.shows(EditorKind::GenGraph), "on the Terrain side, its graph shown");
     }
 
+    /// The controls of `within` that a scroll bar of its own lies over, wide
+    /// as under the pointer: each scroll bar has a lane of its own. The bars
+    /// of `behind` are those of what a dialog lies over. As (what, where).
+    fn under_scroll_bars(h: &egui_kittest::Harness<'_, MassifApp>, within: Rect, behind: &[Rect]) -> Vec<(String, Rect)> {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let ppp = h.ctx.pixels_per_point();
+        let nodes: Vec<(Role, String, Rect)> = h
+            .query_all_by(|n| matches!(n.role(), Role::ScrollBar | Role::Button | Role::ComboBox | Role::CheckBox | Role::Switch | Role::TextInput | Role::SpinButton | Role::Slider))
+            .filter_map(|n| {
+                let n = n.accesskit_node();
+                let b = n.bounding_box()?;
+                let r = Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)) / ppp;
+                Some((n.role(), n.label().or_else(|| n.value()).unwrap_or_default(), r))
+            })
+            .collect();
+        let bars: Vec<Rect> = nodes.iter().filter(|n| n.0 == Role::ScrollBar && n.2.height() > n.2.width() && within.contains_rect(n.2) && !behind.iter().any(|b| (b.center() - n.2.center()).length() < 6.0)).map(|n| n.2).collect();
+        nodes
+            .iter()
+            .filter(|n| n.0 != Role::ScrollBar && within.intersects(n.2))
+            // From the bar's left (a control starting past it is another
+            // area's), at its height.
+            .filter(|n| bars.iter().any(|b| n.2.left() < b.left() && n.2.right() > b.left() + 0.5 && n.2.right() < b.right() + 12.0 && n.2.center().y > b.top() && n.2.center().y < b.bottom()))
+            .map(|n| (format!("{:?} {:?} up to {:.0} under a scroll bar", n.0, n.1, n.2.right()), n.2))
+            .collect()
+    }
+
     /// In the system's typeface, the interface's until another is chosen.
     #[test]
     fn every_panel_fits_the_narrowest_sidebar() {
@@ -26018,7 +26070,7 @@ mod tests {
                 theme::install(&cc.egui_ctx);
                 let world = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Islands, ..GenParams::default() });
                 let mut app = MassifApp::for_tests(world);
-                app.settings.theme = ThemeChoice::Dark;
+                app.settings.theme = snapshot_theme();
                 // Each panel as it settles, not half-way through a fold or a
                 // scroll bar coming, however slowly a loaded machine draws.
                 app.settings.reduce_motion = Follow::On;
@@ -26049,6 +26101,12 @@ mod tests {
         let settings = areas_of(&h).into_iter().find(|a| a.1 == EditorKind::ToolSettings).unwrap().0;
         let mut faults: Vec<String> = Vec::new();
         let check = |h: &egui_kittest::Harness<'_, MassifApp>, what: &str, faults: &mut Vec<String>| {
+            for (fault, _) in under_scroll_bars(h, h.ctx.content_rect(), &[]) {
+                let fault = format!("{:?} {what}: {fault}", crate::i18n::current());
+                if !faults.contains(&fault) {
+                    faults.push(fault);
+                }
+            }
             for (_, editor, area) in areas_of(h) {
                 if matches!(editor, EditorKind::Map | EditorKind::View3d | EditorKind::Sculpt3d) {
                     continue;
@@ -26103,7 +26161,7 @@ mod tests {
                 crop.save(dir.join(format!("narrow-{}-{name}{shown}.png", crate::i18n::current().code()))).unwrap();
             }
         };
-        for language in Language::ALL {
+        for language in walked_languages() {
             set_language(language);
             h.state_mut().layout.current_mut().root.set_editor(settings, EditorKind::ToolSettings);
             h.run_steps(3);
@@ -26306,12 +26364,14 @@ mod tests {
             .with_size(vec2(w, hgt))
             .with_pixels_per_point(std::env::var("MASSIF_SNAPSHOT_PPP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
             .with_accessibility_check(false)
+            // The help writes the Mac's keys, whose signs few fonts have.
+            .allow_missing_glyphs()
             .wgpu()
             .build_eframe(move |cc| {
                 theme::install(&cc.egui_ctx);
                 let world = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Islands, ..GenParams::default() });
                 let mut app = MassifApp::for_tests(world);
-                app.settings.theme = ThemeChoice::Dark;
+                app.settings.theme = snapshot_theme();
                 app.settings.reduce_motion = Follow::On;
                 app
             });
@@ -26361,10 +26421,11 @@ mod tests {
             out
         };
         let mut faults = Vec::new();
-        for language in Language::ALL {
+        for language in walked_languages() {
             set_language(language);
             h.run_steps(3);
             let behind = past(&h);
+            let covered: Vec<Rect> = h.query_all_by(|_| true).filter_map(|n| n.accesskit_node().bounding_box()).map(|b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)) / h.ctx.pixels_per_point()).collect();
             for (name, open) in &openers {
                 let ctx = h.ctx.clone();
                 open(h.state_mut(), &ctx);
@@ -26387,6 +26448,14 @@ mod tests {
                         if r.top() < -0.5 || r.bottom() > hgt + 0.5 {
                             faults.push(format!("{name}: {label} at y {:.0}…{:.0}, off the window", r.top(), r.bottom()));
                         }
+                    }
+                }
+                // In the dialog, that is: what lies behind it is not its own.
+                let dialog = h.ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground).and_then(|l| m.area_rect(l.id)));
+                for (fault, r) in under_scroll_bars(&h, dialog.unwrap_or(Rect::NOTHING), &covered) {
+                    let fault = format!("{language:?} {name}: {fault}");
+                    if dialog.is_some_and(|d| d.contains_rect(r)) && !covered.contains(&r) && !faults.contains(&fault) {
+                        faults.push(fault);
                     }
                 }
                 for fault in past(&h) {

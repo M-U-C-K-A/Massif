@@ -251,7 +251,8 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
     widgets::search(&mut ui, &mut p.library_query, t!("Search nodes…"), body.width());
     ui.add_space(6.0);
     egui::ScrollArea::vertical().id_salt("terrain library").auto_shrink([false, false]).show(&mut ui, |ui| {
-        ui.set_width(body.width() - 2.0);
+        // The scroll bar in the card's padding.
+        ui.set_width(body.width());
         let query = p.library_query.trim().to_owned();
         if !query.is_empty() {
             let (hits, close) = super::canvas::search_in(&p.graph, &query, None);

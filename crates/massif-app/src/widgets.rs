@@ -308,6 +308,11 @@ impl Widget for Field<'_> {
         let pal = Palette::of(ui);
         let height = ui.spacing().interact_size.y.clamp(20.0, 26.0);
         let width = self.width.unwrap_or_else(|| ui.available_width().min(ui.spacing().slider_width + 70.0)).max(44.0);
+        // In a narrow panel's row, no wider than leaves the name some room.
+        let width = match ui.stack().info.tags.get_downcast::<f32>(IN_ROW) {
+            Some(keep) => width.min((ui.available_width() - keep).max(60.0)),
+            None => width,
+        };
         let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
         let id = response.id;
         let value = self.get();
@@ -516,8 +521,14 @@ impl Field<'_> {
         // it, and the track ends GAP short of it: the thumb never touches
         // the value, shown or typed in.
         let value_w = (widest + 2.0).max(column).max(VALUE_MIN).min(inner.width());
-        let value_rect = Rect::from_min_max(pos2(inner.right() - value_w, rect.top()), pos2(inner.right(), rect.bottom()));
-        let (x0, x1) = (inner.left() + name_w + THUMB + 1.0, value_rect.left() - GAP - THUMB);
+        // Last in a well's row, a value in no pill of its own ends as far
+        // from the well's edge as the names begin, where a track still fits.
+        let x0 = inner.left() + name_w + THUMB + 1.0;
+        let last = !named && ui.stack().info.tags.contains(IN_ROW) && rect.right() > ui.max_rect().right() - 1.0;
+        let inset = WELL_PAD_X - ROW_INSET;
+        let right = if last && inner.right() - inset - value_w - GAP - THUMB - x0 >= 24.0 { inner.right() - inset } else { inner.right() };
+        let value_rect = Rect::from_min_max(pos2(right - value_w, rect.top()), pos2(right, rect.bottom()));
+        let x1 = value_rect.left() - GAP - THUMB;
         let has_track = x1 - x0 >= 24.0;
         // Over the value's own column (a little wider, as far as the
         // field's end), clear of the track.
@@ -785,6 +796,19 @@ pub fn fold(ui: &mut Ui, id: egui::Id, title: &str, summary: &str, open_at_first
     open
 }
 
+/// A row that says something and sets nothing: its words end as far from the
+/// well's edge as the names begin.
+pub fn text_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    row(ui, label, |ui| {
+        ui.add_space(WELL_PAD_X - ROW_INSET);
+        add(ui);
+    });
+}
+
+/// The tag of the Ui a row's control is in; with it, the width its name asks
+/// for.
+const IN_ROW: &str = "massif well row";
+
 /// A row `height` tall, for a control taller than a field: its name stays
 /// level with the top of it.
 pub fn row_of(ui: &mut Ui, label: &str, height: f32, add: impl FnOnce(&mut Ui)) {
@@ -796,12 +820,20 @@ pub fn row_of(ui: &mut Ui, label: &str, height: f32, add: impl FnOnce(&mut Ui)) 
     }
     // The control first, from the right; the name in the room it leaves,
     // cut with an ellipsis (whole on hover) in a narrow panel.
+    // What a field is to leave of the row, for its name to be read.
+    let name_w = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.5), pal.text).size().x;
+    let keep = name_w.min(rect.width() * 0.45) + ui.spacing().item_spacing.x;
     // The control as far from the well's right edge as from the row's top
     // and bottom (ROW_INSET), past the margin the names keep.
     let reach = Rect::from_min_max(rect.min, pos2(rect.right() + WELL_PAD_X - ROW_INSET, rect.bottom()));
-    let mut control = ui.new_child(UiBuilder::new().max_rect(reach).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let mut control = ui.new_child(UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(IN_ROW, keep)).max_rect(reach).layout(egui::Layout::right_to_left(egui::Align::Center)));
     add(&mut control);
     let used = control.min_rect();
+    // Taller than the row (choices one under the other in a narrow panel),
+    // it makes the row as tall: what follows stays clear of it.
+    if used.bottom() + ROW_INSET > rect.bottom() + 1.0 {
+        ui.advance_cursor_after_rect(Rect::from_min_max(rect.min, pos2(rect.right(), used.bottom() + ROW_INSET)));
+    }
     let right = if used.width() > 0.0 { used.left() - ui.spacing().item_spacing.x } else { rect.right() };
     let room = Rect::from_min_max(rect.left_top(), egui::pos2(right.max(rect.left()), rect.top() + ROW_H));
     let mut name = ui.new_child(UiBuilder::new().max_rect(room).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -1589,7 +1621,9 @@ pub fn button_group_named(ui: &mut Ui, id: &str, labels: &[&str], names: &[&str]
     let size = if stacked {
         // As wide as the room: a choice longer than it is cut with an
         // ellipsis (its whole name stays the button's).
-        let w = (ui.available_width() - 2.0 * INSET).max(24.0);
+        // In a row, what its name asks for is left to it.
+        let name = ui.stack().info.tags.get_downcast::<f32>(IN_ROW).copied().unwrap_or(0.0);
+        let w = (ui.available_width() - name - 2.0 * INSET).max(48.0).min((ui.available_width() - 2.0 * INSET).max(24.0));
         for (g, t) in galleys.iter_mut().zip(labels) {
             if g.size().x + 12.0 > w {
                 let mut job = egui::text::LayoutJob::simple_singleline((*t).to_owned(), font.clone(), pal.text);

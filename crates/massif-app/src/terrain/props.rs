@@ -97,9 +97,8 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
     let body = Rect::from_min_max(full.min + vec2(theme::PAD, 10.0), pos2(full.right() - theme::PAD, full.bottom() - foot_h));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
     egui::ScrollArea::vertical().id_salt("terrain props").auto_shrink([false, false]).show(&mut inner, |ui| {
-        // The rows stop short of the scroll bar, by the theme's inset.
-        let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_outer_margin;
-        ui.set_width(body.width() - bar - theme::CARD_INSET);
+        // As wide as the card's padding leaves, the scroll bar in it.
+        ui.set_width(body.width());
         let frame = p.selected_frame.clone().filter(|f| p.graph.frames.contains_key(f));
         match (p.selected.last().cloned().filter(|id| p.graph.nodes.contains_key(id)), frame) {
             (Some(id), _) => node_ui(p, ui, &id),

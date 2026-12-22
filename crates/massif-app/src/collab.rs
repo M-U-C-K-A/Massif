@@ -41,7 +41,8 @@ pub enum HomeAction {
 fn galley(ui: &Ui, text: RichText, width: f32, centred: bool) -> Arc<Galley> {
     let mut job = LayoutJob::default();
     text.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-    job.wrap = TextWrapping::wrap_at_width(width);
+    // On one line, cut where it ends, but for the texts centred.
+    job.wrap = if centred || width.is_infinite() { TextWrapping::wrap_at_width(width) } else { TextWrapping::truncate_at_width(width) };
     if centred {
         job.halign = Align::Center;
     }
@@ -105,12 +106,16 @@ fn mini_versions(ui: &Ui, painter: &Painter, r: Rect) {
     painter.circle_filled(pos2(main, y(1)), 4.0, pal.text);
     painter.circle_filled(pos2(main, y(2)), 4.0, pal.text);
     let x = branch + 14.0;
-    let room = r.right() - x - 90.0;
+    // The badges only where the names keep room beside them.
+    let badges = r.right() - x - 90.0 >= 70.0;
+    let room = r.right() - x - if badges { 90.0 } else { 10.0 };
     two_lines(ui, painter, x, y(0), tr!("Riverlands"), tr!("Jack · 64 tiles"), room);
     two_lines(ui, painter, x, y(1), tr!("Before the rivers"), tr!("You · published"), room);
     two_lines(ui, painter, x, y(2), tr!("Base terrain"), tr!("You · 12 Nov"), room);
-    badge(ui, painter, r.right() - 10.0, y(0), "jack/riverlands", pal.accent);
-    badge(ui, painter, r.right() - 10.0, y(1), tr!("Published"), pal.success);
+    if badges {
+        badge(ui, painter, r.right() - 10.0, y(0), "jack/riverlands", pal.accent);
+        badge(ui, painter, r.right() - 10.0, y(1), tr!("Published"), pal.success);
+    }
 }
 
 /// The second card's picture: a `.massifpatch` ready to send.

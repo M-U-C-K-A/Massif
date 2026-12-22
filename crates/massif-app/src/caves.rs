@@ -438,7 +438,7 @@ impl CaveForm {
         // In a short window, smaller pictures and settings that scroll
         // sooner, so that the buttons stay in it.
         let room = ui.ctx().content_rect().height();
-        let picture = if room < 780.0 { 300.0 } else { 384.0 };
+        let picture = if room < 700.0 { 250.0 } else if room < 780.0 { 300.0 } else { 384.0 };
         let scroll = (room - 300.0).clamp(160.0, 400.0);
         ui.horizontal_top(|ui| {
             // The settings, in a column that scrolls.
