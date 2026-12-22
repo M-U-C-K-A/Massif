@@ -10813,6 +10813,9 @@ mod keep_away_tests;
 #[path = "reference_tests.rs"]
 mod reference_tests;
 #[cfg(test)]
+#[path = "render_smooth_tests.rs"]
+mod render_smooth_tests;
+#[cfg(test)]
 #[path = "diorama_tests.rs"]
 mod diorama_tests;
 #[cfg(test)]
@@ -14212,6 +14215,9 @@ mod tests {
     /// card path-tracing frame after frame (at 2x, it would time out).
     fn settle_render(h: &mut egui_kittest::Harness<'static, MassifApp>) {
         h.state_mut().settings.reduce_motion = crate::access::Follow::On;
+        // (What was changed just before starts the samples over first: they
+        // are drawn beside the frames, not in them.)
+        h.run_steps(2);
         let started = std::time::Instant::now();
         while h.state().render_side.samples() < 64 && started.elapsed().as_secs() < 120 {
             h.step();

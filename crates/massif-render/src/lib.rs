@@ -15,6 +15,7 @@ pub mod color;
 pub mod diorama;
 pub mod exr;
 pub mod gpu;
+mod live;
 pub mod map_source;
 pub mod materials;
 pub mod models;
@@ -46,3 +47,5 @@ pub fn builder_pool() -> &'static rayon::ThreadPool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod smooth_tests;

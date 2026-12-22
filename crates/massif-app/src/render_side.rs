@@ -435,8 +435,8 @@ impl Default for RenderSide {
     }
 }
 
-/// An image denoised on the processor: its light (linear) and exposure.
-type Denoised = Result<(Vec<f32>, massif_render::color::Tone), String>;
+/// An image denoised on the processor: its bytes, as shown.
+type Denoised = Result<Vec<u8>, String>;
 
 /// The samples a pixel at which the view is denoised by Open Image
 /// Denoise (and at the last, where it stops).
@@ -613,6 +613,18 @@ impl RenderSide {
         if let Some(scene) = &mut self.scene {
             scene.renderer.hold = true;
         }
+    }
+
+    /// The graphics card the view is drawn on, and its queue (tests).
+    #[cfg(test)]
+    pub fn gpu(&self) -> Option<(wgpu::Device, wgpu::Queue)> {
+        self.scene.as_ref().map(|s| s.renderer.gpu()).map(|(d, q)| (d.clone(), q.clone()))
+    }
+
+    /// The height of the highest block of the chunk of `(x, z)` (tests).
+    #[cfg(test)]
+    pub fn surface(&self, x: f64, z: f64) -> f64 {
+        self.scene.as_ref().and_then(|s| s.renderer.surface(x, z)).unwrap_or(0.0)
     }
 
     /// The view's image in its style, as shown (tests).
@@ -1362,43 +1374,10 @@ impl RenderSide {
                 scene.renderer.restart();
                 self.soft_restart = !relit && self.last.is_some_and(|l| l.0 == shown.0 && l.2 == shown.2 && l.3 == shown.3);
             }
-            if building && (self.intel_shown || self.soft_hold) {
-                // Denoised before the chunks came: they show from now on.
-                self.intel_shown = false;
-                self.soft_hold = false;
-                scene.renderer.hold = false;
-            }
             self.last = Some(shown);
             let moving = now < self.moving_until;
-            // With less motion (Settings ▸ Accessibility), the image settles
-            // sooner and stops there.
-            // Denoised as the samples come (the samples kept as they are);
-            // turned on or off, the image made from them again.
-            // The graphics card's filter at once; Open Image Denoise (as
-            // Blender's) as the samples settle, its image shown in place
-            // of the filter's once it comes.
-            let toggled = scene.renderer.denoise != self.denoise;
-            scene.renderer.denoise = self.denoise;
-            if toggled && !self.denoise {
-                scene.renderer.hold = false;
-                self.intel_shown = false;
-                self.soft_hold = false;
-            }
-            let mut drawn = false;
-            // A sample at a time on the graphics card (never frames behind
-            // the interface), none while the window is in the background.
-            let focused = ui.input(|i| i.focused);
-            let traced = doc.world.meta.render_traced || self.still.is_some() || self.movie.is_some();
-            if (moving || building || scene.renderer.samples < most) && focused && traced {
-                if !scene.renderer.busy()
-                    && let Some(cmd) = scene.renderer.render(&orbit.camera(self.fov), &self.light, moving)
-                {
-                    scene.renderer.submit(cmd);
-                    drawn = true;
-                }
-                ui.ctx().request_repaint();
-            }
-            let n = scene.renderer.samples;
+            // The samples drawn since the last frame.
+            scene.renderer.follow();
             if scene.renderer.round != self.round {
                 // Started again: what was denoised is of another image.
                 self.round = scene.renderer.round;
@@ -1406,43 +1385,75 @@ impl RenderSide {
                 self.intel_at = 0;
                 self.intel_shown = false;
                 self.soft_hold = std::mem::take(&mut self.soft_restart) && self.denoise;
-                scene.renderer.hold = self.soft_hold;
+                scene.renderer.set_hold(self.soft_hold);
             }
             self.soft_restart = false;
-            if self.soft_hold && n >= CLEAN_AT {
+            // Denoised as the samples come (the samples kept as they are);
+            // turned on or off, the image made from them again.
+            // The graphics card's filter at once; Open Image Denoise (as
+            // Blender's) as the samples settle, its image shown in place
+            // of the filter's once it comes.
+            let toggled = scene.renderer.denoise != self.denoise;
+            scene.renderer.denoise = self.denoise;
+            let kept = self.intel_shown || self.soft_hold;
+            if (toggled && !self.denoise) || (building && kept) || (self.soft_hold && scene.renderer.samples >= CLEAN_AT) {
+                // (Denoised before the chunks came: they show from now on.)
+                scene.renderer.set_hold(false);
+                self.intel_shown = false;
                 self.soft_hold = false;
-                scene.renderer.hold = false;
             }
-            // (And once more on the last sample, where the image stops.)
-            if !self.intel_shown
-                && !self.soft_hold
-                && (toggled || (drawn && (scene.renderer.denoise_due() || (self.denoise && n >= most))))
-                && let Some(cmd) = scene.renderer.denoise(if self.denoise { 1.0 } else { 0.0 })
-            {
-                queue.submit([cmd]);
+            if toggled || (kept && !self.intel_shown && !self.soft_hold) {
+                scene.renderer.redraw();
             }
-            // At the next of its steps reached (one may go by while the last
-            // runs), and on the last sample; not while the map is built (its
-            // image would hold the chunks coming back).
+            // With less motion (Settings ▸ Accessibility), the image settles
+            // sooner and stops there.
+            // Samples one after the other on the graphics card, in short
+            // bands of rows between which the interface's own frames are
+            // drawn; none while the window is in the background.
+            let focused = ui.input(|i| i.focused);
+            let traced = doc.world.meta.render_traced || self.still.is_some() || self.movie.is_some();
+            let n = scene.renderer.samples;
+            // Open Image Denoise at the next of its steps reached (one may go
+            // by while the last runs), and on the last sample; not while the
+            // map is built (its image would hold the chunks coming back).
             let due = INTEL_AT.iter().find(|&&k| k > self.intel_at).is_some_and(|&k| n >= k) || n >= most;
-            if self.denoise && !moving && !building && self.intel.is_none() && n != self.intel_at && n > 0 && due && massif_render::oidn::available()
-                && let Some(mut s) = scene.renderer.read_samples()
+            let reads = self.denoise && !moving && !building && self.intel.is_none() && n != self.intel_at && n > 0 && due && massif_render::oidn::available();
+            if reads
+                && scene.renderer.pause()
+                && let Some(reading) = scene.renderer.ask_samples()
             {
+                // (Read, denoised and toned away from the interface.)
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let result = massif_render::oidn::denoise(&mut s.color, Some(&s.albedo), Some(&s.normal), s.width as usize, s.height as usize).map(|()| (s.color, s.tone));
+                    let result = match reading.take() {
+                        Some(mut s) => massif_render::oidn::denoise(&mut s.color, Some(&s.albedo), Some(&s.normal), s.width as usize, s.height as usize).map(|()| s.tone.map(&s.color)),
+                        None => Err(tr!("the graphics card gave no image").to_owned()),
+                    };
                     let _ = tx.send(result);
                 });
-                self.intel = Some((self.round, rx));
-                self.intel_at = n;
+                scene.renderer.follow();
+                self.intel = Some((scene.renderer.round, rx));
+                self.intel_at = scene.renderer.samples;
+            }
+            let reads = reads && self.intel.is_none();
+            if (moving || building || n < most) && focused && traced {
+                if !reads {
+                    scene.renderer.live(&orbit.camera(self.fov), &self.light, moving, most, most);
+                }
+                ui.ctx().request_repaint();
+            } else {
+                scene.renderer.pause();
+            }
+            if reads || scene.renderer.working() {
+                ui.ctx().request_repaint();
             }
             if let Some((round, rx)) = &self.intel {
                 match rx.try_recv() {
                     Ok(result) => {
                         match result {
-                            Ok((linear, tone)) if *round == self.round && self.denoise => {
-                                scene.renderer.show_linear(&linear, tone);
-                                scene.renderer.hold = true;
+                            Ok(rgba) if *round == scene.renderer.round && self.denoise => {
+                                scene.renderer.set_hold(true);
+                                scene.renderer.show(&rgba);
                                 self.intel_shown = true;
                                 self.soft_hold = false;
                             }
@@ -1467,7 +1478,10 @@ impl RenderSide {
                 let adding = moving || n < most;
                 let due = self.styled_from.is_none_or(|f| f.1 != style) || moving || !adding || self.styled_at.is_none_or(|t| t.elapsed() >= STYLE_EVERY);
                 if self.styled_from != Some(from) {
-                    if due {
+                    if scene.renderer.busy() {
+                        // The last one still being made.
+                        ui.ctx().request_repaint();
+                    } else if due {
                         let stylizer = self.stylizer.get_or_insert_with(|| massif_render::style::Stylizer::new(device, queue));
                         let radius = massif_render::style::radius_for(size[1]);
                         let dst = styled.create_view(&Default::default());
@@ -1508,8 +1522,9 @@ impl RenderSide {
             }
         }
         let samples = scene.renderer.samples;
-        if samples <= 1 || self.since.is_some_and(|(_, n)| samples < n) {
-            self.since = (samples == 1).then(|| (Instant::now(), 1));
+        if samples <= 1 || self.since.is_none_or(|(_, n)| samples < n) {
+            // (Several may be added in a frame: from the first seen on.)
+            self.since = (samples > 0).then(|| (Instant::now(), samples));
         }
         // Preview (the header's switch): the 3D view's image of the same
         // camera, sun and textures, at the frame rate; stills and

@@ -14,6 +14,7 @@
 // fewer the more samples (the kernel narrower: less of the light's soft
 // changes smoothed away once the noise is small); 6 multiplies the albedo
 // back in and writes the image. Ping-ponged between two buffers of halves.
+// 7, by itself, writes the image from the samples as they are.
 
 @group(0) @binding(0) var<uniform> P: Params;
 // The samples added up and the guides, two entries a pixel (trace.wgsl).
@@ -81,6 +82,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let i = u32(p.y) * w + u32(p.x);
     let kind = D.x;
+    if (kind == 7u) {
+        let a = samples(i);
+        textureStore(out_image, p, vec4<f32>(tone(a.rgb / a.w, P.forward.w), 1.0));
+        return;
+    }
     if (kind == 0u) {
         // The guides as the filter reads them; the light over the albedo,
         // and the variance of its mean: from the samples' own spread once

@@ -120,6 +120,11 @@ impl Sky {
         Self { params, sampler, transmittance, multi, sky_view, pipelines, groups, state: None }
     }
 
+    /// Whether the tables hold `state`.
+    pub fn holds(&self, state: SkyState) -> bool {
+        self.state == Some(state)
+    }
+
     /// Fill the tables again if `state` differs from what they hold: the
     /// passes go into `encoder`, before the frame's. True when they did.
     pub fn update(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, state: SkyState) -> bool {

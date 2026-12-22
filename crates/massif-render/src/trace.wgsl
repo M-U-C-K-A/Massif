@@ -1783,7 +1783,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (px.x >= w || px.y >= h) {
         return;
     }
-    var seed = pcg(gid.x * 1973u + gid.y * 9277u + P.size.z * 26699u) | 1u;
+    var seed = pcg(gid.x * 1973u + (gid.y + P.history.z) * 9277u + P.size.z * 26699u) | 1u;
     SUN_LIGHT = sun_through_air();
     let block = f32(1u << shift);
     // Where in its pixel the ray goes: spread as a Gaussian of 0.5 pixel

@@ -3,6 +3,7 @@
 //! sample a pixel each time it runs (see `trace.wgsl`).
 
 use crate::camera::{Camera, Light};
+use crate::live::{At, Live, Run, Wants};
 use crate::sky::{Sky, SkyState};
 use crate::map_source::Extent;
 use crate::materials::{FINE, LAYER_BYTES, Layer, Materials, SIDE};
@@ -26,29 +27,29 @@ const LEVELS: usize = 16;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct Params {
-    eye: [f32; 4],
-    right: [f32; 4],
-    up: [f32; 4],
-    forward: [f32; 4],
-    sun: [f32; 4],
-    sun_light: [f32; 4],
-    air: [f32; 4],
-    fog: [f32; 4],
-    media: [f32; 4],
-    lens: [f32; 4],
-    clouds: [f32; 4],
-    wind: [f32; 4],
-    water: [f32; 4],
-    wet: [f32; 4],
-    size: [u32; 4],
-    grid: [i32; 4],
-    info: [u32; 4],
-    flags: [u32; 4],
-    tone: [f32; 4],
-    history: [u32; 4],
-    level_off: [u32; LEVELS],
-    level_w: [u32; LEVELS],
+pub(crate) struct Params {
+    pub(crate) eye: [f32; 4],
+    pub(crate) right: [f32; 4],
+    pub(crate) up: [f32; 4],
+    pub(crate) forward: [f32; 4],
+    pub(crate) sun: [f32; 4],
+    pub(crate) sun_light: [f32; 4],
+    pub(crate) air: [f32; 4],
+    pub(crate) fog: [f32; 4],
+    pub(crate) media: [f32; 4],
+    pub(crate) lens: [f32; 4],
+    pub(crate) clouds: [f32; 4],
+    pub(crate) wind: [f32; 4],
+    pub(crate) water: [f32; 4],
+    pub(crate) wet: [f32; 4],
+    pub(crate) size: [u32; 4],
+    pub(crate) grid: [i32; 4],
+    pub(crate) info: [u32; 4],
+    pub(crate) flags: [u32; 4],
+    pub(crate) tone: [f32; 4],
+    pub(crate) history: [u32; 4],
+    pub(crate) level_off: [u32; LEVELS],
+    pub(crate) level_w: [u32; LEVELS],
 }
 
 /// For every chunk, one above its highest block a ray can reach; then for
@@ -215,6 +216,66 @@ pub struct Samples {
     pub depth: Vec<f32>,
 }
 
+/// The samples of an image on their way back (see
+/// [`Renderer::ask_samples`]).
+pub struct Reading {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    ready: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    size: [u32; 2],
+    samples: u32,
+    tone: crate::color::Tone,
+}
+
+impl Reading {
+    /// Wait for them.
+    pub fn take(self) -> Option<Samples> {
+        use std::sync::mpsc::RecvTimeoutError;
+        let [w, h] = self.size;
+        // (Asked now and then: a wait inside wgpu holds the interface's own
+        // frame up.)
+        loop {
+            self.device.poll(wgpu::PollType::Poll).ok()?;
+            match self.ready.recv_timeout(std::time::Duration::from_micros(500)) {
+                Ok(r) => break r.ok()?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        let data = self.buffer.get_mapped_range(..).ok()?;
+        let words: &[u32] = bytemuck::cast_slice(&data);
+        let n = (w * h) as usize;
+        let (mut color, mut albedo, mut normal, mut depth) = (Vec::with_capacity(n * 3), Vec::with_capacity(n * 3), Vec::with_capacity(n * 3), Vec::with_capacity(n));
+        let half = |u: u32| -> [f32; 2] { [f16_to_f32(u as u16), f16_to_f32((u >> 16) as u16)] };
+        let snorm = |u: u32| -> [f32; 2] { [(u as u16 as i16) as f32 / 32767.0, ((u >> 16) as u16 as i16) as f32 / 32767.0] };
+        for i in 0..n {
+            let a = &words[i * 8..i * 8 + 8];
+            let count = f32::from_bits(a[3]).max(1.0);
+            for &bits in &a[..3] {
+                let v = f32::from_bits(bits) / count;
+                color.push(if v.is_finite() { v.max(0.0) } else { 0.0 });
+            }
+            let (rg, bd) = (half(a[4]), half(a[5]));
+            albedo.extend_from_slice(&[rg[0].clamp(0.0, 1.0), rg[1].clamp(0.0, 1.0), bd[0].clamp(0.0, 1.0)]);
+            depth.push(bd[1]);
+            // The normal, octahedral; none (the sky) as zero.
+            let e = snorm(a[7]);
+            let sky = bd[1] >= 15000.0;
+            let mut nv = [e[0], e[1], 1.0 - e[0].abs() - e[1].abs()];
+            if nv[2] < 0.0 {
+                let (x, y) = (nv[0], nv[1]);
+                nv[0] = (1.0 - y.abs()) * x.signum();
+                nv[1] = (1.0 - x.abs()) * y.signum();
+            }
+            let len = (nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]).sqrt().max(1e-6);
+            normal.extend(nv.map(|c| if sky { 0.0 } else { c / len }));
+        }
+        drop(data);
+        self.buffer.unmap();
+        Some(Samples { width: w, height: h, samples: self.samples, tone: self.tone, color, albedo, normal, depth })
+    }
+}
+
 /// A half float's value.
 fn f16_to_f32(h: u16) -> f32 {
     let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
@@ -257,13 +318,54 @@ pub fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::
 /// The denoiser's passes at most: prepare, five of the filter, write the
 /// image.
 const DENOISE_PASSES: u32 = 7;
+/// After them, the pass that writes the image from the samples as they are.
+pub(crate) const RESOLVE: u32 = DENOISE_PASSES;
+
+/// The seed of the `frame`th sample drawn.
+pub(crate) fn seed(frame: u32) -> u32 {
+    frame.wrapping_mul(2654435761).wrapping_add(1)
+}
+
+/// The parameters of the denoiser's passes for an image of `counted` samples
+/// a pixel, [`DENOISE_STRIDE`] apart, `strength` of it denoised: prepare,
+/// the filter's passes, write the image.
+pub(crate) fn denoise_words(counted: u32, coarse: bool, strength: f32) -> Vec<u8> {
+    // While the view moves, a sample stands for 2 × 2 pixels: the
+    // filter's taps start that far apart, all its passes, at full share.
+    let block = if coarse { 2 } else { 1 };
+    let (passes, fade) = if coarse { (5, 1.0) } else { denoise_schedule(counted.max(1)) };
+    let strength = (strength * fade).clamp(0.0, 1.0);
+    let mut steps = vec![(0u32, 1u32)];
+    steps.extend((0..passes).map(|k| (1, block << k)));
+    steps.push((6, 1));
+    let mut words = vec![0u8; (DENOISE_STRIDE * steps.len() as u64) as usize];
+    for (k, &(kind, step)) in steps.iter().enumerate() {
+        let d = [kind, step, (strength * 65535.0).round() as u32, block];
+        words[k * DENOISE_STRIDE as usize..][..16].copy_from_slice(bytemuck::cast_slice(&d));
+    }
+    words
+}
+
+/// The passes `some` of the denoiser's `all` over an image of `size`.
+pub(crate) fn denoise_dispatch(encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, groups: &[wgpu::BindGroup; 2], [w, h]: [u32; 2], all: u32, some: std::ops::Range<u32>) {
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render denoise"), timestamp_writes: None });
+    pass.set_pipeline(pipeline);
+    for k in some {
+        // Prepare into the first buffer; the filter's passes from one to
+        // the other; the last reads the one written last.
+        let group = if k == 0 { 1 } else { (k as usize - 1) % 2 };
+        debug_assert!(k < all);
+        pass.set_bind_group(0, &groups[group], &[k * DENOISE_STRIDE as u32]);
+        pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+    }
+}
 
 /// How the denoiser smooths an image of `samples` samples a pixel: its
 /// passes of the filter, and the share of the denoised image in the one
 /// shown. Measured against 1024 samples (`the_denoiser_settles_the_image_
 /// sooner`): five passes help most up to 4 samples, fewer after; past some
 /// 64 samples the samples alone are nearer, and the filter fades out.
-fn denoise_schedule(samples: u32) -> (u32, f32) {
+pub(crate) fn denoise_schedule(samples: u32) -> (u32, f32) {
     let passes = match samples {
         0..=4 => 5,
         5..=16 => 4,
@@ -275,7 +377,7 @@ fn denoise_schedule(samples: u32) -> (u32, f32) {
 }
 /// The bytes between two passes' parameters (the alignment of uniforms
 /// at a dynamic offset).
-const DENOISE_STRIDE: u64 = 256;
+pub(crate) const DENOISE_STRIDE: u64 = 256;
 /// Bytes a pixel takes on the graphics card: the samples added up, the
 /// guides, the denoiser's guides and its two buffers, the image.
 const PIXEL_BYTES: u64 = 16 + 16 + 8 + 8 + 8 + 4;
@@ -369,6 +471,14 @@ pub struct Renderer {
     pub cap: u32,
     frame: u32,
     max_binding: u64,
+    /// The live view's samples (see [`Self::live`]), the camera and the
+    /// light they are of.
+    live: Live,
+    asked: Option<(Camera, Light, u32)>,
+    /// The scene changed since it was last sent to the graphics card.
+    stale: bool,
+    /// New materials wait for the sample being drawn to be whole.
+    late: bool,
 }
 
 fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -470,7 +580,10 @@ impl Renderer {
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("massif render params"), size: size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let (denoise_pipeline, denoise_layout) = Self::make_denoiser(device);
-        let denoise_params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("massif render denoise params"), size: DENOISE_STRIDE * DENOISE_PASSES as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let denoise_params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("massif render denoise params"), size: DENOISE_STRIDE * (DENOISE_PASSES + 1) as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        // (Its last pass, the image from the samples as they are, never changes.)
+        queue.write_buffer(&denoise_params, RESOLVE as u64 * DENOISE_STRIDE, bytemuck::cast_slice(&[7u32, 1, 0, 1]));
+        let live = Live::new(device, queue, &pipeline, &denoise_pipeline, &params, &denoise_params);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("massif render atlas"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -540,6 +653,10 @@ impl Renderer {
             round: 0,
             frame: 0,
             max_binding,
+            live,
+            asked: None,
+            stale: false,
+            late: false,
         };
         r.write_layer(0, &[255; LAYER_BYTES]);
         r
@@ -685,6 +802,13 @@ impl Renderer {
     /// The materials and textures met since the last time, to the card.
     pub fn sync_materials(&mut self, materials: &Materials) {
         if materials.revision() == self.materials_revision {
+            self.late = false;
+            return;
+        }
+        // Their places in the buffer change: not under a sample half drawn.
+        self.late = !self.pause();
+        self.stale = true;
+        if self.late {
             return;
         }
         let (revision, list, quads, layers) = materials.snapshot();
@@ -750,6 +874,7 @@ impl Renderer {
         }
         self.fine_layers = count.min(room) as u32;
         self.materials_revision = revision;
+        self.stale = true;
         // (Into a running mean, what was drawn fades out instead.)
         if self.cap == 0 {
             self.start_over();
@@ -1037,6 +1162,7 @@ impl Renderer {
     }
 
     fn start_over(&mut self) {
+        self.halt();
         self.samples = 0;
         self.round = self.round.wrapping_add(1);
     }
@@ -1074,10 +1200,193 @@ impl Renderer {
         width as u64 * height as u64 * 32 <= self.max_binding && width <= self.device.limits().max_texture_dimension_2d && height <= self.device.limits().max_texture_dimension_2d
     }
 
+    /// Add samples to the image away from the interface's frames, up to
+    /// `until` a pixel (`last`: where the view stops, its image drawn
+    /// whatever the denoiser's pace), a band of rows at a time (see
+    /// [`crate::live`]): asked again each frame the view is shown, seen
+    /// through [`Self::follow`]. `coarse`, while the view moves: one sample
+    /// for each 2 × 2 pixels, which starts the image over; the one being
+    /// drawn is finished first, or a view always moving would show none.
+    ///
+    /// Scene changes sent meanwhile come in between two samples.
+    pub fn live(&mut self, camera: &Camera, light: &Light, coarse: bool, until: u32, last: u32) {
+        let mut wants = Wants { until, last, denoise: self.denoise, hold: self.hold };
+        let lease = crate::live::lease();
+        let sent = !self.stale && self.bind_group.is_some();
+        let same = self.asked == Some((*camera, *light, self.cap)) && sent;
+        // The view moved on while its sample is drawn: the next at once
+        // after it, if the graphics card has all it takes.
+        let next = if coarse && sent { self.params(camera, light, true, 0).filter(|(_, sky)| self.sky.holds(*sky)).map(|p| p.0) } else { None };
+        // What is being drawn goes on, or is let finish its sample.
+        enum Now {
+            Goes,
+            Stops,
+            Over,
+        }
+        let now = self.live.with(|run| {
+            run.lease = lease;
+            if coarse || run.coarse {
+                run.wants.denoise = wants.denoise;
+                if run.coarse && run.working() && !same {
+                    run.next = next;
+                }
+                return if run.coarse && run.working() { Now::Goes } else { Now::Stops };
+            }
+            if same {
+                run.wants = wants;
+                return Now::Goes;
+            }
+            if run.params.history[0] == 0 {
+                return Now::Over;
+            }
+            // Into a running mean, a changed scene: once this one is whole.
+            wants.until = run.samples + !run.whole() as u32;
+            run.wants = wants;
+            if run.whole() { Now::Stops } else { Now::Goes }
+        });
+        match now {
+            Some(Now::Goes) => {
+                if next.is_some() {
+                    self.asked = Some((*camera, *light, self.cap));
+                }
+                return;
+            }
+            _ if self.late => return,
+            Some(Now::Over) => self.start_over(),
+            Some(Now::Stops) | None => self.halt(),
+        }
+        if coarse {
+            // The image follows the view: none is kept.
+            self.hold = false;
+            self.start_over();
+        } else if self.samples >= until {
+            return;
+        }
+        self.begin(camera, light, coarse, Wants { until: if coarse { 1 } else { until }, last, denoise: self.denoise, hold: self.hold }, lease);
+    }
+
+    fn begin(&mut self, camera: &Camera, light: &Light, coarse: bool, wants: Wants, lease: std::time::Instant) {
+        let Some((sky, params)) = self.prepare(camera, light, coarse, 0) else { return };
+        self.queue.submit(sky.map(|e| e.finish()));
+        let (Some(image), Some(trace)) = (&self.image, &self.bind_group) else { return };
+        self.asked = Some((*camera, *light, self.cap));
+        let run = Run {
+            params,
+            next: None,
+            trace: trace.clone(),
+            filter: image.denoise.clone(),
+            coarse,
+            cap: self.cap,
+            samples: self.samples,
+            frame: self.frame,
+            drawn: 0,
+            wants,
+            redraw: false,
+            lease,
+            at: At::Row(0),
+        };
+        self.live.start(run);
+    }
+
+    /// Take in the samples drawn since the last frame (see [`Self::live`]).
+    pub fn follow(&mut self) {
+        if let Some((samples, frame, drawn, coarse)) = self.live.with(|r| (r.samples, r.frame, std::mem::take(&mut r.drawn), r.coarse)) {
+            if !coarse {
+                self.samples = samples;
+            }
+            self.frame = frame;
+            self.drawn += drawn;
+        }
+    }
+
+    /// Draw no more samples past the one being drawn; whether none is, and
+    /// the samples added up are whole.
+    pub fn pause(&mut self) -> bool {
+        self.live.with(|r| {
+            r.wants.until = r.samples + !r.whole() as u32;
+            // (Or one longer to draw than the lease would never be whole.)
+            r.lease = crate::live::lease();
+            !r.working()
+        }).unwrap_or(true)
+    }
+
+    /// Whether samples are being drawn (see [`Self::live`]).
+    pub fn working(&self) -> bool {
+        self.live.with(|r| r.working()).unwrap_or(false)
+    }
+
+    /// Draw the image anew from the samples, as [`Self::denoise`] and
+    /// [`Self::hold`] now ask: with the next one, or alone if none is to come.
+    pub fn redraw(&mut self) {
+        let (denoise, hold) = (self.denoise, self.hold);
+        self.live.with(|r| {
+            (r.wants.denoise, r.wants.hold, r.redraw) = (denoise, hold, true);
+            r.lease = crate::live::lease();
+        });
+    }
+
+    /// Keep the image shown, or no longer: from the next sample on.
+    pub fn set_hold(&mut self, hold: bool) {
+        self.hold = hold;
+        self.live.with(|r| r.wants.hold = hold);
+    }
+
+    /// The longest the live view's samples kept the graphics card in one
+    /// job since last asked, in milliseconds.
+    pub fn longest_job(&self) -> f32 {
+        self.live.longest()
+    }
+
+    /// The next sample drawn as the `frame`th, for the same image twice.
+    #[cfg(test)]
+    pub(crate) fn reseed(&mut self, frame: u32) {
+        self.restart();
+        self.frame = frame;
+    }
+
+    /// Whether part of a sample is drawn.
+    #[cfg(test)]
+    pub(crate) fn midway(&self) -> bool {
+        self.live.with(|r| r.at != At::Row(0)).unwrap_or(false)
+    }
+
+    /// Stop the live view's samples where they are.
+    fn halt(&mut self) {
+        self.follow();
+        if self.live.stop().is_some_and(|r| !r.whole()) {
+            // (Part of a sample was drawn with this seed.)
+            self.frame = self.frame.wrapping_add(1);
+        }
+    }
+
     fn encode(&mut self, camera: &Camera, light: &Light, coarse: bool, y0: u32, y1: u32) -> Option<wgpu::CommandBuffer> {
+        self.halt();
+        let (sky, params) = self.prepare(camera, light, coarse, y0)?;
+        let [w, h] = self.image.as_ref()?.size;
+        let mut encoder = sky.unwrap_or_else(|| self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render") }));
+        self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        if params.flags[0] == 0 {
+            self.drawn += 1;
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render trace"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, self.bind_group.as_ref(), &[]);
+            let shift = coarse as u32;
+            let rows = y1.min(h).saturating_sub(y0);
+            pass.dispatch_workgroups((w >> shift).max(1).div_ceil(8) + shift, (rows >> shift).max(1).div_ceil(8) + shift, 1);
+        }
+        self.frame = self.frame.wrapping_add(1);
+        Some(encoder.finish())
+    }
+
+    /// The scene sent to the graphics card and the parameters to draw it
+    /// with, from the row `y0` on; what fills the sky's tables, if they
+    /// changed, to be done first.
+    fn prepare(&mut self, camera: &Camera, light: &Light, coarse: bool, y0: u32) -> Option<(Option<wgpu::CommandEncoder>, Params)> {
         self.flush();
-        let image = self.image.as_ref()?;
-        let [w, h] = image.size;
+        self.stale = false;
+        self.image.as_ref()?;
         if self.bind_group.is_none() {
             let image = self.image.as_ref()?;
             self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1111,6 +1420,20 @@ impl Renderer {
         if coarse {
             self.start_over();
         }
+        let (_, state) = self.params(camera, light, coarse, y0)?;
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render") });
+        let filled = self.sky.update(&self.queue, &mut encoder, state);
+        if filled && !coarse {
+            self.start_over();
+        }
+        self.tone = light.tone();
+        self.coarse = coarse;
+        Some((filled.then_some(encoder), self.params(camera, light, coarse, y0)?.0))
+    }
+
+    /// The parameters to draw a sample with, and the sky they need.
+    fn params(&self, camera: &Camera, light: &Light, coarse: bool, y0: u32) -> Option<(Params, SkyState)> {
+        let [w, h] = self.image.as_ref()?.size;
         let e = self.extent;
         let origin = [e.x0 as f64 * 16.0, e.min_y as f64, e.z0 as f64 * 16.0];
         let basis = camera.basis();
@@ -1129,10 +1452,6 @@ impl Renderer {
         // its tables are filled again only when that changes.
         let altitude = ((camera.eye[1] - self.sea_level).max(0.0) / 1000.0 * 100.0).round() as f32 / 100.0 + 0.02;
         let state = SkyState { sun: sun.to_array(), rayleigh: light.air, mie: light.haze, mie_g: light.haze_g, altitude };
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render") });
-        if self.sky.update(&self.queue, &mut encoder, state) && !coarse {
-            self.start_over();
-        }
         let tint = tint.map(|c| c * strength);
         let params = Params {
             eye: [eye[0], eye[1], eye[2], tan],
@@ -1149,7 +1468,7 @@ impl Renderer {
             wind: [light.wind[0], light.wind[1], 1.0 / light.cloud_size.max(1.0), light.clamp.max(0.0)],
             water: [light.waves, 1.0 / light.wave_size.max(0.5), light.time, if light.real_water { light.water_clarity.max(0.01) } else { 0.0 }],
             wet: [light.wetness, light.puddles, 1.0 / light.puddle_size.max(1.0), (self.pbr_layers > 0) as u8 as f32],
-            size: [w, h, self.frame.wrapping_mul(2654435761).wrapping_add(1), self.samples],
+            size: [w, h, seed(self.frame), self.samples],
             grid: [e.width as i32, e.depth as i32, e.height(), e.sections as i32],
             info: [self.stride(), self.pyramid.levels.len() as u32, light.bounces, coarse as u32],
             flags: [(self.denoising() || self.hold) as u32, light.grass_blades, light.grass_height.clamp(0.1, 1.0).to_bits(), light.view],
@@ -1158,22 +1477,7 @@ impl Renderer {
             level_off,
             level_w,
         };
-        self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        if params.flags[0] == 0 {
-            self.drawn += 1;
-        }
-        self.tone = light.tone();
-        self.coarse = coarse;
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render trace"), timestamp_writes: None });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, self.bind_group.as_ref(), &[]);
-            let shift = coarse as u32;
-            let rows = y1.min(h).saturating_sub(y0);
-            pass.dispatch_workgroups((w >> shift).max(1).div_ceil(8) + shift, (rows >> shift).max(1).div_ceil(8) + shift, 1);
-        }
-        self.frame = self.frame.wrapping_add(1);
-        Some(encoder.finish())
+        Some((params, state))
     }
 
     /// Denoise the image last drawn, in place: the samples added up stay as
@@ -1205,44 +1509,14 @@ impl Renderer {
     }
 
     pub fn denoise(&mut self, strength: f32) -> Option<wgpu::CommandBuffer> {
+        self.halt();
         let image = self.image.as_ref()?;
         let [w, h] = image.size;
-        // While the view moves, a sample stands for 2 × 2 pixels: the
-        // filter's taps start that far apart, all its passes, at full share.
-        let block = if self.coarse { 2 } else { 1 };
-        let (passes, fade) = if self.coarse { (5, 1.0) } else { denoise_schedule(self.counted().max(1)) };
-        let strength = (strength * fade).clamp(0.0, 1.0);
-        // Prepare; the filter's passes; write the image.
-        let mut steps = vec![(0u32, 1u32)];
-        steps.extend((0..passes).map(|k| (1, block << k)));
-        steps.push((6, 1));
-        let mut words = vec![0u8; (DENOISE_STRIDE * steps.len() as u64) as usize];
-        for (k, &(kind, step)) in steps.iter().enumerate() {
-            let d = [kind, step, (strength * 65535.0).round() as u32, block];
-            words[k * DENOISE_STRIDE as usize..][..16].copy_from_slice(bytemuck::cast_slice(&d));
-        }
+        let words = denoise_words(self.counted(), self.coarse, strength);
         self.queue.write_buffer(&self.denoise_params, 0, &words);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render denoise") });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render denoise"), timestamp_writes: None });
-            pass.set_pipeline(&self.denoise_pipeline);
-            // Prepare into the first buffer; the filter's passes from one to
-            // the other; the last reads the one written last.
-            let mut written = 0;
-            for (k, &(kind, _)) in steps.iter().enumerate() {
-                let group = match kind {
-                    0 => 1,
-                    6 => written,
-                    _ => {
-                        let from = written;
-                        written = 1 - written;
-                        from
-                    }
-                };
-                pass.set_bind_group(0, &image.denoise[group], &[(k as u64 * DENOISE_STRIDE) as u32]);
-                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
-            }
-        }
+        let all = words.len() as u32 / DENOISE_STRIDE as u32;
+        denoise_dispatch(&mut encoder, &self.denoise_pipeline, &image.denoise, [w, h], all, 0..all);
         self.drawn += 1;
         Some(encoder.finish())
     }
@@ -1252,50 +1526,24 @@ impl Renderer {
     /// normal the rays first met, three floats a pixel each, the image's
     /// width and height. Waits for the graphics card.
     pub fn read_samples(&self) -> Option<Samples> {
+        self.ask_samples()?.take()
+    }
+
+    /// What the samples hold now, copied by the graphics card, to be
+    /// [taken](Reading::take) on another thread: more can be added
+    /// meanwhile.
+    pub fn ask_samples(&self) -> Option<Reading> {
         let image = self.image.as_ref()?;
-        let [w, h] = image.size;
         let bytes = image.accum.size();
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("massif render samples readback"), size: bytes, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render samples readback") });
         encoder.copy_buffer_to_buffer(&image.accum, 0, &buffer, 0, bytes);
         self.queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, ready) = std::sync::mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |r| {
             let _ = tx.send(r);
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        rx.recv().ok()?.ok()?;
-        let data = buffer.get_mapped_range(..).ok()?;
-        let words: &[u32] = bytemuck::cast_slice(&data);
-        let n = (w * h) as usize;
-        let (mut color, mut albedo, mut normal, mut depth) = (Vec::with_capacity(n * 3), Vec::with_capacity(n * 3), Vec::with_capacity(n * 3), Vec::with_capacity(n));
-        let half = |u: u32| -> [f32; 2] { [f16_to_f32(u as u16), f16_to_f32((u >> 16) as u16)] };
-        let snorm = |u: u32| -> [f32; 2] { [(u as u16 as i16) as f32 / 32767.0, ((u >> 16) as u16 as i16) as f32 / 32767.0] };
-        for i in 0..n {
-            let a = &words[i * 8..i * 8 + 8];
-            let count = f32::from_bits(a[3]).max(1.0);
-            for &bits in &a[..3] {
-                let v = f32::from_bits(bits) / count;
-                color.push(if v.is_finite() { v.max(0.0) } else { 0.0 });
-            }
-            let (rg, bd) = (half(a[4]), half(a[5]));
-            albedo.extend_from_slice(&[rg[0].clamp(0.0, 1.0), rg[1].clamp(0.0, 1.0), bd[0].clamp(0.0, 1.0)]);
-            depth.push(bd[1]);
-            // The normal, octahedral; none (the sky) as zero.
-            let e = snorm(a[7]);
-            let sky = bd[1] >= 15000.0;
-            let mut nv = [e[0], e[1], 1.0 - e[0].abs() - e[1].abs()];
-            if nv[2] < 0.0 {
-                let (x, y) = (nv[0], nv[1]);
-                nv[0] = (1.0 - y.abs()) * x.signum();
-                nv[1] = (1.0 - x.abs()) * y.signum();
-            }
-            let len = (nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]).sqrt().max(1e-6);
-            normal.extend(nv.map(|c| if sky { 0.0 } else { c / len }));
-        }
-        drop(data);
-        buffer.unmap();
-        Some(Samples { width: w, height: h, samples: self.samples, tone: self.tone, color, albedo, normal, depth })
+        Some(Reading { device: self.device.clone(), buffer, ready, size: image.size, samples: self.samples, tone: self.tone })
     }
 
     /// Show `linear` (three floats a pixel, the image's size) in place of
@@ -1306,10 +1554,19 @@ impl Renderer {
         if linear.len() != (w * h * 3) as usize {
             return;
         }
-        let rgba = tone.map(linear);
+        self.show(&tone.map(linear));
+    }
+
+    /// Show `rgba` (the image's size) in place of the image drawn.
+    pub fn show(&mut self, rgba: &[u8]) {
+        let Some(image) = self.image.as_ref() else { return };
+        let [w, h] = image.size;
+        if rgba.len() != (w * h * 4) as usize {
+            return;
+        }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &image.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            &rgba,
+            rgba,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );

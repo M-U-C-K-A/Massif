@@ -3833,8 +3833,10 @@ lanterns, torches, lava…) light what is around them. The map is built as
 the game would get it from an export (its levels, covers, trees and
 objects, ores and water), with the game's textures and models, nearest
 the view first: the image fills in from the middle out. While the view
-stays still it adds a sample a pixel a frame and grows clean; moving, it
-draws a quarter of the pixels and starts again.
+stays still it adds samples one after the other and grows clean; moving, it
+draws a quarter of the pixels and starts again. Samples are drawn in bands
+of rows, a few milliseconds each, so that the window's own frames come in
+between and the interface stays smooth.
 
 Mods' blocks are drawn with their own models too: the JSON models of the
 game's kind and the OBJ models mods load with Forge's or Porting Lib's
