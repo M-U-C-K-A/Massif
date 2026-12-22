@@ -530,6 +530,10 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(EXPORT_SCHEMATIC), true));
     }
 
+    if !doc.dimension().voxels.is_empty() {
+        sculpted_blocks(ui, tools, doc);
+    }
+
     section(ui, Icon::ScanLine, tr!("Select by"));
     let by = &mut tools.select_by;
     let whats = [ByWhat::Terrain, ByWhat::Height, ByWhat::Slope];
@@ -601,6 +605,50 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
             apply(doc, tr!("Exclude around blocks"), shape, Combine::Subtract);
         }
     }
+}
+
+/// Taking away what was sculpted in 3D, or came with a Minecraft world, in
+/// the selection.
+fn sculpted_blocks(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) {
+    use crate::panels::{hint, section};
+    use massif_core::voxel::SculptedPart;
+    section(ui, Icon::Boxes, tr!("Sculpted blocks"));
+    let parts = [SculptedPart::AboveGround, SculptedPart::All];
+    if let Some(k) = crate::widgets::button_group(ui, "sculpted part", &[tr!("Above the ground"), tr!("All")], &parts.map(|p| tools.sculpted_part == p)) {
+        tools.sculpted_part = parts[k];
+    }
+    hint(
+        ui,
+        match tools.sculpted_part {
+            SculptedPart::AboveGround => tr!("The buildings, overhangs and bumps built in 3D or read from a Minecraft world go; the caves and pits stay."),
+            SculptedPart::All => tr!("The caves and pits are filled again too: the land is left as the map's heights make it."),
+        },
+    );
+    ui.add_space(4.0);
+    let label = if doc.selection().is_some() { tr!("Remove in the selection") } else { tr!("Remove on the whole map") };
+    if crate::widgets::button(ui, theme::with_icon(Icon::Eraser, label)).clicked() {
+        let n = remove_sculpted(doc, tools.sculpted_part);
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(SCULPTED_REMOVED), (n, doc.revision)));
+    }
+    let done: Option<(usize, u64)> = ui.ctx().data(|d| d.get_temp(egui::Id::unique(SCULPTED_REMOVED)));
+    if let Some((0, revision)) = done
+        && revision == doc.revision
+    {
+        hint(ui, tr!("Nothing sculpted to remove there."));
+    }
+}
+
+/// Where the last Remove sculpted blocks says what it changed.
+const SCULPTED_REMOVED: &str = "sculpted blocks removed";
+
+/// Take what was sculpted in the selection away, as one step to undo.
+/// Returns how many chunks changed.
+fn remove_sculpted(doc: &mut Document, part: massif_core::voxel::SculptedPart) -> usize {
+    let dim = doc.dim;
+    doc.history.begin(tr!("Remove sculpted blocks"), dim);
+    let n = massif_core::voxel::remove_sculpted(&mut doc.history.edit(&mut doc.world, 0), part);
+    doc.commit();
+    n
 }
 
 #[cfg(test)]

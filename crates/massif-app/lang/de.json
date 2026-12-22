@@ -4593,5 +4593,12 @@
  "Shades the 2D map by these options: dark where the brush does nothing, tinted where it acts.": "Schattiert die 2D-Karte nach diesen Optionen: dunkel, wo der Pinsel nichts tut, getönt, wo er wirkt.",
  " block": " Block",
  "Slope detail": "Neigungsdetail",
- "How far around each column its slope is measured. 1 follows every step of the land, as WorldPainter does; more follows the hillside as a whole and leaves its steps out.": "Wie weit um jede Säule ihre Neigung gemessen wird. 1 folgt jeder Stufe des Geländes, wie WorldPainter; mehr folgt dem Hang als Ganzem und lässt seine Stufen aus."
+ "How far around each column its slope is measured. 1 follows every step of the land, as WorldPainter does; more follows the hillside as a whole and leaves its steps out.": "Wie weit um jede Säule ihre Neigung gemessen wird. 1 folgt jeder Stufe des Geländes, wie WorldPainter; mehr folgt dem Hang als Ganzem und lässt seine Stufen aus.",
+ "Sculpted blocks": "Geformte Blöcke",
+ "The buildings, overhangs and bumps built in 3D or read from a Minecraft world go; the caves and pits stay.": "Gebäude, Überhänge und Hügel, in 3D gebaut oder aus einer Minecraft-Welt gelesen, verschwinden; Höhlen und Gruben bleiben.",
+ "The caves and pits are filled again too: the land is left as the map's heights make it.": "Auch Höhlen und Gruben werden wieder gefüllt: Das Gelände bleibt so, wie es die Höhen der Karte ergeben.",
+ "Remove in the selection": "In der Auswahl entfernen",
+ "Remove on the whole map": "Auf der ganzen Karte entfernen",
+ "Nothing sculpted to remove there.": "Dort gibt es nichts Geformtes zu entfernen.",
+ "Remove sculpted blocks": "Geformte Blöcke entfernen"
 }

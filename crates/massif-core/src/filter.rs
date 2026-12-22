@@ -136,7 +136,7 @@ pub struct Filter {
     pub slope_below: bool,
     pub slope: f32,
     /// Blocks around a column its slope is measured over, each way, 1 to
-    /// [`MAX_SLOPE_REACH`]: 1 follows every edge, as WorldPainter's; more
+    /// [`MAX_SLOPE_REACH`]: 1 follows every edge; more
     /// follow the trend of the hillside and leave its steps out. 0, what a
     /// filter saved before it could be set reads as, is [`SLOPE_REACH`]
     /// (see [`Filter::reach`]).

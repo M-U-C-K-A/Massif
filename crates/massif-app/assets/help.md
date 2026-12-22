@@ -178,6 +178,7 @@ The **Select** tools mark the part of the map the other tools change: once somet
 - Shift or ⌘ (Ctrl) adds to the selection, Alt or the right button takes out of it, both together keep only what both hold; the **New · Add · Subtract · Intersect** buttons set what a shape does with no key held. A right-click, **Esc** or **Clear** beside the modes clears the selection (a left click without dragging too, in the New mode).
 - **Feather** fades new shapes over that many blocks on either side of their edge (up to 64); **Feather it** softens the selection there is.
 - **Select by** picks the columns of the whole map with a terrain (the one picked in Terrain or Blocks), between two heights, or on slopes steeper or gentler than an angle (with the same **Slope detail**), as the brush filters read them.
+- **Sculpted blocks**, there when the map holds some, takes them away in the selection, or on the whole map without one: **Above the ground**, the buildings, overhangs and bumps go and the caves stay; **All**, the caves and pits are filled again too.
 - **Around blocks** lists blocks, structures, water, terrains or layers with a distance: **Grow around** adds the columns that near them to the selection, **Exclude around** takes them out.
 - **All**, **Invert** and **Deselect** are in the tool settings and in the Edit menu (⌘A, ⇧⌘I, ⌘D).
 

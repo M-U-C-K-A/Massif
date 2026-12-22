@@ -326,7 +326,7 @@ fn filtered_stroke_timings() {
 /// Show on the map: what the options let through is shaded once a brush is
 /// in hand, follows the options and the view, and goes with the box
 /// unticked. With MASSIF_SNAPSHOT_DIR, the window at a slope detail of 1
-/// and of 4.
+/// and of 4, and the selection's settings with sculpted blocks on the map.
 #[test]
 fn the_filter_is_shown_on_the_map() {
     use egui_kittest::kittest::Queryable;
@@ -370,4 +370,26 @@ fn the_filter_is_shown_on_the_map() {
     h.state_mut().tools.show_filter = false;
     h.run_steps(2);
     assert!(!shaded(&h), "unticked");
+    // Sculpted blocks: a bump, then the selection's settings.
+    {
+        let app = h.state_mut();
+        app.doc.history.begin("Build", 0);
+        let y = crate::tools::probe(&app.doc, 40, 40).unwrap().height;
+        let ball = massif_core::Brush { radius: 9.0, profile: massif_core::Profile::Constant, strength: 1.0, ..Default::default() };
+        massif_core::voxel::sculpt(&mut app.doc.history.edit(&mut app.doc.world, 0), &ball, [40.5, y + 12.0, 40.5], 1.0, massif_core::voxel::SculptMode::Add);
+        app.doc.commit();
+        app.doc.select("Select", Some(Selection::shape(&Shape::Rect(BlockRect::new(0, 0, 120, 90)))));
+        app.tools.select(Tool::SelectRect);
+    }
+    h.run_steps(20);
+    h.get_by_label_contains("Remove in the selection").scroll_to_me();
+    h.run_steps(5);
+    if let Some(dir) = &dir {
+        h.render().unwrap().save(dir.join("sculpted-blocks.png")).unwrap();
+    }
+    h.get_by_label_contains("Remove in the selection").click();
+    h.run_steps(3);
+    assert!(h.state().doc.dimension().voxels.is_empty(), "the bump is gone");
+    h.state_mut().doc.undo();
+    assert!(!h.state().doc.dimension().voxels.is_empty());
 }

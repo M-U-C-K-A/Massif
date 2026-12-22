@@ -584,6 +584,15 @@ detail**. It combines with the selection as the
 mode buttons say, so "the grass between 70 and 90" is a Terrain selection,
 then a Height one with Intersect.
 
+**Sculpted blocks** shows when the map holds blocks sculpted in 3D, or read
+from a Minecraft world. **Remove in the selection** takes them away there
+(**Remove on the whole map** without a selection), one step to undo. **Above
+the ground**, what stands over the land goes, the buildings, overhangs and
+bumps, and what was dug under it stays; **All**, the caves and pits are filled
+again too, and the land is what the map's heights make it. Structures placed
+with the Structure tool and the objects of the layers are not sculpted blocks
+and stay.
+
 **Around blocks** lists blocks, structures, water, terrains or layers as the
 brushes' Keep away does, with a distance and a soft edge: **Grow around**
 adds every column within that distance of them to the selection, **Exclude

@@ -1256,6 +1256,82 @@ pub fn paint_sculpted_where(edit: &mut Edit, footprint: BlockRect, painted: impl
     changed.into_inner()
 }
 
+/// What [`remove_sculpted`] takes away in a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SculptedPart {
+    /// What stands over the ground the levels compose: the buildings and
+    /// overhangs of an imported world, the bumps built in 3D. What was dug
+    /// under it stays.
+    #[default]
+    AboveGround,
+    /// All of it: the caves and pits are filled again too.
+    All,
+}
+
+/// Take away what was sculpted in 3D, or came from a Minecraft world, in the
+/// selected columns (every column without a selection): the blocks the levels
+/// compose are back there. Returns how many chunks changed; those left with
+/// nothing of their own are dropped.
+pub fn remove_sculpted(edit: &mut Edit, part: SculptedPart) -> usize {
+    let dim = edit.dim();
+    let selection = dim.selection.clone();
+    let taken = |x: i32, z: i32| selection.as_ref().is_none_or(|s| s.get(x, z) >= crate::selection::HALF);
+    let tiles: Vec<TilePos> = {
+        let all: BTreeSet<(i32, i32)> = dim.voxels.iter().map(|(p, _)| (p.tile().x, p.tile().z)).collect();
+        all.into_iter().map(|(x, z)| TilePos::new(x, z)).filter(|t| selection.as_ref().is_none_or(|s| s.tile(*t).is_some())).collect()
+    };
+    // What becomes of each chunk: its new self, or nothing.
+    let changes: Vec<(ChunkPos, Option<Arc<VoxelChunk>>)> = tiles
+        .par_iter()
+        .flat_map_iter(|&tile| {
+            let stack = TileStack::new(dim, tile, false).map(TileStack::without_sculpt);
+            let mut out = Vec::new();
+            let mut spans = Vec::new();
+            for (pos, chunk) in dim.voxels.in_tile(tile) {
+                let (x0, y0, z0) = pos.origin();
+                let columns: Vec<(i32, i32)> = (0..SIZE).flat_map(|lz| (0..SIZE).map(move |lx| (lx, lz))).filter(|&(lx, lz)| taken(x0 + lx, z0 + lz)).collect();
+                if columns.is_empty() {
+                    continue;
+                }
+                if part == SculptedPart::All && columns.len() == (SIZE * SIZE) as usize {
+                    out.push((pos, None));
+                    continue;
+                }
+                let bare = stack.as_ref().map_or_else(VoxelChunk::air, |s| densities_in(s, pos));
+                let mut next = chunk.clone();
+                for (lx, lz) in columns {
+                    if part == SculptedPart::All {
+                        next.follow_column(lx, lz, &bare);
+                        continue;
+                    }
+                    // Over the last block of the ground (whose top, a part of
+                    // a block, may show in the block above it).
+                    spans.clear();
+                    if let Some(s) = &stack {
+                        s.spans(local_index(x0 + lx, z0 + lz), &mut spans);
+                    }
+                    let top = spans.iter().map(|s| s.y1).max().unwrap_or(i32::MIN);
+                    for ly in top.saturating_sub(y0).clamp(0, SIZE)..SIZE {
+                        next.set(lx, ly, lz, bare.get(lx, ly, lz));
+                        next.set_terrain(lx, ly, lz, None);
+                    }
+                }
+                if next.is_bare(&bare) {
+                    out.push((pos, None));
+                } else if next.density != chunk.density || next.terrain != chunk.terrain {
+                    out.push((pos, Some(Arc::new(next))));
+                }
+            }
+            out
+        })
+        .collect();
+    let n = changes.len();
+    let gone: Vec<ChunkPos> = changes.iter().filter(|(_, c)| c.is_none()).map(|(p, _)| *p).collect();
+    edit.remove_chunks(&gone);
+    edit.set_voxels(changes.into_iter().filter_map(|(p, c)| c.map(|c| (p, c))).collect());
+    n
+}
+
 /// Densities of a box of the world, for smoothing.
 #[derive(Clone)]
 struct Field {
@@ -1627,6 +1703,56 @@ mod tests {
         for (&(x, z), was) in around.iter().zip(&was) {
             assert_eq!(spans_at(&w, x, z).last().unwrap().y1, was.last().unwrap().y1, "({x}, {z})");
         }
+    }
+
+    /// Remove sculpted blocks: over the ground, a tower goes and the cave
+    /// under it stays; with everything, the ground is whole again. Only in
+    /// the selected columns, and one step to undo.
+    #[test]
+    fn sculpted_blocks_are_removed_where_selected() {
+        let mut w = world();
+        let mut h = History::default();
+        h.begin("Build", 0);
+        for x in [10.5, 74.5] {
+            sculpt(&mut h.edit(&mut w, 0), &brush(4.0), [x, 70.5, 10.5], 1.0, SculptMode::Add);
+            sculpt(&mut h.edit(&mut w, 0), &brush(4.0), [x, 40.5, 10.5], 1.0, SculptMode::Remove);
+        }
+        h.commit();
+        let shape = |w: &World| (0..32).flat_map(|z| (0..96).map(move |x| (x, z))).map(|(x, z)| spans_at(w, x, z).iter().map(|s| (s.y0, s.y1)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let at = |x: i32| 10 * 96 + x as usize;
+        let built = shape(&w);
+        let (tower, cave) = (built[at(10)].last().unwrap().1, built[at(10)][0].1);
+        assert!(tower > 70 && cave < 45, "{:?}", built[at(10)]);
+        // West of 40 selected: the tower there goes, its cave stays, and
+        // the east is as it was.
+        let west = crate::selection::Selection::shape(&crate::selection::Shape::Rect(BlockRect::new(-100, -100, 40, 100)));
+        h.select(&mut w, 0, "Select", Some(west));
+        h.begin("Remove sculpted blocks", 0);
+        assert!(remove_sculpted(&mut h.edit(&mut w, 0), SculptedPart::AboveGround) > 0);
+        h.commit();
+        let cleared = shape(&w);
+        assert_eq!(cleared[at(10)].last().unwrap().1, 64);
+        assert_eq!(cleared[at(10)][0].1, cave);
+        assert_eq!(cleared[at(74)], built[at(74)]);
+        // Nothing left over the ground there: nothing more to do.
+        h.begin("Remove sculpted blocks", 0);
+        assert_eq!(remove_sculpted(&mut h.edit(&mut w, 0), SculptedPart::AboveGround), 0);
+        h.commit();
+        // All of it, everywhere: no chunk is kept, every column whole.
+        h.select(&mut w, 0, "Deselect", None);
+        h.begin("Remove sculpted blocks", 0);
+        remove_sculpted(&mut h.edit(&mut w, 0), SculptedPart::All);
+        h.commit();
+        assert!(w.dims[0].voxels.is_empty());
+        assert!(shape(&w).iter().all(|c| c.len() == 1 && c[0].1 == 64));
+        h.undo(&mut w);
+        assert_eq!(shape(&w), cleared);
+        while h.undo(&mut w).is_some() {
+            if shape(&w) == built {
+                return;
+            }
+        }
+        panic!("the undo steps never went back to what was built");
     }
 
     /// An overhang sculpted in 3D keeps its shape when the brushes of the

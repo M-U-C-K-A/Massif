@@ -834,6 +834,8 @@ pub struct ToolState {
     pub travel: crate::travel::Travel,
     /// "Select by": what, and its limits.
     pub select_by: crate::select::SelectBy,
+    /// What "Remove sculpted blocks" takes away.
+    pub sculpted_part: massif_core::voxel::SculptedPart,
     /// "Around blocks": what the selection grows around or leaves out.
     pub select_near: Option<massif_core::keep_away::KeepAway>,
     /// The Structure tool: what it places and how.
@@ -1594,6 +1596,7 @@ impl Default for ToolState {
             measure: Default::default(),
             travel: Default::default(),
             select_by: Default::default(),
+            sculpted_part: Default::default(),
             select_near: None,
             structure: Default::default(),
             village: Default::default(),
