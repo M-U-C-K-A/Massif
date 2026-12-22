@@ -215,13 +215,20 @@ wait_checks() {
             done
             return 1
             ;;
-        "") silent=$((silent + poll)) ;;
+        "") # Out of answers for this hour (the API's limit, shared by every
+            # session) is no silence: they come back.
+            if [ "$(gh api rate_limit --jq .resources.core.remaining 2>/dev/null)" = 0 ]; then
+                [ "$said" = limit ] || { echo "GitHub gives no more answers for now (its hourly limit): waiting."; said=limit; }
+            else
+                silent=$((silent + poll))
+            fi
+            ;;
         *) silent=0; [ "$state" = "$said" ] || { echo "GitHub: $state."; said=$state; } ;;
         esac
         waited=$((waited + poll))
-        # No answer for five minutes, or an hour and a half in all (every
-        # machine taken): the checks go on here.
-        if [ "$silent" -ge 300 ] || [ "$waited" -ge 5400 ]; then return 2; fi
+        # No answer for ten minutes, or three hours in all (every machine
+        # taken): the checks go on here.
+        if [ "$silent" -ge 600 ] || [ "$waited" -ge 10800 ]; then return 2; fi
         sleep "$poll"
     done
 }
