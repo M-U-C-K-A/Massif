@@ -461,3 +461,88 @@ fn layers_and_plants_stand_as_worldpainter_exports_them() {
     let wrong: Vec<String> = wrong.into_iter().map(|((px, g), (n, first))| format!("plants {px}, ground {g}: {n} columns, first {first}")).collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Custom terrains mixed as blobs, on a slope; rivers that grow shallower
+/// towards their banks; a stream laid down a slope as a cover of water
+/// blocks; fallen leaves in smooth covers: as WorldPainter lays them
+/// (`tools/wp-layers/MakeGapsWorld.java`; its export's blocks, from three
+/// under the land's top to two over it, are written by `WriteColumns.java`).
+#[test]
+fn blobs_rivers_streams_and_leaves_lie_as_worldpainter_exports_them() {
+    let dir = Path::new(FIXTURE);
+    let (mut world, _) = massif_legacy::import_world(&dir.join("gaps.world"), None).expect("imported");
+    world.meta.ores.on = false;
+    let text = std::io::read_to_string(flate2::read::GzDecoder::new(std::fs::File::open(dir.join("gaps-columns.txt.gz")).unwrap())).unwrap();
+    let (states, lines) = text.split_once("\n\n").unwrap();
+    let states: Vec<&str> = states.lines().collect();
+    let out = std::env::temp_dir().join(format!("massif-wp-gaps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let options = ExportOptions { target: Target::release("1.20.1").unwrap(), surroundings: massif_anvil::Surroundings::Void, ..Default::default() };
+    export(&world, &out, &options, &Progress::default()).expect("exported");
+    let mut ms = Blocks::new(&out);
+    let mut wrong: BTreeMap<&str, (usize, String)> = BTreeMap::new();
+    let mut columns = 0;
+    for (i, line) in lines.lines().enumerate() {
+        let (x, z) = ((i % 128) as i32, (i / 128) as i32);
+        let (top, letters) = line.split_once(' ').unwrap();
+        let top: i32 = top.parse().unwrap();
+        let wp: Vec<&str> = letters.chars().map(|c| states[c as usize - '0' as usize]).collect();
+        let here: Vec<String> = (0..wp.len() as i32).map(|k| ms.at(x, top - 3 + k, z)).collect();
+        columns += 1;
+        // (WorldPainter's chest at the spawn.)
+        if wp.iter().any(|s| s.starts_with("minecraft:chest")) {
+            continue;
+        }
+        let band = match (z, x) {
+            (0..48, 0..64) => "even blobs",
+            (0..48, _) => "uneven blobs",
+            (48..84, 0..64) => "river",
+            (48..84, _) => "brook",
+            (84..104, _) => "stream",
+            (_, 0..64) => "fallen leaves",
+            _ => "undergrowth",
+        };
+        // A custom terrain is three blocks deep at least; the fourth is
+        // rock in one export or the other.
+        let from = usize::from(z < 48);
+        if wp[from..].iter().zip(&here[from..]).any(|(w, m)| w != m) {
+            let e = wrong.entry(band).or_insert_with(|| (0, format!("({x}, {top}, {z})\n    WP {wp:?}\n    MS {here:?}")));
+            e.0 += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    assert_eq!(columns, massif_core::TILE_AREA);
+    let wrong: Vec<String> = wrong.into_iter().map(|(band, (n, first))| format!("{band}: {n} columns, first {first}")).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Fallen leaves of a smooth cover get the ground's layers when their mod is
+/// known to have the property, or they are Conquest Reforged's: another
+/// mod's stay as they are.
+#[test]
+fn only_blocks_that_take_layers_get_them_in_a_smooth_cover() {
+    let (mut world, _) = massif_legacy::import_world(&Path::new(FIXTURE).join("gaps.world"), None).expect("imported");
+    let leaves = "conquest:fallen_willow_leaves";
+    let layered = |world: &massif_core::world::World, name: &str, known: &[&str]| {
+        let out = std::env::temp_dir().join(format!("massif-wp-leaves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut mods: HashMap<String, Vec<String>> = HashMap::new();
+        if !known.is_empty() {
+            mods.insert(name.to_owned(), known.iter().map(|p| (*p).to_owned()).collect());
+        }
+        let options = ExportOptions { target: Target::release("1.20.1").unwrap(), mod_blocks: std::sync::Arc::new(mods), surroundings: massif_anvil::Surroundings::Void, ..Default::default() };
+        export(world, &out, &options, &Progress::default()).expect("exported");
+        let columns = columns(world, &out);
+        let _ = std::fs::remove_dir_all(&out);
+        let of: Vec<&String> = columns.iter().flatten().filter(|s| s.split('[').next() == Some(name)).collect();
+        assert!(!of.is_empty(), "{name} is laid");
+        of.iter().any(|s| s.contains("layers="))
+    };
+    assert!(layered(&world, leaves, &[]), "Conquest's, its mod not read");
+    assert!(!layered(&world, leaves, &["distance", "persistent"]), "known to have none");
+    for p in world.registry.covers.iter_mut().flat_map(|c| c.plants.iter_mut()) {
+        p.0 = p.0.replace(leaves, "other:leaves");
+    }
+    assert!(!layered(&world, "other:leaves", &[]), "another mod's, not read");
+    assert!(layered(&world, "other:leaves", &["distance", "layers", "persistent"]), "another mod's that takes layers");
+}

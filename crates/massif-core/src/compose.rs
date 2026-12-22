@@ -947,6 +947,7 @@ impl<'a> Materializer<'a> {
         let bedrock = self.reg.well_known.bedrock;
         let last = def.strata.iter().enumerate().next_back();
         let mut strata = def.strata.iter().enumerate();
+        let blobs = def.strata.first().and_then(|s| self.reg.wp_blobs(span.terrain, s));
         // The stratum the depth is in, and the depth where it ends.
         let mut current = None;
         let mut end = 0u32;
@@ -982,6 +983,8 @@ impl<'a> Materializer<'a> {
                         s.blocks[0].0
                     } else if s.mix.is_grain() {
                         pick(&s.blocks, hash3_at(column, y))
+                    } else if let Some(blobs) = blobs.filter(|_| i == 0) {
+                        blobs.at(x, y, z, (depth == 0).then_some(span.top))
                     } else {
                         stratum_block(s, x, y, z, self.seed)
                     }
@@ -1016,7 +1019,10 @@ impl<'a> Materializer<'a> {
                         return b;
                     }
                 }
-                return stratum_block(s, x, y, z, self.seed);
+                return match self.reg.wp_blobs(span.terrain, s).filter(|_| i == 0) {
+                    Some(blobs) => blobs.at(x, y, z, (depth == 0).then_some(span.top)),
+                    None => stratum_block(s, x, y, z, self.seed),
+                };
             }
         }
         self.substrate(x, y, z)

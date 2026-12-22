@@ -155,9 +155,13 @@ pub fn top_block(reg: &Registry, t: TerrainId) -> Option<BlockId> {
 }
 
 /// The block of terrain `t`'s top at `(x, y, z)` in a world of seed
-/// `seed`: of its mix, the one the column has there.
-pub fn surface_block(reg: &Registry, t: TerrainId, x: i32, y: i32, z: i32, seed: u64) -> Option<BlockId> {
-    reg.terrain(t).strata.first().filter(|s| !s.blocks.is_empty()).map(|s| crate::compose::stratum_block(s, x, y, z, seed))
+/// `seed`, the ground's precise height being `top`: of its mix, the one the
+/// column has there.
+pub fn surface_block(reg: &Registry, t: TerrainId, (x, y, z): (i32, i32, i32), top: f32, seed: u64) -> Option<BlockId> {
+    reg.terrain(t).strata.first().filter(|s| !s.blocks.is_empty()).map(|s| match reg.wp_blobs(t, s) {
+        Some(blobs) => blobs.at(x, y, z, Some(top)),
+        None => crate::compose::stratum_block(s, x, y, z, seed),
+    })
 }
 
 // ------------------------------------------------- the profiles' data --

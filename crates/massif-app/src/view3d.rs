@@ -649,7 +649,7 @@ fn smooth_pieces(dim: &Dimension, reg: &Registry, seed: i64, settings: &massif_c
     for c in plan {
         let (i, j) = (c.cell as usize % n, c.cell as usize / n);
         let (x, z) = (cx + i as i32, cz + j as i32);
-        let Some(block) = c.block.or_else(|| surface_block(reg, c.terrain, x, c.y1 - 1, z, seed as u64)) else { continue };
+        let Some(block) = c.block.or_else(|| surface_block(reg, c.terrain, (x, c.y1 - 1, z), (c.y1 - 1) as f32 + c.eighths as f32 / 8.0, seed as u64)) else { continue };
         let f = families.entry(block.0).or_insert_with(|| family(reg.block(block).name(), &known));
         let mut may = massif_core::shapes::usable(
             match c.block {

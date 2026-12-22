@@ -187,7 +187,7 @@ fn jacks_world_imports_as_he_painted_it() {
                 continue;
             }
             stages[2] += 1;
-            let Some(b) = surface_block(reg2, c.terrain, ox + lx as i32, c.y1 - 1, oz + lz as i32, meta.seed as u64) else { continue };
+            let Some(b) = surface_block(reg2, c.terrain, (ox + lx as i32, c.y1 - 1, oz + lz as i32), h, meta.seed as u64) else { continue };
             let f = fam_cache.entry(b).or_insert_with(|| family(reg2.block(b).name(), &known));
             let may = usable(meta.smooth.shapes_of(reg2, c.terrain), f);
             let piece = choose(&c, may, f.slab_layers);

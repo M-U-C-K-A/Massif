@@ -569,7 +569,12 @@ impl Mapper {
             let def = &mut self.registry.terrains[id as usize];
             def.name = name;
             def.color = own;
+            let of: Vec<BlockId> = blocks.iter().map(|b| b.0).collect();
             def.strata = vec![Stratum { blocks, depth: (3, 7), mix: m.mix }];
+            // Its blobs, as WorldPainter lays them (their seed is the
+            // dimension's, known once that is read).
+            let blobs = m.blobs.clone().map(|b| massif_core::wp_blobs::WpTerrain::new(id, b, of, &def.strata[0], true));
+            self.registry.wp_terrains.extend(blobs);
             // The colour the map gave it in WorldPainter, set as the user
             // sets one: kept when the blocks' real colours are read, and
             // Auto goes back to its blocks'.

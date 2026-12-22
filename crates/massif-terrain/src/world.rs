@@ -253,8 +253,9 @@ pub fn absorb_classic(world: &mut World) -> Option<Absorbed> {
     Some(Absorbed { nodes, approximated, notes, beside })
 }
 
-/// A terrain's top stratum, and the block of its top under water.
-type GroundTop = (Option<massif_core::registry::Stratum>, Option<u16>);
+/// A terrain's top stratum, the block of its top under water, and the blobs
+/// of the WorldPainter map it comes from.
+type GroundTop = (Option<massif_core::registry::Stratum>, Option<u16>, Option<massif_core::wp_blobs::WpTerrain>);
 
 /// A world's map as the graph reads it: its ground, water and terrains,
 /// and the files beside it.
@@ -339,7 +340,7 @@ impl MapEnv {
         for (k, o) in registry.object_layers.iter().enumerate().filter(|(_, o)| !o.removed) {
             painted.insert(o.name.to_ascii_lowercase(), PAINTED_OBJECTS | (k as u32 + 1));
         }
-        let tops = registry.terrains.iter().map(|t| (t.strata.first().filter(|s| !s.blocks.is_empty()).cloned(), t.submerged_top.map(|b| b.0))).collect();
+        let tops = registry.terrains.iter().enumerate().map(|(k, t)| (t.strata.first().filter(|s| !s.blocks.is_empty()).cloned(), t.submerged_top.map(|b| b.0), t.strata.first().and_then(|s| registry.wp_blobs(massif_core::TerrainId(k as u16), s)).cloned())).collect();
         let states = registry.blocks.iter().map(|b| b.state.clone()).collect();
         Self { dim: None, revision: 0, own, terrains, blocks, colors, files: DiskEnv::new(folder), painted, area: None, species: registry.species.clone(), tops: Arc::new((tops, states)), seed: 0, ground_tops: Default::default() }
     }
@@ -465,9 +466,10 @@ impl Env for MapEnv {
                                 stack.spans(massif_core::coords::local_index(x, z), &mut spans);
                                 let Some(top) = spans.last().copied() else { return u32::MAX };
                                 stack.fluids(massif_core::coords::local_index(x, z), &spans, &mut fluids);
-                                let Some((stratum, wet)) = tops.get(top.terrain.index()) else { return u32::MAX };
+                                let Some((stratum, wet, blobs)) = tops.get(top.terrain.index()) else { return u32::MAX };
                                 match wet.filter(|_| fluids.iter().any(|f| f.0 == top.y1)) {
                                     Some(b) => b as u32,
+                                    None if blobs.is_some() => blobs.as_ref().map_or(u32::MAX, |b| b.at(x, top.y1 - 1, z, Some(top.top)).0 as u32),
                                     None => stratum.as_ref().map_or(u32::MAX, |s| massif_core::compose::stratum_block(s, x, top.y1 - 1, z, self.seed).0 as u32),
                                 }
                             })

@@ -410,6 +410,33 @@ impl<'a> ExportContext<'a> {
                         smothering.extend(heights);
                     }
                 }
+                // A mod's block with no `layers` in a smooth cover (fallen
+                // leaves among plants): WorldPainter ends it with the
+                // eighths all the same, `layers=1` to 7, a whole one staying
+                // as it is. Written where the mod is known to have the
+                // property; its blocks not read, for Conquest Reforged's.
+                let eighths_too = match mods.get(name) {
+                    Some(ps) if !ps.is_empty() => ps.iter().any(|p| p == "layers"),
+                    _ => name.starts_with("conquest:"),
+                };
+                if def.smooth && (perches || laid) && era != Era::Numbered && !tall && eighths_too && !props.iter().any(|(k, _)| k == "layers") {
+                    let heights: [u16; 8] = std::array::from_fn(|n| {
+                        if n == 7 {
+                            return lower;
+                        }
+                        let p = props.iter().cloned().chain([("layers".to_owned(), (n + 1).to_string())]).collect();
+                        states.push((name.to_owned(), p));
+                        (states.len() - 1) as u16
+                    });
+                    frosted.resize(states.len() - first_plant, frost);
+                    snowy.resize(states.len() - first_plant, false);
+                    if perches {
+                        plant_layers.insert(lower, heights);
+                    } else {
+                        cover_layers.insert(lower, heights);
+                        smooth_covers.extend(heights);
+                    }
+                }
                 // (Not a plant that sits on layers or stands on them: smooth
                 // or not, the ground's layers go under it.)
                 if def.smooth && !perches && !plant_layers.contains_key(&lower) && !perched.contains(&lower) {

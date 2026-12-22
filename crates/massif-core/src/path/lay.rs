@@ -467,7 +467,7 @@ impl Layer<'_> {
         let Some(tile) = self.dim.ground().view(TilePos::containing(c.0, c.1)) else { return false };
         let t = TerrainId(tile.terrain.get(local_index(c.0, c.1)));
         let reg = &self.world.registry;
-        crate::shapes::surface_block(reg, t, c.0, y - 1, c.1, self.world.meta.seed as u64).is_some_and(|b| is_soil(&reg.block(b).state))
+        crate::shapes::surface_block(reg, t, (c.0, y - 1, c.1), tile.top.get(local_index(c.0, c.1)), self.world.meta.seed as u64).is_some_and(|b| is_soil(&reg.block(b).state))
     }
 
     /// `state`'s slab or stairs (`form`), where the map's version has them.

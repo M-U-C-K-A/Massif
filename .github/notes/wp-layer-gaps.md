@@ -1,0 +1,3 @@
+**Rivers, streams and mixed grounds of WorldPainter maps, closer to its own export**
+
+On a map imported from WorldPainter, a river painted with a ground cover of water is now shallower towards its banks where WorldPainter makes it so, rather than as deep right up to them; a stream painted down a hillside keeps its water, which was left out; a custom terrain mixed in blobs has each block where WorldPainter puts it, and so do the covers of layers made the ground's own; and the ground's layers go on under the fallen leaves of an undergrowth. Import the map again to get the rivers, the streams and the blobs.

@@ -707,6 +707,10 @@ pub struct Registry {
     /// had before (its own, from its blocks), to go back to with Auto.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terrain_colors: Vec<(u16, [u8; 3])>,
+    /// The terrains whose blobs are those of the WorldPainter map they come
+    /// from (see [`Self::wp_blobs`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wp_terrains: Vec<crate::wp_blobs::WpTerrain>,
     /// Layers shown alone, as WorldPainter's solo: kept with the map so
     /// that the visibility from before comes back exactly, even after the
     /// map is opened again.
@@ -897,6 +901,7 @@ impl Registry {
             hidden_terrains: Vec::new(),
             terrain_order: Vec::new(),
             terrain_colors: Vec::new(),
+            wp_terrains: Vec::new(),
             solo: None,
             tree_sizes: vanilla_tree_sizes(),
             annotations: Default::default(),
@@ -1373,6 +1378,15 @@ impl Registry {
             (None, Some(k)) => def.color = self.terrain_colors.remove(k).1,
             (None, None) => {}
         }
+    }
+
+    /// WorldPainter's own blobs of terrain `t`, whose first stratum is `s`:
+    /// `None` where it has none, or was changed since they were read.
+    pub fn wp_blobs(&self, t: TerrainId, s: &Stratum) -> Option<&crate::wp_blobs::WpTerrain> {
+        if self.wp_terrains.is_empty() || !matches!(s.mix, Mix::Blobs { .. }) {
+            return None;
+        }
+        self.wp_terrains.iter().rev().find(|w| w.terrain == t.0 && w.holds(s))
     }
 
     /// Whether the user set terrain `t`'s map colour.

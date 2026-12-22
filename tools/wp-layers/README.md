@@ -22,6 +22,9 @@ exports a `.world` with WorldPainter itself, and `MakeParityWorld.java` writes
 the small map of `crates/massif-anvil/tests/data/parity`. The test
 `crates/massif-anvil/tests/wp_parity.rs` compares Massif's export with
 WorldPainter's: of that map at every run, and of a piece of a real one when
-asked. They are compiled as `MakeLayers.java`, with `stubs/` for worlds that
+asked. `MakeGapsWorld.java` writes a second small map (custom terrains of
+blobs, rivers, a stream down a slope, fallen leaves), and `WriteColumns.java`
+the blocks of its WorldPainter export (`gaps-columns.txt.gz`). They are
+compiled as `MakeLayers.java`, with `stubs/` for worlds that
 use the Slabify plugin (its layer is read, and nothing laid where it is
 painted). `CutWorld` needs `--add-opens java.base/java.io=ALL-UNNAMED`.

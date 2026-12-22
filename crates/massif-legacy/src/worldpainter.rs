@@ -582,6 +582,9 @@ fn encode(raw: RawTile, beaches: &crate::terrains::Beaches) -> (Handle, TilePos,
                             tile.top.set(i, tile.top.get(i) - sink as f32);
                         }
                     }
+                    // Water standing over the ground: water blocks for now,
+                    // the map's water where it holds.
+                    Conv::Water { cover, .. } if cover != 0 && !stacks[i].contains(&cover) && crate::layers::wet(strength, x, z) => stacks[i].push(cover),
                     // Every tree layer at its strength (several of them a
                     // column, as WorldPainter stands them all).
                     Conv::Objects(n, _, under_canopy) => match trees[i].iter_mut().find(|t| t.0 == n && t.2 == under_canopy) {
@@ -811,30 +814,16 @@ pub(crate) fn read_mixed(a: &Arena, v: Value) -> Option<CustomMaterial> {
     let float = |n: &str| a.field(v, n).and_then(|f| a.float(f)).unwrap_or(0.0) as f32;
     // A world older than the modes: blobs, or noise if it says so.
     let mode = a.field(v, "mode").and_then(|m| a.enum_name(m)).unwrap_or(if a.field(v, "noise").and_then(|n| a.bool(n)) == Some(true) { "NOISE" } else { "BLOBS" });
+    let blobs = (mode == "BLOBS" && rows.len() > 1).then(|| massif_core::wp_blobs::WpBlobs { seed: 0, scale: if float("scale") > 0.0 { float("scale") } else { 1.0 }, counts: rows.iter().map(|r| r.1).collect(), scales, lowered: 0 });
     let mix = match mode {
         _ if rows.len() < 2 => Mix::Grain,
-        "BLOBS" => {
-            // Blobs of WorldPainter's tiny size (4.099 blocks) times the
-            // material's scale and its rows', on average; rows of blobs of
-            // different sizes, blobs that vary in size.
-            let scale = if float("scale") > 0.0 { float("scale") } else { 1.0 };
-            let rows_scale = scales.iter().sum::<f32>() / scales.len().max(1) as f32;
-            let (lo, hi) = scales.iter().fold((f32::MAX, 0f32), |(lo, hi), &s| (lo.min(s), hi.max(s)));
-            let variation = if hi > lo { ((hi - lo) / (hi + lo)).clamp(0.0, 1.0) } else { 0.0 };
-            // WorldPainter's Perlin noise turns about 1.4 times as fast as
-            // Massif's blob noise of the same size: measured on its own
-            // code, neighbours of the same block 68 % (four rows) and 63 %
-            // (six) of the time, as Massif's blobs at 0.72 of the size.
-            const PERLIN: f32 = 0.72;
-            Mix::Blobs { size: (4.099 * PERLIN * scale * rows_scale).max(1.0), variation, roughness: 0.0 }
-        }
+        "BLOBS" => blobs.as_ref().map_or(Mix::Grain, |b| b.mix()),
         "LAYERED" => {
             let repeat = a.field(v, "repeat").and_then(|r| a.bool(r)).unwrap_or(false);
             Mix::Heights { repeat, slope: if repeat { [float("layerXSlope"), float("layerYSlope")] } else { [0.0; 2] } }
         }
         _ => Mix::Grain,
     };
-    let blobs = matches!(mix, Mix::Blobs { .. }).then(|| massif_core::wp_blobs::WpBlobs { seed: 0, scale: if float("scale") > 0.0 { float("scale") } else { 1.0 }, counts: rows.iter().map(|r| r.1).collect(), scales, lowered: 0 });
     Some(CustomMaterial { name, rows, colour, mix, blobs })
 }
 
@@ -867,24 +856,22 @@ pub(crate) fn material_state(a: &Arena, material: Value) -> String {
     }
 }
 
-/// The blobs of a cover grow from the seed of the dimension it is painted
-/// in, as WorldPainter's: of the first of `dims`, the surface before the
-/// others, for one painted in several.
-fn seed_blobs(dims: &[Dimension], seeds: &[(DimensionKind, i64)], covers: &mut [massif_core::registry::CoverDef]) {
+/// The blobs of a cover, or of a custom terrain, grow from the seed of the
+/// dimension it is painted in, as WorldPainter's: of the first of `dims`,
+/// the surface before the others, for one painted in several.
+fn seed_blobs(dims: &[Dimension], seeds: &[(DimensionKind, i64)], covers: &mut [massif_core::registry::CoverDef], terrains: &mut [massif_core::wp_blobs::WpTerrain]) {
     let seed_of = |d: &Dimension| seeds.iter().find(|s| s.0 == d.kind).map_or(0, |s| s.1);
     let Some(first) = dims.first() else { return };
-    covers.iter_mut().filter_map(|c| c.blobs.as_mut()).for_each(|b| b.seed = seed_of(first));
+    covers.iter_mut().filter_map(|c| c.blobs.as_mut()).chain(terrains.iter_mut().map(|t| &mut t.blobs)).for_each(|b| b.seed = seed_of(first));
+    let holds = |plane: &massif_core::plane::Plane<u16>, n: u16| plane.uniform_value().map_or_else(|| plane.dense().contains(&n), |v| v == n);
     let painted = |d: &Dimension, n: u16| {
         d.ground().positions().any(|p| {
             d.ground().view(p).is_some_and(|t| {
-                t.stacked.holds(massif_core::layer_stack::Kind::Cover, n)
-                    || match t.cover.uniform_value() {
-                        Some(v) => v == n,
-                        None => t.cover.dense().contains(&n),
-                    }
+                t.stacked.holds(massif_core::layer_stack::Kind::Cover, n) || holds(&t.cover, n)
             })
         })
     };
+    let ground = |d: &Dimension, n: u16| d.ground().positions().any(|p| d.ground().view(p).is_some_and(|t| holds(&t.terrain, n)));
     // Most maps have the surface alone: nothing more is read then.
     for (k, cover) in covers.iter_mut().enumerate().filter(|_| dims.len() > 1) {
         let Some(blobs) = &mut cover.blobs else { continue };
@@ -893,6 +880,13 @@ fn seed_blobs(dims: &[Dimension], seeds: &[(DimensionKind, i64)], covers: &mut [
             && !painted(first, n)
         {
             blobs.seed = seed_of(other);
+        }
+    }
+    for t in terrains.iter_mut().filter(|_| dims.len() > 1) {
+        if let Some(other) = dims[1..].iter().find(|d| ground(d, t.terrain))
+            && !ground(first, t.terrain)
+        {
+            t.blobs.seed = seed_of(other);
         }
     }
 }
@@ -1026,6 +1020,7 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
     let world_max = arena.field(world2, "maxheight").and_then(|v| arena.int(v)).unwrap_or(256) as i32;
     let mut dims = Vec::new();
     let mut seeds = Vec::new();
+    let mut loose = std::collections::HashSet::new();
     let mut overworld: Option<Value> = None;
     let mut references = Vec::new();
     for f in &found {
@@ -1087,7 +1082,7 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
                 .and_then(|s| arena.int(s))
                 .or_else(|| int("minecraftSeed"))
                 .unwrap_or(0);
-            crate::layers::apply_after(&mut dim, &after, &converter, &mut mapper.registry, seed, sea);
+            loose.extend(crate::layers::apply_after(&mut dim, &after, &converter, &mut mapper.registry, seed, sea));
         }
         report.tiles += count;
         report
@@ -1120,7 +1115,7 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
 
     // ---- settings -----------------------------------------------------------
     let main = overworld.unwrap_or(found[0].dimension);
-    seed_blobs(&dims, &seeds, &mut mapper.registry.covers);
+    seed_blobs(&dims, &seeds, &mut mapper.registry.covers, &mut mapper.registry.wp_terrains);
     let seed = arena
         .field(main, "generator")
         .and_then(|g| arena.field(g, "seed"))
@@ -1145,7 +1140,15 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
     let cover_steep = cover_steep(&arena, main);
     report.custom_biomes = mapper.name_custom_biomes(&custom_biomes(&arena, main));
     report.overlays = references.len();
-    report.ground_covers = converter.laid.clone();
+    // The covers of water that holds everywhere are no covers.
+    for &n in converter.waters.iter().rev().filter(|n| !loose.contains(n)) {
+        if n as usize == mapper.registry.covers.len() {
+            mapper.registry.covers.pop();
+        } else if let Some(def) = mapper.registry.covers.get_mut(n as usize - 1) {
+            def.removed = true;
+        }
+    }
+    report.ground_covers = converter.laid.iter().chain(converter.waters.iter().filter(|n| loose.contains(n))).copied().collect();
     report.layers = layers.into_iter().collect();
     report.layers.sort_by_key(|l| std::cmp::Reverse(l.1));
     report.converted = converted_layers.into_iter().collect();
@@ -1968,7 +1971,7 @@ mod tests {
         let (world, report) = import_stream(&bytes[..], &progress).unwrap();
         let reg = &world.registry;
         assert!(report.layers.is_empty(), "nothing left out: {:?}", report.layers);
-        for name in ["River", "Stream", "Puddle"] {
+        for name in ["River", "Stream"] {
             assert!(!reg.covers.iter().any(|c| c.name == name), "{name} is water, not a cover");
         }
         assert!(reg.covers.iter().any(|c| c.name == "Gravel"));
@@ -1982,8 +1985,12 @@ mod tests {
         assert_eq!(water(20), Some(71));
         assert_eq!(at(51), (70.0, 71), "the stream");
         assert_eq!(tile.cover.get(20 * 128 + 64), 0, "no cover of water blocks");
-        // Over the gravel (73), the puddle holds nowhere: it runs off.
+        // Over the land, the puddle holds nowhere: no water of the map's,
+        // but blocks of water, as WorldPainter lays them.
         assert_eq!(water(75), None);
+        let puddle = report.ground_covers.iter().copied().find(|&n| reg.cover(n).unwrap().name == "Puddle").expect("a cover");
+        assert_eq!(tile.cover.get(75 * 128 + 64), puddle);
+        assert_eq!(reg.cover(puddle).unwrap().plants, [("minecraft:water".to_owned(), 1000)]);
         // What the game finds: no water out of its bed.
         let held = massif_core::water::check(&world.dims[0]);
         assert_eq!((held.spills, held.floating), (0, 0), "{held:?}");
@@ -2025,7 +2032,7 @@ mod tests {
         let dims = [dim(DimensionKind::Overworld, &[(5, 1), (6, 2)]), dim(DimensionKind::Nether, &[(5, 2), (7, 3)])];
         let blobs = massif_core::wp_blobs::WpBlobs { seed: 0, scale: 1.0, counts: vec![1, 2], scales: vec![1.0; 2], lowered: 0 };
         let mut covers: Vec<_> = (0..4).map(|_| massif_core::registry::CoverDef { blobs: Some(blobs.clone()), ..massif_core::registry::CoverDef::frost() }).collect();
-        seed_blobs(&dims, &[(DimensionKind::Overworld, 11), (DimensionKind::Nether, 22)], &mut covers);
+        seed_blobs(&dims, &[(DimensionKind::Overworld, 11), (DimensionKind::Nether, 22)], &mut covers, &mut []);
         assert_eq!(covers.iter().map(|c| c.blobs.as_ref().unwrap().seed).collect::<Vec<_>>(), [11, 11, 22, 11]);
     }
 

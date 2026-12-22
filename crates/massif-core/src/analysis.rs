@@ -1391,6 +1391,11 @@ impl<'a> Ctx<'a> {
             if depth >= room {
                 break;
             }
+            let blobs = self.reg.wp_blobs(span.terrain, s).filter(|_| i == 0);
+            let block = |y: i32| match blobs {
+                Some(b) => b.at(x, y, z, (y == span.y1 - 1).then_some(span.top)),
+                None => crate::compose::stratum_block(s, x, y, z, self.seed),
+            };
             let thickness = stratum_thickness(s.depth, h, i);
             let end = depth.saturating_add(thickness).min(room);
             let (mut y0, mut y1) = (span.y1 - end as i32, span.y1 - depth as i32);
@@ -1411,17 +1416,17 @@ impl<'a> Ctx<'a> {
             {
                 let top = y1.min(floor);
                 for y in y0..top {
-                    let b = if self.mat.substrate(x, y, z) == self.bedrock { self.bedrock } else { crate::compose::stratum_block(s, x, y, z, self.seed) };
+                    let b = if self.mat.substrate(x, y, z) == self.bedrock { self.bedrock } else { block(y) };
                     self.add(t, b, y, y + 1);
                 }
                 y0 = top;
             }
-            self.count_layer(s, x, z, y0, y1, t);
+            self.count_layer(s, y0, y1, &block, t);
         }
     }
 
     /// The blocks of one layer from `y0` up to `y1`.
-    fn count_layer(&self, s: &Stratum, x: i32, z: i32, y0: i32, y1: i32, t: &mut Tally) {
+    fn count_layer(&self, s: &Stratum, y0: i32, y1: i32, block: &dyn Fn(i32) -> BlockId, t: &mut Tally) {
         if y1 <= y0 {
             return;
         }
@@ -1429,7 +1434,7 @@ impl<'a> Ctx<'a> {
             self.add(t, b, y0, y1);
         } else if y1 - y0 <= 64 || !s.mix.is_grain() {
             for y in y0..y1 {
-                self.add(t, crate::compose::stratum_block(s, x, y, z, self.seed), y, y + 1);
+                self.add(t, block(y), y, y + 1);
             }
         } else {
             // A deep mix: its blocks by their weights, the leftover to the last.
