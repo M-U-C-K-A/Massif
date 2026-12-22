@@ -747,6 +747,44 @@ pub fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     row_of(ui, label, ROW_H, add);
 }
 
+/// A row of a [`well`] that folds the rows after it: a chevron and `title`
+/// on the left, on the right a word on what it holds (`summary`) while it
+/// is folded. A click anywhere on it, or Space with the keys on it, opens
+/// or folds it; remembered under `id`. Whether its rows are to be drawn.
+pub fn fold(ui: &mut Ui, id: egui::Id, title: &str, summary: &str, open_at_first: bool) -> bool {
+    let pal = Palette::of(ui);
+    let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
+    let mut open = ui.data_mut(|d| d.get_persisted::<bool>(id)).unwrap_or(open_at_first);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+    if response.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_persisted(id, open));
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), open, title));
+    let painter = ui.painter();
+    if !first {
+        painter.hline(rect.x_range().expand(WELL_PAD_X), rect.top(), Stroke::new(1.0, pal.border));
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand2(vec2(WELL_PAD_X - 3.0, -3.0)), theme::TILE_RADIUS, ui.visuals().selection.stroke, StrokeKind::Inside);
+    }
+    let y = rect.center().y;
+    let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+    let ink = if response.hovered() { pal.text } else { pal.weak };
+    painter.text(pos2(rect.left() + 5.0, y), Align2::CENTER_CENTER, theme::glyph(chevron), FontId::proportional(12.0), ink);
+    let cut = |text: egui::RichText, room: f32| egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(0.0), egui::TextStyle::Body);
+    let left = rect.left() + 18.0;
+    let name = cut(egui::RichText::new(title).size(13.0).color(pal.text).medium(), rect.right() - left);
+    let end = left + name.size().x;
+    painter.galley(pos2(left, y - name.size().y / 2.0), name, pal.text);
+    if !open && !summary.is_empty() && rect.right() - end > 48.0 {
+        let word = cut(egui::RichText::new(summary).size(11.5).color(pal.weak), rect.right() - end - 12.0);
+        painter.galley(pos2(rect.right() - word.size().x, y - word.size().y / 2.0), word, pal.weak);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand);
+    open
+}
+
 /// A row `height` tall, for a control taller than a field: its name stays
 /// level with the top of it.
 pub fn row_of(ui: &mut Ui, label: &str, height: f32, add: impl FnOnce(&mut Ui)) {

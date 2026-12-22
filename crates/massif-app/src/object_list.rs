@@ -209,6 +209,7 @@ pub fn object_list(ui: &mut Ui, reg: &mut Registry, k: usize) -> bool {
     let rows = picked.rows.clone();
     let changed = editor(ui, reg, k, &rows);
     // Taken out of the layer.
+    ui.add_space(4.0);
     let remove = crate::widgets::button(ui, theme::with_icon(Icon::X, &trn!("Take {n} out of the layer", "Take {n} out of the layer", n = rows.len())))
         .on_hover_text(tr!("Its objects stay in the map's library; they no longer stand with this layer"))
         .clicked();
@@ -394,14 +395,21 @@ pub fn editor(ui: &mut Ui, reg: &mut Registry, k: usize, rows: &[usize]) -> bool
             }));
         }
         ui.add_space(6.0);
-        ui.label(RichText::new(tr!("How it stands")).size(11.5).strong().color(pal.weak));
+        // Three sections, each folded to a line that says what
+        // it holds: open or not, they stay so from one object to the next.
+        let fold = |ui: &mut Ui, what: &str, title: &str, summary: String, at_first: bool| crate::widgets::fold(ui, egui::Id::unique(("object rules", what)), title, &summary, at_first);
         crate::widgets::well(ui, |ui| {
             let turn = match r.turning {
                 Turning::Random => 0,
                 Turning::Fixed(t) => 1 + t as usize,
             };
+            let turns = [tr!("At random"), tr!("Not turned"), "90°", "180°", "270°"];
+            let differ = differs(&|r| format!("{:?} {:?} {} {} {}", r.turning, r.mirroring, r.fixed_height, r.offset, r.variation));
+            if !fold(ui, "stands", &name_of(tr!("How it stands"), differ), if differ { String::new() } else { turns[turn].to_owned() }, true) {
+                return;
+            }
             crate::widgets::row(ui, &name_of(tr!("Turned"), differs(&|r| format!("{:?}", r.turning))), |ui| {
-                let labels = [tr!("At random"), tr!("Not turned"), "90°", "180°", "270°"];
+                let labels = turns;
                 let mut pick = turn;
                 crate::widgets::combo(("object turning", k))
                     .selected_text(labels[turn])
@@ -442,7 +450,6 @@ pub fn editor(ui: &mut Ui, reg: &mut Registry, k: usize, rows: &[usize]) -> bool
             });
         });
         ui.add_space(6.0);
-        ui.label(RichText::new(tr!("Where it may stand")).size(11.5).strong().color(pal.weak));
         crate::widgets::well(ui, |ui| {
             // Each switch and the field of the rules it sets.
             fn flag(r: &mut ObjectRules, i: usize) -> &mut bool {
@@ -467,6 +474,12 @@ pub fn editor(ui: &mut Ui, reg: &mut Registry, k: usize, rows: &[usize]) -> bool
                 (tr!("On lava"), tr!("Floating on the top of lava")),
                 (tr!("Extends its foundation"), tr!("Its lowest blocks go on down to the ground where it would float")),
             ];
+            let all = |r: &ObjectRules| (0..flags.len()).map(|i| *flag(&mut r.clone(), i)).collect::<Vec<bool>>();
+            let differ = differs(&|r| format!("{:?}", all(r)));
+            let summary = if differ { String::new() } else { all(&r).iter().zip(&flags).filter(|(on, _)| **on).map(|(_, f)| f.0).collect::<Vec<_>>().join(", ") };
+            if !fold(ui, "where", &name_of(tr!("Where it may stand"), differ), summary, false) {
+                return;
+            }
             for (i, (label, tip)) in flags.into_iter().enumerate() {
                 let mut value = *flag(&mut r.clone(), i);
                 crate::widgets::row(ui, &name_of(label, differs(&|r| flag(&mut r.clone(), i).to_string())), |ui| {
@@ -477,8 +490,17 @@ pub fn editor(ui: &mut Ui, reg: &mut Registry, k: usize, rows: &[usize]) -> bool
             }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new(tr!("What it gives way to")).size(11.5).strong().color(pal.weak));
         crate::widgets::well(ui, |ui| {
+            let differ = differs(&|r| format!("{:?} {:?} {:?} {} {} {:?}", r.collision, r.underground, r.leaves, r.manage_waterlogged, r.connect_blocks, r.replace_with_air));
+            let summary = match r.collision {
+                _ if differ => "",
+                Collision::All => tr!("All"),
+                Collision::Solid => tr!("Solid"),
+                Collision::Nothing => tr!("None"),
+            };
+            if !fold(ui, "gives way", &name_of(tr!("What it gives way to"), differ), summary.to_owned(), false) {
+                return;
+            }
             crate::widgets::row(ui, &name_of(tr!("Collides with"), differs(&|r| format!("{:?}", r.collision))), |ui| {
                 let all = [Collision::All, Collision::Solid, Collision::Nothing];
                 if let Some(i) = crate::widgets::button_group_named(ui, "object collision", &[tr!("All"), tr!("Solid"), tr!("None")], &[tr!("Over the ground, it only takes the place of air"), tr!("It takes the place of air, water and plants"), tr!("It takes the place of anything")], &all.map(|c| c == r.collision)) {
@@ -665,6 +687,28 @@ mod tests {
         h.get_by_label_contains("Take 5 out of the layer").click();
         h.run_steps(2);
         assert_eq!(h.state().object_layers[0].objects.len(), 1);
+    }
+
+    /// An object's own rules fold by section: the first open, the others a
+    /// line that opens at a click; an open one stays so for the next object.
+    #[test]
+    fn the_rules_fold_by_section() {
+        let mut reg = registry();
+        for def in &mut reg.objects {
+            def.rules = Some(Box::default());
+        }
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(340.0, 1400.0)).build_ui_state(draw, reg);
+        h.run_steps(2);
+        h.get_by_label("Pole 1").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Mirrored").is_some() && h.query_by_label("On land").is_none() && h.query_by_label("Waterlogged").is_none());
+        h.get_by_label("Where it may stand").click();
+        h.get_by_label("How it stands").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Mirrored").is_none() && h.query_by_label("On land").is_some());
+        h.get_by_label("Pole 2").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Mirrored").is_none() && h.query_by_label("On land").is_some(), "the same sections for the next object");
     }
 
     /// The list with three of six picked, and their rules: offscreen in

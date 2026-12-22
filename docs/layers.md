@@ -263,7 +263,9 @@ Each object has its **frequency** against the others and its **origin**,
 the block of it set on the spot over the ground. With **Own rules**, it
 has every attribute of WorldPainter's object dialog, in place of its
 layer's turning, mirroring, Under water and Replace the ground (the
-layer's Only on soil and Sink still hold):
+layer's Only on soil and Sink still hold). They fold into three sections,
+**How it stands**, **Where it may stand** and **What it gives way to**: a
+click on one opens or folds it, and it stays so for the next object.
 
 | Setting | What it does |
 |---|---|
