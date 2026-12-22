@@ -5113,7 +5113,7 @@ impl MassifApp {
                 Outcome::Village { built, dim, replace, recipe, village, parts, remove } => {
                     // The village of the Village tool it was built for (or that
                     // owned the one it replaces), deleted meanwhile: nothing to do.
-                    let owner = village.or_else(|| replace.and_then(|r| self.doc.world.dims[dim].structures.iter().find(|s| s.id == r)).and_then(|s| match s.owner {
+                    let owner = village.or_else(|| replace.and_then(|r| self.doc.world.dims.get(dim)?.structures.iter().find(|s| s.id == r)).and_then(|s| match s.owner {
                         Some(massif_core::settlements::Item::Village(v)) => Some(v),
                         _ => None,
                     }));
@@ -13553,6 +13553,34 @@ mod tests {
         if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
             h.render().unwrap().save(dir.join("render-still-drawing.png")).unwrap();
         }
+    }
+
+    /// A village of the Nether built again, a map with no Nether opened
+    /// before it is done: said, and nothing is changed.
+    #[test]
+    fn a_village_done_after_its_map_was_left_changes_nothing() {
+        let mut h = harness_sized(ThemeChoice::Light, 1.0, 1);
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        assert_eq!(app.doc.world.dims.len(), 1);
+        let revision = app.doc.revision;
+        let structure = massif_core::settlements::structure_of(1, "Village", massif_core::settlements::Item::Village(1), &[([3, 70, 3], "minecraft:stone")]);
+        let built = Box::new(massif_structures::vanilla::Built { structure, heights: Default::default(), unknown: Vec::new(), land: Default::default() });
+        let recipe = massif_structures::placed::Recipe::Village { pack: String::new(), theme: "plains".into(), centre: [0, 0], size: [64, 64], params: Default::default(), seed: 1 };
+        let outcome = jobs::Outcome::Village { built, dim: 1, replace: Some(1), recipe, village: None, parts: Vec::new(), remove: Vec::new() };
+        app.jobs.push(Job::ready(&ctx, jobs::JobKind::Structure, outcome).on(app.doc.generation + 1));
+        let started = std::time::Instant::now();
+        while !h.state().jobs.is_empty() && started.elapsed().as_secs() < 60 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(h.state().jobs.is_empty());
+        assert!(h.state().doc.world.dims[0].structures.is_empty() && h.state().doc.revision == revision);
+        // An error in a frame is told in a dialog.
+        assert!(!matches!(h.state().dialog, Some(Dialog::Crashed(..))), "the village's end was an error");
+        let said = h.state().status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        assert!(said.starts_with("Village: "), "{said:?}");
     }
 
     /// An image or an animation being drawn stops when another map is
