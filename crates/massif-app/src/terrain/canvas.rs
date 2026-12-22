@@ -291,18 +291,25 @@ pub fn input_labels(p: &TerrainPanel, id: &str) -> Vec<String> {
 }
 
 /// The inputs of a node whose inputs grow (a Combine, Mix colours): every
-/// letter from A up to the last one connected, each after A with its mask,
-/// then an empty one, the next letter, for the next wire. A letter left
-/// unconnected between them keeps its row, so that A is always first and
-/// every row after it has its mask.
+/// letter from A, the base, up to the last one connected, each after A with
+/// its mask, then an empty one, the next letter, for the next wire; B and
+/// its mask from the start, so that a new node says what it takes. A letter
+/// left unconnected between them keeps its row, so that A is always first
+/// and every row after it has its mask.
 fn growing_rows(spec: &'static NodeSpec, node: &massif_terrain::model::Node) -> Vec<Row> {
     let (Some(open), true) = (spec.open_inputs, spec.grows()) else { return Vec::new() };
-    let last = node.inputs.keys().filter(|k| k.starts_with(open.name) && spec.open_input(k).is_some()).filter_map(|k| k[open.name.len()..].parse::<u64>().ok()).max().unwrap_or(0);
+    // A mask wired alone keeps its row, and its input's, in sight.
+    let numbered = |prefix: &str| node.inputs.keys().filter_map(|k| k.strip_prefix(prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
+    let last = numbered(open.name).max(spec.open_masks.map_or(0, |m| numbered(m.name)));
     let mut out = Vec::new();
-    for n in 1..=last + 1 {
+    for n in 1..=(last + 1).max(if spec.open_masks.is_some() { 2 } else { 1 }) {
         let tail = n.to_string();
-        out.push(Row::Input { name: format!("{}{tail}", open.name), label: registry::open_label(spec, super::text::name(open.label), &tail), kind: open.kind, form: sockets::shape(open.kind), default: String::new() });
-        if let (Some(mask), true) = (spec.open_masks, n > 1 && n <= last) {
+        let mut label = registry::open_label(spec, super::text::name(open.label), &tail);
+        if n == 1 && spec.open_masks.is_some() && spec.open_letters {
+            label = format!("{label} · {}", t!("Base"));
+        }
+        out.push(Row::Input { name: format!("{}{tail}", open.name), label, kind: open.kind, form: sockets::shape(open.kind), default: String::new() });
+        if let (Some(mask), true) = (spec.open_masks, n == 2 || (n > 1 && n <= last)) {
             let label = if spec.open_letters { format!("{} {}", super::text::name(mask.label), registry::open_label(spec, "", &tail)) } else { format!("{} {tail}", super::text::name(mask.label)) };
             out.push(Row::Input { name: format!("{}{tail}", mask.name), label, kind: mask.kind, form: sockets::shape(mask.kind), default: "none".to_owned() });
         }
@@ -2751,6 +2758,8 @@ pub fn find_in(doc: &massif_terrain::model::Graph, query: &str, takes: Option<Po
             }
             let label = e.label.to_lowercase();
             let english = e.spec.map_or_else(|| label.clone(), |s| s.label.to_lowercase());
+            // Of two names as close to a word mistyped, the shorter first.
+            let long = (english.split(' ').count() as i32 - 1).min(3);
             let score = if label.starts_with(&q) || english.starts_with(&q) {
                 100
             } else if label.split(' ').any(|w| w.starts_with(&q)) || english.split(' ').any(|w| w.starts_with(&q)) {
@@ -2759,6 +2768,10 @@ pub fn find_in(doc: &massif_terrain::model::Graph, query: &str, takes: Option<Po
                 60
             } else if e.keywords.iter().any(|k| k.starts_with(&q)) {
                 50
+            } else if let Some(faults) = near(&q, [english.as_str(), label.as_str()]) {
+                (44 - 4 * faults as i32 - long).max(31)
+            } else if let Some(faults) = near(&q, e.keywords.iter().map(String::as_str).chain([english.as_str(), label.as_str()])) {
+                (30 - faults as i32 - long).max(21)
             } else if fuzzy(&q, &english) || fuzzy(&q, &label) {
                 20
             } else {
@@ -2769,6 +2782,81 @@ pub fn find_in(doc: &massif_terrain::model::Graph, query: &str, takes: Option<Po
         .collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.family.cmp(&b.1.family)).then(a.1.is_composite().cmp(&b.1.is_composite())));
     hits.into_iter().map(|h| h.1).collect()
+}
+
+/// Under this many results, a search suggests what is close to them.
+pub const FEW: usize = 3;
+
+/// What a search shows: the types matching it, and, when they are fewer
+/// than [`FEW`], some close to what was typed or to what it found: those
+/// whose name it resembles, then those of the best result's family.
+pub fn search_in(doc: &massif_terrain::model::Graph, query: &str, takes: Option<PortKind>) -> (Vec<Entry>, Vec<Entry>) {
+    let hits = find_in(doc, query, takes);
+    let q = query.trim().to_lowercase();
+    if hits.len() >= FEW || q.chars().count() < 2 {
+        return (hits, Vec::new());
+    }
+    let family = hits.first().map(|e| e.family);
+    let mut close: Vec<(f32, Entry)> = entries(doc)
+        .into_iter()
+        .filter(|e| !hits.iter().any(|h| h.id == e.id) && takes.is_none_or(|k| e.takes.iter().any(|t| k.conversion(*t).is_some())))
+        .filter_map(|e| {
+            let english = e.spec.map_or("", |s| s.label);
+            let s = e.label.split(' ').chain(english.split(' ')).chain(e.keywords.iter().map(String::as_str)).map(|w| alike(&q, &w.to_lowercase())).fold(0.0, f32::max);
+            let s = if s >= 0.5 { s } else { 0.0 } + if family == Some(e.family) { 0.6 } else { 0.0 };
+            (s > 0.0).then_some((s, e))
+        })
+        .collect();
+    close.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.is_composite().cmp(&b.1.is_composite())));
+    close.truncate(5);
+    (hits, close.into_iter().map(|c| c.1).collect())
+}
+
+/// How alike two words are, 1 the same, 0 nothing in common.
+fn alike(a: &str, b: &str) -> f32 {
+    let most = a.chars().count().max(b.chars().count()).max(1);
+    1.0 - faults(a, b, false) as f32 / most as f32
+}
+
+/// The typing faults with which every word of `q` starts a word of `names`,
+/// at most one in a word of three to five letters and two in a longer one;
+/// `None` when a word of it starts none.
+fn near<'a>(q: &str, names: impl IntoIterator<Item = &'a str> + Clone) -> Option<usize> {
+    let mut sum = 0;
+    for w in q.split_whitespace() {
+        let most = match w.chars().count() {
+            0..=2 => 0,
+            3..=5 => 1,
+            _ => 2,
+        };
+        let split = |c: char| !c.is_alphanumeric();
+        let best = names.clone().into_iter().flat_map(|n| n.split(split)).filter(|n| !n.is_empty()).map(|n| faults(w, &n.to_lowercase(), true)).min()?;
+        if best > most {
+            return None;
+        }
+        sum += best;
+    }
+    Some(sum)
+}
+
+/// How many typing faults (a letter wrong, missing, too many, or two
+/// swapped) stand between `typed` and `word`, or, with `start`, the
+/// beginning of `word` closest to it.
+fn faults(typed: &str, word: &str, start: bool) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (typed.chars().collect(), word.chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (j, v) in d[0].iter_mut().enumerate() {
+        *v = j;
+    }
+    for i in 1..=a.len() {
+        d[i][0] = i;
+        for j in 1..=b.len() {
+            let swap = if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { d[i - 2][j - 2] + 1 } else { usize::MAX };
+            d[i][j] = (d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1])).min(d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(swap);
+        }
+    }
+    let last = &d[a.len()];
+    if start { last.iter().copied().min().unwrap_or(0) } else { last[b.len()] }
 }
 
 /// Types of node of the registry matching a search, best first.
@@ -2793,7 +2881,10 @@ const SEARCH_ROW_H: f32 = 26.0;
 
 fn search_ui(p: &mut TerrainPanel, ui: &mut Ui, pal: &Palette) {
     let Some(mut s) = p.search.take() else { return };
-    let hits = find_in(&p.graph, &s.query, s.takes);
+    // What matches, then what is close to it, under a title.
+    let (mut hits, close) = search_in(&p.graph, &s.query, s.takes);
+    let (found, suggested) = (hits.len(), !close.is_empty());
+    hits.extend(close);
     // As wide as a name and its family need; as tall as its list (a dozen
     // rows at most, the rest scrolled), below the pointer, or above it
     // where the window has more room there. In the window, not the canvas:
@@ -2801,7 +2892,7 @@ fn search_ui(p: &mut TerrainPanel, ui: &mut Ui, pal: &Palette) {
     let window = ui.ctx().content_rect().shrink(8.0);
     let width = 380.0_f32.min(window.width());
     let families = if s.query.is_empty() { hits.iter().take(80).map(|e| e.family).collect::<std::collections::BTreeSet<_>>().len() } else { 0 };
-    let list_h = (hits.len().min(80) as f32 * SEARCH_ROW_H + families as f32 * 22.0).clamp(SEARCH_ROW_H, 12.0 * SEARCH_ROW_H + 2.0 * 22.0);
+    let list_h = (hits.len().min(80) as f32 * SEARCH_ROW_H + families as f32 * 22.0 + if suggested { 24.0 + if found == 0 { 22.0 } else { 0.0 } } else { 0.0 }).clamp(SEARCH_ROW_H, 12.0 * SEARCH_ROW_H + 2.0 * 22.0);
     let head_h = 16.0 + 28.0 + 4.0 + if s.takes.is_some() { 20.0 } else { 0.0 };
     let (below, above) = (window.bottom() - s.screen.y, s.screen.y - window.top());
     let room = below.max(above);
@@ -2844,7 +2935,14 @@ fn search_ui(p: &mut TerrainPanel, ui: &mut Ui, pal: &Palette) {
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(list_h).min_scrolled_height(list_h).show(ui, |ui| {
                 let mut last_family = None;
+                if found == 0 {
+                    ui.label(egui::RichText::new(t!("No node matches.")).color(pal.weak));
+                }
                 for (k, e) in hits.iter().enumerate().take(80) {
+                    if suggested && k == found {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(t!("Suggestions").to_uppercase()).size(10.0).color(pal.weak));
+                    }
                     if s.query.is_empty() && last_family != Some(e.family) {
                         last_family = Some(e.family);
                         ui.add_space(if k == 0 { 0.0 } else { 6.0 });
@@ -2880,9 +2978,6 @@ fn search_ui(p: &mut TerrainPanel, ui: &mut Ui, pal: &Palette) {
                     if r.clicked() {
                         chosen = Some(e.clone());
                     }
-                }
-                if hits.is_empty() {
-                    ui.label(egui::RichText::new(t!("No node matches.")).color(pal.weak));
                 }
             });
         });

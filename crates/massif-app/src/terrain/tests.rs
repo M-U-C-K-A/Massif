@@ -637,6 +637,43 @@ fn narrow_properties_render() {
     }
 }
 
+/// A word mistyped still finds its node, a search with few results
+/// suggests what is close, and nonsense finds nothing.
+#[test]
+fn the_search_forgives_typing_faults() {
+    let g = Graph::default();
+    let first = |q: &str| super::canvas::find_in(&g, q, None).first().map(|e| e.label.clone()).unwrap_or_default();
+    assert!(first("erro").starts_with("Erosion"), "{}", first("erro"));
+    for q in ["erosoin", "eroson", "errosion"] {
+        assert!(first(q).contains("rosion"), "{q}: {}", first(q));
+    }
+    assert!(super::canvas::find("termal", None).iter().any(|s| s.id == "erosion.thermal"));
+    assert!(super::canvas::find("mix colors", None).iter().any(|s| s.id == "color.mix"), "two words, one spelt otherwise");
+    // Few results: others of the same family after them, none twice.
+    let (hits, close) = super::canvas::search_in(&g, "thermal", None);
+    assert!(hits.len() < super::canvas::FEW && !close.is_empty(), "{} and {}", hits.len(), close.len());
+    assert!(close.iter().all(|c| hits.iter().all(|h| h.id != c.id)));
+    assert!(close.iter().any(|c| c.family == hits[0].family));
+    let (hits, close) = super::canvas::search_in(&g, "zzqx", None);
+    assert!(hits.is_empty() && close.is_empty(), "{:?}", close.iter().map(|e| &e.label).collect::<Vec<_>>());
+    // Enough results: nothing more.
+    assert!(super::canvas::search_in(&g, "noise", None).1.is_empty());
+}
+
+/// The Node Library's search after a word mistyped, and one with few
+/// results.
+#[test]
+fn the_forgiving_search_renders() {
+    let Some(dir) = snapshot_dir() else { return };
+    let Some(gpu) = Gpu::headless() else { return };
+    let engine = Arc::new(Engine::with_gpu(gpu, Default::default()));
+    for (q, tag) in [("erro", "fault"), ("thermal", "few")] {
+        render_editor_sized(&dir, &format!("library-search-{tag}"), egui::Theme::Dark, 1.0, engine.clone(), showcase(), egui::vec2(1600.0, 900.0), |p| {
+            p.library_query = q.into();
+        }, |_| ());
+    }
+}
+
 /// The document keeps the graph the panel edits: written when changed,
 /// read back when another world is opened, the map's square around it.
 #[test]
@@ -933,10 +970,10 @@ fn blend_grows_on_the_canvas() {
     let mut p = cpu_panel();
     p.set_graph(Graph::from_json(r#"{ "nodes": { "a": { "type": "noise.fbm" }, "b": { "type": "noise.fbm", "params": { "seed": 3 } }, "n": { "type": "combine.blend@2", "inputs": { "in.1": "a", "in.2": "b" } } } }"#).unwrap());
     let labels: Vec<String> = super::canvas::input_labels(&p, "n");
-    assert_eq!(labels, ["A", "B", "Mask B", "C"]);
+    assert_eq!(labels, ["A · Base", "B", "Mask B", "C"]);
     p.connect("a", 0, "n", "in.3");
     p.end_edit();
-    assert_eq!(super::canvas::input_labels(&p, "n"), ["A", "B", "Mask B", "C", "Mask C", "D"]);
+    assert_eq!(super::canvas::input_labels(&p, "n"), ["A · Base", "B", "Mask B", "C", "Mask C", "D"]);
     // A new Blend from the library is the version that grows.
     assert_eq!(massif_terrain::registry::latest("combine.blend").unwrap().version, 2);
 }
@@ -947,9 +984,15 @@ fn blend_grows_on_the_canvas() {
 fn mix_colours_names_its_inputs_from_a() {
     let mut p = cpu_panel();
     p.set_graph(Graph::from_json(r#"{ "nodes": { "a": { "type": "color.solid" }, "b": { "type": "color.solid" }, "n": { "type": "color.mix@2", "inputs": { "in.2": "a", "in.3": "b" } } } }"#).unwrap());
-    assert_eq!(super::canvas::input_labels(&p, "n"), ["A", "B", "Mask B", "C", "Mask C", "D"]);
+    assert_eq!(super::canvas::input_labels(&p, "n"), ["A · Base", "B", "Mask B", "C", "Mask C", "D"]);
     p.set_graph(Graph::from_json(r#"{ "nodes": { "a": { "type": "color.solid" }, "b": { "type": "color.solid" }, "n": { "type": "color.mix@2", "inputs": { "in.1": "a", "in.2": "b" } } } }"#).unwrap());
-    assert_eq!(super::canvas::input_labels(&p, "n"), ["A", "B", "Mask B", "C"]);
+    assert_eq!(super::canvas::input_labels(&p, "n"), ["A · Base", "B", "Mask B", "C"]);
+    // A new one, nothing wired yet, says what it takes.
+    p.set_graph(Graph::from_json(r#"{ "nodes": { "n": { "type": "color.mix@2" } } }"#).unwrap());
+    assert_eq!(super::canvas::input_labels(&p, "n"), ["A · Base", "B", "Mask B"]);
+    // A mask wired before its input keeps its row.
+    p.set_graph(Graph::from_json(r#"{ "nodes": { "m": { "type": "noise.fbm" }, "n": { "type": "color.mix@2", "inputs": { "mask.3": "m" } } } }"#).unwrap());
+    assert_eq!(super::canvas::input_labels(&p, "n"), ["A · Base", "B", "Mask B", "C", "Mask C", "D"]);
 }
 
 /// A link between sockets of types nothing converts is refused, saying

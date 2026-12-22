@@ -254,7 +254,7 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
         ui.set_width(body.width() - 2.0);
         let query = p.library_query.trim().to_owned();
         if !query.is_empty() {
-            let hits = super::canvas::find_in(&p.graph, &query, None);
+            let (hits, close) = super::canvas::search_in(&p.graph, &query, None);
             let palettes = crate::workshop::palettes();
             let groups = custom_groups(&p.graph);
             for e in hits.iter().take(40) {
@@ -267,6 +267,14 @@ pub fn ui(p: &mut TerrainPanel, ui: &mut Ui) {
             }
             if hits.is_empty() {
                 ui.label(egui::RichText::new(t!("No node matches.")).size(12.0).color(pal.weak));
+            }
+            if !close.is_empty() {
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(t!("Suggestions").to_uppercase()).size(10.5).color(pal.weak));
+                ui.add_space(2.0);
+                for e in &close {
+                    entry_with(p, ui, e, graph_rect, &pal, palettes.iter().find(|q| q.library_id() == e.id), None);
+                }
             }
             return;
         }
