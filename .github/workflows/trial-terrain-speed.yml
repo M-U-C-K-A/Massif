@@ -1,0 +1,39 @@
+name: Trial terrain speed
+on:
+  push:
+    branches: ["ci/trial-terrain-speed"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-terrain-speed
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  BASE: 4f090a11
+jobs:
+  stall:
+    name: single
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev
+          rustup show active-toolchain || rustup toolchain install
+          MASSIF_PERF=1 cargo test --release --locked -p massif-app the_interface_waits -- --nocapture --test-threads=1 2>&1 | grep "made in\|FAILED\|failed\|panicked\|test result\|^error" | tail -60
+      - run: |
+          cargo build --release --locked -p massif-terrain --example speed
+          cp target/release/examples/speed new
+          git worktree add ../base $BASE
+          cp crates/massif-terrain/examples/speed.rs ../base/crates/massif-terrain/examples/
+          (cd ../base && CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target cargo build --release --locked -p massif-terrain --example speed)
+          cp target/release/examples/speed base
+          { for c in node:water.flow node:water.sea node:climate.wind@2 node:climate.humidity@2 node:climate.biomes node:mask.curvature node:mask.occlusion node:mask.distance node:mask.invert node:color.satmap@2 node:color.gradient node:color.mix@2 node:terrain.layers@2 node:combine.blend node:points.mask node:mesh.to_height node:village.roads node:village.buildings node:volume.from_height node:volume.tube node:volume.combine node:volume.limit node:caves.merge node:legacy.overhang node:legacy.file_input node:legacy.lakes node:legacy.auto_color composite:massif:alpine-range@2 composite:massif:alpine-range@5 composite:massif:eroded-massif@2 composite:massif:canyon-lands@2 graph:archipelago graph:canyon-lands graph:coastal-continent graph:eroded-massif graph:m2-alpine graph:m2-coastline graph:m2-fault graph:m2-karst graph:m2-peaks graph:m2-volcano graph:m5-climate graph:showcase-a-z; do echo "base $c"; done
+          for c in node:erosion.stream node:sediment.deposit node:water.flow node:water.sea node:climate.wind@2 node:climate.humidity@2 node:climate.biomes node:mask.curvature node:mask.occlusion node:mask.distance node:mask.invert node:color.satmap@2 node:color.gradient node:color.mix@2 node:terrain.layers@2 node:combine.blend node:points.mask node:mesh.to_height node:village.roads node:village.buildings node:volume.from_height node:volume.tube node:volume.combine node:volume.limit node:caves.merge node:legacy.overhang node:legacy.file_input node:legacy.lakes node:legacy.auto_color composite:massif:mountain@1 composite:massif:alpine-range@1 composite:massif:alpine-range@2 composite:massif:alpine-range@3 composite:massif:alpine-range@4 composite:massif:alpine-range@5 composite:massif:alpine-range@6 composite:massif:eroded-massif@1 composite:massif:eroded-massif@2 composite:massif:eroded-massif@3 composite:massif:canyon-lands@1 composite:massif:canyon-lands@2 composite:massif:village-generator@1 composite:massif:cave-system@1 graph:alpine-massif graph:alps graph:archipelago graph:canyon graph:canyon-country graph:canyon-lands graph:climate-forest graph:coast-cliffs graph:coastal-continent graph:desert-mesas graph:dunes-and-mesas graph:eroded-massif graph:golden-scene graph:m1-engine graph:m2-alpine graph:m2-archipelago graph:m2-canyon graph:m2-coastline graph:m2-craters graph:m2-dunes graph:m2-fault graph:m2-glacial graph:m2-island graph:m2-karst graph:m2-mesas graph:m2-mountains-by-the-sea graph:m2-peaks graph:m2-range graph:m2-rounded graph:m2-volcano graph:m4-alpine-colors graph:m4-climate graph:m5-climate graph:m5-forest graph:river-valley graph:showcase-a-z graph:tropical-archipelago graph:volcanic-island; do echo "new $c"; done; } > todo
+          while read -r b c; do
+            printf "$b\t"; timeout 1200 ./$b run "$c" 4096 1 2>/dev/null < /dev/null || echo "$c failed"
+          done < todo | tee out.tsv
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: left, path: out.tsv, retention-days: 7 }
