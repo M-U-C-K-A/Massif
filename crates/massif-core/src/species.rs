@@ -360,6 +360,23 @@ pub fn regrow(reg: &mut Registry, id: &str) -> usize {
     ks.len()
 }
 
+/// Grow every tree of object layer `k` of `reg` again, each as its species
+/// in the map now says, where it stands. Gives how many: those of no species
+/// (an imported object) stay as they are.
+pub fn regrow_layer(reg: &mut Registry, k: usize) -> usize {
+    let Some(layer) = reg.object_layers.get(k) else { return 0 };
+    let mut n = 0;
+    for o in layer.objects.iter().map(|o| o.0 as usize).collect::<Vec<_>>() {
+        let Some(old) = reg.objects.get(o) else { continue };
+        let Some(origin) = old.origin.as_deref().cloned() else { continue };
+        let Some(s) = find(&reg.species, &origin.species) else { continue };
+        let def = ObjectDef { name: old.name.clone(), tree_size: old.tree_size, rules: old.rules.clone(), ..s.grow(&origin) };
+        reg.objects[o] = def;
+        n += 1;
+    }
+    n
+}
+
 /// The object layer named after species `s` in `reg`: the one made before
 /// (by its name, its trees from that species or the tree pack), or a new
 /// one with its trees. Returns its number.
