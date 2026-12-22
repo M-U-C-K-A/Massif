@@ -1812,8 +1812,9 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
             cubes.push(face((i + dx.max(0)) as u8, (j + dz.max(0)) as u8, dir, 1, clamp16(m.y + dy.max(0)), 1, c, m.mat));
         }
         if hidden < around.len() {
-            // Darker among others, as the light the blocks around leave.
-            out.models.push(model_face(i as u8, j as u8, clamp16(m.y), m.model.first_at(m.x, m.y, m.z), m.model, 255 - 20 * hidden as u8));
+            // Darker among others, as the light the blocks around leave:
+            // by a half at most, as the game darkens leaves.
+            out.models.push(model_face(i as u8, j as u8, clamp16(m.y), m.model.first_at(m.x, m.y, m.z), m.model, 255 - 12 * hidden as u8));
         }
     }
     // The cubes' faces side by side and alike make one.

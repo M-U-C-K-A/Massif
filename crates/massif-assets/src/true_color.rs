@@ -510,6 +510,9 @@ pub fn grid_column_any(id: &str) -> Option<u32> {
 /// The game's tint kind of a block, by its id (see `tint_of` for the
 /// catalogue's): `None` for a block the game does not tint.
 pub fn kind_of(id: &str, tinted: bool) -> Option<Kind> {
+    if let Some(kind) = conquest_kind(id) {
+        return kind.filter(|_| tinted);
+    }
     let n = id.rsplit(':').next().unwrap_or(id);
     match n {
         "spruce_leaves" => Some(Kind::Spruce),
@@ -525,6 +528,31 @@ pub fn kind_of(id: &str, tinted: bool) -> Option<Kind> {
         "redstone_wire" => Some(Kind::Fixed([0xd0, 0x10, 0x10])),
         _ => Some(Kind::Grass),
     }
+}
+
+/// The blocks Conquest Reforged has the biome colour, by grass and by
+/// foliage, those of a family (its slabs, stairs, layers) under its name. Its
+/// models mark many more faces as tinted (every leaf, needle and flower's,
+/// from the parents they share), which the game leaves as their textures:
+/// those are coloured already, and tinting them darkened them a second time.
+const CONQUEST_GRASS: [&str; 23] = [
+    "grass", "grass_block", "grass_covered_limestone", "grass_and_sand", "grassy_gravel", "grassy_small_stones", "clover_covered_grass", "taiga_grass", "common_meadow_grass", "tall_grass", "thick_fern", "fern", "fern_1", "fern_2", "large_fern", "large_fern_1",
+    "large_fern_2", "large_fern_3", "tall_grass_utility", "jungle_ground_cover", "desert_shrub", "mossy_limestone_brick", "overgrown_limestone_cobble",
+];
+const CONQUEST_FOLIAGE: [&str; 6] = ["beech_tree_leaves", "dark_beech_tree_leaves", "ash_tree_leaves", "lianas", "thick_ivy", "moss_vines"];
+
+/// How the biome colours block `id` of Conquest Reforged (`Some(None)`: not
+/// at all); none for another's block.
+pub fn conquest_kind(id: &str) -> Option<Option<Kind>> {
+    let n = id.split('[').next()?.strip_prefix("conquest:")?;
+    let of = |family: &&str| n.strip_prefix(*family).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
+    Some(if n == "large_metal_pot" {
+        Some(Kind::Water)
+    } else if CONQUEST_FOLIAGE.iter().any(&of) {
+        Some(Kind::Foliage)
+    } else {
+        CONQUEST_GRASS.iter().any(of).then_some(Kind::Grass)
+    })
 }
 
 #[cfg(test)]

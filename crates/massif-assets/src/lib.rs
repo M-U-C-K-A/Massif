@@ -850,6 +850,13 @@ impl Catalogue {
         self.block(id).or_else(|| self.block(other_name(id)?))
     }
 
+    /// The tint of the tinted faces of block `id`'s model, whichever way
+    /// they look.
+    pub fn model_tint(&self, id: &str) -> Tint {
+        let own = self.drawn(id).and_then(|b| [b.top_tint, b.side_tint].into_iter().find(|&t| t != Tint::None));
+        own.unwrap_or_else(|| if true_color::conquest_kind(id).is_some() { tint_of(id) } else { Tint::Grass })
+    }
+
     pub fn texture(&self, key: &str) -> Option<&Arc<Texture>> {
         self.textures.get(key)
     }
@@ -867,7 +874,7 @@ impl Catalogue {
         let kind = match tint {
             Tint::None => None,
             Tint::Fixed(c) => true_color::kind_of(id, true).filter(|k| matches!(k, true_color::Kind::Spruce | true_color::Kind::Birch)).or(Some(true_color::Kind::Fixed(c))),
-            _ => true_color::kind_of(id, true),
+            _ => true_color::kind_of(id, true).or_else(|| self.colors.blocks.contains_key(id).then_some(true_color::Kind::Grass)),
         };
         Some((mean, kind))
     }
@@ -1386,6 +1393,14 @@ fn two_halves(state: &Value) -> bool {
 
 /// How the game tints a block's tinted faces.
 fn tint_of(id: &str) -> Tint {
+    if let Some(kind) = true_color::conquest_kind(id) {
+        return match kind {
+            None => Tint::None,
+            Some(true_color::Kind::Water) => Tint::Water,
+            Some(true_color::Kind::Foliage) => Tint::Foliage,
+            Some(_) => Tint::Grass,
+        };
+    }
     let n = id.rsplit(':').next().unwrap_or(id);
     match n {
         "spruce_leaves" => Tint::Fixed([0x61, 0x99, 0x61]),
@@ -1721,13 +1736,26 @@ pub fn load_with_mods(path: &Path, version: &str, mods: &[PathBuf]) -> Result<Ca
         })
         .collect();
 
+    // The colour maps: the game's, then each mod's and resource pack's in
+    // the order read above (the packs last), the last word kept; packs left
+    // as folders too.
+    let mut rules = true_color::Rules::default();
+    for (k, (a, _)) in archives.iter().enumerate() {
+        let name = if k == 0 { String::new() } else { mod_infos.get(k - 1).map_or_else(String::new, |m| m.name.clone()) };
+        rules.read_archive(a, &name);
+    }
     let mut blocks: Vec<Block> = states
         .iter()
         .zip(&firsts)
         .map(|((id, _, tall, upper, _, properties, _), first)| {
             let model = first.as_ref().map(|m| models.resolve(m)).unwrap_or_default();
             let particle = model.textures.get("particle").and_then(|_| model.texture("#particle"));
-            let tint = tint_of(id);
+            // One of Conquest Reforged's that a colour map names is tinted,
+            // whatever the mod does.
+            let tint = match tint_of(id) {
+                Tint::None if rules.blocks.contains_key(id) && true_color::conquest_kind(id).is_some() => Tint::Grass,
+                t => t,
+            };
             let pick = |dirs: &[&str]| -> (Option<String>, Tint) {
                 match model.face(dirs) {
                     Some((t, tinted)) => (Some(t), if tinted { tint } else { Tint::None }),
@@ -1902,14 +1930,6 @@ pub fn load_with_mods(path: &Path, version: &str, mods: &[PathBuf]) -> Result<Ca
 
     // The biomes, the game's first, then each mod's and data pack's, the
     // last file of an id winning.
-    // The colour maps: the game's, then each mod's and resource pack's in
-    // the order read above (the packs last), the last word kept; packs left
-    // as folders too.
-    let mut rules = true_color::Rules::default();
-    for (k, (a, _)) in archives.iter().enumerate() {
-        let name = if k == 0 { String::new() } else { mod_infos.get(k - 1).map_or_else(String::new, |m| m.name.clone()) };
-        rules.read_archive(a, &name);
-    }
     let source_of = |k: usize| if k == 0 { MINECRAFT.to_owned() } else { mod_infos.get(k - 1).map_or_else(String::new, |m| m.name.clone()) };
     let mut biomes: Vec<(usize, BiomeInfo)> = Vec::new();
     let mut add_biome = |order: usize, id: String, source: String, v: Value| {
@@ -2550,6 +2570,22 @@ mod tests {
         assert!(matches!(tint_of("minecraft:spruce_leaves"), Tint::Fixed(_)));
         assert_eq!(tint_of("minecraft:cherry_leaves"), Tint::None);
         assert_eq!(tint_of("minecraft:pale_oak_leaves"), Tint::None);
+    }
+
+    /// Conquest Reforged's leaves and flowers are coloured in their
+    /// textures, but for its beeches, ashes, grasses and ferns, grey ones the
+    /// biome colours, with the slabs and layers of theirs.
+    #[test]
+    fn conquests_blocks_are_tinted_as_the_mod_has_them() {
+        for own in ["dark_spruce_needles", "light_spruce_needles", "aspen_leaves", "horse_chestnut_leaves", "olive_tree_leaves", "autumnal_beech_tree_leaves", "poppy", "lush_grass", "grassy_dirt_layer"] {
+            assert_eq!(tint_of(&format!("conquest:{own}")), Tint::None, "{own}");
+            assert_eq!(true_color::kind_of(&format!("conquest:{own}"), true), None, "{own}");
+        }
+        assert_eq!(tint_of("conquest:beech_tree_leaves"), Tint::Foliage);
+        assert_eq!(tint_of("conquest:thick_ivy"), Tint::Foliage);
+        for grass in ["grass", "fern_2", "grass_block_layer", "taiga_grass_stairs", "large_fern_3"] {
+            assert_eq!(tint_of(&format!("conquest:{grass}")), Tint::Grass, "{grass}");
+        }
     }
 
     #[test]

@@ -238,6 +238,8 @@ pub fn atlas_after(reg: &Registry, cat: &Catalogue, most: usize, held: Option<&H
                 Kind::Cutout
             } else if name.ends_with("lantern") {
                 Kind::Lantern
+            } else if !name.starts_with("minecraft:") && ["leaves", "needles", "leaf"].iter().any(|w| name.contains(w)) {
+                Kind::Sprigs
             } else if name.contains("leaves") || name.contains("glass") || name.ends_with("iron_bars") {
                 Kind::Leaves
             } else {
@@ -328,6 +330,10 @@ enum Kind {
     /// Leaves drawn whole, as the game's fast graphics do: dark between the
     /// leaves.
     Leaves,
+    /// A mod's leaves, whole from afar and sprigs near the eyes, their colour
+    /// kept between them: dark there, a wood changed colour where its trees
+    /// become whole blocks.
+    Sprigs,
     /// Water and lava keep their transparency.
     Fluid,
     /// A plant drawn as crossed faces: cut out where clear (its clear
@@ -357,6 +363,7 @@ fn make_layer(tex: &Texture, tint: [u8; 3], kind: Kind, side: usize) -> Layer {
     let mean: [u32; 3] = std::array::from_fn(|k| sum[k] / n.max(1) * tint[k] as u32 / 255);
     let under = match kind {
         Kind::Leaves => mean.map(|v| v * 2 / 5),
+        Kind::Sprigs => mean.map(|v| v * 4 / 5),
         _ => mean.map(|v| v * 3 / 5),
     };
     for y in 0..side {

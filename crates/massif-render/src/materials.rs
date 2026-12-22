@@ -532,7 +532,7 @@ impl Materials {
         };
         // A block that is not a whole cube: its model's faces.
         if !block.full_cube
-            && let Some(shaped) = self.shaped(inner, name, properties, block, light)
+            && let Some(shaped) = self.shaped(inner, name, properties, light)
         {
             return shaped;
         }
@@ -592,7 +592,7 @@ impl Materials {
 
     /// A block drawn by its model, if its model has faces (an entity's
     /// block, a chest or a sign, has none).
-    fn shaped(&self, inner: &mut Inner, name: &str, properties: &[(&str, &str)], block: &massif_assets::Block, light: u8) -> Option<Material> {
+    fn shaped(&self, inner: &mut Inner, name: &str, properties: &[(&str, &str)], light: u8) -> Option<Material> {
         let quads = self.library.as_ref()?.quads(name, properties);
         if quads.is_empty() || inner.quads.len() + quads.len() > u32::MAX as usize {
             return None;
@@ -660,10 +660,10 @@ impl Materials {
             }
         }
         // The biome's tint of its tinted faces: the block's own.
-        let tint = if block.top_tint != Tint::None { block.top_tint } else if block.side_tint != Tint::None { block.side_tint } else { Tint::Grass };
         let short = name.rsplit(':').next().unwrap_or(name);
         let glow = if light == 0 { [0; 3] } else { glow_color(short) };
         let full = if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") };
+        let tint = self.cat.as_ref().map_or(Tint::Grass, |c| c.model_tint(&full));
         let tinted = self.cat.as_ref().map_or(tint.color(), |c| c.tint_rgb(&full, tint, None, 64));
         Some(Material { class: Class::Shaped, light, glow, top_tint: tinted, side_tint: tinted, first_quad: first, quads: count as u16, bounds, reach, ..Material::AIR })
     }

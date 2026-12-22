@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-use massif_assets::{Catalogue, Tint};
+use massif_assets::Catalogue;
 use massif_render::materials::{FINE, make_fine};
 use massif_render::models::{Library, Quad};
 
@@ -129,7 +129,7 @@ impl Models {
         }
         // Tinted as the Render tints them.
         let name = state.split('[').next().unwrap_or(state);
-        let tint = self.cat.drawn(name).map_or(Tint::Grass, |b| if b.top_tint != Tint::None { b.top_tint } else if b.side_tint != Tint::None { b.side_tint } else { Tint::Grass });
+        let tint = self.cat.model_tint(name);
         Some(Model { first, count: count as u8, variants: variants.len() as u8, tint: self.cat.tint_rgb(name, tint, None, 64) })
     }
 
