@@ -6,8 +6,7 @@ number says where it comes from:
 
 - **calculated**: worked out from the constants of the code, reproducible by hand;
 - **published**: from the source cited, on the hardware it names;
-- **goal**: what the benchmark must show before the choice next to it is final.
-
+- **goal**: what the benchmark must show before the choice next to it is final;
 - **measured**: by the benchmark, on an Apple M4 at 1280 × 720.
 
 §7 lists the measurements that may still overturn a choice.
@@ -237,6 +236,54 @@ cannot say:
 - **Glowing blocks**: spheres in Cycles, points within a block here. Compared at a few blocks and more.
 - **Not compared**: water, fog's shafts, clouds, blades of grass, multiple scattering inside rough metal.
 
+### 5.1 First measurements
+
+Apple M4, 1280 × 720, other programs at rest or nearly, 22 December 2026. The error is the root mean square difference, of 255,
+from the **same engine's own** image of 512 samples (of 256 for the still mountain and the old engine's moving one; of 64 for the
+new engine on the still forest and village), so it says how soon an engine comes to its answer, not whether the answer is right. No Cycles image was
+drawn yet: nothing here checks the light against an outside reference.
+
+**A still view**, one sample a pixel a frame, nearest times:
+
+| Scene | Old, filtered | New |
+|---|---|---|
+| Forest | 241 ms: 4.7 | 222 ms: 3.3 |
+| Village at night | 276 ms: 9.6 | 226 ms: 5.6 |
+| Mountain at dusk | 347 ms: 7.4 | 442 ms: 3.9 |
+| Hall | 217 ms: 5.7 | 245 ms: 8.2 (half the samples a side) |
+
+**The old engine still wins the hall.** Part of it is the grain left in the new one's own reference (4.5 after 512
+frames); how much is to be found with a longer one.
+
+**A moving view**, half the samples a side in both:
+
+| Scene | Old, ms a frame | Old, error | New, ms a frame | New, error |
+|---|---|---|---|---|
+| Forest | 9.1 | 15.4 | 8.4 | 9.1 |
+| Village at night | 13.6 | 13.1 | 18.3 | 6.0 |
+| Mountain at dusk | 16.8 | 15.7 | 16.2 | 8.5 |
+| Hall | 9.0 | 5.7 | 10.2 | 3.5 |
+
+**The walk**, millions of rays a second (old, new, the card's own ray tracing):
+
+| Rays | Mountain | Forest | Hall |
+|---|---|---|---|
+| From the eyes | 156, 173 | 370, 361, 262 | 496, 698, 809 |
+| To the sun | 278, 314 | 378, 388, 308 | 648, 735, 652 |
+| Off the land | 90, 109 | 154, 172, 172 | 269, 369, 544 |
+
+Both walks meet the same blocks: 14 rays of 921,600 apart at most. **The card's ray tracing is left out**: 1,377 MB for the
+forest's 15 million triangles, against 25 MB for the whole scene, and no faster there.
+
+**Against it, so far**
+
+- A frame at full scale takes about twice the old one's sample (forest 26 ms against 14, mountain 54 against 42).
+- The longest job, the light come off the land, takes 28 ms on the mountain: over the 8 ms goal until it is cut in bands.
+- The image's buffers take 186 MB at full scale and 70 MB at half, against 53 MB.
+- An edit of 64 chunks comes to its image in 29 ms against 18 on the forest, 56 against 42 on the mountain; the processor's part is 0.9 ms
+  against 2.5 on the forest, 0.8 against 0.3 on the mountain.
+- Leaves and grass are still softer in motion than at rest.
+
 ## 6. Order of work
 
 1. *(stage 1)* Build the slice; measure both engines; Cycles; images beside each other. **Stop there for a decision.**
@@ -254,7 +301,7 @@ cannot say:
   them apart. Judged on the moving forest scene, by eye and by error.
 - **Smeared shadows.** Direct light is filtered with the rest. If the edges of blocks' shadows soften, the sun gets a
   filter of its own.
-- **The walk may not be faster.** The published gain is on another card and another tree. `bench rays` decides.
+- **The walk is only a little faster** (§5.1): up to a fifth on the mountain, nothing from the eyes in the forest. The gains are to come from fewer rays.
 - **More passes, more bandwidth.** Eight stages on a shared memory bus can cost more than one large shader. If the filter
   takes over a third of the frame, it runs at half resolution.
 - **The Looks will change.** With the sun right, evenings are brighter and less red. The user has to approve it on images.
