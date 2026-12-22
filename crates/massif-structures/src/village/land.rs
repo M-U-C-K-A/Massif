@@ -448,6 +448,27 @@ fn whole(g: &Grid, label: &mut [u16], core: impl Fn(usize, u16) -> bool) {
     }
 }
 
+/// Where the gate goes in a garden's `fence`: on a straight run of it, the
+/// garden (`mine`) within, where one gets to from its door before where one
+/// does not (`way`: how far from it each column is), on flat land before
+/// over a step, never more than a block, then the nearest. So no garden is
+/// closed all round because it lies on a slope.
+fn gate_of(g: &Grid, floor: &[i32], fence: &[usize], shut: &[bool], mine: impl Fn(usize) -> bool, way: &HashMap<usize, u32>) -> Option<(usize, Side)> {
+    fence
+        .iter()
+        .flat_map(|&i| [(Side::North, (0, -1)), (Side::South, (0, 1)), (Side::East, (1, 0)), (Side::West, (-1, 0))].map(|(s, d)| (i, s, d)))
+        .filter_map(|(i, s, d)| {
+            let (a, b, o, e) = (g.by(i, (d.1, d.0))?, g.by(i, (-d.1, -d.0))?, g.by(i, d)?, g.by(i, (-d.0, -d.1))?);
+            let step = |j: usize| (floor[j] - floor[i]).abs();
+            let over = step(o).max(step(e));
+            let rough = 2 * over + step(a).max(step(b)).min(1);
+            let far = way.get(&o).copied();
+            (over <= 1 && shut[a] && shut[b] && !shut[o] && !mine(o) && !shut[e] && mine(e)).then(|| ((far.is_none(), rough, far.unwrap_or(0), i), s))
+        })
+        .min_by_key(|(k, _)| *k)
+        .map(|(k, s)| (k.3, s))
+}
+
 /// The gardens of the houses among `placed`: each grows from its house's
 /// walls over the free land round it, the way there is most room and away
 /// from the door, no steeper than a step at a time, till it meets a lane, a
@@ -616,8 +637,7 @@ fn gardens(c: &Ctx, placed: &[Placement], theme: &Theme, style: &LandStyle, dens
             }
         }
     }
-    // Its gate: on a straight run, flat, by the shortest way round to the
-    // door.
+    // Its gate, by the shortest way round to the door.
     let mut out = Vec::new();
     for (n, q) in plots.iter().enumerate() {
         if cells[n].is_empty() {
@@ -639,17 +659,7 @@ fn gardens(c: &Ctx, placed: &[Placement], theme: &Theme, style: &LandStyle, dens
                     }
                 }
             }
-            let l = n as u16 + 1;
-            fence[n]
-                .iter()
-                .flat_map(|&i| [(Side::North, (0, -1)), (Side::South, (0, 1)), (Side::East, (1, 0)), (Side::West, (-1, 0))].map(|(s, d)| (i, s, d)))
-                .filter_map(|(i, s, d)| {
-                    let (a, b, o, e) = (g.by(i, (d.1, d.0))?, g.by(i, (-d.1, -d.0))?, g.by(i, d)?, g.by(i, (-d.0, -d.1))?);
-                    let flat = [a, b, o, e].iter().all(|&j| c.floor[j] == c.floor[i]);
-                    (flat && shut[a] && shut[b] && !shut[o] && label[o] != l && !shut[e] && label[e] == l).then(|| (dist.get(&o).copied().unwrap_or(999), i, s))
-                })
-                .min_by_key(|(d, i, _)| (*d, *i))
-                .map(|(_, i, s)| (i, s))
+            gate_of(g, &c.floor, &fence[n], &shut, |j| label[j] == n as u16 + 1, &dist)
         }).flatten();
         let at = |i: &usize| { let (x, z) = g.at(*i); [x, z] };
         out.push(Garden { cells: cells[n].iter().map(at).collect(), fence: fence[n].iter().map(at).collect(), gate: gate.map(|(i, s)| (at(&i), s)), style: styles[n].clone(), house: q.k });
@@ -2758,6 +2768,30 @@ pub(super) mod tests {
             assert!((grass.0 == 0) == earth && grass.1 == 0, "{of}: {grass:?} blocks of grass");
             assert!((!earth || flowers.0 + flowers.1 > 0) && !l.blocks.values().any(|s| s.starts_with("minecraft:mod:")), "{of}: {flowers:?} of the mod's flowers");
         }
+    }
+
+    /// A closed garden's gate: on flat ground, the nearest to the door;
+    /// where there is none, over a step of a block, and never over two.
+    #[test]
+    fn a_garden_on_a_slope_has_its_gate() {
+        // Nine columns by nine, closed all round, its door to the north.
+        let g = Grid { x0: 0, z0: 0, w: 13, h: 13 };
+        let mine = |i: usize| { let (x, z) = g.at(i); (2..11).contains(&x) && (2..11).contains(&z) };
+        let shut: Vec<bool> = (0..g.len()).map(|i| mine(i) && !g.near(i, &N4).all(mine)).collect();
+        let fence: Vec<usize> = (0..g.len()).filter(|&i| shut[i]).collect();
+        let way: HashMap<usize, u32> = (0..g.len()).map(|i| { let (x, z) = g.at(i); (i, (x - 6).unsigned_abs() + z.unsigned_abs()) }).collect();
+        let on = |land: &dyn Fn(i32, i32) -> i32| {
+            let floor: Vec<i32> = (0..g.len()).map(|i| { let (x, z) = g.at(i); land(x, z) }).collect();
+            gate_of(&g, &floor, &fence, &shut, mine, &way).map(|(i, s)| (g.at(i), s))
+        };
+        assert_eq!(on(&|_, _| 80), Some(((6, 2), Side::North)));
+        // A step before its north side: a flat one, though further.
+        assert_eq!(on(&|_, z| if z < 2 { 79 } else { 80 }), Some(((2, 3), Side::West)));
+        // Steps everywhere, a block each.
+        assert_eq!(on(&|x, z| 80 + x / 2 + z / 2), Some(((6, 2), Side::North)));
+        // Two blocks a step one way, then both.
+        assert_eq!(on(&|_, z| 80 + 2 * z), Some(((2, 3), Side::West)));
+        assert_eq!(on(&|x, z| 80 + 2 * (x + z)), None);
     }
 
     /// A pack's `"land"`: its own parts, Massif's for the rest, and what it
