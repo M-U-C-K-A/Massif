@@ -1686,6 +1686,52 @@ fn villages_turned_by_key_or_spread_by_button_are_built_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The rallying point of a built village moved with the Selection tool
+/// takes its outline with it, and the village is built again round it
+/// there (its outline stayed where it was); that of a locked village does
+/// not move.
+#[test]
+fn a_rallying_point_moved_takes_its_village_s_outline_with_it() {
+    let mut h = app(Tool::Structure);
+    let vid = a_built_medieval_village(&mut h);
+    let k = settlements(&h).village(vid).unwrap().marks.iter().position(|m| m.step == "square").unwrap();
+    let point = |h: &Harness<'_, MassifApp>| match settlements(h).village(vid).unwrap().marks[k].shape {
+        massif_core::settlements::Shape::Point(q) => q,
+        _ => unreachable!(),
+    };
+    let at = point(&h);
+    let first = structure_of(&h, vid).expect("built").id;
+    let mv = |h: &mut Harness<'_, MassifApp>| {
+        let app = h.state_mut();
+        app.tools.select(Tool::Selection);
+        // (Picked alone, as a click on it picks it.)
+        app.tools.settle.selected.clear();
+        app.tools.settle.mark = Some((vid, k));
+        app.tools.settle.gesture = Some(crate::settlements_ui::Gesture::Move { from: [at[0] as f64 + 0.5, at[1] as f64 + 0.5], to: [at[0] as f64 + 120.5, at[1] as f64 + 0.5] });
+        crate::settlements_ui::release(&mut app.doc, &mut app.tools);
+    };
+    mv(&mut h);
+    settle_jobs(&mut h, 240);
+    let now = point(&h);
+    assert_eq!(now, [at[0] + 120, at[1]], "moved");
+    let outline = settlements(&h).village(vid).unwrap().outline.clone();
+    let (x0, x1) = (outline.iter().map(|p| p[0]).min().unwrap(), outline.iter().map(|p| p[0]).max().unwrap());
+    eprintln!("rallying point at {now:?}, outline from x {x0} to {x1}");
+    assert!(massif_core::settlements::inside(&outline, now[0] as f64 + 0.5, now[1] as f64 + 0.5) && ((x0 + x1) / 2 - now[0]).abs() <= 2, "its outline round it");
+    let st = structure_of(&h, vid).expect("built again");
+    assert!(st.id != first && share_inside(&st, &outline) > 0.97, "built again there");
+    // Locked, it stays.
+    {
+        let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        s.village_mut(vid).unwrap().locked = true;
+        crate::settlements_ui::commit(&mut app.doc, "Lock", s);
+    }
+    let at = point(&h);
+    mv(&mut h);
+    assert_eq!(point(&h), at, "a locked village's rallying point stays");
+}
+
 /// The distance from `p` to the segment `a`–`b`.
 fn seg_dist(p: [f64; 2], a: [i32; 2], b: [i32; 2]) -> f64 {
     let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);

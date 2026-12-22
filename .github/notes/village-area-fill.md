@@ -25,3 +25,7 @@ Built villages selected and moved, grown or turned together are now all built ag
 **R, Turn, Spread and Gather move a village whole**
 
 A village selected and turned with R, or with Turn, Spread or Gather among several, now turns or grows as with the handles of its box: its outline, rallying point, roads and zones with its houses, built again where it now is. Before, only its houses turned or moved apart, its outline left as it was.
+
+**A step moved takes the village's outline with it**
+
+A village's rallying point or road moved with the Selection tool now takes the village's outline with it, and a built village is built again round it there. Before, the outline stayed where it was and the village was built in the old place. The steps of a locked village no longer move.

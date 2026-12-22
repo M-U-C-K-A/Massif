@@ -844,8 +844,10 @@ pub fn transformed(doc: &Document, tools: &ToolState) -> Option<Settlements> {
             let (dx, dz) = ((to[0] - from[0]).round() as i32, (to[1] - from[1]).round() as i32);
             let movable: Vec<Item> = sel.iter().copied().filter(|i| !s.is_locked(*i)).collect();
             s.translate_with(&movable, dx, dz, |x, z| Some(ground(doc, x, z)));
-            // A step drawn for a village (its rallying point, a road), moved.
+            // A step drawn for a village (its rallying point, a road), moved
+            // (not that of a village locked).
             if let Some((vid, k)) = tools.settle.mark
+                && !s.is_locked(Item::Village(vid))
                 && let Some(m) = s.village_mut(vid).and_then(|v| v.marks.get_mut(k))
             {
                 shift_mark(m, dx, dz);
@@ -972,7 +974,17 @@ pub fn release(doc: &mut Document, tools: &mut ToolState) -> Feedback {
             Some(tr!("{n} selected", n))
         }
         Gesture::Move { .. } | Gesture::Spread { .. } | Gesture::Rotate { .. } | Gesture::Paint { .. } => {
-            let after = after?;
+            let mut after = after?;
+            // A step of a village moved (its rallying point, a road): its
+            // outline fitted again round what is drawn, built there.
+            if matches!(gesture, Gesture::Move { .. })
+                && let Some((vid, _)) = tools.settle.mark
+            {
+                let reach = after.village(vid).and_then(|v| v.pack.clone()).and_then(|p| layout_in(tools, &p)).map_or(16, |l| l.reach);
+                if let Some(v) = after.village_mut(vid) {
+                    fit_outline(v, reach);
+                }
+            }
             let label = match gesture {
                 Gesture::Move { .. } => tr!("Move"),
                 Gesture::Spread { .. } => tr!("Spread"),
