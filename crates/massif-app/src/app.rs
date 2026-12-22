@@ -13348,6 +13348,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = harness_sized(ThemeChoice::Light, 1.0, 4);
         h.run_steps(4);
+        // (Rendered, not Preview, which draws no samples: the view would be
+        // waited for in vain, two minutes long.)
+        h.state_mut().doc.world.meta.render_traced = true;
         h.get_by_label_contains(&theme::with_icon(Icon::Aperture, "Render")).click();
         h.run_steps(2);
         assert_eq!(h.state().layout.side(), Side::Render);
