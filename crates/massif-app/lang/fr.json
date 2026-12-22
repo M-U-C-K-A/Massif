@@ -710,6 +710,7 @@
  "{keys}: maximise · drag a title: move": "{keys} : agrandir · glisser un titre : déplacer",
  "Curvature": "Courbure",
  "Curve": "Courbe",
+ "Rounds the corners of the roads drawn: 0 % keeps them as drawn": "Arrondit les angles des routes tracées : 0 % les garde telles que tracées",
  "Custom": "Personnalisé",
  "Custom brush": "Pinceau perso",
  "Dark": "Sombre",

@@ -234,10 +234,14 @@ pub fn laying_village(doc: &Document, tools: &ToolState) -> Option<Id> {
     (doc.dimension().settlements.village(vid)?.pack.as_deref() == Some(tools.settle.village_pack.as_str())).then_some(vid)
 }
 
+/// How much a new village's roads drawn are rounded at their corners (its
+/// Curves); one saved before has none, its roads as drawn.
+const CURVES: f32 = 0.5;
+
 /// A village of the pack picked, not drawn yet: what the steps are
 /// checked against before the first is drawn.
 fn blank_village(tools: &ToolState) -> Village {
-    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None }
+    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { curves: Some(CURVES), ..Default::default() }, built_with: None, built_marks: None }
 }
 
 /// The village laid out, made in `s` if there is none yet (selected).
@@ -522,7 +526,7 @@ pub fn press(doc: &mut Document, tools: &mut ToolState, at: (f64, f64), pointer:
             }
             if !piece && !shift {
                 // A road, wall, square or gate drawn for a village's steps.
-                let marked = s.villages.iter().filter(|_| !only_buildings).find_map(|v| (0..v.marks.len()).find(|k| crate::layout_ui::nearest_mark(v, *k, p, 3.0)).map(|k| (v.id, k)));
+                let marked = s.villages.iter().filter(|_| !only_buildings).find_map(|v| crate::layout_ui::mark_at(v, v.pack.as_deref().and_then(|p| layout_in(tools, p)).as_ref(), p, 3.0).map(|k| (v.id, k)));
                 if let Some(m) = marked {
                     tools.settle.selected.clear();
                     tools.settle.mark = Some(m);
@@ -699,7 +703,7 @@ fn layout_press(doc: &mut Document, tools: &mut ToolState, mut s: Settlements, v
     let p = [at.0, at.1];
     let v = vid.and_then(|vid| s.village(vid).cloned()).unwrap_or_else(|| blank_village(tools));
     let delete_near = |doc: &mut Document, mut s: Settlements| -> Feedback {
-        let k = crate::layout_ui::nearest(&v, &step.id, p, 6.0)?;
+        let k = crate::layout_ui::nearest(&v, layout, &step.id, p, 6.0)?;
         let v = s.village_mut(vid?)?;
         v.marks.remove(k);
         fit_outline(v, layout.reach);
@@ -1005,7 +1009,7 @@ fn new_area(doc: &mut Document, tools: &mut ToolState, s: &mut Settlements, outl
             let id = s.take_id();
             let n = s.villages.len() + 1;
             let name = format!("{} {n}", tr!("Village"));
-            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None });
+            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { curves: Some(CURVES), ..Default::default() }, built_with: None, built_marks: None });
             // Buildings already there join it.
             let ids: Vec<Id> = s.buildings.iter().map(|b| b.id).collect();
             for b in ids {
@@ -1122,7 +1126,10 @@ pub fn build_village(doc: &Document, tools: &mut ToolState, vid: Id) -> Feedback
     if pack == MEDIEVAL_PACK || pack == JAPANESE_PACK {
         theme_of(tools, pack);
     }
-    let plan = layout_in(tools, pack).map(|l| massif_structures::village::layout::plan(&l, &v.marks)).filter(|p| p.usable());
+    let plan = layout_in(tools, pack).map(|l| massif_structures::village::layout::plan(&l, &v.marks)).filter(|p| p.usable()).map(|mut p| {
+        p.curves = v.settings.curves.unwrap_or(0.0);
+        p
+    });
     let main = match part(tools, &v, pack, &v.outline, None, true, &holes, &kept, v.walls.as_deref(), plan) {
         Ok(p) => p,
         Err(e) => return Some(e),
@@ -1685,9 +1692,9 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
         }
         // The road, wall or point selected.
         if let Some((vid, k)) = tools.settle.mark
-            && let Some(m) = s.village(vid).and_then(|v| v.marks.get(k))
+            && let Some(v) = s.village(vid)
         {
-            crate::layout_ui::draw_selected(painter, screen, &m.shape, Palette::of(ui).accent);
+            crate::layout_ui::draw_selected(painter, screen, v, v.pack.as_deref().and_then(|p| layout_in(tools, p)).as_ref(), k, Palette::of(ui).accent);
         }
         // What the step in hand is drawing: the road or wall clicked so
         // far and on to the pointer, the zone's brush and its strokes.
@@ -2753,6 +2760,13 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                             if let Some(k) = widgets::button_group(ui, "village road width", &[tr!("Pack"), "3", "5", "7"], &on) {
                                 st.road_width = widths[k];
                                 label = Some(tr!("Roads"));
+                            }
+                        });
+                        widgets::row(ui, tr!("Curves"), |ui| {
+                            let mut c = (st.curves.unwrap_or(0.0) * 100.0).round() as i32;
+                            if ui.add(Field::new(&mut c, 0..=100).suffix(" %")).on_hover_text(tr!("Rounds the corners of the roads drawn: 0 % keeps them as drawn")).changed() {
+                                st.curves = Some(c as f32 / 100.0);
+                                label = Some(tr!("Curves"));
                             }
                         });
                         widgets::row(ui, tr!("Gardens"), |ui| {

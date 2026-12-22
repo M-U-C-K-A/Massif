@@ -41,3 +41,7 @@ A village laid out by its pack's steps is now walled round what it built when it
 **A lane drawn through the walls passes by a gate**
 
 A secondary road drawn across a village's drawn walls now passes through them by a gate of its own and is kept whole on both sides. Before, it stopped at the first block near the walls, and one drawn from outside lost everything inside them.
+
+**Curved roads in villages**
+
+The corners of the roads drawn for a village are now rounded, its houses and lanes following the bend, and the map shows the roads as they will be built. A new setting of the village, Curves, says how much: 50 % in a new village, 100 % for the widest bends, 0 % to keep the corners as drawn. A village made before keeps its corners until its Curves are changed.

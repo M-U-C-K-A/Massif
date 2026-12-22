@@ -39,6 +39,9 @@ impl Zone {
     }
 }
 
+/// The columns of a road's middle, block by block.
+type Line = Vec<[i32; 2]>;
+
 /// What was drawn for a village's steps.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,9 +65,30 @@ pub struct Plan {
     /// Whether its area was painted (its Area step): it grows over all of
     /// it, its houses as many as it holds.
     pub painted: bool,
+    /// How much the corners of its roads drawn are rounded, 0 (as drawn)
+    /// to 1: the village's Curves.
+    pub curves: f32,
 }
 
 impl Plan {
+    /// The columns of its main and its secondary roads drawn, block by
+    /// block: as drawn, or their corners rounded by its Curves within
+    /// `area` (see [`round_roads`]), those `main_w` or `side_w` wide, 2 blocks
+    /// or less, without a jog.
+    pub fn drawn(&self, area: &Area, main_w: i32, side_w: i32) -> (Vec<Line>, Vec<Line>) {
+        let lines: Vec<Line> = self.main.iter().chain(&self.side).filter(|l| l.len() >= 2).cloned().collect();
+        let n = self.main.iter().filter(|l| l.len() >= 2).count();
+        let mut out: Vec<Line> = if self.curves <= 0.0 {
+            lines.iter().map(|l| blocks(l)).collect()
+        } else {
+            let meets: Vec<[i32; 2]> = self.squares.iter().chain(&self.gates).copied().collect();
+            let lines = round_roads(&lines, self.curves, &|x, z| area.contains(x, z), &meets);
+            lines.iter().enumerate().map(|(k, l)| lay(l, if k < n { main_w } else { side_w } <= 2)).collect()
+        };
+        let side = out.split_off(n);
+        (out, side)
+    }
+
     /// Whether there is enough to build from: a main road, or a square
     /// for the village to grow round.
     pub fn usable(&self) -> bool {
@@ -85,6 +109,251 @@ impl Plan {
         let line = self.main.iter().find(|l| l.len() >= 2).map(|l| blocks(l)).unwrap_or_default();
         line.get(line.len() / 2).copied().into_iter().collect()
     }
+}
+
+/// How far at most a bend begins before its corner and ends after it, and
+/// how far at most it passes from it, in blocks.
+pub const BEND: f32 = 40.0;
+const OFF: f32 = 12.0;
+
+/// The line through `points` with its corners rounded by `amount` (0: as
+/// drawn, 1: the most), its ends where they are: at each corner an arc of
+/// circle from the side before to the side after, leaving each where it
+/// runs along it, so within the corner, never past it nor looped. It begins
+/// `amount` of half the shorter side before the corner (BEND blocks at
+/// most), nearer where it would pass more than `amount` of OFF blocks from
+/// it: the longer the sides, the wider the bend; the sharper the corner,
+/// the further from it. Narrower, or none, where it would leave `inside`
+/// while the corner drawn does not, or miss one of the points `meets`
+/// (squares, gates) that the line drawn goes through.
+pub fn curve(points: &[[i32; 2]], amount: f32, inside: &dyn Fn(i32, i32) -> bool, meets: &[[i32; 2]]) -> Vec<[f32; 2]> {
+    let mut p: Vec<[f32; 2]> = Vec::new();
+    for q in points {
+        let q = [q[0] as f32, q[1] as f32];
+        if p.last() != Some(&q) {
+            p.push(q);
+        }
+    }
+    if amount <= 0.0 || p.len() < 3 {
+        return p;
+    }
+    let amount = amount.min(1.0);
+    let within = |line: &[[f32; 2]]| line.windows(2).all(|w| {
+        let n = (w[1][0] - w[0][0]).abs().max((w[1][1] - w[0][1]).abs()).ceil().max(1.0) as usize;
+        (0..=n).all(|k| {
+            let t = k as f32 / n as f32;
+            inside((w[0][0] + (w[1][0] - w[0][0]) * t).round() as i32, (w[0][1] + (w[1][1] - w[0][1]) * t).round() as i32)
+        })
+    });
+    let mut out = vec![p[0]];
+    for i in 1..p.len() - 1 {
+        let (a, b, c) = (p[i - 1], p[i], p[i + 1]);
+        let (lu, lv) = ((b[0] - a[0]).hypot(b[1] - a[1]), (c[0] - b[0]).hypot(c[1] - b[1]));
+        let (u, v) = ([(b[0] - a[0]) / lu, (b[1] - a[1]) / lu], [(c[0] - b[0]) / lv, (c[1] - b[1]) / lv]);
+        // How much it turns, and to which side.
+        let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
+        let (half, side) = (turn.abs() / 2.0, turn.signum());
+        let mut d = amount * (lu.min(lv) / 2.0).min(BEND).min(OFF / (half / 2.0).tan().max(1e-3));
+        let bend = loop {
+            // (Too short, too flat or too sharp to show.)
+            let r = d / half.tan();
+            if d < 1.0 || r < 1.0 || half < 0.02 {
+                break None;
+            }
+            let q1 = [b[0] - u[0] * d, b[1] - u[1] * d];
+            let q2 = [b[0] + v[0] * d, b[1] + v[1] * d];
+            let o = [q1[0] - u[1] * side * r, q1[1] + u[0] * side * r];
+            let e = [q1[0] - o[0], q1[1] - o[1]];
+            let n = (r * turn.abs()).ceil().max(2.0) as usize;
+            let mut arc: Vec<[f32; 2]> = (0..n).map(|k| {
+                let (sin, cos) = (turn * k as f32 / n as f32).sin_cos();
+                [o[0] + e[0] * cos - e[1] * sin, o[1] + e[0] * sin + e[1] * cos]
+            }).collect();
+            arc.push(q2);
+            let corner = [q1, b, q2];
+            let met = meets.iter().all(|m| {
+                let m = [m[0] as f32, m[1] as f32];
+                nearest(&corner, m).0 > 2.0 || nearest(&arc, m).0 <= 2.0
+            });
+            if met && (within(&arc) || !within(&corner)) {
+                break Some(arc);
+            }
+            d /= 1.5;
+        };
+        match bend {
+            Some(arc) => out.extend(arc),
+            None => out.push(b),
+        }
+    }
+    out.push(p[p.len() - 1]);
+    out
+}
+
+/// A village's roads drawn through `lines`, each the points clicked, with
+/// their corners rounded by `amount` (see [`curve`]). One that ends at a
+/// bend of another, as drawn or at any amount, meets it where it now
+/// passes: cut where it crosses it, else gone on to it.
+pub fn round_roads(lines: &[Vec<[i32; 2]>], amount: f32, inside: &dyn Fn(i32, i32) -> bool, meets: &[[i32; 2]]) -> Vec<Vec<[f32; 2]>> {
+    let out: Vec<Vec<[f32; 2]>> = lines.iter().map(|l| curve(l, amount, inside, meets)).collect();
+    if amount <= 0.0 {
+        return out;
+    }
+    // The end of road `k` at `e`, come from `from`: where it is now, and
+    // whether that is a point more.
+    let end = |k: usize, e: [i32; 2], from: [i32; 2]| -> Option<([i32; 2], bool)> {
+        let at = [e[0] as f32, e[1] as f32];
+        let bends = |l: &[[i32; 2]]| {
+            let (lo, hi) = l.iter().fold(([i32::MAX; 2], [i32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+            l.len() >= 3 && (0..2).all(|i| e[i] >= lo[i] - 2 && e[i] <= hi[i] + 2)
+        };
+        let (_, j, q) = (0..lines.len()).filter(|&j| j != k && bends(&lines[j])).filter_map(|j| {
+            let (off, q) = nearest(&out[j], at);
+            (off > 2.0 && [0.0, 0.25, 0.5, 0.75, 1.0].iter().any(|a| nearest(&curve(&lines[j], *a, inside, meets), at).0 <= 2.0)).then_some((off, j, q))
+        }).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let n = (from[0] - e[0]).abs().max((from[1] - e[1]).abs());
+        let cut = (1..n).map(|s| {
+            let t = s as f32 / n as f32;
+            [at[0] + (from[0] - e[0]) as f32 * t, at[1] + (from[1] - e[1]) as f32 * t]
+        }).find(|c| nearest(&out[j], *c).0 <= 0.75);
+        let to = |c: [f32; 2]| [c[0].round() as i32, c[1].round() as i32];
+        Some(cut.map_or((to(q), true), |c| (to(c), false)))
+    };
+    lines.iter().enumerate().map(|(k, l)| {
+        let mut l = l.clone();
+        let n = l.len();
+        if n < 2 {
+            return out[k].clone();
+        }
+        let (first, last) = (end(k, l[0], l[1]), end(k, l[n - 1], l[n - 2]));
+        match last {
+            Some((q, true)) => l.push(q),
+            Some((q, false)) => l[n - 1] = q,
+            None => {}
+        }
+        match first {
+            Some((q, true)) => l.insert(0, q),
+            Some((q, false)) => l[0] = q,
+            None => {}
+        }
+        if first.is_none() && last.is_none() { out[k].clone() } else { curve(&l, amount, inside, meets) }
+    }).collect()
+}
+
+/// The point of `line` nearest `p`, and how far it is.
+pub fn nearest(line: &[[f32; 2]], p: [f32; 2]) -> (f32, [f32; 2]) {
+    let one = line.first().map_or((f32::INFINITY, p), |a| ((a[0] - p[0]).hypot(a[1] - p[1]), *a));
+    line.windows(2).map(|w| {
+        let (a, d) = (w[0], [w[1][0] - w[0][0], w[1][1] - w[0][1]]);
+        let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-6)).clamp(0.0, 1.0);
+        let q = [a[0] + d[0] * t, a[1] + d[1] * t];
+        ((q[0] - p[0]).hypot(q[1] - p[1]), q)
+    }).fold(one, |a, b| if b.0 < a.0 { b } else { a })
+}
+
+/// The columns of `line`, block by block, each the next one's neighbour (on
+/// a side or a corner), without steps back, loops or two steps where one
+/// diagonal does; `narrow`, without a jog either (see [`without_jogs`]).
+fn lay(line: &[[f32; 2]], narrow: bool) -> Vec<[i32; 2]> {
+    let mut cells: Vec<[i32; 2]> = Vec::new();
+    for w in line.windows(2) {
+        let (p, q) = (w[0], w[1]);
+        let n = (q[0] - p[0]).abs().max((q[1] - p[1]).abs()).ceil().max(1.0) as usize;
+        for s in 0..=n {
+            let t = s as f32 / n as f32;
+            let c = [(p[0] + (q[0] - p[0]) * t).round() as i32, (p[1] + (q[1] - p[1]) * t).round() as i32];
+            if cells.last() != Some(&c) {
+                cells.push(c);
+            }
+        }
+    }
+    let cells = tidy(&cells);
+    if narrow { without_jogs(&cells) } else { cells }
+}
+
+/// The steps from each of `cells` to the next.
+fn steps_of(cells: &[[i32; 2]]) -> Vec<[i32; 2]> {
+    cells.windows(2).map(|w| [w[1][0] - w[0][0], w[1][1] - w[0][1]]).collect()
+}
+
+/// The cells from `first` by `steps`.
+fn walk(first: [i32; 2], steps: &[[i32; 2]]) -> Vec<[i32; 2]> {
+    let mut c = first;
+    std::iter::once(first).chain(steps.iter().map(|d| {
+        c = [c[0] + d[0], c[1] + d[1]];
+        c
+    })).collect()
+}
+
+/// A line of cells, each the next one's neighbour, cleaned: a cell passed
+/// twice cuts out the loop between; a step and its way back go; two steps
+/// along both axes are the diagonal between them, and two diagonals that
+/// come back across (a wiggle) two steps straight on.
+fn tidy(cells: &[[i32; 2]]) -> Vec<[i32; 2]> {
+    let mut out: Vec<[i32; 2]> = Vec::new();
+    let mut at: std::collections::HashMap<[i32; 2], usize> = std::collections::HashMap::new();
+    for &c in cells {
+        if let Some(&k) = at.get(&c) {
+            for gone in out.drain(k + 1..) {
+                at.remove(&gone);
+            }
+            continue;
+        }
+        at.insert(c, out.len());
+        out.push(c);
+    }
+    let Some(&first) = out.first() else { return out };
+    let mut d = steps_of(&out);
+    let axis = |v: [i32; 2]| (v[0] == 0) != (v[1] == 0);
+    loop {
+        let mut changed = false;
+        let mut i = 0;
+        while i + 1 < d.len() {
+            let (a, b) = (d[i], d[i + 1]);
+            let sum = [a[0] + b[0], a[1] + b[1]];
+            if sum == [0, 0] {
+                d.drain(i..i + 2);
+                changed = true;
+                continue;
+            }
+            if axis(a) && axis(b) && a != b {
+                d.splice(i..i + 2, [sum]);
+                changed = true;
+                continue;
+            }
+            if !axis(a) && !axis(b) && a != b && (sum[0] == 0 || sum[1] == 0) {
+                let half = [sum[0] / 2, sum[1] / 2];
+                d[i] = half;
+                d[i + 1] = half;
+                changed = true;
+            }
+            i += 1;
+        }
+        if !changed {
+            break;
+        }
+    }
+    walk(first, &d)
+}
+
+/// A narrow road's line without a jog (a single step off a run along an
+/// axis and back into it, which its blocks show as a notch): the step
+/// brought beside the next one like it after the run, or moved to the
+/// run's end, the line between shifted a block.
+fn without_jogs(cells: &[[i32; 2]]) -> Vec<[i32; 2]> {
+    let Some(&first) = cells.first() else { return Vec::new() };
+    let mut d = steps_of(cells);
+    let axis = |v: [i32; 2]| (v[0] == 0) != (v[1] == 0);
+    for _ in 0..2 * d.len() {
+        let Some(i) = (1..d.len().saturating_sub(1)).find(|&i| axis(d[i - 1]) && d[i] != d[i - 1] && d[i + 1] == d[i - 1]) else { break };
+        let a = d[i - 1];
+        let e = (i + 1..d.len()).find(|&k| d[k] != a).unwrap_or(d.len());
+        if e < d.len() && d[e] == d[i] {
+            d[i + 1..=e].rotate_right(1);
+        } else {
+            d[i..e].rotate_left(1);
+        }
+    }
+    walk(first, &d)
 }
 
 /// The columns of the line through `points`, block by block.
@@ -116,11 +385,12 @@ pub fn blocks(points: &[[i32; 2]]) -> Vec<[i32; 2]> {
 pub fn roads(ground: &dyn Ground, area: &Area, blocked: &Cells, plan: &Plan, centres: &[[i32; 2]], main_w: i32, side_w: i32, square_w: i32) -> (Roads, usize) {
     let inside = |l: Vec<[i32; 2]>| l.into_iter().filter(|p| area.contains(p[0], p[1])).collect::<Vec<_>>();
     let mut lines: Vec<Road> = Vec::new();
-    for l in plan.main.iter().filter(|l| l.len() >= 2) {
-        lines.push(Road { points: inside(blocks(l)), kind: RoadKind::Main, width: main_w });
+    let (main, side) = plan.drawn(area, main_w, side_w);
+    for l in main {
+        lines.push(Road { points: inside(l), kind: RoadKind::Main, width: main_w });
     }
-    for l in plan.side.iter().filter(|l| l.len() >= 2) {
-        lines.push(Road { points: inside(blocks(l)), kind: RoadKind::Side, width: side_w });
+    for l in side {
+        lines.push(Road { points: inside(l), kind: RoadKind::Side, width: side_w });
     }
     lines.retain(|r| r.points.len() >= 2);
     for &c in centres {
@@ -145,7 +415,7 @@ pub fn roads(ground: &dyn Ground, area: &Area, blocked: &Cells, plan: &Plan, cen
             lines.push(Road { points: line, kind: RoadKind::Side, width: side_w });
         }
     }
-    (Roads { lines, extra: Vec::new(), drawn, joined: false }, drawn)
+    (Roads { lines, extra: Vec::new(), drawn, joined: false, rounded: if plan.curves > 0.0 { drawn } else { 0 } }, drawn)
 }
 
 /// The sides of the first square the buildings of the centre take, by
@@ -208,7 +478,7 @@ pub fn fit_centre(ground: &dyn Ground, area: &Area, theme: &super::pack::Theme, 
     if sides.is_empty() {
         return sides;
     }
-    let fixed = Roads { lines: roads.lines.iter().take(roads.drawn).cloned().collect(), ..Roads::default() }.cells(area);
+    let fixed = Roads { lines: roads.lines.iter().take(roads.drawn).cloned().collect(), rounded: roads.rounded, ..Roads::default() }.cells(area);
     let mut best = sides.clone();
     let mut score = 0;
     for _ in 0..4 {
@@ -370,7 +640,7 @@ pub fn walls(area: &Area, roads: &Roads, plan: &Plan) -> Option<Walls> {
     let main: HashSet<(i32, i32)> = cells.iter().filter(|(_, k)| **k == RoadKind::Main).map(|(c, _)| *c).collect();
     // (And where a lane drawn crosses them: drawn through the walls, it
     // passes.)
-    let lanes: HashSet<(i32, i32)> = plan.side.iter().flat_map(|l| blocks(l)).map(|p| (p[0], p[1])).collect();
+    let lanes: HashSet<(i32, i32)> = plan.drawn(area, 3, 3).1.into_iter().flatten().map(|p| (p[0], p[1])).collect();
     for p in &line {
         let lane = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| lanes.contains(&(p[0] + dx, p[1] + dz)));
         if main.contains(&(p[0], p[1])) || lane {

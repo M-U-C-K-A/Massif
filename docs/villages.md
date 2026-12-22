@@ -77,7 +77,9 @@ tool in hand, or of what is selected.
 - With a step in hand the map draws it. A **road**: click its points,
   then click the last one again or press **Enter** (**Esc** drops it); a
   point clicked within 5 blocks of a road or wall already drawn joins it,
-  so a lane starts on its main road. **Walls**: click round the area and
+  so a lane starts on its main road. Its corners are rounded by the
+  village's **Curves** (below), on the map as it will be built, its points
+  shown where they were clicked. **Walls**: click round the area and
   click the first point to close them; points that barely turn are
   dropped, so the walls run in straight lengths. A **zone**: paint it
   with the **Brush** (its size in Tool Settings), in cells of 4 blocks;
@@ -173,11 +175,18 @@ hold fewer or more houses), **Buildings** (how many, as far as its area
 has room; the arrow puts it back to as many as its land and roads
 hold), **Wealth**
 (Poor, Mixed or Rich: from small cottages to large houses and manors),
-**Roads** (its pack's width, or 3, 5 or 7 blocks), **Gardens** (as its
+**Roads** (its pack's width, or 3, 5 or 7 blocks), **Curves** (how much
+the corners of its roads drawn are rounded: 50 % in a new village, 0 %
+as drawn, which a village made before this setting keeps until it is
+changed), **Gardens** (as its
 pack says, on or off) and **Draw** with a die for another one. Changed
 after it was built, it says so: **Build it again** builds it with them.
 Its **Walls**, an enclosure from a wooden fence to ramparts, run round
 what it built, unless walls are drawn for it.
+A corner is rounded to an arc: the longer its two sides, the wider the
+bend, and the sharper the corner, the further from its point, 12 blocks
+at most. The bend stays in the Area painted and by the square and the
+gates its road goes through; a lane drawn up to it still meets it.
 The Medieval pack's houses are of three wealths: 27 hand-built houses (nine poor, nine middle, nine rich) make seven in ten, the others come from its house grammar; the rich ones stand by the square and the poor ones out on the edges, and lanes are joined by cross lanes halfway out. Houses take every stretch of street they fit along each side, A village's **Houses** setting picks which: **Editable** (the default) lays only the houses of its grammar, each a building of 5×5 cells that **Reroll** and the **Building Designer** work on, with the same blocks as before; **Hand-built** only the 27 built by hand (models, which neither changes); **Mixed** both, seven in ten built by hand. A house rerolled or designed, or whose type, wealth or seed is changed in its settings, is kept when its village is built again, and so is a building copied and pasted into it. The church, town hall, chapel, manor, tavern, forge, bakery, mill, stable, watchtower and stalls stay models.
 each side on its own, the margin between two neighbours counted once: 1
 to 3 blocks apart in a dense village, wider where it is airier and out on

@@ -200,15 +200,18 @@ pub fn step_rows(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, la
 /// points as rings. `hot` is the step in hand, drawn over the others.
 pub fn draw_marks(painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2, v: &Village, layout: &Layout, hot: Option<&str>) {
     let order = |id: &str| (Some(id) == hot) as u8;
-    let mut marks: Vec<_> = v.marks.iter().filter_map(|m| Some((m, layout.step(&m.step)?))).collect();
-    marks.sort_by_key(|(m, s)| (s.kind != Kind::Zone, order(&m.step)));
-    for (m, step) in marks {
+    let roads = shown_roads(v, layout);
+    let mut marks: Vec<_> = v.marks.iter().enumerate().filter_map(|(k, m)| Some((k, m, layout.step(&m.step)?))).collect();
+    marks.sort_by_key(|(_, m, s)| (s.kind != Kind::Zone, order(&m.step)));
+    for (k, m, step) in marks {
         let c = color_of(step);
         let dim = hot.is_some() && hot != Some(step.id.as_str());
         let c = if dim { c.gamma_multiply(0.55) } else { c };
         match &m.shape {
             Shape::Line(ps) => {
-                let pts: Vec<Pos2> = ps.iter().map(|p| screen(p[0] as f64 + 0.5, p[1] as f64 + 0.5)).collect();
+                // (A road as it is built, its points where they were clicked.)
+                let handles: Vec<Pos2> = ps.iter().map(|p| screen(p[0] as f64 + 0.5, p[1] as f64 + 0.5)).collect();
+                let pts: Vec<Pos2> = roads.get(&k).map_or_else(|| handles.clone(), |l| l.iter().map(|p| screen(p[0] as f64 + 0.5, p[1] as f64 + 0.5)).collect());
                 let closed = step.kind == Kind::Enclosure && pts.len() >= 3;
                 let width = match (step.kind, step.role.as_str()) {
                     (Kind::Road, "main") => 4.0,
@@ -226,7 +229,7 @@ pub fn draw_marks(painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2, v:
                 } else {
                     painter.add(egui::Shape::line(all, egui::Stroke::new(width, c)));
                 }
-                for p in &pts {
+                for p in &handles {
                     painter.circle(*p, 3.0, c, egui::Stroke::new(1.0, shadow));
                 }
             }
@@ -296,20 +299,13 @@ pub fn snap(v: &Village, layout: &Layout, p: [f64; 2]) -> [i32; 2] {
         }
     }
     if best.is_none() {
-        for l in &lines {
-            for w in l.windows(2) {
-                let (a, b) = (f(w[0]), f(w[1]));
-                let d = [b[0] - a[0], b[1] - a[1]];
-                let len2 = d[0] * d[0] + d[1] * d[1];
-                if len2 <= 0.0 {
-                    continue;
-                }
-                let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0);
-                let q = [a[0] + d[0] * t, a[1] + d[1] * t];
-                let dist = (q[0] - p[0]).hypot(q[1] - p[1]);
-                if dist <= SNAP * 0.8 && best.is_none_or(|b| dist < b.0) {
-                    best = Some((dist, q));
-                }
+        // (Roads as they are shown, their corners rounded.)
+        let roads = shown_roads(v, layout);
+        let walls = v.marks.iter().enumerate().filter(|(k, m)| !roads.contains_key(k) && layout.step(&m.step).is_some_and(|s| s.kind == Kind::Enclosure)).filter_map(|(_, m)| if let Shape::Line(l) = &m.shape { Some(l.iter().map(|q| [q[0] as f32, q[1] as f32]).collect::<Vec<_>>()) } else { None });
+        for l in walls.chain(roads.values().cloned()) {
+            let (dist, q) = massif_structures::village::plan::nearest(&l, [p[0] as f32 - 0.5, p[1] as f32 - 0.5]);
+            if dist as f64 <= SNAP * 0.8 && best.is_none_or(|b| (dist as f64) < b.0) {
+                best = Some((dist as f64, [q[0] as f64 + 0.5, q[1] as f64 + 0.5]));
             }
         }
     }
@@ -345,6 +341,50 @@ pub fn simplify(pts: &[[i32; 2]], tol: f64) -> Vec<[i32; 2]> {
     left
 }
 
+/// How the corners of `lines`, roads drawn for village `v`, are rounded on
+/// the map, as when it is built: by its Curves, within its painted Area,
+/// if any, and by its squares and gates.
+fn curves_of<R>(v: &Village, lines: &[Vec<[i32; 2]>], f: impl FnOnce(f32, &dyn Fn(i32, i32) -> bool, &[[i32; 2]]) -> R) -> R {
+    // (Of an Area of thousands of cells, those round the corners alone:
+    // this runs at every frame.)
+    let reach = massif_structures::village::plan::BEND as i32 + 2;
+    let painted = v.marks.iter().find(|m| m.step == massif_structures::village::layout::AREA).and_then(|m| match &m.shape {
+        Shape::Cells { size, cells } => {
+            let size = (*size).max(1);
+            let near = |c: &[i32; 2]| lines.iter().flatten().any(|p| (0..2).all(|i| c[i] * size <= p[i] + reach && (c[i] + 1) * size >= p[i] - reach));
+            Some((size, cells.iter().filter(|c| near(c)).copied().collect::<std::collections::HashSet<[i32; 2]>>()))
+        }
+        _ => None,
+    });
+    let inside = |x: i32, z: i32| painted.as_ref().is_none_or(|(size, cells)| cells.contains(&[x.div_euclid(*size), z.div_euclid(*size)]));
+    let meets: Vec<[i32; 2]> = v.marks.iter().filter_map(|m| if let Shape::Point(q) = m.shape { Some(q) } else { None }).collect();
+    f(v.settings.curves.unwrap_or(0.0), &inside, &meets)
+}
+
+/// The lines the roads drawn for village `v` take as they are built, by
+/// the index of their marks: their corners rounded by its Curves, each
+/// still meeting those it met.
+pub fn shown_roads(v: &Village, layout: &Layout) -> std::collections::HashMap<usize, Vec<[f32; 2]>> {
+    let (at, lines): (Vec<usize>, Vec<Vec<[i32; 2]>>) = v.marks.iter().enumerate().filter_map(|(k, m)| match &m.shape {
+        Shape::Line(ps) if ps.len() >= 2 && layout.step(&m.step).is_some_and(|s| s.kind == Kind::Road) => Some((k, ps.clone())),
+        _ => None,
+    }).unzip();
+    at.into_iter().zip(curves_of(v, &lines, |amount, inside, meets| massif_structures::village::plan::round_roads(&lines, amount, inside, meets))).collect()
+}
+
+/// How far in blocks `p` is from mark `k` of village `v` as the map shows
+/// it: a road's line in `roads` (see [`shown_roads`]) and its points.
+fn distance_shown(v: &Village, roads: &std::collections::HashMap<usize, Vec<[f32; 2]>>, k: usize, p: [f64; 2]) -> f64 {
+    let Some(m) = v.marks.get(k) else { return f64::INFINITY };
+    match (&m.shape, roads.get(&k)) {
+        (Shape::Line(ps), Some(line)) => {
+            let line = massif_structures::village::plan::nearest(line, [p[0] as f32 - 0.5, p[1] as f32 - 0.5]).0 as f64;
+            ps.iter().map(|q| distance(&Shape::Point(*q), p)).fold(line, f64::min)
+        }
+        _ => distance(&m.shape, p),
+    }
+}
+
 /// How far in blocks `p` is from a road, wall or point drawn (a zone's
 /// cells are never near).
 pub fn distance(shape: &Shape, p: [f64; 2]) -> f64 {
@@ -363,14 +403,16 @@ pub fn distance(shape: &Shape, p: [f64; 2]) -> f64 {
     }
 }
 
-/// Whether mark `k` of village `v` is within `reach` blocks of `p`.
-pub fn nearest_mark(v: &Village, k: usize, p: [f64; 2], reach: f64) -> bool {
-    v.marks.get(k).is_some_and(|m| distance(&m.shape, p) <= reach)
+/// The first mark of village `v` within `reach` blocks of `p`, by index.
+pub fn mark_at(v: &Village, layout: Option<&Layout>, p: [f64; 2], reach: f64) -> Option<usize> {
+    let roads = layout.map(|l| shown_roads(v, l)).unwrap_or_default();
+    (0..v.marks.len()).find(|&k| distance_shown(v, &roads, k, p) <= reach)
 }
 
 /// The mark of step `step` nearest `p` within `reach` blocks, by index.
-pub fn nearest(v: &Village, step: &str, p: [f64; 2], reach: f64) -> Option<usize> {
-    v.marks.iter().enumerate().filter(|(_, m)| m.step == step).map(|(k, m)| (k, distance(&m.shape, p))).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
+pub fn nearest(v: &Village, layout: &Layout, step: &str, p: [f64; 2], reach: f64) -> Option<usize> {
+    let roads = shown_roads(v, layout);
+    v.marks.iter().enumerate().filter(|(_, m)| m.step == step).map(|(k, _)| (k, distance_shown(v, &roads, k, p))).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
 }
 
 /// Paint (or, `erase`, rub out) `cells` into zone step `step` of village
@@ -439,15 +481,17 @@ pub fn end_line(v: &mut Village, step: &Step, points: &[[i32; 2]]) -> bool {
 
 /// A road, wall or point selected, outlined in the accent, its points
 /// marked.
-pub fn draw_selected(painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2, shape: &Shape, accent: Color32) {
+pub fn draw_selected(painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2, v: &Village, layout: Option<&Layout>, k: usize, accent: Color32) {
+    let Some(shape) = v.marks.get(k).map(|m| &m.shape) else { return };
     let at = |q: [i32; 2]| screen(q[0] as f64 + 0.5, q[1] as f64 + 0.5);
     let shadow = Color32::from_black_alpha(140);
     match shape {
         Shape::Line(l) => {
-            let pts: Vec<Pos2> = l.iter().map(|q| at(*q)).collect();
+            let handles: Vec<Pos2> = l.iter().map(|q| at(*q)).collect();
+            let pts: Vec<Pos2> = layout.and_then(|y| shown_roads(v, y).remove(&k)).map_or_else(|| handles.clone(), |l| l.iter().map(|q| screen(q[0] as f64 + 0.5, q[1] as f64 + 0.5)).collect());
             painter.add(egui::Shape::line(pts.clone(), egui::Stroke::new(7.0, shadow)));
-            painter.add(egui::Shape::line(pts.clone(), egui::Stroke::new(3.0, accent)));
-            for p in pts {
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(3.0, accent)));
+            for p in handles {
                 painter.circle(p, 4.0, Color32::WHITE, egui::Stroke::new(1.5, accent));
             }
         }
@@ -469,21 +513,28 @@ pub fn draw_in_hand(painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2, 
     let shadow = Color32::from_black_alpha(110);
     match step.kind {
         Kind::Road | Kind::Enclosure => {
-            let mut pts: Vec<Pos2> = line.iter().map(|p| screen(p[0] as f64 + 0.5, p[1] as f64 + 0.5)).collect();
+            let at = |p: [f32; 2]| screen(p[0] as f64 + 0.5, p[1] as f64 + 0.5);
+            let mut points = line.to_vec();
             let next = hover.map(|(x, z)| snap(v, layout, [x, z]));
             if let Some(q) = next {
-                let at = screen(q[0] as f64 + 0.5, q[1] as f64 + 0.5);
-                painter.circle(at, 4.0, c, egui::Stroke::new(1.0, shadow));
-                if !pts.is_empty() {
-                    pts.push(at);
+                painter.circle(at([q[0] as f32, q[1] as f32]), 4.0, c, egui::Stroke::new(1.0, shadow));
+                if !points.is_empty() {
+                    points.push(q);
                 }
             }
+            // (A road with its corners rounded, as it will be.)
+            let points = [points];
+            let pts: Vec<Pos2> = if step.kind == Kind::Road {
+                curves_of(v, &points, |amount, inside, meets| massif_structures::village::plan::curve(&points[0], amount, inside, meets)).into_iter().map(at).collect()
+            } else {
+                points[0].iter().map(|p| at([p[0] as f32, p[1] as f32])).collect()
+            };
             if pts.len() >= 2 {
                 painter.add(egui::Shape::line(pts.clone(), egui::Stroke::new(5.0, shadow)));
                 painter.add(egui::Shape::dashed_line(&pts, egui::Stroke::new(3.0, c), 8.0, 4.0));
             }
-            for p in pts.iter().take(line.len()) {
-                painter.circle(*p, 3.5, c, egui::Stroke::new(1.0, shadow));
+            for p in line {
+                painter.circle(at([p[0] as f32, p[1] as f32]), 3.5, c, egui::Stroke::new(1.0, shadow));
             }
         }
         Kind::Zone => {

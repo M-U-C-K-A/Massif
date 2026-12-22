@@ -1440,18 +1440,17 @@ fn a_japanese_village_grows_in_its_painted_area() {
     }
 }
 
-/// A Japanese village whose Area is painted wide, as the user did: round
-/// its temple forecourt and in a large lobe to the south-west, a sandō
-/// drawn by hand through the lobe. It grows over the whole Area, denser
-/// near the forecourt: houses in the lobe too, along its sandō, none out
-/// of the Area. With MASSIF_SNAPSHOT_DIR, the map with the Area and a
-/// textured view (`area-fill-map`, `area-fill-3d`).
-#[test]
-fn a_village_fills_its_whole_painted_area() {
+/// The sandō of `a_wide_japanese_village`, turning sharply at its third
+/// point.
+const WIDE_SANDO: [[i32; 2]; 4] = [[200, 290], [150, 350], [120, 410], [175, 420]];
+
+/// A Japanese village not built yet, its Area painted wide, as the user
+/// did: round its temple forecourt, then down to a large lobe to the
+/// south-west, a sandō drawn through the lobe.
+fn a_wide_japanese_village() -> (Harness<'static, MassifApp>, massif_core::settlements::Id) {
     builtin_packs_dir();
-    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
     let mut h = app(Tool::Structure);
-    if shots {
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
         h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
     }
     h.set_size(egui::vec2(1920.0, 1080.0));
@@ -1467,25 +1466,44 @@ fn a_village_fills_its_whole_painted_area() {
     click(&mut h, 250.0, 240.0);
     h.run_steps(3);
     let vid = settlements(&h).villages[0].id;
-    // Its Area: round the forecourt, then down to a lobe to the south-west.
     h.state_mut().tools.settle.step = Some(massif_structures::village::layout::AREA.into());
     h.state_mut().tools.settle.zone_radius = 40.0;
     for (a, b) in [((210.0, 230.0), (290.0, 250.0)), ((250.0, 250.0), (170.0, 330.0)), ((170.0, 330.0), (120.0, 400.0)), ((140.0, 360.0), (190.0, 400.0))] {
         let (pa, pb) = (screen_of(&h, a.0, a.1), screen_of(&h, b.0, b.1));
         drag_screen(&mut h, pa, pb, None);
     }
-    // A sandō drawn by hand through the lobe.
-    let sando = vec![[200, 290], [150, 350], [120, 410], [175, 420]];
+    let app = h.state_mut();
+    let mut s = (*app.doc.dimension().settlements).clone();
+    s.village_mut(vid).unwrap().marks.push(massif_core::settlements::Mark { step: "main_road".into(), shape: massif_core::settlements::Shape::Line(WIDE_SANDO.to_vec()) });
+    crate::settlements_ui::commit(&mut app.doc, "Draw the sandō", s);
+    (h, vid)
+}
+
+/// Village `vid` built with its Curves at `curves`.
+fn build_with_curves(h: &mut Harness<'_, MassifApp>, vid: massif_core::settlements::Id, curves: f32) {
     {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
-        let v = s.villages.iter_mut().find(|v| v.id == vid).unwrap();
-        v.marks.push(massif_core::settlements::Mark { step: "main_road".into(), shape: massif_core::settlements::Shape::Line(sando.clone()) });
-        crate::settlements_ui::commit(&mut app.doc, "Draw the sandō", s);
+        s.village_mut(vid).unwrap().settings.curves = Some(curves);
+        crate::settlements_ui::commit(&mut app.doc, "Curves", s);
         crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
     }
     h.run_steps(2);
-    settle_jobs(&mut h, 240);
+    settle_jobs(h, 240);
+}
+
+/// A Japanese village whose Area is painted wide, as the user did: round
+/// its temple forecourt and in a large lobe to the south-west, a sandō
+/// drawn by hand through the lobe. It grows over the whole Area, denser
+/// near the forecourt: houses in the lobe too, along its sandō, none out
+/// of the Area. With MASSIF_SNAPSHOT_DIR, the map with the Area and a
+/// textured view (`area-fill-map`, `area-fill-3d`).
+#[test]
+fn a_village_fills_its_whole_painted_area() {
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    let sando = WIDE_SANDO;
+    let (mut h, vid) = a_wide_japanese_village();
+    build_with_curves(&mut h, vid, 0.5);
     let s = settlements(&h);
     let outline = s.village(vid).unwrap().outline.clone();
     let own: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid)).collect();
@@ -1515,6 +1533,82 @@ fn a_village_fills_its_whole_painted_area() {
         shot3d(&mut h, [205.0, y, 320.0], 230.0, 1.05, 0.35, "area-fill-3d");
     }
     assert!(ok, "{n} buildings, {lobe} in the lobe, {near_sando} by its sandō, the farthest {far:.0}, {out} out");
+}
+
+/// The sandō of a village, drawn with a sharp corner, at Curves 0, at a new
+/// village's 50 % and at 100 %: its corner is road at 0 and further from it
+/// the higher they are, the map shows it where it is built, a click on its
+/// bend picks it, houses stand along the bend and none on it. A village
+/// saved before Curves has none. With MASSIF_SNAPSHOT_DIR, each from above,
+/// wide and near the bend (`curves-<n>-map`, `-wide`, `-near`).
+#[test]
+fn the_corners_of_a_village_s_sando_round_by_its_curves() {
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    let old: massif_core::settlements::Settings = serde_json::from_str("{\"density\":0.6}").unwrap();
+    assert_eq!(old.curves, None, "a village saved before: as drawn");
+    let (mut h, vid) = a_wide_japanese_village();
+    assert_eq!(settlements(&h).village(vid).unwrap().settings.curves, Some(0.5), "a new village's Curves");
+    // Its panel shows them among its settings.
+    h.state_mut().tools.select(Tool::Selection);
+    h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
+    h.run_steps(3);
+    h.get_by_label("Curves").scroll_to_me();
+    h.run_steps(30);
+    if shots {
+        save(&mut h, "curves-panel");
+    }
+    h.state_mut().tools.settle.selected.clear();
+    let k = settlements(&h).village(vid).unwrap().marks.iter().position(|m| m.step == "main_road").expect("drawn");
+    let layout = crate::settlements_ui::layout_in(&h.state().tools, settlements(&h).village(vid).unwrap().pack.as_deref().unwrap()).unwrap();
+    let corner = WIDE_SANDO[2];
+    let away = |p: [f64; 2]| (p[0] - corner[0] as f64).hypot(p[1] - corner[1] as f64);
+    let mut off = Vec::new();
+    for curves in [0.0f32, 0.5, 1.0] {
+        build_with_curves(&mut h, vid, curves);
+        let s = settlements(&h);
+        // Its paving (gravel, and stone of several kinds, slabs where the
+        // land steps down), and the line shown round the corner.
+        let st = structure_of(&h, vid).expect("built");
+        let paved: Vec<bool> = st.palette.iter().map(|p| ["gravel", "stone", "andesite"].iter().any(|n| p.contains(n))).collect();
+        let road: Vec<[f64; 2]> = st.tops().into_iter().filter(|(_, (_, k))| paved[*k as usize]).map(|((x, z), _)| [x as f64, z as f64]).collect();
+        let line: Vec<[f64; 2]> = crate::layout_ui::shown_roads(s.village(vid).unwrap(), &layout).remove(&k).unwrap().iter().map(|p| [p[0] as f64, p[1] as f64]).collect();
+        let bend = line.iter().copied().min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap();
+        let shown = away(bend);
+        let near: Vec<[f64; 2]> = line.windows(2).flat_map(|w| (0..=8).map(|t| [w[0][0] + (w[1][0] - w[0][0]) * t as f64 / 8.0, w[0][1] + (w[1][1] - w[0][1]) * t as f64 / 8.0]).collect::<Vec<_>>()).filter(|p| away(*p) < 40.0).collect();
+        let to_line = |p: [f64; 2]| near.iter().map(|q| (q[0] - p[0]).hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min);
+        let laid = near.iter().filter(|p| road.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) <= 1.0)).count() as f64 / near.len() as f64;
+        // The buildings by the bend, and those the road would run into.
+        let own: Vec<_> = s.buildings.iter().filter(|b| b.village == Some(vid)).map(|b| b.footprint()).collect();
+        let by = own.iter().filter(|f| to_line(f.centre()) < 20.0).count();
+        let on = own.iter().filter(|f| near.iter().any(|p| p[0] >= f.min[0] as f64 && p[0] <= f.max[0] as f64 && p[1] >= f.min[1] as f64 && p[1] <= f.max[1] as f64)).count();
+        let picked = crate::layout_ui::mark_at(s.village(vid).unwrap(), Some(&layout), [bend[0] + 0.5, bend[1] + 0.5], 3.0);
+        eprintln!("Curves {:.0} %: the sandō {shown:.1} blocks from its corner, paved along {:.0} % of the line shown, {by} buildings by its bend, {on} on it, {} in all", curves * 100.0, laid * 100.0, own.len());
+        off.push((shown, laid, by, on, picked));
+        if shots {
+            h.state_mut().tools.select(Tool::Selection);
+            h.state_mut().tools.settle.selected.clear();
+            h.state_mut().tools.settle.mark = Some((vid, k));
+            for m in h.state_mut().maps.values_mut() {
+                m.mode = crate::map_render::MapMode::TrueColour;
+            }
+            h.event(egui::Event::PointerGone);
+            h.run_steps(6);
+            save(&mut h, &format!("curves-{:.0}-map", curves * 100.0));
+            h.state_mut().tools.settle.mark = None;
+        }
+    }
+    for (n, curves) in [0.0f32, 0.0, 0.5, 1.0].into_iter().enumerate().filter(|_| shots) {
+        build_with_curves(&mut h, vid, curves);
+        let y = settlements(&h).buildings.iter().find(|b| b.village == Some(vid)).map_or(64, |b| b.origin[1]) as f64;
+        shot3d(&mut h, [150.0, y, 392.0], 105.0, 0.85, 0.35, &format!("curves-{:.0}-near", curves * 100.0));
+        // (The first is taken again: the 3D view opens in its own mode.)
+        if n > 0 {
+            shot3d(&mut h, [205.0, y, 320.0], 230.0, 1.05, 0.35, &format!("curves-{:.0}-wide", curves * 100.0));
+        }
+    }
+    assert!(off.iter().all(|o| o.1 >= 0.95 && o.4 == Some(k)), "built where it is shown, and picked by a click there: {off:?}");
+    assert!(off.iter().all(|o| o.2 >= 3 && o.3 == 0), "houses along the bend, none on it: {off:?}");
+    assert!(off[0].0 < 1.0 && off[1].0 >= 4.0 && off[2].0 >= off[1].0 + 3.0, "its corner as drawn at 0, rounded at 50 %, more at 100 %: {off:?}");
 }
 
 /// A Medieval village of houses of cells grown round its rallying point,
@@ -2163,7 +2257,7 @@ fn village_controls_round_trip_and_move_a_single_point() {
     assert_eq!(v.marks.len(), 1);
     assert_ne!(v.marks, first);
     let mut s = settlements(&h);
-    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), gardens: Some(false), houses: None };
+    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), curves: Some(0.25), gardens: Some(false), houses: None };
     let text = serde_json::to_string(&s).unwrap();
     let again: massif_core::settlements::Settlements = serde_json::from_str(&text).unwrap();
     assert_eq!(s, again);
@@ -2171,7 +2265,8 @@ fn village_controls_round_trip_and_move_a_single_point() {
     h.run_steps(3);
     save(&mut h, "village-manual");
     h.state_mut().doc.undo();
-    assert!(settlements(&h).villages[0].settings.is_default());
+    // (A new village's own: its Curves alone.)
+    assert_eq!(settlements(&h).villages[0].settings, massif_core::settlements::Settings { curves: Some(0.5), ..Default::default() });
     h.get_by_label_contains("Place a structure").click();
     h.run_steps(3);
     assert!(!crate::settlements_ui::laying(&h.state().tools));

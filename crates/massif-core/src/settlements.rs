@@ -100,6 +100,10 @@ pub struct Settings {
     /// The width of its main roads, in blocks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub road_width: Option<i32>,
+    /// How much the corners of its roads drawn are rounded, 0 to 1; none
+    /// (a village saved before Curves): as drawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curves: Option<f32>,
     /// Gardens behind its houses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gardens: Option<bool>,

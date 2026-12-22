@@ -565,7 +565,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
     // the lanes of earth.
     let tiered = params.spacing != 0 && params.road == RoadType::Theme;
     let widest = stages.roads.lines.iter().filter(|r| r.kind == RoadKind::Main).map(|r| r.width).max().unwrap_or(0);
-    let trunk: HashSet<(i32, i32)> = stages.roads.lines.iter().filter(|r| r.kind == RoadKind::Main && r.width == widest).flat_map(|r| super::roads::Roads { lines: vec![r.clone()], extra: Vec::new(), drawn: 0, joined: false }.cells(&stages.area).into_keys()).collect();
+    let trunk: HashSet<(i32, i32)> = stages.roads.lines.iter().filter(|r| r.kind == RoadKind::Main && r.width == widest).flat_map(|r| super::roads::Roads { lines: vec![r.clone()], extra: Vec::new(), drawn: 0, joined: false, rounded: 0 }.cells(&stages.area).into_keys()).collect();
     let mut inside: Vec<((i32, i32), RoadKind)> = road.iter().map(|(k, v)| (*k, *v)).collect();
     inside.sort();
     let slab = road_slab(params.road);

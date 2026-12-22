@@ -554,7 +554,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             let margin = params.margin.clamp(0, 8) + if plot.kind.is_some() && !legacy { 0 } else { gap };
             // On free land of the area, apart from the others, not too steep.
             // Never over a road drawn by hand.
-            let drawn_cells: std::collections::HashSet<(i32, i32)> = if plot.kind.is_some() { super::roads::Roads { lines: roads.lines[..roads.drawn.min(roads.lines.len())].to_vec(), extra: Vec::new(), drawn: 0, joined: roads.joined }.cells(area).into_keys().collect() } else { Default::default() };
+            let drawn_cells: std::collections::HashSet<(i32, i32)> = if plot.kind.is_some() { super::roads::Roads { lines: roads.lines[..roads.drawn.min(roads.lines.len())].to_vec(), extra: Vec::new(), drawn: 0, joined: roads.joined, rounded: roads.rounded }.cells(area).into_keys().collect() } else { Default::default() };
             let free = |b: &BBox| -> bool {
                 let (mut lo, mut hi) = (i32::MAX, i32::MIN);
                 for z in b.min[2] - margin..=b.max[2] + margin {

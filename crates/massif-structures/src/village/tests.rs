@@ -1305,6 +1305,138 @@ fn jogs_and_corners(roads: &super::roads::Roads, area: &Area) -> (usize, usize) 
     (jogs, corners)
 }
 
+/// The corners of roads drawn are rounded by the village's Curves: at 30,
+/// 60, 90, 120 and 150 degrees of turn, a lane two blocks wide and a main
+/// road five keep their ends, are as drawn at 0, pass near the corner
+/// without reaching it at 50 % and further from it at 100 %, and their
+/// edges stay clean (no jog, no blocks meeting only at a corner), the main
+/// road five wide all along.
+#[test]
+fn drawn_roads_round_their_corners_by_the_village_s_curves() {
+    use super::plan::{Plan, blocks, curve};
+    use super::roads::{Road, RoadKind, Roads};
+    let area = Area::full(BlockRect::new(-200, -200, 400, 400));
+    for deg in [30.0f32, 60.0, 90.0, 120.0, 150.0] {
+        let t = deg.to_radians();
+        let (a, b) = ([20, 100], [100, 100]);
+        let c = [b[0] + (70.0 * t.cos()).round() as i32, b[1] + (70.0 * t.sin()).round() as i32];
+        let drawn = vec![a, b, c];
+        let mut off = Vec::new();
+        for curves in [0.0, 0.5, 1.0] {
+            for width in [2, 5] {
+                let line = Plan { main: vec![drawn.clone()], curves, ..Plan::default() }.drawn(&area, width, width).0.remove(0);
+                assert_eq!((line.first(), line.last()), (Some(&a), Some(&c)), "{deg}°: its ends as drawn");
+                assert!(line.windows(2).all(|w| w[0] != w[1] && (w[1][0] - w[0][0]).abs() <= 1 && (w[1][1] - w[0][1]).abs() <= 1), "{deg}° at {curves}: each the next one's neighbour");
+                let near = line.iter().map(|p| (((p[0] - b[0]).pow(2) + (p[1] - b[1]).pow(2)) as f32).sqrt()).fold(f32::INFINITY, f32::min);
+                let roads = Roads { lines: vec![Road { points: line.clone(), kind: if width <= 2 { RoadKind::Side } else { RoadKind::Main }, width }], joined: true, rounded: (curves > 0.0) as usize, ..Roads::default() };
+                let (jogs, corners) = jogs_and_corners(&roads, &area);
+                assert_eq!(corners, 0, "{deg}° at {curves}, {width} wide: blocks meeting at a corner only");
+                if curves == 0.0 {
+                    assert_eq!(line, blocks(&drawn), "{deg}°: as drawn at 0");
+                } else {
+                    assert_eq!(jogs, 0, "{deg}° at {curves}, {width} wide: jogs");
+                    assert!((1.0..=13.0).contains(&near), "{deg}° at {curves}: {near:.1} blocks from the corner");
+                    // As wide in its bend as along its sides.
+                    let round = curve(&drawn, curves, &|_, _| true, &[]);
+                    let long: f32 = round.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+                    let across = roads.cells(&area).len() as f32 / long;
+                    assert!(width == 2 || (across - width as f32).abs() < 0.5, "{deg}° at {curves}: {across:.1} blocks across, {width} asked");
+                }
+                if width == 2 {
+                    off.push(near);
+                }
+            }
+        }
+        eprintln!("{deg}°: the corner {:.1} blocks off at 50 %, {:.1} at 100 %", off[1], off[2]);
+        assert!(off[2] > off[1], "{deg}°: wider at 100 %");
+    }
+}
+
+/// A road rounded still meets what it met as drawn: a lane drawn to its
+/// corner, from outside its bend (gone on to it) or from within (cut where
+/// it crosses it), or to its bend as it was at another Curves; a square or
+/// a gate on it, at its corner or beside; and a bend that would leave the
+/// village's area is narrowed.
+#[test]
+fn drawn_roads_rounded_still_meet_what_they_met() {
+    use super::plan::Plan;
+    let area = Area::full(BlockRect::new(-200, -200, 400, 400));
+    let main = vec![[0, 100], [100, 100], [100, 200]];
+    let near = |line: &[[i32; 2]], m: [i32; 2]| line.iter().map(|p| (((p[0] - m[0]).pow(2) + (p[1] - m[1]).pow(2)) as f32).sqrt()).fold(f32::INFINITY, f32::min);
+    for (from, to, what) in [([180, 20], [100, 100], "from outside"), ([30, 170], [100, 100], "from within"), ([30, 170], [95, 105], "at its bend"), ([180, 20], [92, 108], "at its bend at 100 %")] {
+        for curves in [0.25, 0.5, 1.0] {
+            let plan = Plan { main: vec![main.clone()], side: vec![vec![from, to]], curves, ..Plan::default() };
+            let (roads, lanes) = plan.drawn(&area, 5, 2);
+            let (road, lane) = (&roads[0], &lanes[0]);
+            let end = lane[lane.len() - 1];
+            assert_eq!(lane[0], from);
+            assert!(near(road, end) <= 2.3, "{what} at {curves}: the lane ends at {end:?}, {:.1} blocks off the road", near(road, end));
+            // From within, no stub of it beyond the road.
+            if from == [30, 170] {
+                let past = lane.iter().filter(|p| p[0] - p[1] > end[0] - end[1] + 2).count();
+                assert_eq!(past, 0, "{what} at {curves}: goes on past the road");
+            }
+        }
+    }
+    let l = vec![[30, 180], [30, 30], [180, 30]];
+    let free = Plan { main: vec![l.clone()], curves: 1.0, ..Plan::default() }.drawn(&area, 5, 2).0.remove(0);
+    for m in [[30, 30], [30, 42], [42, 30]] {
+        for (squares, gates) in [(vec![m], vec![]), (vec![], vec![m])] {
+            let road = Plan { main: vec![l.clone()], squares, gates, curves: 1.0, ..Plan::default() }.drawn(&area, 5, 2).0.remove(0);
+            assert!(near(&road, m) <= 2.5 && near(&free, m) > 2.5, "{m:?}: {:.1} blocks off, {:.1} if nothing were there", near(&road, m), near(&free, m));
+        }
+    }
+    // Land out of the area in the way of the bend.
+    let notch = Area::new(BlockRect::new(0, 0, 200, 200), &|x, z| !((32..90).contains(&x) && (32..90).contains(&z)));
+    let road = Plan { main: vec![l], curves: 1.0, ..Plan::default() }.drawn(&notch, 5, 2).0.remove(0);
+    assert!(road.iter().all(|p| notch.contains(p[0], p[1])) && !road.contains(&[30, 30]), "rounded, within its area");
+}
+
+/// The lanes a village grows have next to no hard corner to round: they
+/// turn by 45 degrees at a time but for one turn in fifty at most, never by
+/// more than 90, whether it grows round its square alone, by a main road
+/// drawn through it or with one drawn far from it, on flat land and on a
+/// hill.
+#[test]
+fn grown_lanes_turn_by_45_degrees_at_a_time() {
+    use massif_core::settlements::{Mark, Shape};
+    let dir = Temp::new("lane-turns");
+    let mut all = std::collections::BTreeMap::new();
+    for (name, root, square, main) in [("Medieval", medieval::write_medieval_pack(&dir.0.join("m")).unwrap(), "square", "main_road"), ("Japanese", super::japanese::write_japanese_pack(&dir.0.join("j")).unwrap(), "square", "main_road")] {
+        let th = &read_pack(&root).unwrap()[0];
+        let rect = BlockRect::new(0, 0, 220, 220);
+        let inside = |x: i32, z: i32| rect.contains(x, z);
+        for hill in [false, true] {
+            let ground = Banks(hill);
+            for road in [None, Some(vec![[10, 95], [110, 110], [210, 130]]), Some(vec![[10, 170], [210, 180]])] {
+                let mut marks = vec![Mark { step: square.into(), shape: Shape::Point([110, 110]) }];
+                let drawn = road.is_some();
+                marks.extend(road.map(|l| Mark { step: main.into(), shape: Shape::Line(l) }));
+                let plan = layout::plan(th.layout.as_ref().unwrap(), &marks);
+                assert_eq!((plan.squares.len(), plan.main.len()), (1, drawn as usize), "{name}");
+                let req = request(th, rect, &inside, Params { density: 0.7, plan: Some(Box::new(plan)), ..Params::default() });
+                let (st, _) = stages(None, &ground, &req).unwrap();
+                let (mut lanes, mut turns) = (0, std::collections::BTreeMap::new());
+                for r in st.roads.lines.iter().skip(st.roads.drawn).filter(|r| r.kind != super::roads::RoadKind::Square) {
+                    lanes += 1;
+                    let d: Vec<[f32; 2]> = r.points.windows(2).map(|w| [(w[1][0] - w[0][0]) as f32, (w[1][1] - w[0][1]) as f32]).collect();
+                    for w in d.windows(2).filter(|w| w[0] != w[1]) {
+                        let dot = (w[0][0] * w[1][0] + w[0][1] * w[1][1]) / (w[0][0].hypot(w[0][1]) * w[1][0].hypot(w[1][1]));
+                        let turn = dot.clamp(-1.0, 1.0).acos().to_degrees().round() as i32;
+                        *turns.entry(turn).or_insert(0) += 1;
+                        *all.entry(turn).or_insert(0) += 1;
+                    }
+                }
+                eprintln!("{name}, hill={hill}, road drawn={drawn}: {lanes} lanes grown ({} drawn), turns by degrees {turns:?}", st.roads.drawn);
+                assert!(lanes > 0);
+            }
+        }
+    }
+    eprintln!("in all, turns by degrees {all:?}");
+    let hard: i32 = all.range(46..).map(|(_, n)| n).sum();
+    assert!(hard * 50 <= all.values().sum::<i32>() && all.keys().all(|a| *a <= 90), "{all:?}");
+}
+
 #[test]
 fn homes_stand_on_both_sides_of_their_roads() {
     use massif_core::settlements::{Mark, Shape};

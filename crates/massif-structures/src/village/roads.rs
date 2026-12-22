@@ -44,6 +44,11 @@ pub struct Roads {
     /// [`Roads::cells`]); off for the graph's released village nodes.
     #[serde(default)]
     pub joined: bool,
+    /// How many of `lines`, the first, are drawn with their corners rounded
+    /// (the village's Curves): three blocks wide or more, they are laid a
+    /// disc along their line, as wide in their bends as along their sides.
+    #[serde(default)]
+    pub rounded: usize,
 }
 
 impl Roads {
@@ -54,8 +59,12 @@ impl Roads {
         for c in &self.extra {
             out.entry(*c).or_insert(RoadKind::Side);
         }
-        for r in &self.lines {
+        for (k, r) in self.lines.iter().enumerate() {
             let (lo, hi) = (-(r.width - 1) / 2, r.width / 2);
+            // (A square laid along a slant is up to two fifths wider
+            // across it.)
+            let disc = k < self.rounded && r.width >= 3 && r.kind != RoadKind::Square;
+            let off = |dx: i32, dz: i32| (2 * dx - lo - hi).pow(2) + (2 * dz - lo - hi).pow(2) > r.width * r.width;
             // A square's corners rounded, a third of its width across, and
             // its rim ragged: a block of it left out here and there.
             let round = |dx: i32, dz: i32, x: i32, z: i32| -> bool {
@@ -71,12 +80,12 @@ impl Roads {
             // A step across its line walked round both its sides: its
             // columns side by side, never corner to corner, a diagonal run
             // two wide at least, with no step of a single block.
-            let corners = r.points.windows(2).filter(|w| self.joined && w[0][0] != w[1][0] && w[0][1] != w[1][1]).flat_map(|w| [[w[1][0], w[0][1]], [w[0][0], w[1][1]]]);
+            let corners = r.points.windows(2).filter(|w| self.joined && !disc && w[0][0] != w[1][0] && w[0][1] != w[1][1]).flat_map(|w| [[w[1][0], w[0][1]], [w[0][0], w[1][1]]]);
             let points: Vec<[i32; 2]> = r.points.iter().copied().chain(corners).collect();
             for &[x, z] in &points {
                 for dz in lo..=hi {
                     for dx in lo..=hi {
-                        if !round(dx, dz, x + dx, z + dz) {
+                        if !round(dx, dz, x + dx, z + dz) || disc && off(dx, dz) {
                             continue;
                         }
                         let c = (x + dx, z + dz);
@@ -247,7 +256,7 @@ pub fn roads(ground: &dyn Ground, area: &Area, site: &Site, blocked: &Cells, the
         let lanes = side_roads(ground, area, blocked, &lines, spread, side_w, seed);
         lines.extend(lanes);
     }
-    Roads { lines, extra: Vec::new(), drawn: 0, joined: false }
+    Roads { lines, extra: Vec::new(), drawn: 0, joined: false, rounded: 0 }
 }
 
 /// Side roads every 26–42 blocks along the main roads of `lines`, 20–46
