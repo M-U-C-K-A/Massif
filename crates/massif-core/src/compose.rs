@@ -866,6 +866,11 @@ impl<'a> Materializer<'a> {
         self.layered.get(span.terrain.index()).copied().unwrap_or(false) && ((span.top - (span.y1 - 1) as f32) * 8.0).round() <= 8.0
     }
 
+    /// Whether Smooth terrain lays the top of `span` in layers.
+    pub fn lays_layers(&self, span: &Span) -> bool {
+        self.layered.get(span.terrain.index()).copied().unwrap_or(false)
+    }
+
     /// Natural rock at a position: bedrock floor, deepslate below zero with a
     /// dithered transition up to Y = 8, stone above.
     #[inline]

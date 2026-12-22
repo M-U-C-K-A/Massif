@@ -700,6 +700,7 @@ fn object_layer(arena: &Arena, key: Value, name: &str, reg: &mut Registry) -> Op
     let int = |n: &str, default: i64| arena.field(key, n).and_then(|v| arena.int(v)).unwrap_or(default).clamp(1, 1 << 20) as u32;
     let settings = crate::placement::Settings { density: int("density", 20), grid: [int("gridX", 1), int("gridY", 1)], rotate };
     let (_, curve) = calibrate(&mut layer, reg, settings);
+    layer.wp_density = settings.density;
     Some((reg.add_object_layer(layer), curve))
 }
 

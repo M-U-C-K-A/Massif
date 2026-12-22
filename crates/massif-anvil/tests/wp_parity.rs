@@ -244,6 +244,10 @@ fn a_real_map_exports_as_worldpainter_exports_it() {
     let (mut world, report) = massif_legacy::import_world(&dir.join("region.world"), None).expect("imported");
     eprintln!("{}", report.summary());
     world.meta.ores.on = false;
+    // With MASSIF_WP_ANY_ROOM, objects stand whatever covers are there.
+    if std::env::var_os("MASSIF_WP_ANY_ROOM").is_some() {
+        world.registry.object_layers.iter_mut().for_each(|l| l.wp_density = 0);
+    }
     for (k, c) in world.registry.covers.iter().enumerate().filter(|(_, c)| c.is_laid() && !c.removed) {
         eprintln!("cover {:>3} {:<44} height {:?} smooth {} {:?}", k + 1, c.name, c.height, c.smooth, c.plants.iter().map(|p| p.0.as_str()).take(3).collect::<Vec<_>>());
     }
@@ -282,12 +286,16 @@ fn lowered(world: &massif_core::world::World, wp: &Path, out: &Path, m: &Mods, o
     let whole: HashSet<u16> = found.iter().filter(|c| c.all_layers()).map(|c| c.cover).collect();
     let perches: HashSet<u16> = (1..=world.registry.covers.len() as u16).filter(|&c| world.registry.cover(c).is_some_and(|d| d.perches())).collect();
     let (mut columns, mut heights, mut standing, mut plants) = (0usize, 0usize, 0usize, 0usize);
+    let mut trunks = [0usize; 2];
     let mut places = Vec::new();
     let dim = &world.dims[0];
     for pos in dim.ground().positions() {
         let Some(tile) = dim.ground().view(pos) else { continue };
         let (ox, oz) = pos.origin();
         for i in 0..massif_core::TILE_AREA {
+            let (tx, tz, y) = (ox + (i % 128) as i32, oz + (i / 128) as i32, massif_core::compose::block_top(tile.top.get(i)) + 3);
+            trunks[0] += name(&a.at(tx, y, tz)).contains("_log") as usize;
+            trunks[1] += name(&b.at(tx, y - 1, tz)).contains("_log") as usize;
             let covers: Vec<u16> = tile.stacked.covers_under(i).into_iter().chain([tile.cover.get(i)]).filter(|c| *c != 0).collect();
             if !covers.iter().any(|c| whole.contains(c)) || !covers.iter().all(|c| whole.contains(c) || perches.contains(c)) {
                 continue;
@@ -316,8 +324,62 @@ fn lowered(world: &massif_core::world::World, wp: &Path, out: &Path, m: &Mods, o
             }
         }
     }
-    eprintln!("--- covers of layers made the ground's own, a block lower: {columns} columns, {heights} with other layers, {standing} with a plant, {plants} with another");
+    eprintln!("--- covers of layers made the ground's own, a block lower: {columns} columns, {heights} with other layers, {standing} with a plant, {plants} with another; trunks four blocks over the ground {trunks:?}");
     places.iter().for_each(|p| eprintln!("      {p}"));
+}
+
+/// The objects of a WorldPainter map stand where their solid blocks meet no
+/// layer nor plant of a smooth cover, as in WorldPainter: raised a block, on
+/// ground one block of layers high, not where a plant stands on it. One of
+/// Massif's own, or of a map imported before, stands as it did.
+#[test]
+fn objects_stand_where_the_covers_leave_them_room() {
+    use massif_core::objects::{ObjectDef, ObjectLayerDef, ObjectRules};
+    use massif_core::registry::CoverDef;
+    let (mut world, _) = massif_legacy::import_world(&Path::new(FIXTURE).join("parity.world"), None).expect("imported");
+    let pos = massif_core::TilePos::new(0, 0);
+    let reg = &mut world.registry;
+    let mut post = ObjectDef::new("Post", [1, 4, 1], vec!["minecraft:air".into(), "conquest:oak_log".into()], vec![1; 4]);
+    post.rules = Some(Box::new(ObjectRules { offset: 1, ..Default::default() }));
+    reg.objects.push(post);
+    let object = reg.objects.len() as u32 - 1;
+    let mut layer = ObjectLayerDef::new("Posts", &[object], reg);
+    (layer.spacing, layer.density, layer.soil_only, layer.wp_density) = (4, 1.0, false, 1);
+    let n = reg.add_object_layer(layer);
+    let cover = |state: &str| {
+        let mut def = CoverDef::new(state, [90; 3], &[(state, 1)], 1.0);
+        (def.soil_only, def.smooth, def.height) = (false, true, [1, 1]);
+        def
+    };
+    let (layers, plants) = (reg.add_cover(cover("conquest:grass_block_layer[layers=8]")), reg.add_cover(cover("conquest:grass[layers=8]")));
+    // From west to east: bare, layers a block high, layers two blocks high,
+    // plants on layers a block high.
+    let tile = world.dims[0].ground_mut().tile_mut(pos).unwrap();
+    for i in 0..massif_core::TILE_AREA {
+        let band = i % 128 / 32;
+        tile.top.set(i, if band == 2 { 80.3 } else { 80.0 });
+        tile.fluid.set(i, massif_core::NO_FLUID);
+        tile.objects.set(i, n);
+        tile.cover.set(i, [0, layers, layers, layers][band]);
+        let under = [massif_core::layer_stack::Entry::new(massif_core::layer_stack::Kind::Cover, plants, 255)];
+        tile.stacked.set(i, &under[..usize::from(band == 3)]);
+    }
+    let stand = |world: &massif_core::world::World| {
+        let mat = massif_core::compose::Materializer::new(&world.registry, world.meta.seed, world.dims[0].min_y);
+        let stack = massif_core::compose::TileStack::new(&world.dims[0], pos, true).unwrap();
+        let mut bands = [0usize; 4];
+        for p in massif_core::objects::tile_placements(&world.registry, &mat, world.meta.seed as u64, false, &stack, pos).iter().filter(|p| p.object == object) {
+            bands[p.x as usize / 32] += 1;
+        }
+        bands
+    };
+    let with = stand(&world);
+    assert!(with[0] >= 200 && with[1] >= 200, "room on bare ground and on one block of layers: {with:?}");
+    assert_eq!(with[2..], [0, 0], "none in two blocks of layers, nor where a plant stands");
+    world.registry.object_layers[n as usize - 1].wp_density = 0;
+    let any = stand(&world);
+    assert_eq!((any[0], any[1]), (with[0], with[1]));
+    assert!(any[2] >= 200 && any[3] >= 200, "as before without WorldPainter's density: {any:?}");
 }
 
 /// Where the fixture is, and how many blocks of each column its file of
