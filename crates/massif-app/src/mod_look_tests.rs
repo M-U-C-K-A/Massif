@@ -5,7 +5,7 @@
 use super::tests::harness_with;
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 /// Step until no job runs and no sample is being made.
 fn settle(h: &mut Harness<'_, MassifApp>) {
@@ -133,6 +133,26 @@ fn a_populated_sample_shows_the_mods_blocks() {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// Populate waits for the mods' blocks: pressed while they were read, it
+/// laid the game's trees. With no mod to read, it does not wait.
+#[test]
+fn populate_waits_for_the_mods_blocks() {
+    let mut h = harness_with(ThemeChoice::Dark, 1.0);
+    let ctx = h.ctx.clone();
+    let _reading = h.state_mut().blocks.hold_loading();
+    h.state_mut().command(&ctx, Command::Populate);
+    h.run_steps(3);
+    let disabled = |h: &Harness<'_, MassifApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Populate").accesskit_node().is_disabled();
+    assert!(!disabled(&h), "no mod: at once");
+    h.state_mut().settings.mod_jars = vec!["a mod.jar".into()];
+    h.run_steps(3);
+    assert!(disabled(&h), "it waits");
+    h.get_by_label_contains("Reading your mods' blocks");
+    h.state_mut().settings.mod_jars.clear();
+    h.run_steps(3);
+    assert!(!disabled(&h) && h.query_by_label_contains("Reading your mods' blocks").is_none());
 }
 
 /// A map whose trees are the game's, grown before Conquest Reforged was

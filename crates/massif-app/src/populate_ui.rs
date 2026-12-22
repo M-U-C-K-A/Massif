@@ -122,7 +122,7 @@ impl PopulateForm {
         self.found.as_ref()
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, villages: &Villages) -> Choice {
+    pub fn ui(&mut self, ui: &mut Ui, villages: &Villages, mods_read: bool) -> Choice {
         let pal = Palette::of(ui);
         let mut choice = Choice::Keep;
         ui.set_width(700.0);
@@ -156,13 +156,16 @@ impl PopulateForm {
         let s = &self.settings;
         let any = s.trees.on || s.plants.on || s.water.on || s.ores.on || (s.villages.on && *villages == Villages::Ready);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(any, theme::primary_button(ui, tr!("Populate"))).clicked() {
+            if ui.add_enabled(any && mods_read, theme::primary_button(ui, tr!("Populate"))).clicked() {
                 let mut s = self.settings.clone();
                 s.villages.on &= *villages == Villages::Ready;
                 choice = Choice::Apply(s);
             }
             if ui.button(tr!("Cancel")).clicked() {
                 choice = Choice::Close;
+            }
+            if !mods_read {
+                ui.add(egui::Label::new(RichText::new(tr!("Reading your mods' blocks, to grow theirs…")).size(11.5).color(theme::Palette::of(ui).weak)).truncate());
             }
         });
         choice

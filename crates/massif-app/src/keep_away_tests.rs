@@ -139,7 +139,7 @@ fn keep_away_settings_render() {
         let mut h = egui_kittest::Harness::builder().with_size(vec2(760.0, 760.0)).with_pixels_per_point(ppp).with_accessibility_check(false).wgpu().build_ui(move |ui| {
             crate::theme::install(ui.ctx());
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                form.ui(ui, &crate::populate_ui::Villages::Ready);
+                form.ui(ui, &crate::populate_ui::Villages::Ready, true);
             });
         });
         h.run_steps(4);

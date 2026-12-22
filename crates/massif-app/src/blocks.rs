@@ -83,6 +83,14 @@ impl BlockLibrary {
         self.pending.is_some()
     }
 
+    /// As if the blocks were being read, until the sender goes.
+    #[cfg(test)]
+    pub fn hold_loading(&mut self) -> std::sync::mpsc::Sender<Loaded> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending = Some(rx);
+        tx
+    }
+
     /// The namespaces of the mods whose blocks are read.
     pub fn namespaces(&self) -> Vec<String> {
         self.catalogue.as_deref().map(|c| read_namespaces(c).into_iter().map(str::to_owned).collect()).unwrap_or_default()
