@@ -520,19 +520,14 @@ pub fn paste(tools: &mut ToolState, recipe: Recipe, at: Option<(f64, f64)>) -> F
     Some(tr!("Pasting it…").to_owned())
 }
 
-/// Take away structure `id`, the land it levelled given back, as one step
-/// to undo.
+/// Take away structure `id`, the land it levelled given back (but where a
+/// path stands on it), as one step to undo.
 pub fn remove(doc: &mut Document, tools: &mut ToolState, id: u32) -> Feedback {
     let dim = doc.dim;
     let found = doc.world.dims[dim].structures.iter().position(|s| s.id == id)?;
-    let s = doc.world.dims[dim].structures[found].clone();
-    let shown = crate::i18n::tr_name(&s.name).to_owned();
+    let shown = crate::i18n::tr_name(&doc.world.dims[dim].structures[found].name).to_owned();
     doc.history.begin(tr!("Remove {name}", name = shown.clone()), dim);
-    {
-        let mut edit = doc.history.edit(&mut doc.world, 0);
-        massif_core::structures::restore_ground(&mut edit, &s.ground);
-        edit.structures_mut().remove(found);
-    }
+    massif_core::structures::take_away(&mut doc.history.edit(&mut doc.world, 0), found);
     doc.commit();
     if tools.structure.selected == Some(id) {
         tools.structure.selected = None;
@@ -659,15 +654,14 @@ pub fn release(doc: &Document, tools: &mut ToolState) -> Feedback {
 }
 
 /// Place `built` in the map as one edit: the structure it takes the place
-/// of (`replace`) gone with the land it levelled given back, the land
-/// under `built` levelled, its heights before kept with it.
+/// of (`replace`) gone with the land it levelled given back (but where a
+/// path stands on it), the land under `built` levelled, its heights before
+/// kept with it.
 pub fn apply_placed(edit: &mut massif_core::history::Edit, built: &mut vanilla::Built, replace: Option<u32>) {
     if let Some(r) = replace
         && let Some(k) = edit.dim().structures.iter().position(|s| s.id == r)
     {
-        let old = edit.dim().structures[k].clone();
-        massif_core::structures::restore_ground(edit, &old.ground);
-        edit.structures_mut().remove(k);
+        massif_core::structures::take_away(edit, k);
     }
     built.structure.ground = massif_core::structures::heights_before(edit.dim(), &built.heights);
     vanilla::apply(edit, built);
@@ -1857,7 +1851,8 @@ pub struct VillageInner {
     errors: Vec<String>,
     /// What the packs' check found, file by file.
     problems: Vec<massif_structures::village::Problem>,
-    pending: Option<VillageJob>,
+    /// The villages asked for and not begun, in turn: one job a village.
+    pending: std::collections::VecDeque<VillageJob>,
     busy: bool,
     note: Option<String>,
 }
@@ -1899,32 +1894,44 @@ impl VillageRuntime {
         if inner.busy {
             return None;
         }
-        let job = inner.pending.take()?;
+        let job = inner.pending.pop_front()?;
         inner.busy = true;
         Some(job)
     }
 
     pub fn is_busy(&self) -> bool {
         let inner = self.lock();
-        inner.busy || inner.pending.is_some()
+        inner.busy || !inner.pending.is_empty()
     }
 
     /// The village asked for, not taken yet.
     pub fn peek_pending(&self) -> Option<VillageJob> {
         let inner = self.lock();
-        if inner.busy { None } else { inner.pending.clone() }
+        if inner.busy { None } else { inner.pending.front().cloned() }
     }
 
-    /// The village asked for cannot be built: say why.
+    /// The village asked for next cannot be built: say why (those after
+    /// it are built in turn).
     pub fn drop_pending(&self, note: Option<String>) {
         let mut inner = self.lock();
-        inner.pending = None;
+        inner.pending.pop_front();
         inner.note = note;
     }
 
-    /// Build `job` (in place of any asked for before and not begun).
+    /// Build `job` once those asked for before are built (in place of one
+    /// of the same village asked for and not begun).
     pub fn ask(&self, job: VillageJob) {
-        self.lock().pending = Some(job);
+        let mut inner = self.lock();
+        match inner.pending.iter_mut().find(|j| j.village == job.village) {
+            Some(j) => *j = job,
+            None => inner.pending.push_back(job),
+        }
+    }
+
+    /// The villages asked for and not begun, in turn (for tests).
+    #[cfg(test)]
+    pub fn queued(&self) -> Vec<Option<u32>> {
+        self.lock().pending.iter().map(|j| j.village).collect()
     }
 
     /// The last note and the packs' errors (for tests).

@@ -77,6 +77,10 @@ pub struct Village {
     /// others, it is to be built again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_with: Option<(Settings, u64)>,
+    /// Its steps as drawn when it was last built (its Area painted, its
+    /// roads): drawn otherwise since, it is to build again.
+    #[serde(default)]
+    pub built_marks: Option<Vec<Mark>>,
 }
 
 /// A village's own settings, over its Village Pack's: each none keeps the
@@ -96,9 +100,17 @@ pub struct Settings {
     /// The width of its main roads, in blocks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub road_width: Option<i32>,
+    /// How much the corners of its roads drawn are rounded, 0 to 1; none
+    /// (a village saved before Curves): as drawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curves: Option<f32>,
     /// Gardens behind its houses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gardens: Option<bool>,
+    /// The share of the open land round its houses that is worked, 0 (no
+    /// field) to 1; none: most of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<f32>,
     /// Its houses, where its pack has both: "editable" (of cells, the
     /// Building Designer's), "hand-built" (its pack's models) or "mixed";
     /// none: editable.
@@ -115,7 +127,7 @@ impl Settings {
 impl Village {
     /// Built, but with other settings or another draw than it has now.
     pub fn to_rebuild(&self) -> bool {
-        self.built && self.built_with.as_ref().is_some_and(|(s, seed)| *s != self.settings || *seed != self.seed)
+        self.built && (self.built_with.as_ref().is_some_and(|(s, seed)| *s != self.settings || *seed != self.seed) || self.built_marks.as_ref().is_some_and(|m| *m != self.marks))
     }
 }
 
@@ -481,11 +493,12 @@ pub fn turn_state(state: &str, turns: u8) -> String {
 }
 
 /// Take out of `s` the blocks and block entities inside each box of
-/// `boxes` (both corners inclusive): a model of each, `s` keeping the rest.
-pub fn take_models(s: &mut Structure, boxes: &[([i32; 3], [i32; 3])]) -> Vec<Model> {
+/// `boxes` (both corners inclusive) but those at `kept`: a model of each,
+/// `s` keeping the rest.
+pub fn take_models(s: &mut Structure, boxes: &[([i32; 3], [i32; 3])], kept: &std::collections::HashSet<[i32; 3]>) -> Vec<Model> {
     let mut models: Vec<Model> = boxes.iter().map(|(lo, hi)| Model { size: [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1], sunk: 0, palette: Vec::new(), blocks: Vec::new(), block_entities: Vec::new() }).collect();
     let mut index: Vec<std::collections::HashMap<u16, u16>> = vec![Default::default(); boxes.len()];
-    let within = |p: [i32; 3]| boxes.iter().position(|(lo, hi)| (0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a]));
+    let within = |p: [i32; 3]| boxes.iter().position(|(lo, hi)| (0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a])).filter(|_| !kept.contains(&p));
     for sec in &mut s.sections {
         let pos = sec.pos;
         let probe = Section { pos, blocks: Vec::new() };
@@ -1001,6 +1014,8 @@ pub fn structure_of(id: u32, name: &str, owner: Item, blocks: &[([i32; 3], &str)
         recipe: None,
         ground: Vec::new(),
         owner: Some(owner),
+        wild: Vec::new(),
+        way: Vec::new(),
     };
     s.finish();
     s
@@ -1346,6 +1361,9 @@ impl Settlements {
             let mut b = b.clone();
             b.id = self.take_id();
             b.locked = false;
+            // Laid by hand: kept where it is when the village it lands in
+            // is built again (not taken back as one of its own).
+            b.moved = true;
             b.origin[0] += dx;
             b.origin[2] += dz;
             let id = b.id;
@@ -1526,7 +1544,7 @@ mod tests {
         let mut s = Settlements::default();
         let vid = s.take_id();
         let did = s.take_id();
-        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
+        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None });
         let bid = s.take_id();
         s.buildings.push(Building::new(bid, [10, 64, 10], BuildingSource::Architecture { pack: "preview".into(), style: "House".into() }));
         s.settle(bid);
@@ -1564,7 +1582,7 @@ mod tests {
     fn models_are_taken_out_of_a_structure() {
         let blocks: Vec<([i32; 3], &str)> = (0..20).flat_map(|x| (0..3).map(move |y| ([x, 64 + y, 5], if x < 10 { "minecraft:stone" } else { "minecraft:dirt_path" }))).collect();
         let mut st = structure_of(1, "Village", Item::Village(1), &blocks);
-        let models = take_models(&mut st, &[([0, 64, 0], [9, 70, 9])]);
+        let models = take_models(&mut st, &[([0, 64, 0], [9, 70, 9])], &Default::default());
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].blocks.len(), 30);
         assert_eq!(models[0].size, [10, 7, 10]);
@@ -1578,6 +1596,10 @@ mod tests {
         let s = b.model_structure(3, "House").unwrap();
         assert_eq!(s.block_count(), 30);
         assert_eq!([s.min[0], s.min[1], s.min[2]], [100, 64, 105]);
+        // What is the village's in the box stays with it.
+        let mut st = structure_of(1, "Village", Item::Village(1), &blocks);
+        let models = take_models(&mut st, &[([0, 64, 0], [9, 70, 9])], &std::collections::HashSet::from([[9, 64, 5], [30, 64, 5]]));
+        assert_eq!((models[0].blocks.len(), st.block_count(), st.min[0]), (29, 31, 9));
     }
 
     #[test]
@@ -1710,6 +1732,7 @@ mod tests {
         assert_eq!(s.buildings.len(), 3);
         let Item::Building(c) = copies[0] else { panic!() };
         assert_eq!(s.building(c).unwrap().village, None);
+        assert!(s.building(c).unwrap().moved, "a copy is kept when a village is built again");
     }
 
     #[test]

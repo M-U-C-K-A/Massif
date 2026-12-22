@@ -44,7 +44,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: check-${{ env.PART }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-${{ env.DAY }}
+          key: check-${{ env.PART }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-${{ github.sha }}
           restore-keys: check-${{ env.PART }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-
       - name: Check
         # Main's first push of the day fills the cache; its others end here.
@@ -53,11 +53,11 @@ jobs:
           tools/fresh.sh target
           CROSS_DIR="$HOME/cross" tools/checks.sh ${{ env.PART }} "$RUNNER_TEMP/tests"
       # GitHub keeps 10 GB of caches for the whole repository.
-      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+      - if: always()
         uses: actions/cache/save@v4
         with:
           path: *kept
-          key: check-${{ env.PART }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-${{ env.DAY }}
+          key: check-${{ env.PART }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-${{ github.sha }}
       - name: Pack
         if: github.ref != 'refs/heads/main' && env.PART != 'lint'
         run: |

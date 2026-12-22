@@ -747,6 +747,61 @@ fn the_walls_enclose_every_building() {
     }
 }
 
+/// A village grown round its rallying point from its pack's steps is
+/// walled round what it built by its Walls setting when no walls are drawn
+/// for it (the setting did nothing); without it, it has none.
+#[test]
+fn the_walls_setting_walls_a_village_laid_out_by_its_steps() {
+    use super::plan::Plan;
+    let t = Temp::new("walls-steps");
+    let root = super::medieval::write_medieval_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let ground = flat();
+    let rect = BlockRect::new(0, 0, 240, 240);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mark = massif_core::settlements::Mark { step: "square".into(), shape: massif_core::settlements::Shape::Point([120, 120]) };
+    let plan: Plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
+    let grown = |walls: bool| {
+        let req = request(th, rect, &inside, Params { density: 0.7, walls, plan: Some(Box::new(plan.clone())), ..Params::default() });
+        stages(None, &ground, &req).unwrap().0
+    };
+    assert!(grown(false).walls.is_none(), "no walls unless asked");
+    let st = grown(true);
+    let w = st.walls.as_ref().expect("walled by its setting");
+    for b in &st.buildings.placed {
+        for (x, z) in [(b.min[0], b.min[2]), (b.max[0], b.min[2]), (b.min[0], b.max[2]), (b.max[0], b.max[2])] {
+            assert!(w.contains(x, z), "{} at {:?}–{:?} stands outside the walls", b.kind, b.min, b.max);
+        }
+    }
+    eprintln!("{} buildings in walls {} blocks long, {} gates", st.buildings.placed.len(), w.line.len(), w.gates.len());
+}
+
+/// A lane drawn across the walls drawn passes through them by a gate of
+/// its own, whole on both sides (it stopped at the first block near them,
+/// what lay beyond lost: drawn from outside, all its part inside).
+#[test]
+fn a_lane_drawn_through_the_walls_drawn_passes_by_a_gate() {
+    use super::plan::Plan;
+    let t = Temp::new("walls-lane");
+    let root = super::testpack::write_example_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let ground = flat();
+    let rect = BlockRect::new(0, 0, 400, 360);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    // Walls round the middle, the main road through them, a lane drawn
+    // from the south, outside them, to the square on the main road.
+    let plan = Plan { main: vec![vec![[20, 160], [380, 160]]], side: vec![vec![[200, 340], [200, 160]]], squares: vec![[200, 160]], walls: vec![[100, 60], [300, 60], [300, 260], [100, 260]], ..Plan::default() };
+    let req = request(th, rect, &inside, Params { density: 0.6, plan: Some(Box::new(plan)), ..Params::default() });
+    let (st, _) = stages(None, &ground, &req).unwrap();
+    let w = st.walls.as_ref().expect("walls drawn");
+    let lane = st.roads.lines.iter().find(|r| r.kind == super::roads::RoadKind::Side && r.points.first() == Some(&[200, 340])).expect("the lane drawn");
+    let within = lane.points.iter().filter(|p| w.contains(p[0], p[1])).count();
+    let out = lane.points.len() - within;
+    eprintln!("the lane: {within} blocks within the walls, {out} outside; gates {:?}", w.gates);
+    assert!(within >= 80 && out >= 60, "{within} blocks of the lane within the walls, {out} outside");
+    assert!(w.gates.iter().any(|g| (g[0] - 200).abs() <= 3 && (g[1] - 260).abs() <= 3), "a gate where it crosses: {:?}", w.gates);
+}
+
 #[test]
 fn a_village_is_built_from_the_roads_and_zones_drawn_for_its_layout() {
     use super::plan::{Plan, Zone};
@@ -890,6 +945,25 @@ fn a_pack_s_rules_say_how_many_of_a_type_a_village_has() {
 }
 
 #[test]
+fn gardens_off_lays_no_fenced_garden() {
+    use super::plan::Plan;
+    let t = Temp::new("gardens-off");
+    let root = super::medieval::write_medieval_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let ground = flat();
+    let rect = BlockRect::new(0, 0, 200, 200);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mark = massif_core::settlements::Mark { step: "square".into(), shape: massif_core::settlements::Shape::Point([100, 100]) };
+    let plan: Plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
+    let gardens = |g: Option<bool>| {
+        let req = request(th, rect, &inside, Params { density: 0.7, gardens: g, plan: Some(Box::new(plan.clone())), ..Params::default() });
+        stages(None, &ground, &req).unwrap().0.land.gardens.len()
+    };
+    let (on, off) = (gardens(None), gardens(Some(false)));
+    assert!(on > 0 && off == 0, "{on} gardens as the pack says, {off} with Gardens off");
+}
+
+#[test]
 fn the_medieval_square_is_paved_and_its_houses_have_gardens() {
     use super::plan::Plan;
     let t = Temp::new("paving");
@@ -960,6 +1034,100 @@ fn the_medieval_square_is_paved_and_its_houses_have_gardens() {
     }
     assert!(has("minecraft:poppy") || has("minecraft:dandelion") || has("minecraft:cornflower"), "flower beds");
     assert!(has("minecraft:oak_leaves[distance=1,persistent=true"), "bushes");
+}
+
+/// Nothing of village `s` is in the columns of `paths` but high over them:
+/// more than three blocks over the topmost of those `laid` has there, or
+/// over the land at 70 that shows between two stones.
+fn off_the_paths(s: &massif_core::structures::Structure, paths: &Paths, laid: &massif_core::world::World) {
+    let mut tops: HashMap<(i32, i32), i32> = HashMap::new();
+    for (c, (y, _)) in laid.dims[0].structures.iter().flat_map(|p| p.tops()) {
+        let top = tops.entry(c).or_insert(y);
+        *top = y.max(*top);
+    }
+    for sec in &s.sections {
+        for &(i, k) in &sec.blocks {
+            let [x, y, z] = sec.block(i);
+            assert!(!paths.has((x, z)) || y > tops.get(&(x, z)).copied().unwrap_or(69) + 3, "{} at {x}, {y}, {z}, on a path", s.palette[k as usize]);
+        }
+    }
+}
+
+/// A Medieval village over two paths of the Path tool, the land showing
+/// between the stones of one: it leaves both as they lie. Nothing of it
+/// stands in their columns, nor is the land there moved, or said to be
+/// wild; no house is in their way or against a lamp; its lanes come out on
+/// them; and built again, it is the same.
+#[test]
+fn a_village_goes_round_the_paths_across_it() {
+    use super::plan::Plan;
+    use super::roads::RoadKind;
+    use crate::ground::{MapGround, tests::crossed};
+    let t = Temp::new("crossed");
+    let root = super::medieval::write_medieval_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let rect = BlockRect::new(0, 0, 240, 240);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mark = massif_core::settlements::Mark { step: "square".into(), shape: massif_core::settlements::Shape::Point([120, 120]) };
+    let plan: Plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
+    let req = request(th, rect, &inside, Params { density: 0.7, plan: Some(Box::new(plan)), ..Params::default() });
+    let (bare, laid) = (crossed(&[]), crossed(&[("town", [(4.0, 92.0), (250.0, 100.0)]), ("japanese", [(88.0, 4.0), (84.0, 250.0)])]));
+    let ground = MapGround::new(&laid, 0);
+    let (st, _) = stages(None, &ground, &req).unwrap();
+    let paths = &st.area.paths;
+    // (Without them it takes their place.)
+    let taken = build(None, &MapGround::new(&bare, 0), &req).unwrap().structure.tops().into_keys().filter(|c| paths.has(*c)).count();
+    assert!(taken > 200, "{taken} columns of theirs in a village without them");
+    let built = build(None, &ground, &req).unwrap();
+    let s = &built.structure;
+    off_the_paths(s, paths, &laid);
+    let theirs = |q: &[i32; 3]| !built.land.contains(q) && st.buildings.placed.iter().chain(&st.props.placed).any(|p| (0..3).all(|k| (p.min[k]..=p.max[k]).contains(&q[k])));
+    let loose: Vec<[i32; 3]> = super::land::tests::Laid::new(&built, &ground).loose().into_iter().filter(|q| !theirs(q)).collect();
+    assert!(loose.is_empty(), "branches cut off by a path: {loose:?}");
+    assert!(built.heights.keys().all(|c| !paths.has(*c)), "the land under a path moved");
+    let wild = s.wild_in(rect);
+    assert!(wild.contains(&true), "no ground left wild");
+    assert!(paths.ways().chain(paths.stands()).filter(|c| rect.contains(c.0, c.1)).all(|c| !wild[(c.1 * rect.width() + c.0) as usize]), "a path on ground left wild");
+    assert!(st.buildings.placed.len() > 8, "{} buildings", st.buildings.placed.len());
+    for p in st.buildings.placed.iter().chain(&st.props.placed) {
+        assert!(!paths.under(p.min, p.max), "a {} at {:?} on a path", p.kind, p.min);
+    }
+    assert!(st.props.builtin.iter().all(|b| !paths.has((b.at[0], b.at[2]))), "a lamp or a bench on a path");
+    // From the square, one walks along its lanes to both.
+    let cells = st.roads.cells(&st.area);
+    let from = *cells.iter().filter(|c| *c.1 == RoadKind::Square).map(|c| c.0).min().expect("a square");
+    let (mut seen, mut todo) = (HashSet::from([from]), vec![from]);
+    while let Some((x, z)) = todo.pop() {
+        todo.extend([(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)].into_iter().filter(|q| cells.contains_key(q) && seen.insert(*q)));
+    }
+    let (ways, walked) = (paths.ways().filter(|c| cells.contains_key(c)).count(), paths.ways().filter(|c| seen.contains(c)).count());
+    assert!(ways > 1000 && walked * 10 > ways * 9, "{walked} of {ways} columns of path reached from the square");
+    assert!(build(None, &ground, &req).unwrap().structure == *s, "built again, another village");
+}
+
+/// The houses of the game's villages keep off a path of the Path tool, and
+/// their streets run on to it.
+#[test]
+fn the_houses_of_the_game_s_villages_keep_off_a_path() {
+    use crate::ground::{MapGround, tests::crossed};
+    let lib = crate::testing::village();
+    let mut theme = built_in().remove(0);
+    theme.vanilla = Some("village_plains".into());
+    let rect = BlockRect::new(0, 0, 250, 250);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mut streets = 0;
+    for z in [112.0, 124.0, 136.0] {
+        let laid = crossed(&[("town", [(4.0, z), (246.0, z)])]);
+        let ground = MapGround::new(&laid, 0);
+        let paths = Paths::of(&ground, rect);
+        let req = Request { theme: &theme, rect, inside: &inside, seed: 9, params: Params { density: 1.0, ..Params::default() }, id: 1 };
+        let s = build(Some(&lib), &ground, &req).unwrap().structure;
+        assert!(s.pieces.iter().any(|p| p.template == "t:house"), "no house");
+        assert!(s.pieces.iter().filter(|p| p.template == "t:house").all(|p| !paths.under(p.min, p.max)), "a house on the path at z {z}");
+        streets += s.pieces.iter().filter(|p| p.template == "t:street" && paths.under(p.min, p.max)).count();
+        off_the_paths(&s, &paths, &laid);
+    }
+    assert!(streets > 0, "no street met the path");
 }
 
 /// Stony wooded hills, as the user's maps are: rolling slopes of up to
@@ -1122,8 +1290,8 @@ fn a_japanese_village_fits_the_hills() {
 }
 
 /// A Medieval village as laid, block by block: every glass pane between
-/// two walls joins those two and no other side, whichever way its building
-/// turned.
+/// two walls of its building joins those two and no other side, whichever
+/// way the building turned.
 #[test]
 fn a_built_village_s_panes_run_along_their_walls() {
     use super::plan::Plan;
@@ -1139,25 +1307,33 @@ fn a_built_village_s_panes_run_along_their_walls() {
     let req = request(th, rect, &inside, Params { density: 0.7, plan: Some(Box::new(plan)), ..Params::default() });
     let built = build(None, &ground, &req).unwrap();
     let s = &built.structure;
-    let mut world: std::collections::HashMap<[i32; 3], String> = std::collections::HashMap::new();
+    // The buildings' own blocks, each with its building's number. (What the
+    // land grows or keeps against a house, a tall flower or its wood, is no
+    // wall a pane is set in: taken for one, a pane with a table behind it
+    // seemed to stand between two walls the other way.)
+    let mut world: std::collections::HashMap<[i32; 3], (usize, String)> = std::collections::HashMap::new();
     let r = s.columns();
     let mut col = Vec::new();
     for z in r.z0..r.z1 {
         for x in r.x0..r.x1 {
             s.column(x, z, &mut col);
             for &(y, k) in &col {
-                world.insert([x, y, z], s.palette[k as usize].clone());
+                let p = [x, y, z];
+                let of = s.pieces.iter().position(|b| (0..3).all(|a| p[a] >= b.min[a] && p[a] <= b.max[a]));
+                if let Some(of) = of.filter(|_| !built.land.contains(&p)) {
+                    world.insert(p, (of, s.palette[k as usize].clone()));
+                }
             }
         }
     }
     let prop = |st: &str, key: &str| st.split_once('[').and_then(|(_, r)| r.trim_end_matches(']').split(',').find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == key).map(|(_, v)| v.to_owned())));
     let mut bad = Vec::new();
     let mut seen = 0;
-    for (p, st) in &world {
+    for (p, (of, st)) in &world {
         if !st.starts_with("minecraft:glass_pane") {
             continue;
         }
-        let wall = |dx: i32, dz: i32| world.get(&[p[0] + dx, p[1], p[2] + dz]).is_some_and(|o| !o.contains("air") && !o.contains("trapdoor") && !o.contains("pane") && !o.contains("door") && !o.contains("tulip") && !o.contains("poppy") && !o.contains("cornflower") && !o.contains("bluet") && !o.contains("torch"));
+        let wall = |dx: i32, dz: i32| world.get(&[p[0] + dx, p[1], p[2] + dz]).filter(|o| o.0 == *of).is_some_and(|(_, o)| !o.contains("air") && !o.contains("trapdoor") && !o.contains("pane") && !o.contains("door") && !o.contains("tulip") && !o.contains("poppy") && !o.contains("cornflower") && !o.contains("bluet") && !o.contains("torch") && massif_core::registry::plant_color(o).is_none());
         let (ax, az) = (wall(1, 0) && wall(-1, 0), wall(0, 1) && wall(0, -1));
         if ax == az {
             continue;
@@ -1168,7 +1344,8 @@ fn a_built_village_s_panes_run_along_their_walls() {
         // as the game joins it.
         let ok = if ax { t("east") && t("west") && (!t("north") || wall(0, -1)) && (!t("south") || wall(0, 1)) } else { t("north") && t("south") && (!t("east") || wall(1, 0)) && (!t("west") || wall(-1, 0)) };
         if !ok {
-            bad.push(format!("{p:?}: {st}"));
+            let by = [(0, -1), (1, 0), (0, 1), (-1, 0)].map(|(dx, dz)| world.get(&[p[0] + dx, p[1], p[2] + dz]).map_or("nothing", |o| o.1.as_str()));
+            bad.push(format!("{p:?}: {st}, of a {}, north, east, south and west of it {by:?}", s.pieces[*of].template));
         }
     }
     println!("{seen} panes between two walls");
@@ -1210,6 +1387,138 @@ fn jogs_and_corners(roads: &super::roads::Roads, area: &Area) -> (usize, usize) 
     let cells = roads.cells(area);
     let corners = cells.keys().map(|&(x, z)| [(1, 1), (1, -1)].iter().filter(|(dx, dz)| cells.contains_key(&(x + dx, z + dz)) && !cells.contains_key(&(x + dx, z)) && !cells.contains_key(&(x, z + dz))).count()).sum();
     (jogs, corners)
+}
+
+/// The corners of roads drawn are rounded by the village's Curves: at 30,
+/// 60, 90, 120 and 150 degrees of turn, a lane two blocks wide and a main
+/// road five keep their ends, are as drawn at 0, pass near the corner
+/// without reaching it at 50 % and further from it at 100 %, and their
+/// edges stay clean (no jog, no blocks meeting only at a corner), the main
+/// road five wide all along.
+#[test]
+fn drawn_roads_round_their_corners_by_the_village_s_curves() {
+    use super::plan::{Plan, blocks, curve};
+    use super::roads::{Road, RoadKind, Roads};
+    let area = Area::full(BlockRect::new(-200, -200, 400, 400));
+    for deg in [30.0f32, 60.0, 90.0, 120.0, 150.0] {
+        let t = deg.to_radians();
+        let (a, b) = ([20, 100], [100, 100]);
+        let c = [b[0] + (70.0 * t.cos()).round() as i32, b[1] + (70.0 * t.sin()).round() as i32];
+        let drawn = vec![a, b, c];
+        let mut off = Vec::new();
+        for curves in [0.0, 0.5, 1.0] {
+            for width in [2, 5] {
+                let line = Plan { main: vec![drawn.clone()], curves, ..Plan::default() }.drawn(&area, width, width).0.remove(0);
+                assert_eq!((line.first(), line.last()), (Some(&a), Some(&c)), "{deg}°: its ends as drawn");
+                assert!(line.windows(2).all(|w| w[0] != w[1] && (w[1][0] - w[0][0]).abs() <= 1 && (w[1][1] - w[0][1]).abs() <= 1), "{deg}° at {curves}: each the next one's neighbour");
+                let near = line.iter().map(|p| (((p[0] - b[0]).pow(2) + (p[1] - b[1]).pow(2)) as f32).sqrt()).fold(f32::INFINITY, f32::min);
+                let roads = Roads { lines: vec![Road { points: line.clone(), kind: if width <= 2 { RoadKind::Side } else { RoadKind::Main }, width }], joined: true, rounded: (curves > 0.0) as usize, ..Roads::default() };
+                let (jogs, corners) = jogs_and_corners(&roads, &area);
+                assert_eq!(corners, 0, "{deg}° at {curves}, {width} wide: blocks meeting at a corner only");
+                if curves == 0.0 {
+                    assert_eq!(line, blocks(&drawn), "{deg}°: as drawn at 0");
+                } else {
+                    assert_eq!(jogs, 0, "{deg}° at {curves}, {width} wide: jogs");
+                    assert!((1.0..=13.0).contains(&near), "{deg}° at {curves}: {near:.1} blocks from the corner");
+                    // As wide in its bend as along its sides.
+                    let round = curve(&drawn, curves, &|_, _| true, &[]);
+                    let long: f32 = round.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+                    let across = roads.cells(&area).len() as f32 / long;
+                    assert!(width == 2 || (across - width as f32).abs() < 0.5, "{deg}° at {curves}: {across:.1} blocks across, {width} asked");
+                }
+                if width == 2 {
+                    off.push(near);
+                }
+            }
+        }
+        eprintln!("{deg}°: the corner {:.1} blocks off at 50 %, {:.1} at 100 %", off[1], off[2]);
+        assert!(off[2] > off[1], "{deg}°: wider at 100 %");
+    }
+}
+
+/// A road rounded still meets what it met as drawn: a lane drawn to its
+/// corner, from outside its bend (gone on to it) or from within (cut where
+/// it crosses it), or to its bend as it was at another Curves; a square or
+/// a gate on it, at its corner or beside; and a bend that would leave the
+/// village's area is narrowed.
+#[test]
+fn drawn_roads_rounded_still_meet_what_they_met() {
+    use super::plan::Plan;
+    let area = Area::full(BlockRect::new(-200, -200, 400, 400));
+    let main = vec![[0, 100], [100, 100], [100, 200]];
+    let near = |line: &[[i32; 2]], m: [i32; 2]| line.iter().map(|p| (((p[0] - m[0]).pow(2) + (p[1] - m[1]).pow(2)) as f32).sqrt()).fold(f32::INFINITY, f32::min);
+    for (from, to, what) in [([180, 20], [100, 100], "from outside"), ([30, 170], [100, 100], "from within"), ([30, 170], [95, 105], "at its bend"), ([180, 20], [92, 108], "at its bend at 100 %")] {
+        for curves in [0.25, 0.5, 1.0] {
+            let plan = Plan { main: vec![main.clone()], side: vec![vec![from, to]], curves, ..Plan::default() };
+            let (roads, lanes) = plan.drawn(&area, 5, 2);
+            let (road, lane) = (&roads[0], &lanes[0]);
+            let end = lane[lane.len() - 1];
+            assert_eq!(lane[0], from);
+            assert!(near(road, end) <= 2.3, "{what} at {curves}: the lane ends at {end:?}, {:.1} blocks off the road", near(road, end));
+            // From within, no stub of it beyond the road.
+            if from == [30, 170] {
+                let past = lane.iter().filter(|p| p[0] - p[1] > end[0] - end[1] + 2).count();
+                assert_eq!(past, 0, "{what} at {curves}: goes on past the road");
+            }
+        }
+    }
+    let l = vec![[30, 180], [30, 30], [180, 30]];
+    let free = Plan { main: vec![l.clone()], curves: 1.0, ..Plan::default() }.drawn(&area, 5, 2).0.remove(0);
+    for m in [[30, 30], [30, 42], [42, 30]] {
+        for (squares, gates) in [(vec![m], vec![]), (vec![], vec![m])] {
+            let road = Plan { main: vec![l.clone()], squares, gates, curves: 1.0, ..Plan::default() }.drawn(&area, 5, 2).0.remove(0);
+            assert!(near(&road, m) <= 2.5 && near(&free, m) > 2.5, "{m:?}: {:.1} blocks off, {:.1} if nothing were there", near(&road, m), near(&free, m));
+        }
+    }
+    // Land out of the area in the way of the bend.
+    let notch = Area::new(BlockRect::new(0, 0, 200, 200), &|x, z| !((32..90).contains(&x) && (32..90).contains(&z)));
+    let road = Plan { main: vec![l], curves: 1.0, ..Plan::default() }.drawn(&notch, 5, 2).0.remove(0);
+    assert!(road.iter().all(|p| notch.contains(p[0], p[1])) && !road.contains(&[30, 30]), "rounded, within its area");
+}
+
+/// The lanes a village grows have next to no hard corner to round: they
+/// turn by 45 degrees at a time but for one turn in fifty at most, never by
+/// more than 90, whether it grows round its square alone, by a main road
+/// drawn through it or with one drawn far from it, on flat land and on a
+/// hill.
+#[test]
+fn grown_lanes_turn_by_45_degrees_at_a_time() {
+    use massif_core::settlements::{Mark, Shape};
+    let dir = Temp::new("lane-turns");
+    let mut all = std::collections::BTreeMap::new();
+    for (name, root, square, main) in [("Medieval", medieval::write_medieval_pack(&dir.0.join("m")).unwrap(), "square", "main_road"), ("Japanese", super::japanese::write_japanese_pack(&dir.0.join("j")).unwrap(), "square", "main_road")] {
+        let th = &read_pack(&root).unwrap()[0];
+        let rect = BlockRect::new(0, 0, 220, 220);
+        let inside = |x: i32, z: i32| rect.contains(x, z);
+        for hill in [false, true] {
+            let ground = Banks(hill);
+            for road in [None, Some(vec![[10, 95], [110, 110], [210, 130]]), Some(vec![[10, 170], [210, 180]])] {
+                let mut marks = vec![Mark { step: square.into(), shape: Shape::Point([110, 110]) }];
+                let drawn = road.is_some();
+                marks.extend(road.map(|l| Mark { step: main.into(), shape: Shape::Line(l) }));
+                let plan = layout::plan(th.layout.as_ref().unwrap(), &marks);
+                assert_eq!((plan.squares.len(), plan.main.len()), (1, drawn as usize), "{name}");
+                let req = request(th, rect, &inside, Params { density: 0.7, plan: Some(Box::new(plan)), ..Params::default() });
+                let (st, _) = stages(None, &ground, &req).unwrap();
+                let (mut lanes, mut turns) = (0, std::collections::BTreeMap::new());
+                for r in st.roads.lines.iter().skip(st.roads.drawn).filter(|r| r.kind != super::roads::RoadKind::Square) {
+                    lanes += 1;
+                    let d: Vec<[f32; 2]> = r.points.windows(2).map(|w| [(w[1][0] - w[0][0]) as f32, (w[1][1] - w[0][1]) as f32]).collect();
+                    for w in d.windows(2).filter(|w| w[0] != w[1]) {
+                        let dot = (w[0][0] * w[1][0] + w[0][1] * w[1][1]) / (w[0][0].hypot(w[0][1]) * w[1][0].hypot(w[1][1]));
+                        let turn = dot.clamp(-1.0, 1.0).acos().to_degrees().round() as i32;
+                        *turns.entry(turn).or_insert(0) += 1;
+                        *all.entry(turn).or_insert(0) += 1;
+                    }
+                }
+                eprintln!("{name}, hill={hill}, road drawn={drawn}: {lanes} lanes grown ({} drawn), turns by degrees {turns:?}", st.roads.drawn);
+                assert!(lanes > 0);
+            }
+        }
+    }
+    eprintln!("in all, turns by degrees {all:?}");
+    let hard: i32 = all.range(46..).map(|(_, n)| n).sum();
+    assert!(hard * 50 <= all.values().sum::<i32>() && all.keys().all(|a| *a <= 90), "{all:?}");
 }
 
 #[test]

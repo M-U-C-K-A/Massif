@@ -201,8 +201,21 @@ pub fn shape_of(state: &str) -> Shape {
             bx([0, 16], [0, 3], [0, 16])
         }]);
     }
-    if name.ends_with("_carpet") || name.ends_with("rail") {
+    if name.ends_with("_carpet") || name.ends_with("rail") || name == "lily_pad" {
         return boxes(vec![bx([0, 16], [0, 1], [0, 16])]);
+    }
+    // Petals and fallen leaves: a quarter of the block each, round from the
+    // corner on the left of their facing.
+    if matches!(name, "pink_petals" | "wildflowers" | "leaf_litter") {
+        let n = prop("flower_amount").or_else(|| prop("segment_amount")).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 4);
+        let from = match prop("facing") {
+            Some("west") => 1,
+            Some("south") => 2,
+            Some("east") => 3,
+            _ => 0,
+        };
+        const ROUND: [([u8; 2], [u8; 2]); 4] = [([0, 8], [0, 8]), ([0, 8], [8, 16]), ([8, 16], [8, 16]), ([8, 16], [0, 8])];
+        return boxes((0..n).map(|k| ROUND[(from + k) % 4]).map(|(x, z)| bx(x, [0, 1], z)).collect());
     }
     if name.ends_with("_pressure_plate") {
         return boxes(vec![bx([1, 15], [0, 1], [1, 15])]);
@@ -317,6 +330,14 @@ mod tests {
         assert_eq!(boxes("minecraft:oak_stairs[facing=east,half=bottom,shape=outer_left]")[1], [8, 8, 0, 16, 16, 8]);
         // An inner corner: the half and a quarter on the right (south).
         assert_eq!(boxes("minecraft:oak_stairs[facing=east,half=bottom,shape=inner_right]")[1..], [[8, 8, 0, 16, 16, 16], [0, 8, 8, 8, 16, 16]]);
+    }
+
+    #[test]
+    fn what_lies_on_the_ground_is_drawn_flat() {
+        assert_eq!(boxes("minecraft:lily_pad"), [[0, 0, 0, 16, 1, 16]]);
+        assert_eq!(boxes("minecraft:pink_petals[facing=north,flower_amount=1]"), [[0, 0, 0, 8, 1, 8]]);
+        assert_eq!(boxes("minecraft:pink_petals[facing=south,flower_amount=4]").len(), 4);
+        assert_eq!(boxes("minecraft:leaf_litter[facing=east,segment_amount=2]").len(), 2);
     }
 
     #[test]

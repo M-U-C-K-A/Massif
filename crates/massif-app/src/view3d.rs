@@ -447,7 +447,8 @@ fn structure_look(st: &massif_core::structures::Structure, k: u16, s: &Standing,
     // The colour of the block in the game, as the atlas has it (its
     // textures take no tint then); a guess without the game's blocks.
     let own = cat.map_or_else(|| st.color(k), |c| crate::textures::structure_color(c, state));
-    let color = match s.truth {
+    // (A crop's own at its age: no biome tints it.)
+    let color = match s.truth.filter(|_| cat.is_none_or(|c| crate::textures::crop_color(c, state).is_none())) {
         Some(t) => t.any_state(state, own, biome, 64).map(|v| v.round().clamp(0.0, 255.0) as u8),
         None => own,
     };
@@ -568,6 +569,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         }
         let biome = st.biome.as_deref().and_then(|b| reg.biome_by_id(b)).map_or(plains, |b| b.0);
         let mut looks: Vec<Option<StructureLook>> = vec![None; st.palette.len()];
+        let (wild, sown) = (st.wild_in(area), st.sown());
         for sec in &st.sections {
             let (sx, sz) = (sec.pos[0] * 16, sec.pos[2] * 16);
             if sx + 16 <= x0 || sx >= x0 + w as i32 || sz + 16 <= z0 || sz >= z0 + d as i32 {
@@ -583,9 +585,15 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                 if st.is_air(k) {
                     continue;
                 }
+                // On the ground it leaves wild, a tree standing there keeps
+                // its place among what it sows, as in the export.
+                let c = j as usize * w + i as usize;
+                if wild.get(c) == Some(&true) && sown.get(k as usize) == Some(&true) && blocks[c].iter().any(|b| b.0 == y) {
+                    continue;
+                }
                 let Some(look) = looks.get_mut(k as usize) else { continue };
                 let (color, mat, kind) = *look.get_or_insert_with(|| structure_look(st, k, &s, structure_base, biome, &mut out, cat.as_deref(), models.as_deref()));
-                blocks[j as usize * w + i as usize].push((y, color, mat, kind));
+                blocks[c].push((y, color, mat, kind));
             }
         }
     }
@@ -594,6 +602,16 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         column.reverse();
         column.sort_by_key(|b| b.0);
         column.dedup_by_key(|b| b.0);
+        // The block under a plant drawn on its own takes some of its colour,
+        // as the ground does under the covers' (see `Colors::bare_top`):
+        // what is seen from afar, where so thin a thing is lost.
+        for k in 1..column.len() {
+            let (y, plant, _, kind) = column[k];
+            let under = &mut column[k - 1];
+            if kind == SHAPED as u32 + CROSSED && under.0 + 1 == y && under.3 != kind {
+                under.1 = std::array::from_fn(|c| (under.1[c] as f32 + (plant[c] as f32 - under.1[c] as f32) * 0.42) as u8);
+            }
+        }
         for &(y, color, mat, kind) in column.iter() {
             let (x, z) = (x0 + (c % w) as i32, z0 + (c / w) as i32);
             if kind >> 30 == 1 {

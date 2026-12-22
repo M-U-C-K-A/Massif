@@ -36,6 +36,7 @@ pub mod from_game;
 pub mod from_world;
 pub mod geometry;
 pub mod graph;
+pub mod land;
 pub mod lay;
 pub mod layout;
 pub mod medieval;
@@ -52,7 +53,7 @@ pub mod walls;
 pub use pack::{BuildingType, Problem, RoadStyle, SizeClass, Theme, Variant, WallStyle, built_in, read_pack, read_pack_checked};
 
 use crate::geom::Dir;
-use crate::ground::Ground;
+use crate::ground::{Ground, Paths};
 use crate::library::Library;
 use crate::vanilla::{Adapted, Built};
 use std::collections::{HashMap, HashSet};
@@ -137,6 +138,11 @@ pub struct Area {
     pub rect: [i32; 4],
     /// Row by row (z, then x), one bit a column.
     bits: Vec<u64>,
+    /// The paths of the Path tool across it, which a village built there
+    /// keeps as they are: its roads join them, everything else of it goes
+    /// round them.
+    #[serde(skip)]
+    pub paths: Paths,
 }
 
 impl Area {
@@ -152,7 +158,7 @@ impl Area {
                 }
             }
         }
-        Area { rect: [rect.x0, rect.z0, rect.x1, rect.z1], bits }
+        Area { rect: [rect.x0, rect.z0, rect.x1, rect.z1], bits, paths: Paths::default() }
     }
 
     /// The whole rectangle.
@@ -162,6 +168,11 @@ impl Area {
 
     pub fn block_rect(&self) -> BlockRect {
         BlockRect::new(self.rect[0], self.rect[1], self.rect[2], self.rect[3])
+    }
+
+    /// How many columns are in it.
+    pub fn count(&self) -> usize {
+        self.bits.iter().map(|b| b.count_ones() as usize).sum()
     }
 
     pub fn contains(&self, x: i32, z: i32) -> bool {
@@ -239,7 +250,9 @@ pub struct Params {
     pub spread: f32,
     /// How much the squares prefer flat land (0–1).
     pub flat: f32,
-    /// The share of farms that keep a field (0 for no fields), 0–1.
+    /// The share of farms that keep a field (0 for no fields), 0–1; of a
+    /// village laid out from its pack's steps, the share of the open land
+    /// round its houses that is worked.
     pub fields: f32,
     /// How many props: none (0) to many (1).
     pub props: f32,
@@ -317,6 +330,10 @@ pub struct Stages {
     pub plots: Vec<plots::Plot>,
     pub buildings: buildings::Buildings,
     pub props: props::Props,
+    /// Its gardens, its fields and the ground between, of a village laid
+    /// out from its pack's steps.
+    #[serde(default)]
+    pub land: land::Land,
 }
 
 /// A cell's height (the first free block above the ground) and whether
@@ -364,7 +381,9 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
     };
     let seed = req.params.seed.unwrap_or(req.seed);
     let p = &req.params;
-    let area = Area::new(req.rect, req.inside);
+    let mut area = Area::new(req.rect, req.inside);
+    // (A little past it too, where its slopes, its branches reach.)
+    area.paths = Paths::of(ground, req.rect.expand(16));
     let first = site::site(ground, &area, p, seed)?;
     // The game's villages: assembled in each district first, their
     // buildings then kept clear of by the roads.
@@ -460,10 +479,20 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                     // houses asked for, some lots going to its other
                     // buildings; a lane no door opens on goes below.
                     // (As many as its Density asks, unless counted: 30 at
-                    // the packs' 60 %.)
-                    let asked = p.houses.unwrap_or_else(|| (30.0 * p.density.clamp(0.2, 1.0) / 0.6).round() as u32) as usize;
+                    // the packs' 60 %; in a painted Area, as many as it
+                    // holds, one to 500 blocks of it at 60 %, 120 at most.)
+                    let d = p.density.clamp(0.2, 1.0);
+                    let by_area = if pl.painted { area.count() as f32 * d / 300.0 } else { 0.0 };
+                    let asked = p.houses.unwrap_or_else(|| (30.0 * d / 0.6).max(by_area).min(120.0).round() as u32) as usize;
+                    // In a painted Area, it grows out to the Area's
+                    // farthest edge (its lobes too), 400 blocks at most:
+                    // its lots and paths sought in all of it, the nearer
+                    // the square the likelier; its ways out as long as
+                    // before. Else as before, round its square.
+                    let [ax0, az0, ax1, az1] = area.rect;
+                    let span = if pl.painted { (c[0] - ax0).max(ax1 - 1 - c[0]).max(c[1] - az0).max(az1 - 1 - c[1]).min(400) } else { 0 };
                     let given: Vec<[i32; 2]> = r.lines.iter().filter(|l| l.kind != roads::RoadKind::Square).flat_map(|l| l.points.iter().copied()).collect();
-                    let (lanes, homes) = plan::traffic_plan(ground, &area, &kept, &given, c, (pl.reach.max(40) as f32 * 1.15f32.powi(k)) as i32, main_w, theme.square_width(), asked + asked * (3 + k as usize) / 10 + 6, p.max_slope, p.density, seed.wrapping_add(k as u64 * 0x9e37_79b9));
+                    let (lanes, homes) = plan::traffic_plan(ground, &area, &kept, &given, c, (pl.reach.max(40) as f32 * 1.15f32.powi(k)) as i32, span, main_w, theme.square_width(), asked + asked * (3 + k as usize) / 10 + 6, p.max_slope, p.density, seed.wrapping_add(k as u64 * 0x9e37_79b9));
                     grown = homes;
                     grew = true;
                     for mut lane in lanes {
@@ -522,7 +551,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         };
         // A village laid from its steps: its paths at the land's height,
         // smoothed, and its doors at their level.
-        let path_h = if plan.is_some() { roads::path_heights(ground, &roads.cells(&area), &HashMap::new()) } else { HashMap::new() };
+        let path_h = if plan.is_some() { roads::path_heights(ground, &roads.cells(&area), &area.paths.held(ground)) } else { HashMap::new() };
         let pathed = Adapted { inner: ground, heights: path_h };
         let buildings = buildings::buildings(&pathed, &area, &site, &roads, &reserved, &blocked, &within, theme, p, seed);
         let short = buildings.notes.iter().any(|n| n.contains("houses asked for"));
@@ -546,9 +575,11 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
     let notes = edits::apply(&p.edits, ground, &area, &mut roads, theme, p.villagers.unwrap_or(theme.villagers), seed, &mut buildings);
     buildings.notes.extend(notes);
     // Walls drawn again round what was built (moved by hand included), so
-    // that they enclose every building rather than the area's ring.
+    // that they enclose every building rather than the area's ring; round
+    // a village laid out from its pack's steps too, by its Walls setting,
+    // unless walls are drawn for it.
     let mut walls = walls;
-    if p.walls && theme.vanilla.is_none() && plan.is_none() {
+    if p.walls && theme.vanilla.is_none() && (plan.is_none() || walls.is_none()) {
         let mut boxes: Vec<([i32; 2], [i32; 2])> = buildings.placed.iter().map(|b| ([b.min[0], b.min[2]], [b.max[0], b.max[2]])).collect();
         boxes.extend(buildings.fields.iter().map(|f| ([f.rect[0] - 1, f.rect[1] - 1], [f.rect[2] + 1, f.rect[3] + 1])));
         if let Some(w) = walls::round_buildings(&area, &roads, &boxes) {
@@ -627,7 +658,9 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         let cells = roads.cells(&area);
         // Walk from each door to the public street. A doorstep is a
         // one-block access path, never a new street for frontage or props.
-        let taken: roads::Cells = buildings.placed.iter().flat_map(|p| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| (x, z)))).collect();
+        // (Round the buildings, and round what stands beside a path of the
+        // Path tool.)
+        let taken: roads::Cells = buildings.placed.iter().flat_map(|p| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| (x, z)))).chain(area.paths.stands()).collect();
         // A door on the square's corner gets its path to a street too (in
         // a village laid out from a plan): the square's edge is not always
         // laid joined to the streets there.
@@ -717,16 +750,18 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
             }
         }
         // Roads that come within two blocks of each other meet in one
-        // junction: no sliver of grass between them.
+        // junction: no sliver of grass between them. (A path of the Path
+        // tool keeps its ragged edge.)
         if plan.is_some() {
             let cells = roads.cells(&area);
             let road = |x: i32, z: i32| cells.contains_key(&(x, z));
+            let way = |x: i32, z: i32| area.paths.is_way((x, z));
             let mut fill: Vec<(i32, i32)> = Vec::new();
             for &(x, z) in cells.keys() {
                 for (dx, dz) in [(1, 0), (0, 1)] {
                     for gap in 1..=2 {
                         let (ex, ez) = (x + dx * (gap + 1), z + dz * (gap + 1));
-                        if road(ex, ez) && (1..=gap).all(|g| !road(x + dx * g, z + dz * g)) {
+                        if road(ex, ez) && !(way(x, z) && way(ex, ez)) && (1..=gap).all(|g| !road(x + dx * g, z + dz * g)) {
                             for g in 1..=gap {
                                 let c = (x + dx * g, z + dz * g);
                                 if area.contains(c.0, c.1) && !taken.contains(&c) && !height(ground, c.0, c.1).1 {
@@ -742,11 +777,14 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
             roads.extra.extend(fill);
         }
         // Every piece of road joined to the rest: a lane cut where buildings
-        // stand, a doorstep's path, each led to the nearest other piece.
+        // stand, a doorstep's path, each led to the nearest other piece. (A
+        // path of the Path tool that none of them meets, only from close
+        // by: it was not laid for the village.)
         for _ in 0..12 {
             let cells = roads.cells(&area);
             let mut part: HashMap<(i32, i32), usize> = HashMap::new();
             let mut sizes: Vec<usize> = Vec::new();
+            let mut own: Vec<bool> = Vec::new();
             let mut keys: Vec<(i32, i32)> = cells.keys().copied().collect();
             keys.sort_unstable();
             for &c in &keys {
@@ -757,8 +795,10 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                 let mut todo = vec![c];
                 part.insert(c, k);
                 let mut n = 0;
+                let mut laid = false;
                 while let Some((x, z)) = todo.pop() {
                     n += 1;
+                    laid |= !area.paths.is_way((x, z));
                     for d in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                         let q = (x + d.0, z + d.1);
                         if cells.contains_key(&q) && !part.contains_key(&q) {
@@ -768,18 +808,20 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                     }
                 }
                 sizes.push(n);
+                own.push(laid);
             }
             if sizes.len() < 2 {
                 break;
             }
-            let main = (0..sizes.len()).max_by_key(|&k| (sizes[k], std::cmp::Reverse(k))).expect("two parts");
+            let Some(main) = (0..sizes.len()).filter(|&k| own[k]).max_by_key(|&k| (sizes[k], std::cmp::Reverse(k))) else { break };
             let free = |[x, z]: [i32; 2]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1;
             let mut joined = false;
             for k in (0..sizes.len()).filter(|&k| k != main) {
                 // The closest pair of columns between it and the rest.
-                let own: Vec<(i32, i32)> = keys.iter().copied().filter(|c| part[c] == k).collect();
-                let Some((a, b)) = own.iter().step_by((own.len() / 24).max(1)).flat_map(|&a| keys.iter().filter(|c| part[*c] != k).map(move |&b| (a, b))).min_by_key(|&(a, b)| (dist2([a.0, a.1], [b.0, b.1]), a, b)) else { continue };
-                if dist2([a.0, a.1], [b.0, b.1]) > 40 * 40 {
+                let its: Vec<(i32, i32)> = keys.iter().copied().filter(|c| part[c] == k).collect();
+                let Some((a, b)) = its.iter().step_by((its.len() / 24).max(1)).flat_map(|&a| keys.iter().filter(|c| part[*c] != k).map(move |&b| (a, b))).min_by_key(|&(a, b)| (dist2([a.0, a.1], [b.0, b.1]), a, b)) else { continue };
+                let far = if own[k] { 40 } else { 6 };
+                if dist2([a.0, a.1], [b.0, b.1]) > far * far {
                     continue;
                 }
                 let path = roads::route(ground, &area, &taken, [a.0, a.1], [b.0, b.1], 1);
@@ -812,7 +854,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         // front of it (a block or two up or down), the land under it
         // levelled again.
         let cells = roads.cells(&area);
-        let smooth = roads::path_heights(ground, &cells, &HashMap::new());
+        let smooth = roads::path_heights(ground, &cells, &area.paths.held(ground));
         let mut moved = false;
         for b in buildings.placed.iter_mut() {
             let f = b.front();
@@ -830,14 +872,23 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         if moved {
             buildings.heights = buildings::levelled(&buildings.placed, &buildings.fields, ground);
         }
-        // Behind each house its garden, fenced, at its floor.
-        buildings.gardens = buildings::gardens(&buildings.placed, &buildings.fields, &cells, ground, &area, theme, seed);
-        if !buildings.gardens.is_empty() {
-            buildings.heights = buildings::levelled_with(&buildings.placed, &buildings.fields, &buildings.gardens, &cells, ground);
-        }
+        // The slopes round them stop at the paths of the Path tool.
+        buildings.heights.retain(|e| !area.paths.has((e.0[0], e.0[1])));
+        // Round each house its garden, on the land as it is levelled; none
+        // with Gardens off.
+        let style = theme.land.clone().unwrap_or_default();
+        let mut walled = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
+        walled.extend(area.paths.stands());
+        let gardens = if theme.land.is_none() || req.params.gardens == Some(false) {
+            Vec::new()
+        } else {
+            let mut heights = buildings.height_map();
+            heights.extend(smooth.iter().map(|(c, h)| (*c, *h)));
+            land::plan_gardens(&Adapted { inner: ground, heights }, &land::Village { area: &area, placed: &buildings.placed, props: &[], roads: &cells, kept: &walled, theme, density: p.density, seed }, &style)
+        };
         // The path at each door, and the land just in front of it, at the
-        // door's level.
-        let mut pins: HashMap<(i32, i32), i32> = HashMap::new();
+        // door's level. (A path of the Path tool at its own.)
+        let mut pins: HashMap<(i32, i32), i32> = area.paths.held(ground);
         let mut beside = Vec::new();
         for b in &buildings.placed {
             let s = b.facing.step();
@@ -868,9 +919,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         // The stalls on the square as it is graded, each on its floor; no
         // prop in a garden.
         let mut reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
-        for g in &buildings.gardens {
-            reserved.extend((g.rect[1]..=g.rect[3]).flat_map(|z| (g.rect[0]..=g.rect[2]).map(move |x| (x, z))));
-        }
+        reserved.extend(gardens.iter().flat_map(|g| &g.cells).map(|c| (c[0], c[1])));
         let mut graded = buildings.height_map();
         graded.extend(roads::path_heights(ground, &cells, &pins));
         let mut props = props::props(&Adapted { inner: ground, heights: graded.clone() }, &area, &site, &roads, &reserved, &buildings, theme, p, seed);
@@ -901,12 +950,28 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         buildings.heights.retain(|e| !cells.contains_key(&(e.0[0], e.0[1])) && !pins.contains_key(&(e.0[0], e.0[1])));
         buildings.heights.extend(path_h.iter().map(|(c, h)| ([c.0, c.1], *h)));
         buildings.heights.extend(pins.iter().filter(|(c, h)| !cells.contains_key(c) && ground.floor(c.0, c.1) != **h).map(|(c, h)| ([c.0, c.1], *h)));
+        // Its fields, on what is left, and the ground worn between.
+        let mut kept = walled;
+        kept.extend(props.builtin.iter().map(|b| (b.at[0], b.at[2])));
+        let mut heights = buildings.height_map();
+        let mut worked = HashMap::new();
+        let land = land::plan_fields(
+            &Adapted { inner: ground, heights: heights.clone() },
+            &land::Village { area: &area, placed: &buildings.placed, props: &props.placed, roads: &cells, kept: &kept, theme, density: p.density, seed },
+            &style,
+            gardens,
+            if theme.land.is_none() { 0.0 } else { p.fields.clamp(0.0, 1.0) },
+            plan.is_some_and(|pl| pl.painted),
+            &mut worked,
+        );
+        heights.extend(worked);
+        buildings.heights = heights.into_iter().filter(|(c, h)| ground.floor(c.0, c.1) != *h && !area.paths.has(*c)).map(|(c, h)| ([c.0, c.1], h)).collect();
         buildings.heights.sort();
-        return Ok((Stages { area, site, roads, walls, plots, buildings, props }, jigsaw));
+        return Ok((Stages { area, site, roads, walls, plots, buildings, props, land }, jigsaw));
     }
     let reserved = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
     let props = props::props(ground, &area, &site, &roads, &reserved, &buildings, theme, p, seed);
-    Ok((Stages { area, site, roads, walls, plots, buildings, props }, jigsaw))
+    Ok((Stages { area, site, roads, walls, plots, buildings, props, land: Default::default() }, jigsaw))
 }
 
 /// Build the village `req` asks for on `ground`: the six stages, laid.

@@ -269,7 +269,9 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             let tall = ch >= 5 && (windows == 3 || (windows == 0 && f > 0 && s.stone_ground));
             // Two panes high (three on a tall one), from the second row.
             let head = if tall { (ch - 2).max(3) } else { (ch - 2).clamp(2, 3) };
-            let masonry = stone_only || f < highest || (f == 0 && s.stone_ground) || finish == 3;
+            // (Oak or calcite asked for a room stands under another
+            // storey too.)
+            let masonry = stone_only || finish == 3 || (finish == 0 && (f < highest || (f == 0 && s.stone_ground)));
             for y in 1..ch {
                 // The ground floor's stone: all of it (wealth 2), its corners
                 // chiseled; or a plinth row under the timber (wealth 1).
@@ -966,6 +968,15 @@ mod cell_editor_tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_room_under_another_storey_takes_the_wall_it_is_given() {
+        let mut b = build(&[[0, 0, 0], [0, 1, 0]]);
+        let w: HashMap<[i32; 3], String> = b.blocks().into_iter().collect();
+        assert!(!(2..4).any(|y| w.get(&[1, y, 0]).is_some_and(|s| s == "minecraft:calcite")), "stone under the upper storey");
+        b.params.insert(rule_key([0, 0, 0], "wall"), 2.0);
+        let w: HashMap<[i32; 3], String> = b.blocks().into_iter().collect();
+        assert!((2..4).all(|y| w.get(&[1, y, 0]).is_some_and(|s| s == "minecraft:calcite")), "{:?}", (2..4).map(|y| w.get(&[1, y, 0])).collect::<Vec<_>>());
     }
     #[test]
     fn terrace_cancels_the_roof_and_rules_follow_the_grid() {

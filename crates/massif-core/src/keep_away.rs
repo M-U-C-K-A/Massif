@@ -33,7 +33,8 @@ pub enum Near {
     /// alone (`fence`) any block whose name holds it (every fence and
     /// fence gate).
     Block(String),
-    /// Any block a structure sets over the ground (not its halls under it).
+    /// Any block a structure sets over the ground (not its halls under it),
+    /// but on the ground it leaves wild (see [`Structure::wild`]).
     Structures,
 }
 
@@ -239,7 +240,12 @@ fn matched(s: &Arc<Structure>, near: &Near) -> Arc<Vec<[i32; 3]>> {
             }
         }
     }
-    let found: Arc<Vec<[i32; 3]>> = Arc::new(tops.into_iter().map(|((x, z), y)| [x, y, z]).collect());
+    // What grows on the ground a village leaves wild keeps nothing away; a
+    // block asked for by its name does, wherever it stands.
+    let r = s.columns();
+    let wild = if matches!(near, Near::Structures) { s.wild_in(r) } else { Vec::new() };
+    let used = |x: i32, z: i32| wild.get((z - r.z0) as usize * r.width() as usize + (x - r.x0) as usize) != Some(&true);
+    let found: Arc<Vec<[i32; 3]>> = Arc::new(tops.into_iter().filter(|((x, z), _)| used(*x, *z)).map(|((x, z), y)| [x, y, z]).collect());
     let mut cache = CACHE.lock().expect("no panic while held");
     let cache = cache.get_or_insert_with(HashMap::new);
     if cache.len() > 4096 {

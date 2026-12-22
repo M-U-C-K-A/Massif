@@ -57,7 +57,14 @@ tool in hand, or of what is selected.
   the largest patch painted (a patch touching it only corner to corner
   is apart) and the village built in it alone; rubbed out, the village
   grows again in a square round what is drawn. Its districts are painted
-  apart from it and lie in it.
+  apart from it and lie in it. A village grown from its rallying point
+  grows over all of its Area, out to its farthest lobes: its lots and
+  paths are sought in the whole of it, the nearer the square the likelier,
+  along the roads drawn in it, and it holds as many houses as the Area
+  does (one to 500 blocks of it at 60 %, 120 at most) unless Buildings
+  says otherwise. Its steps drawn otherwise once it is built (its Area
+  painted, a road drawn), the panel says it has changed since it was
+  built.
 - The checklist: red, a required step not drawn yet (**Build the village**
   waits for it); yellow, drawn but off the pack's ideal values (main roads
   too close, a district too large, a road across water), which still
@@ -70,7 +77,9 @@ tool in hand, or of what is selected.
 - With a step in hand the map draws it. A **road**: click its points,
   then click the last one again or press **Enter** (**Esc** drops it); a
   point clicked within 5 blocks of a road or wall already drawn joins it,
-  so a lane starts on its main road. **Walls**: click round the area and
+  so a lane starts on its main road. Its corners are rounded by the
+  village's **Curves** (below), on the map as it will be built, its points
+  shown where they were clicked. **Walls**: click round the area and
   click the first point to close them; points that barely turn are
   dropped, so the walls run in straight lengths. A **zone**: paint it
   with the **Brush** (its size in Tool Settings), in cells of 4 blocks;
@@ -82,7 +91,7 @@ tool in hand, or of what is selected.
   are the main and secondary roads drawn (lanes off the main ones when no
   secondary road is drawn), its squares those placed (else one in the
   middle of the first main road), its ramparts the walls drawn, with a
-  gate at each gate placed and wherever a main road goes through. Each
+  gate at each gate placed and wherever a road drawn goes through. Each
   painted zone builds what its step says: the pack's buildings for that
   zone (a rich district's manors and cathedral, a harbour's houses) only
   there, as tight or airy as it asks, and lanes into the parts of it no
@@ -106,18 +115,16 @@ tool in hand, or of what is selected.
   houses only one family uses; a path near a road takes that road
   rather than run beside it. So the village is dense along its busy
   roads and thins out at its edges, its roads out narrowing as they
-  leave it. Each house has a fenced garden behind: a yard against the
-  house, rows of one crop (wheat, carrots, potatoes or beetroots), a
-  composter or a barrel in a corner, a gate at the back, as a terrace 2
-  blocks at most off the house's floor. The church and the town hall always stand
+  leave it. Its gardens, its fields and the ground between are laid once
+  its houses and roads stand (see [The land of a village](#the-land-of-a-village)).
+  The church and the town hall always stand
   on the square, facing it, even on steep land or over a lane, which
   then goes round them. The square, its corners rounded and its rim
   ragged, lies at the height of the land, graded smoothly, its stalls on
   it at its level. Paths follow the ground, smoothed, a block at most
   from one to the next, their blocks side by side (never corner to corner);
   every door has a path to it, joined to the streets as every lane cut
-  short by the buildings is, fields slope to the land round them over a
-  few blocks, and each building's
+  short by the buildings is, and each building's
   door stands at the height of the path in front of it, the land under
   the rest levelled. Buildings face the roads on levelled ground, standing
   back a few blocks where a road runs at an angle; props line the roads.
@@ -166,10 +173,21 @@ hold fewer or more houses), **Buildings** (how many, as far as its area
 has room; the arrow puts it back to as many as its land and roads
 hold), **Wealth**
 (Poor, Mixed or Rich: from small cottages to large houses and manors),
-**Roads** (its pack's width, or 3, 5 or 7 blocks), **Gardens** (as its
-pack says, on or off) and **Draw** with a die for another one. Changed
+**Roads** (its pack's width, or 3, 5 or 7 blocks), **Curves** (how much
+the corners of its roads drawn are rounded: 50 % in a new village, 0 %
+as drawn, which a village made before this setting keeps until it is
+changed), **Gardens** (as its
+pack says, on or off), **Fields** (how much of the open land round its
+houses is worked: 80 % unless changed, none at 0 %) and **Draw** with a
+die for another one. Changed
 after it was built, it says so: **Build it again** builds it with them.
-The Medieval pack's houses are of three wealths: 27 hand-built houses (nine poor, nine middle, nine rich) make seven in ten, the others come from its house grammar; the rich ones stand by the square and the poor ones out on the edges, and lanes are joined by cross lanes halfway out. Houses take every stretch of street they fit along each side, A village's **Houses** setting picks which: **Editable** (the default) lays only the houses of its grammar, each a building of 5×5 cells that **Reroll** and the **Building Designer** work on, with the same blocks as before; **Hand-built** only the 27 built by hand (models, which neither changes); **Mixed** both, seven in ten built by hand. A house rerolled or designed is kept when its village is built again. The church, town hall, chapel, manor, tavern, forge, bakery, mill, stable, watchtower and stalls stay models.
+Its **Walls**, an enclosure from a wooden fence to ramparts, run round
+what it built, unless walls are drawn for it.
+A corner is rounded to an arc: the longer its two sides, the wider the
+bend, and the sharper the corner, the further from its point, 12 blocks
+at most. The bend stays in the Area painted and by the square and the
+gates its road goes through; a lane drawn up to it still meets it.
+The Medieval pack's houses are of three wealths: 27 hand-built houses (nine poor, nine middle, nine rich) make seven in ten, the others come from its house grammar; the rich ones stand by the square and the poor ones out on the edges, and lanes are joined by cross lanes halfway out. Houses take every stretch of street they fit along each side, A village's **Houses** setting picks which: **Editable** (the default) lays only the houses of its grammar, each a building of 5×5 cells that **Reroll** and the **Building Designer** work on, with the same blocks as before; **Hand-built** only the 27 built by hand (models, which neither changes); **Mixed** both, seven in ten built by hand. A house rerolled or designed, or whose type, wealth or seed is changed in its settings, is kept when its village is built again, and so is a building copied and pasted into it. The church, town hall, chapel, manor, tavern, forge, bakery, mill, stable, watchtower and stalls stay models.
 each side on its own, the margin between two neighbours counted once: 1
 to 3 blocks apart in a dense village, wider where it is airier and out on
 its edge, a straight way kept from each door to its street. The streets
@@ -212,15 +230,18 @@ takes it away. Selection still selects anything.
   Let go, it is built again where it now is, and the gesture and the
   building again are one step to undo. Its houses moved by hand are built
   again with it when it is grown or turned (those locked stay).
-- **R** (or **Shift R**) turns the selection a quarter; **⌘C** / **⌘V**
-  copy and paste it; **Delete** deletes it; **Escape** lets it go.
+- **R** (or **Shift R**) turns the selection a quarter, a village selected
+  as the round handle does; **⌘C** / **⌘V** copy and paste it; **Delete**
+  deletes it; **Escape** lets it go.
 - With one house selected, Tool Settings shows its name, type, seed
   (**Reroll** draws another), **Locked** and **Building Designer…**; one
   building of a game village shows **Another building**, the variants of
   its pack to swap it for, and **As drawn** to put it back. A structure selected shows
   **Draw it again** and **Take it away**, a game village its size and
-  roads. With several, what they share: **Turn**, **Spread**, **Gather**,
-  **Lock all**, **Unlock all**.
+  roads. With several, what they share: **Turn**, **Spread**, **Gather**
+  (a village among them turned or grown as by the box's handles, built
+  again where it now is, several built in turn), **Lock all**, **Unlock
+  all**.
 - A locked building or village is not moved, turned, changed or deleted.
 - A building's type, cells or turn changed so that it would run into its
   neighbour (its walls or its roof's eaves) stays as it was, the panel
@@ -230,6 +251,53 @@ takes it away. Selection still selects anything.
   it.
 
 Every change is one step of World's history: **⌘Z** takes it back.
+
+
+## The land of a village
+
+A village laid out from its pack's steps fills the land its houses and
+roads leave, each thing where it has a cause:
+
+- **Gardens**: each house has one, on the free land beside it, the way
+  there is most room and away from its door. It grows from the house's
+  walls till it meets a lane, a neighbour's garden or its size, no steeper
+  than a step at a time, so that no two have one shape. A fence, a hedge or
+  a low wall follows its outline with a gate on the short way to the door;
+  one in five or so is open. Inside: vegetables in rows, flowers, an
+  orchard, a small pond with stepping stones, or a yard with its wood, hay
+  and barrels.
+- **Fields**: on the open land past the last houses, in stretches that
+  share curved edges and lie along the slope. Medieval: wheat, carrots,
+  potatoes, beetroots, meadows partly mown with their bales, fallow land in
+  flower, ploughed land; a hedge along some. Japanese: rice in terraces,
+  each flat between banks a block high that hold its water, a few flooded,
+  a few ripe or dry. The last ones before the open country are dry or left
+  wild. A track leads to each from a lane, along the banks rather than over
+  the crops, and two or three go on out of the village. Rice is wheat, as
+  the game has no crop that stands in water.
+- **The ground between**: worn to the earth by the doors and where people
+  cut across from one to another, grown over along the walls and fences,
+  flowers in drifts; trees where they have room, no branch over a house or
+  a path (the Japanese pack's cherries along its main lane and round its
+  temple), small copses farther out; against the walls what a house keeps
+  outside. All of it thins out away from the houses and stays inside the
+  Area.
+
+What is planted holds in the game: farmland has water within four blocks,
+in the open or under a dark slab full of water that the crop hides, and no
+pond, paddy or ditch runs out. A pack says what its land is like (see
+[Village packs](village-packs.md)). A village built before keeps the land it
+has until it is built again.
+
+A village keeps the paths of the **Path** tool that cross it, each time it
+is built: their blocks, what stands beside them and the land they lie on. Its
+houses, gardens, fields and trees go round them, its walls leave them a gate,
+and its lanes join them where they meet. (Of the villages of the game's
+themes, the houses keep off a path and the streets run up to it.) Lay a path
+before the village to have it run through whole: one laid across a village
+already built stops at its lanes, its gardens and its fields, and those gaps
+stay when the village is built again. A road of the **Painted ground** style
+is paint on the land, and a village lies over it.
 
 ## The Building Designer
 
@@ -321,10 +389,15 @@ lantern each side every 12 blocks; the streets off it are narrower, their
 gravel worn with earth; the lanes are of earth and coarse dirt, grass in
 their middle here and there. A street three blocks wide leads from the
 church's and the town hall's doors to the square. No tree of the map
-stands in a village's bounds, and fewer in a band of 6 blocks round them,
+stands among a village's houses, within 8 blocks of one, nor within 3 of
+its roads, its gardens and its fields, and fewer over the 6 blocks after,
 so that a village built in a forest stands in a clearing with a ragged
 edge; nothing is rubbed out of the map, and the forest comes back where the
-village is moved or deleted.
+village is moved or deleted. On the ground it leaves wild the map's own
+trees stand among its flowers, and **Populate whole map** and the brushes
+lay their trees and plants there as on any other land. (The villages of the
+game's themes, and those built before they had fields, keep every tree out
+of their bounds.)
 
 ## Apply
 

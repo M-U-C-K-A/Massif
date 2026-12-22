@@ -14,6 +14,7 @@ use crate::geom::{BBox, turn_xz};
 use crate::ground::Ground;
 use crate::jigsaw::Placed;
 use crate::library::Library;
+use crate::pool::Projection;
 use crate::rng::Rng;
 use crate::vanilla;
 use serde::{Deserialize, Serialize};
@@ -86,73 +87,6 @@ pub struct Buildings {
     pub heights: Vec<([i32; 2], i32)>,
     /// What could not be used, in plain words.
     pub notes: Vec<String>,
-    /// The fenced gardens behind the houses.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub gardens: Vec<Garden>,
-}
-
-/// A house's plot behind it: a yard against its back wall, then beds, a
-/// fence round the three other sides.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Garden {
-    /// x0, z0, x1, z1, the ends included: its fence's line.
-    pub rect: [i32; 4],
-    /// The height it is levelled to, 2 blocks at most off its house's floor.
-    pub floor: i32,
-    /// The way from its house into it.
-    pub back: Side,
-}
-
-/// The gardens behind the houses among `placed`, each as wide as its
-/// house and 6 to 11 blocks deep, as far as free, dry land not 8 blocks
-/// off its floor goes, a terrace at most 2 blocks off it: never on a road or a block from one, nor on
-/// another building, field or garden. A garden of less than 4 deep is
-/// none.
-pub fn gardens(placed: &[Placement], fields: &[Field], roads: &HashMap<(i32, i32), super::roads::RoadKind>, ground: &dyn Ground, area: &Area, theme: &Theme, seed: u64) -> Vec<Garden> {
-    let built: Vec<[i32; 4]> = placed.iter().map(|p| [p.min[0] - 1, p.min[2] - 1, p.max[0] + 1, p.max[2] + 1]).chain(fields.iter().map(|f| [f.rect[0] - 1, f.rect[1] - 1, f.rect[2] + 1, f.rect[3] + 1])).collect();
-    let mut taken: Cells = Cells::new();
-    let mut out = Vec::new();
-    for (k, p) in placed.iter().enumerate() {
-        if !theme.kind(&p.kind).is_some_and(|t| t.has_garden()) {
-            continue;
-        }
-        let back = p.facing.opposite();
-        let s = back.step();
-        // Across its back, from wall to wall, and where it starts.
-        let (lo, hi, start) = match back {
-            Side::North => (p.min[0], p.max[0], p.min[2] - 1),
-            Side::South => (p.min[0], p.max[0], p.max[2] + 1),
-            Side::West => (p.min[2], p.max[2], p.min[0] - 1),
-            Side::East => (p.min[2], p.max[2], p.max[0] + 1),
-        };
-        let at = |d: i32, a: i32| if s[0] == 0 { (a, start + s[1] * d) } else { (start + s[0] * d, a) };
-        let free = |(x, z): (i32, i32), taken: &Cells| {
-            area.contains(x, z)
-                && !taken.contains(&(x, z))
-                && !(-1..=1).any(|dx| (-1..=1).any(|dz| roads.contains_key(&(x + dx, z + dz))))
-                && !built.iter().enumerate().any(|(j, b)| j != k && x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3])
-                && { let (h, wet) = super::height(ground, x, z); !wet && (h - p.door[1]).abs() <= 8 }
-        };
-        let want = 6 + Rng::at(seed, [p.door[0], 31, p.door[2]]).below(6) as i32;
-        let deep = (0..want).take_while(|&d| (lo..=hi).all(|a| free(at(d, a), &taken))).count() as i32;
-        if deep < 4 || hi - lo < 2 {
-            continue;
-        }
-        let (a, b) = (at(0, lo), at(deep - 1, hi));
-        let rect = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
-        for z in rect[1]..=rect[3] {
-            for x in rect[0]..=rect[2] {
-                taken.insert((x, z));
-            }
-        }
-        // A terrace at the land's middle height, 2 blocks at most off its
-        // house's floor.
-        let mut hs: Vec<i32> = (rect[1]..=rect[3]).flat_map(|z| (rect[0]..=rect[2]).map(move |x| (x, z))).map(|(x, z)| super::height(ground, x, z).0).collect();
-        hs.sort_unstable();
-        let floor = hs[hs.len() / 2].clamp(p.door[1] - 2, p.door[1] + 2);
-        out.push(Garden { rect, floor, back });
-    }
-    out
 }
 
 impl Buildings {
@@ -172,7 +106,9 @@ pub struct Jigsaw {
 }
 
 /// The game's village `kind` (`village_plains`) assembled at each square
-/// of `site`, within the area.
+/// of `site`, within the area: its houses off the paths of the Path tool,
+/// its streets on to them. (The first piece, its square, stands where the
+/// village was asked for all the same.)
 pub fn game_districts(lib: &Library, ground: &dyn Ground, area: &Area, site: &Site, kind: &str, seed: u64) -> Result<Jigsaw, String> {
     let mut rng = Rng::new(seed ^ 0x7669_6c6c);
     let kind = vanilla::kind(kind).ok_or("an unknown village")?;
@@ -181,7 +117,12 @@ pub fn game_districts(lib: &Library, ground: &dyn Ground, area: &Area, site: &Si
     let mut boxes: Vec<BBox> = Vec::new();
     let mut pieces = Vec::new();
     for &c in &site.centres {
-        let within = |b: &BBox| [(b.min[0], b.min[2]), (b.max[0], b.min[2]), (b.min[0], b.max[2]), (b.max[0], b.max[2])].iter().all(|&(x, z)| area.contains(x, z)) && !boxes.iter().any(|o: &BBox| o.overlaps(b));
+        let start = std::cell::Cell::new(true);
+        let within = |b: &BBox, how: Projection| {
+            let square = start.replace(false);
+            let clear = square || how == Projection::TerrainMatching || !area.paths.under(b.min, b.max);
+            clear && [(b.min[0], b.min[2]), (b.max[0], b.min[2]), (b.min[0], b.max[2]), (b.max[0], b.max[2])].iter().all(|&(x, z)| area.contains(x, z)) && !boxes.iter().any(|o: &BBox| o.overlaps(b))
+        };
         let mut sub = rng.fork();
         let p = crate::jigsaw::assemble_within(lib, &spec, [c[0], game_height, c[1]], None, &mut sub, ground, &within);
         boxes.extend(p.iter().map(|p| p.bbox));
@@ -192,7 +133,7 @@ pub fn game_districts(lib: &Library, ground: &dyn Ground, area: &Area, site: &Si
     let mut taken = Cells::new();
     let mut streets = Vec::new();
     for p in &all {
-        let street = p.element.projection() == crate::pool::Projection::TerrainMatching;
+        let street = p.element.projection() == Projection::TerrainMatching;
         for z in p.bbox.min[2]..=p.bbox.max[2] {
             for x in p.bbox.min[0]..=p.bbox.max[0] {
                 if street {
@@ -373,7 +314,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
         let mid = [(b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2];
         let d = [c[0] - mid[0], 0, c[1] - mid[1]];
         let (origin, b) = ([origin[0] + d[0], origin[1], origin[2] + d[2]], BBox { min: [b.min[0] + d[0], b.min[1], b.min[2] + d[2]], max: [b.max[0] + d[0], b.max[1], b.max[2] + d[2]] });
-        if !legacy && (b.min[2]..=b.max[2]).any(|z| (b.min[0]..=b.max[0]).any(|x| !area.contains(x, z) || height(ground, x, z).1 || taken.contains(&(x, z)))) {
+        if !legacy && (b.min[2]..=b.max[2]).any(|z| (b.min[0]..=b.max[0]).any(|x| !area.contains(x, z) || height(ground, x, z).1 || taken.contains(&(x, z)) || area.paths.has((x, z)))) {
             continue;
         }
         for z in b.min[2] - 1..=b.max[2] + 1 {
@@ -553,8 +494,9 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             let gap = if legacy { rng.between(0, 2) } else { ((1.0 - density).powi(2) * 6.0 + edge * edge * 0.94 + rng.float()) as i32 };
             let margin = params.margin.clamp(0, 8) + if plot.kind.is_some() && !legacy { 0 } else { gap };
             // On free land of the area, apart from the others, not too steep.
-            // Never over a road drawn by hand.
-            let drawn_cells: std::collections::HashSet<(i32, i32)> = if plot.kind.is_some() { super::roads::Roads { lines: roads.lines[..roads.drawn.min(roads.lines.len())].to_vec(), extra: Vec::new(), drawn: 0, joined: roads.joined }.cells(area).into_keys().collect() } else { Default::default() };
+            // Never over a road drawn by hand, a path of the Path tool or
+            // what stands beside it.
+            let drawn_cells: std::collections::HashSet<(i32, i32)> = if plot.kind.is_some() { super::roads::Roads { lines: roads.lines[..roads.drawn.min(roads.lines.len())].to_vec(), extra: Vec::new(), drawn: 0, joined: roads.joined, rounded: roads.rounded }.cells(area).into_keys().collect() } else { Default::default() };
             let free = |b: &BBox| -> bool {
                 let (mut lo, mut hi) = (i32::MAX, i32::MIN);
                 for z in b.min[2] - margin..=b.max[2] + margin {
@@ -563,7 +505,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
                         // The centre's buildings stand over a lane (which then
                         // goes round them), never over the square.
                         let road = road_cells.get(&(x, z)).is_some_and(|k| plot.kind.is_none() || *k == super::roads::RoadKind::Square) || (plot.kind.is_some() && drawn_cells.contains(&(x, z)));
-                        if taken.contains(&(x, z)) || (inner && (!area.contains(x, z) || road)) {
+                        if taken.contains(&(x, z)) || (inner && (!area.contains(x, z) || road || area.paths.has((x, z)))) {
                             return false;
                         }
                         if inner {
@@ -593,6 +535,8 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
                 let (x, z) = (plot.door[0] + step[0] * d, plot.door[1] + step[1] * d);
                 area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1
             };
+            // (Nor a lamp, a hedge of a path before the door.)
+            let open = |d: i32| !area.paths.stands_at((plot.door[0] + step[0] * d, plot.door[1] + step[1] * d));
             let Some((v, (origin, turn, b))) = tries.iter().flat_map(|v| (first..=back).map(move |k| (*v, [plot.door[0] + step[0] * k, plot.door[1] + step[1] * k]))).map(|(v, door)| (v, fit(v, door, floor, facing))).find(|(_, f)| {
                 let b = &f.2;
                 let d = match plot.side {
@@ -601,7 +545,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
                     Side::South => b.min[2] - plot.door[1],
                     Side::West => plot.door[0] - b.max[0],
                 };
-                (legacy || plot.kind.is_some() || (0..d).all(clear)) && free(b)
+                (legacy || plot.kind.is_some() || (0..d).all(clear)) && (-1..d).all(open) && free(b)
             }) else {
                 // A building the rules ask for that does not fit leaves the plot
                 // to the others.
@@ -644,14 +588,15 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
             let at = |d: i32, a: i32| if s[0] == 0 { (a, start + s[1] * d) } else { (start + s[0] * d, a) };
             for d in 0..6 {
                 let row: Vec<(i32, i32)> = (lo..=hi).map(|a| at(d, a)).collect();
-                if row.iter().any(|&(x, z)| !area.contains(x, z) || taken.contains(&(x, z)) || height(ground, x, z).1) {
+                if row.iter().any(|&(x, z)| !area.contains(x, z) || taken.contains(&(x, z)) || area.paths.has((x, z)) || height(ground, x, z).1) {
                     break;
                 }
                 taken.extend(row);
             }
         }
-        // A farm's field, behind it (away from the road), on free dry land.
-        if let Some(spec) = &t.field
+        // A farm's field, behind it (away from the road), on free dry land
+        // (but in a village that has fields of its own, see `land`).
+        if let Some(spec) = t.field.as_ref().filter(|_| params.plan.is_none() || theme.land.is_none())
             && rng.chance(params.fields.clamp(0.0, 1.0))
         {
             let (lo_s, hi_s) = (spec.size[0].clamp(4, 64), spec.size[1].clamp(4, 64).max(spec.size[0].clamp(4, 64)));
@@ -675,7 +620,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
                 for z in rect[1] - 1..=rect[3] + 1 {
                     for x in rect[0] - 1..=rect[2] + 1 {
                         let (h, wet) = height(ground, x, z);
-                        if !area.contains(x, z) || taken.contains(&(x, z)) || road_cells.contains_key(&(x, z)) || wet {
+                        if !area.contains(x, z) || taken.contains(&(x, z)) || road_cells.contains_key(&(x, z)) || area.paths.has((x, z)) || wet {
                             return None;
                         }
                         hs.push(h);
@@ -728,31 +673,6 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
         out.notes.push(format!("{dwellings} of the {n} houses asked for: the area has no room for more"));
     }
     out
-}
-
-/// [`levelled`], and the land under `gardens` to their houses' floors,
-/// sloping to the land round them over 3 blocks but for the `roads`' (the
-/// buildings' and the fields' heights winning where they meet).
-pub fn levelled_with(placed: &[Placement], fields: &[Field], gardens: &[Garden], roads: &HashMap<(i32, i32), super::roads::RoadKind>, ground: &dyn Ground) -> Vec<([i32; 2], i32)> {
-    let mut heights: HashMap<(i32, i32), i32> = level_under(gardens.iter().map(|g| (BBox { min: [g.rect[0], g.floor, g.rect[1]], max: [g.rect[2], g.floor, g.rect[3]] }, g.floor)), ground, 3);
-    for g in gardens {
-        for z in g.rect[1]..=g.rect[3] {
-            for x in g.rect[0]..=g.rect[2] {
-                if ground.floor(x, z) == g.floor {
-                    heights.remove(&(x, z));
-                }
-            }
-        }
-    }
-    // The paths keep their own heights.
-    heights.retain(|c, _| !roads.contains_key(c));
-    let own = levelled(placed, fields, ground);
-    for (c, _) in &own {
-        heights.remove(&(c[0], c[1]));
-    }
-    let mut hv: Vec<([i32; 2], i32)> = heights.into_iter().map(|((x, z), h)| ([x, z], h)).chain(own).collect();
-    hv.sort();
-    hv
 }
 
 /// The land under each of `placed`, to its floor (its door's), and under

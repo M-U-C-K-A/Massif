@@ -1364,6 +1364,66 @@ fn objects_are_placed_by_their_own_rules() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A tree of the map's stands whole among what a village sows on the ground
+/// it leaves wild: the grass gives way to its trunk and its vine, with no
+/// half of a plant left.
+#[test]
+fn trees_stand_among_what_a_village_sows() {
+    use massif_core::settlements::{Item, structure_of};
+    let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, seed: 7, ..GenParams::default() });
+    let k = w.registry.objects.len() as u32;
+    w.registry.objects.push(little_oak());
+    let mut layer = ObjectLayerDef::new("Oaks", &[k], &w.registry);
+    (layer.spacing, layer.density, layer.soil_only) = (12, 1.0, false);
+    let n = w.registry.add_object_layer(layer);
+    let mut h = History::default();
+    h.begin("oaks", 0);
+    {
+        let mut e = h.edit(&mut w, 0);
+        ops::set_height(&mut e, &hard(60.0), 0.0, 0.0, 90.0, Surface::Top);
+        ops::paint_objects(&mut e, &hard(30.0), 0.0, 0.0, n, 1);
+    }
+    h.commit();
+    // Tall grass on coarse dirt, 72 blocks a side.
+    let sown: Vec<([i32; 3], &str)> = (-36..36).flat_map(|z| (-36..36).flat_map(move |x| [([x, 89, z], "minecraft:coarse_dirt"), ([x, 90, z], "minecraft:tall_grass[half=lower]"), ([x, 91, z], "minecraft:tall_grass[half=upper]")])).collect();
+    let mut village = structure_of(1, "Village", Item::Village(1), &sown);
+    village.wild = (-36..36).map(|z| [-36, z, 72]).collect();
+    w.dims[0].structures.push(std::sync::Arc::new(village));
+    let snapshot = w.snapshot();
+    let def = &w.registry.objects[k as usize];
+    let dim = &w.dims[0];
+    let mat = Materializer::new(&w.registry, w.meta.seed, dim.min_y);
+    let mut placements = Vec::new();
+    for pos in [TilePos::new(-1, -1), TilePos::new(0, -1), TilePos::new(-1, 0), TilePos::new(0, 0)] {
+        let stack = TileStack::new(dim, pos, true).unwrap();
+        placements.extend(massif_core::objects::tile_placements(&w.registry, &mat, w.meta.seed as u64, false, &stack, pos));
+    }
+    assert!(placements.len() >= 8, "{} oaks", placements.len());
+    let dir = temp_dir("trees-in-a-village");
+    export(&snapshot, &dir, &ExportOptions { target: Target::release("1.21.11").unwrap(), ..ExportOptions::default() }, &Progress::default()).unwrap();
+    let mut r = Reader::new(&dir);
+    for p in &placements {
+        for by in 1..4 {
+            let (x, y, z) = p.world(def, 2, by, 2);
+            assert_eq!(r.block(x, y, z), "minecraft:oak_log", "{p:?} at {y}");
+        }
+        // The vine beside the trunk, over the block the grass left.
+        let (x, y, z) = p.world(def, 3, 2, 2);
+        assert_eq!((r.block(x, y, z).as_str(), r.block(x, y - 1, z).as_str()), ("minecraft:vine", "minecraft:air"), "{p:?}");
+    }
+    // The village's elsewhere.
+    let mut grass = 0;
+    for x in -30..30 {
+        if placements.iter().all(|p| !p.bounds(def).contains(x, 7)) {
+            assert_eq!(r.block(x, 89, 7), "minecraft:coarse_dirt");
+            assert_eq!((r.state(x, 90, 7).as_str(), r.state(x, 91, 7).as_str()), ("minecraft:tall_grass|half=lower", "minecraft:tall_grass|half=upper"));
+            grass += 1;
+        }
+    }
+    assert!(grass > 10, "{grass} columns of grass");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Objects of a layer painted across the border of two tiles stand whole,
 /// turned and mirrored, in every chunk they reach.
 #[test]

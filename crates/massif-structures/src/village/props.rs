@@ -72,6 +72,7 @@ pub fn props(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, reser
     let road_cells = roads.cells(area);
     let mut free = Free { area, ground: &levelled, taken: reserved.clone() };
     free.taken.extend(road_cells.keys().copied());
+    free.taken.extend(area.paths.ways().chain(area.paths.stands()));
     for p in &buildings.placed {
         free.take(p.min, p.max, 1);
         // The way in stays clear.
@@ -91,7 +92,8 @@ pub fn props(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, reser
         let max = params.counts.iter().find(|(k, _)| k == "market").map_or(market.max.unwrap_or(4), |c| c.1) as usize;
         // The buildings' footprints and the stalls laid: never under a stall.
         let mut solid: std::collections::HashSet<(i32, i32)> = buildings.placed.iter().flat_map(|p| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| (x, z)))).collect();
-        // The lanes across a square: its paths, which stalls keep off.
+        // The lanes across a square: its paths, which stalls keep off, as
+        // they do off a path of the Path tool.
         let lanes: std::collections::HashSet<(i32, i32)> = roads
             .lines
             .iter()
@@ -100,6 +102,7 @@ pub fn props(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, reser
                 let (lo, hi) = (-(r.width - 1) / 2, r.width / 2);
                 r.points.iter().flat_map(move |&[x, z]| (lo..=hi).flat_map(move |dz| (lo..=hi).map(move |dx| (x + dx, z + dz))))
             })
+            .chain(area.paths.ways().chain(area.paths.stands()))
             .collect();
         for &c in &site.centres {
             if theme.paving.is_some() {

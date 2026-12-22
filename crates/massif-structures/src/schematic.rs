@@ -89,7 +89,7 @@ pub fn build(def: &ObjectDef, ground: &dyn Ground, at: [i32; 2], turn: u8, flatt
     if s.sections.is_empty() {
         return Err(format!("{name} has no blocks"));
     }
-    Ok(Built { structure: s, heights: adapted.heights, unknown: Vec::new() })
+    Ok(Built { structure: s, heights: adapted.heights, unknown: Vec::new(), land: Default::default() })
 }
 
 #[cfg(test)]

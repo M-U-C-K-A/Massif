@@ -1,5 +1,6 @@
 {
  "No room: {a} would run into {b}": "Pas de place : {a} empiéterait sur {b}",
+ "{name} laid again where it stood: its village was built again meanwhile": "{name} reposé là où il était : son village a été reconstruit entre-temps",
  "{blocks} blocks, as in Minecraft": "{blocks} blocs, comme dans Minecraft",
  "{blocks} blocks, the most": "{blocks} blocs, le maximum",
  "{blocks} blocks": "{blocks} blocs",
@@ -709,6 +710,8 @@
  "{keys}: maximise · drag a title: move": "{keys} : agrandir · glisser un titre : déplacer",
  "Curvature": "Courbure",
  "Curve": "Courbe",
+ "Curves": "Courbes",
+ "Rounds the corners of the roads drawn: 0 % keeps them as drawn": "Arrondit les angles des routes tracées : 0 % les garde telles que tracées",
  "Custom": "Personnalisé",
  "Custom brush": "Pinceau perso",
  "Dark": "Sombre",
@@ -867,6 +870,7 @@
  "Feature size": "Taille des formes",
  "Fewer": "Moins",
  "Fields": "Champs",
+ "How much of the open land round the houses is worked": "La part des terres libres autour des maisons qui est cultivée",
  "File": "Fichier",
  "File input": "Fichier en entrée",
  "Fill": "Remplir",

@@ -96,7 +96,7 @@ pub fn roads_from(splines: &Splines) -> Roads {
             Some(super::roads::Road { points: l.points.iter().map(|p| [p[0].round() as i32, p[2].round() as i32]).collect(), kind, width: (l.width.round() as i32).max(1) })
         })
         .collect();
-    Roads { lines, extra: Vec::new(), drawn: 0, joined: false }
+    Roads { lines, extra: Vec::new(), drawn: 0, joined: false, rounded: 0 }
 }
 
 /// The walls: their line, closed, and their towers and gates as points.
@@ -258,7 +258,7 @@ pub fn buildings_from(i: &Instances, fields: Option<&Footprints>, theme: &Theme,
     }
     let mut hv: Vec<([i32; 2], i32)> = heights.into_iter().map(|((x, z), h)| ([x, z], h)).collect();
     hv.sort();
-    Buildings { placed, fields, heights: hv, notes: Vec::new(), gardens: Vec::new() }
+    Buildings { placed, fields, heights: hv, notes: Vec::new() }
 }
 
 /// The buildings as instances, and the fields as footprints of kind

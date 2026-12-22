@@ -297,15 +297,35 @@ pub fn hull(points: &[[i32; 2]]) -> Vec<[i32; 2]> {
     lower
 }
 
-/// The roads cut where the walls are: side roads stop short of them,
-/// main roads pass through their gates.
+/// The roads cut where the walls are: side roads stop short of them but
+/// where they pass a gate, each keeping its first stretch within them (a
+/// road drawn from outside its part inside, not the part outside); main
+/// roads pass through their gates.
 pub fn trim(roads: &mut Roads, walls: &Walls) {
     let reserved = walls.reserved();
     for r in roads.lines.iter_mut().filter(|r| r.kind == RoadKind::Side) {
         let reach = r.width / 2 + 1;
-        if let Some(k) = r.points.iter().position(|p| (-reach..=reach).any(|d| reserved.contains(&(p[0] + d, p[1])) || reserved.contains(&(p[0], p[1] + d)))) {
-            r.points.truncate(k);
+        let gate = |p: &[i32; 2]| walls.gates.iter().any(|g| (g[0] - p[0]).abs().max((g[1] - p[1]).abs()) <= reach + 3);
+        let near = |p: &[i32; 2]| !gate(p) && (-reach..=reach).any(|d| reserved.contains(&(p[0] + d, p[1])) || reserved.contains(&(p[0], p[1] + d)));
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut start = 0;
+        for (k, p) in r.points.iter().enumerate() {
+            if near(p) {
+                if k > start {
+                    runs.push((start, k));
+                }
+                start = k + 1;
+            }
         }
+        if r.points.len() > start {
+            runs.push((start, r.points.len()));
+        }
+        let within = |(a, b): &(usize, usize)| {
+            let m = r.points[(a + b) / 2];
+            walls.contains(m[0], m[1])
+        };
+        let keep = runs.iter().find(|x| within(x)).or(runs.first()).copied();
+        r.points = keep.map_or_else(Vec::new, |(a, b)| r.points[a..b].to_vec());
     }
     roads.lines.retain(|r| r.kind != RoadKind::Side || r.points.len() >= 6);
 }
@@ -352,7 +372,7 @@ pub fn round_buildings(area: &Area, roads: &Roads, boxes: &[([i32; 2], [i32; 2])
 }
 
 /// Walls `inset` blocks inside the hull of `samples`, gates where main
-/// roads cross.
+/// roads and paths of the Path tool cross.
 fn around(area: &Area, roads: &Roads, samples: &[[i32; 2]], inset: i32) -> Walls {
     let mean = samples.iter().fold((0i64, 0i64), |a, p| (a.0 + p[0] as i64, a.1 + p[1] as i64));
     let n = samples.len().max(1) as i64;
@@ -380,7 +400,8 @@ fn around(area: &Area, roads: &Roads, samples: &[[i32; 2]], inset: i32) -> Walls
     // A gate where a main road crosses: on the line, and on both sides of
     // it (a road beside the wall is no way through).
     let cells = roads.cells(area);
-    let main = |x: i32, z: i32| (-1..=1).any(|d| cells.get(&(x + d, z)) == Some(&RoadKind::Main) || cells.get(&(x, z + d)) == Some(&RoadKind::Main));
+    let road = |x: i32, z: i32| cells.get(&(x, z)) == Some(&RoadKind::Main) || area.paths.is_way((x, z));
+    let main = |x: i32, z: i32| (-1..=1).any(|d| road(x + d, z) || road(x, z + d));
     let mut gates: Vec<[i32; 2]> = Vec::new();
     for &[x, z] in &line {
         if !main(x, z) {

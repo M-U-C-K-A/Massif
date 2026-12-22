@@ -646,9 +646,9 @@ fn vegetation_of(reg: &Registry) -> Vec<Option<(f32, f32)>> {
     out
 }
 
-/// The columns a structure's blocks stand in, grown by a margin: a
-/// village's roads, square and buildings, not the gardens and woods
-/// between them that its bounds take in.
+/// The columns a structure uses, grown by a margin: those its blocks stand
+/// in, a village's roads, square and buildings, its gardens and its fields,
+/// not the ground its bounds take in between them, nor that it leaves wild.
 struct Taken {
     rect: BlockRect,
     cells: Vec<bool>,
@@ -659,7 +659,11 @@ impl Taken {
         let rect = s.columns().expand(margin);
         let w = rect.width().max(0) as usize;
         let mut cells = vec![false; w * rect.depth().max(0) as usize];
+        let wild = s.wild_in(rect);
         for &(x, z) in s.tops().keys() {
+            if wild.get((z - rect.z0) as usize * w + (x - rect.x0) as usize) == Some(&true) {
+                continue;
+            }
             for dz in -margin..=margin {
                 for dx in -margin..=margin {
                     let (cx, cz) = (x + dx - rect.x0, z + dz - rect.z0);

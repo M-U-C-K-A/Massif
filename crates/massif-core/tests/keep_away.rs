@@ -51,6 +51,8 @@ fn structure(blocks: &[(i32, i32, i32, &str)]) -> Structure {
         recipe: None,
         ground: Vec::new(),
         owner: None,
+        wild: Vec::new(),
+        way: Vec::new(),
     }
 }
 
@@ -177,6 +179,39 @@ fn populate_lays_nothing_near_the_fence() {
             }
         }
     }
+}
+
+/// The flowers a village sows on the ground it leaves wild keep nothing
+/// away: Populate lays its trees there as it would without them. A flower
+/// asked for by its name does.
+#[test]
+fn what_grows_on_ground_left_wild_keeps_nothing_away() {
+    let any = KeepAway { near: vec![Near::Structures], distance: 5.0, soft: 0.0 };
+    let (bare, mut sown) = (world(), world());
+    let flowers: Vec<(i32, i32, i32, &str)> = (80..128).flat_map(|z| (128..256).map(move |x| (x, 67, z, "minecraft:poppy"))).collect();
+    let mut village = structure(&flowers);
+    village.id = 2;
+    village.wild = (80..128).map(|z| [128, z, 128]).collect();
+    sown.dims[0].structures.push(Arc::new(village));
+    let at = |keep: &KeepAway, x: i32, z: i32| keep.weights(&sown.dims[0], BlockRect::new(x, z, x + 1, z + 1))[0];
+    assert_eq!((at(&any, 180, 100), at(&any, 180, 66)), (255, 0), "among the flowers, by the fence");
+    let poppy = KeepAway { near: vec![Near::Block("minecraft:poppy".into())], ..any.clone() };
+    assert_eq!((at(&poppy, 180, 100), at(&poppy, 180, 66)), (0, 255));
+    let trees = |mut world: World| -> Vec<u16> {
+        let reg = world.registry.clone();
+        let sea = world.meta.sea_level;
+        let settings = Settings { keep_away: Some(any.clone()), ..Settings::default() };
+        let mut history = History::new(4);
+        history.begin("Populate", 0);
+        let laid = populate::lay(&mut history.edit(&mut world, 0), &reg, &AutoRules::default(), sea, &settings, None, &Steps::default());
+        history.commit();
+        assert!(laid.trees > 500, "{} trees", laid.trees);
+        let tile = world.dims[0].ground().view(TilePos::new(1, 0)).unwrap();
+        (0..TILE_AREA).map(|i| tile.objects.get(i)).collect()
+    };
+    let (without, with) = (trees(bare), trees(sown));
+    assert!(with == without, "the same trees with the flowers as without");
+    assert!((80..128).flat_map(|z| (128..256).map(move |x| local_index(x, z))).filter(|&i| with[i] != 0).count() > 1000, "trees among the flowers");
 }
 
 #[test]

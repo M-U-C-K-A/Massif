@@ -152,6 +152,19 @@ pub struct Structure {
     /// [`crate::settlements`]): built again whenever that changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<crate::settlements::Item>,
+    /// The ground among its blocks that it leaves wild: it sows plants and
+    /// stands a few trees there but uses it for nothing, as a village does
+    /// between its houses, its gardens and its fields. What the map grows
+    /// grows there too. In rows along x: the first column's x and z, and
+    /// how many. Empty where a structure uses every column it sets a block
+    /// in, as all those did that were saved without it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wild: Vec<[i32; 3]>,
+    /// Of a path (see [`crate::path`]), the columns one walks on, its blocks
+    /// there or the land showing between them, in rows as `wild`. Empty for
+    /// anything else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub way: Vec<[i32; 3]>,
 }
 
 /// Who placed a structure.
@@ -216,6 +229,59 @@ impl Structure {
             }
         }
         out
+    }
+
+    /// Which columns of `rect`, row by row, it leaves wild (see
+    /// [`Structure::wild`]); empty where it leaves none so anywhere.
+    pub fn wild_in(&self, rect: BlockRect) -> Vec<bool> {
+        if self.wild.is_empty() || rect.is_empty() {
+            return Vec::new();
+        }
+        let w = rect.width() as usize;
+        let mut out = vec![false; w * rect.depth() as usize];
+        for &[x, z, n] in self.wild.iter().filter(|r| r[1] >= rect.z0 && r[1] < rect.z1) {
+            let (x0, x1) = (x.max(rect.x0), x.saturating_add(n).min(rect.x1));
+            if x0 < x1 {
+                let row = (z - rect.z0) as usize * w;
+                out[row + (x0 - rect.x0) as usize..row + (x1 - rect.x0) as usize].fill(true);
+            }
+        }
+        out
+    }
+
+    /// Of its palette, what gives way to a tree of the map's on the ground
+    /// it leaves wild: its plants, its leaves and its earth, not its trunks.
+    /// Empty where it leaves none so.
+    pub fn sown(&self) -> Vec<bool> {
+        if self.wild.is_empty() {
+            return Vec::new();
+        }
+        self.palette.iter().map(|s| crate::registry::plant_color(s).is_some() || crate::registry::is_soil(s) || s.split('[').next().unwrap_or(s).ends_with("_leaves")).collect()
+    }
+
+    /// It without what it sows on the ground it leaves wild (see
+    /// [`Structure::sown`]) in the columns `under` names, below the height
+    /// given for each: where something else takes the place. `None` where
+    /// there is nothing of it.
+    pub fn without_sown(&self, under: &std::collections::HashMap<(i32, i32), i32>) -> Option<Structure> {
+        let r = self.columns();
+        let (wild, sown) = (self.wild_in(r), self.sown());
+        let goes = |[x, y, z]: [i32; 3], k: u16| sown.get(k as usize) == Some(&true) && under.get(&(x, z)).is_some_and(|&h| y < h) && wild.get((z - r.z0) as usize * r.width() as usize + (x - r.x0) as usize) == Some(&true);
+        if !self.sections.iter().any(|sec| sec.blocks.iter().any(|&(i, k)| goes(sec.block(i), k))) {
+            return None;
+        }
+        let mut out = self.clone();
+        for sec in &mut out.sections {
+            let at = Section { pos: sec.pos, blocks: Vec::new() };
+            sec.blocks.retain(|&(i, k)| !goes(at.block(i), k));
+        }
+        out.finish();
+        Some(out)
+    }
+
+    /// Whether it is a path the Path tool laid (see [`crate::path`]).
+    pub fn is_path(&self) -> bool {
+        self.pieces.iter().any(|p| p.template == crate::path::lay::WAY)
     }
 
     /// The columns its blocks stand in.
@@ -345,6 +411,76 @@ pub fn restore_ground(edit: &mut crate::history::Edit, ground: &[(i32, i32, f32)
     });
 }
 
+/// The land structure `k` of `list` levelled, to give back when it goes or
+/// is made again: each column's height before. Not where a path of the
+/// Path tool was laid since, its banks with it: that one stands on the land
+/// as it is. Of a path itself, not where anything was laid since.
+pub fn ground_back(list: &[std::sync::Arc<Structure>], k: usize) -> Vec<(i32, i32, f32)> {
+    let mut back = list[k].ground.clone();
+    let path = list[k].is_path();
+    for s in list[k + 1..].iter().filter(|s| path || s.is_path()) {
+        let levelled: std::collections::HashSet<(i32, i32)> = s.ground.iter().map(|g| (g.0, g.1)).collect();
+        back.retain(|g| !levelled.contains(&(g.0, g.1)));
+        let r = s.columns();
+        if back.iter().any(|g| r.contains(g.0, g.1)) {
+            let tops = s.tops();
+            back.retain(|g| !tops.contains_key(&(g.0, g.1)));
+        }
+    }
+    back
+}
+
+/// Take structure `k` away, the land it levelled given back (see
+/// [`ground_back`]). What stays levelled under what was laid since is that
+/// one's to give back when it goes in its turn: both gone, in either order,
+/// the land is as it was before them. (But under a house or a wall of a
+/// village, built again at each change to it: that land stays as it is.)
+pub fn take_away(edit: &mut crate::history::Edit, k: usize) {
+    use crate::settlements::Item;
+    use std::collections::HashMap;
+    let list = &edit.dim().structures;
+    let back = ground_back(list, k);
+    let mut left: HashMap<(i32, i32), f32> = list[k].ground.iter().map(|&(x, z, h)| ((x, z), h)).collect();
+    for g in &back {
+        left.remove(&(g.0, g.1));
+    }
+    let mut heirs: Vec<(usize, Structure)> = Vec::new();
+    for (j, s) in list.iter().enumerate().skip(k + 1) {
+        if left.is_empty() {
+            break;
+        }
+        if matches!(s.owner, Some(Item::Building(_) | Item::Wall(_))) {
+            continue;
+        }
+        // The heights it found, then those of the columns it stands in
+        // without having changed their height.
+        let known: HashMap<(i32, i32), f32> = s.ground.iter().filter_map(|g| left.remove(&(g.0, g.1)).map(|h| ((g.0, g.1), h))).collect();
+        let r = s.columns();
+        let mut more: Vec<(i32, i32, f32)> = Vec::new();
+        if left.keys().any(|c| r.contains(c.0, c.1)) {
+            more.extend(s.tops().into_keys().filter_map(|c| left.remove(&c).map(|h| (c.0, c.1, h))));
+        }
+        if known.is_empty() && more.is_empty() {
+            continue;
+        }
+        let mut s = (**s).clone();
+        for g in &mut s.ground {
+            if let Some(&h) = known.get(&(g.0, g.1)) {
+                g.2 = h;
+            }
+        }
+        s.ground.extend(more);
+        s.ground.sort_by_key(|g| (g.0, g.1));
+        heirs.push((j, s));
+    }
+    restore_ground(edit, &back);
+    let list = edit.structures_mut();
+    for (j, s) in heirs {
+        list[j] = std::sync::Arc::new(s);
+    }
+    list.remove(k);
+}
+
 /// The number the next structure placed in `structures` takes.
 pub fn next_id(structures: &[std::sync::Arc<Structure>]) -> u32 {
     structures.iter().map(|s| s.id).max().map_or(1, |m| m + 1)
@@ -413,6 +549,8 @@ pub(crate) mod tests {
             recipe: None,
             ground: Vec::new(),
             owner: None,
+            wild: Vec::new(),
+            way: Vec::new(),
         };
         // A floor of planks 3 × 3 at y 64 across a section's edge, air
         // above it, a chest in the middle.

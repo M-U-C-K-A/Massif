@@ -293,7 +293,7 @@ fn the_building_designer_edits_one_building() {
     save(&mut h, "building-designer");
     let steps = h.state().doc.history.undo_count();
     let app = h.state_mut();
-    crate::settlements_ui::apply_designer(&mut app.doc, &d);
+    crate::settlements_ui::apply_designer(&mut app.doc, &d).unwrap();
     let s = settlements(&h);
     assert_eq!(s.buildings[0].cells.len(), 4);
     assert_eq!(h.state().doc.history.undo_count(), steps + 1);
@@ -475,7 +475,7 @@ fn a_village_is_built_from_its_pack_inside_its_outline() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
+        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None });
         crate::settlements_ui::commit(&mut app.doc, "L", s);
         crate::settlements_ui::build_village(&app.doc, &mut app.tools, id);
         id
@@ -751,7 +751,7 @@ fn a_pack_with_layout_steps_lists_them_as_a_checklist() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None });
+        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None, built_marks: None });
         crate::settlements_ui::commit(&mut app.doc, "layout", s);
         app.tools.settle.selected = vec![Item::Village(id)];
         app.tools.settle.step = Some("rich".into());
@@ -1115,7 +1115,7 @@ fn houses_of_cells_have_framed_walls_and_pitched_roofs() {
         d.building.cells = shapes[k].iter().map(|&at| Cell { at, kind: CellKind::Room }).collect();
         d.building.params.insert("wealth".into(), if k == 3 { 4.0 } else { 2.0 });
         d.building.seed = k as u64 * 5 + 1;
-        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d);
+        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d).unwrap();
     }
     h.run_steps(4);
     let st = h.state().doc.dimension().structures.iter().filter(|s| matches!(s.owner, Some(Item::Building(_)))).count();
@@ -1438,6 +1438,517 @@ fn a_japanese_village_grows_in_its_painted_area() {
         let y = own.first().map_or(64, |b| b.origin[1]) as f64;
         shot3d(&mut h, [196.0, y, 300.0], 185.0, 1.15, 0.35, "painted-area-top");
     }
+}
+
+/// The sandō of `a_wide_japanese_village`, turning sharply at its third
+/// point.
+const WIDE_SANDO: [[i32; 2]; 4] = [[200, 290], [150, 350], [120, 410], [175, 420]];
+
+/// A Japanese village not built yet, its Area painted wide, as the user
+/// did: round its temple forecourt, then down to a large lobe to the
+/// south-west, a sandō drawn through the lobe.
+fn a_wide_japanese_village() -> (Harness<'static, MassifApp>, massif_core::settlements::Id) {
+    builtin_packs_dir();
+    let mut h = app(Tool::Structure);
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some() {
+        h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    }
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Plains, relief: 100.0, seed: 3, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+    }
+    h.run_steps(4);
+    new_village_of(&mut h, "Japanese");
+    zoom(&mut h, 0.9, [200.0, 310.0]);
+    h.run_steps(3);
+    click(&mut h, 250.0, 240.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    h.state_mut().tools.settle.step = Some(massif_structures::village::layout::AREA.into());
+    h.state_mut().tools.settle.zone_radius = 40.0;
+    for (a, b) in [((210.0, 230.0), (290.0, 250.0)), ((250.0, 250.0), (170.0, 330.0)), ((170.0, 330.0), (120.0, 400.0)), ((140.0, 360.0), (190.0, 400.0))] {
+        let (pa, pb) = (screen_of(&h, a.0, a.1), screen_of(&h, b.0, b.1));
+        drag_screen(&mut h, pa, pb, None);
+    }
+    let app = h.state_mut();
+    let mut s = (*app.doc.dimension().settlements).clone();
+    s.village_mut(vid).unwrap().marks.push(massif_core::settlements::Mark { step: "main_road".into(), shape: massif_core::settlements::Shape::Line(WIDE_SANDO.to_vec()) });
+    crate::settlements_ui::commit(&mut app.doc, "Draw the sandō", s);
+    (h, vid)
+}
+
+/// Village `vid` built with its Curves at `curves`.
+fn build_with_curves(h: &mut Harness<'_, MassifApp>, vid: massif_core::settlements::Id, curves: f32) {
+    {
+        let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        s.village_mut(vid).unwrap().settings.curves = Some(curves);
+        crate::settlements_ui::commit(&mut app.doc, "Curves", s);
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(h, 240);
+}
+
+/// A Japanese village whose Area is painted wide, as the user did: round
+/// its temple forecourt and in a large lobe to the south-west, a sandō
+/// drawn by hand through the lobe. It grows over the whole Area, denser
+/// near the forecourt: houses in the lobe too, along its sandō, none out
+/// of the Area. With MASSIF_SNAPSHOT_DIR, the map with the Area and a
+/// textured view (`area-fill-map`, `area-fill-3d`).
+#[test]
+fn a_village_fills_its_whole_painted_area() {
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    let sando = WIDE_SANDO;
+    let (mut h, vid) = a_wide_japanese_village();
+    build_with_curves(&mut h, vid, 0.5);
+    let s = settlements(&h);
+    let outline = s.village(vid).unwrap().outline.clone();
+    let own: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid)).collect();
+    let centre = |b: &massif_core::settlements::Building| b.footprint().centre();
+    let lobe = own.iter().filter(|b| { let c = centre(b); c[0] < 195.0 && c[1] > 330.0 }).count();
+    let far = own.iter().map(|b| { let c = centre(b); ((c[0] - 250.0).powi(2) + (c[1] - 240.0).powi(2)).sqrt() }).fold(0.0, f64::max);
+    let near_sando = own.iter().filter(|b| { let c = centre(b); c[1] > 330.0 && sando.windows(2).any(|w| seg_dist([c[0], c[1]], w[0], w[1]) < 16.0) }).count();
+    let out = own.iter().filter(|b| { let f = b.footprint(); [[f.min[0], f.min[1]], [f.max[0], f.max[1]], [f.min[0], f.max[1]], [f.max[0], f.min[1]]].iter().any(|c| !massif_core::settlements::inside(&outline, c[0] as f64 + 0.5, c[1] as f64 + 0.5)) }).count();
+    eprintln!("{} buildings, {lobe} in the lobe, {near_sando} by its sandō, the farthest {far:.0} blocks from the forecourt, {out} out of the Area", own.len());
+    let (n, ok) = (own.len(), out == 0 && lobe >= 6 && near_sando >= 3 && far > 140.0);
+    // Its Area painted further once built: the panel says it is to build
+    // again (it was not, its steps not being compared).
+    assert!(!settlements(&h).village(vid).unwrap().to_rebuild());
+    let (pa, pb) = (screen_of(&h, 300.0, 230.0), screen_of(&h, 330.0, 230.0));
+    drag_screen(&mut h, pa, pb, None);
+    assert!(settlements(&h).village(vid).unwrap().to_rebuild(), "painted otherwise since it was built");
+    if shots {
+        h.state_mut().tools.select(Tool::Selection);
+        h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
+        for m in h.state_mut().maps.values_mut() {
+            m.mode = crate::map_render::MapMode::TrueColour;
+        }
+        h.run_steps(6);
+        save(&mut h, "area-fill-map");
+        h.state_mut().tools.settle.selected.clear();
+        let y = own.first().map_or(64, |b| b.origin[1]) as f64;
+        shot3d(&mut h, [205.0, y, 320.0], 230.0, 1.05, 0.35, "area-fill-3d");
+    }
+    assert!(ok, "{n} buildings, {lobe} in the lobe, {near_sando} by its sandō, the farthest {far:.0}, {out} out");
+}
+
+/// The sandō of a village, drawn with a sharp corner, at Curves 0, at a new
+/// village's 50 % and at 100 %: its corner is road at 0 and further from it
+/// the higher they are, the map shows it where it is built, a click on its
+/// bend picks it, houses stand along the bend and none on it. A village
+/// saved before Curves has none. With MASSIF_SNAPSHOT_DIR, each from above,
+/// wide and near the bend (`curves-<n>-map`, `-wide`, `-near`).
+#[test]
+fn the_corners_of_a_village_s_sando_round_by_its_curves() {
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    let old: massif_core::settlements::Settings = serde_json::from_str("{\"density\":0.6}").unwrap();
+    assert_eq!(old.curves, None, "a village saved before: as drawn");
+    let (mut h, vid) = a_wide_japanese_village();
+    assert_eq!(settlements(&h).village(vid).unwrap().settings.curves, Some(0.5), "a new village's Curves");
+    // Its panel shows them among its settings.
+    h.state_mut().tools.select(Tool::Selection);
+    h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
+    h.run_steps(3);
+    h.get_by_label("Curves").scroll_to_me();
+    h.run_steps(30);
+    if shots {
+        save(&mut h, "curves-panel");
+    }
+    h.state_mut().tools.settle.selected.clear();
+    let k = settlements(&h).village(vid).unwrap().marks.iter().position(|m| m.step == "main_road").expect("drawn");
+    let layout = crate::settlements_ui::layout_in(&h.state().tools, settlements(&h).village(vid).unwrap().pack.as_deref().unwrap()).unwrap();
+    let corner = WIDE_SANDO[2];
+    let away = |p: [f64; 2]| (p[0] - corner[0] as f64).hypot(p[1] - corner[1] as f64);
+    let mut off = Vec::new();
+    for curves in [0.0f32, 0.5, 1.0] {
+        build_with_curves(&mut h, vid, curves);
+        let s = settlements(&h);
+        // Its paving (gravel, and stone of several kinds, slabs where the
+        // land steps down), and the line shown round the corner.
+        let st = structure_of(&h, vid).expect("built");
+        let paved: Vec<bool> = st.palette.iter().map(|p| ["gravel", "stone", "andesite"].iter().any(|n| p.contains(n))).collect();
+        let road: Vec<[f64; 2]> = st.tops().into_iter().filter(|(_, (_, k))| paved[*k as usize]).map(|((x, z), _)| [x as f64, z as f64]).collect();
+        let line: Vec<[f64; 2]> = crate::layout_ui::shown_roads(s.village(vid).unwrap(), &layout).remove(&k).unwrap().iter().map(|p| [p[0] as f64, p[1] as f64]).collect();
+        let bend = line.iter().copied().min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap();
+        let shown = away(bend);
+        let near: Vec<[f64; 2]> = line.windows(2).flat_map(|w| (0..=8).map(|t| [w[0][0] + (w[1][0] - w[0][0]) * t as f64 / 8.0, w[0][1] + (w[1][1] - w[0][1]) * t as f64 / 8.0]).collect::<Vec<_>>()).filter(|p| away(*p) < 40.0).collect();
+        let to_line = |p: [f64; 2]| near.iter().map(|q| (q[0] - p[0]).hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min);
+        let laid = near.iter().filter(|p| road.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) <= 1.0)).count() as f64 / near.len() as f64;
+        // The buildings by the bend, and those the road would run into.
+        let own: Vec<_> = s.buildings.iter().filter(|b| b.village == Some(vid)).map(|b| b.footprint()).collect();
+        let by = own.iter().filter(|f| to_line(f.centre()) < 20.0).count();
+        let on = own.iter().filter(|f| near.iter().any(|p| p[0] >= f.min[0] as f64 && p[0] <= f.max[0] as f64 && p[1] >= f.min[1] as f64 && p[1] <= f.max[1] as f64)).count();
+        let picked = crate::layout_ui::mark_at(s.village(vid).unwrap(), Some(&layout), [bend[0] + 0.5, bend[1] + 0.5], 3.0);
+        eprintln!("Curves {:.0} %: the sandō {shown:.1} blocks from its corner, paved along {:.0} % of the line shown, {by} buildings by its bend, {on} on it, {} in all", curves * 100.0, laid * 100.0, own.len());
+        off.push((shown, laid, by, on, picked));
+        if shots {
+            h.state_mut().tools.select(Tool::Selection);
+            h.state_mut().tools.settle.selected.clear();
+            h.state_mut().tools.settle.mark = Some((vid, k));
+            for m in h.state_mut().maps.values_mut() {
+                m.mode = crate::map_render::MapMode::TrueColour;
+            }
+            h.event(egui::Event::PointerGone);
+            h.run_steps(6);
+            save(&mut h, &format!("curves-{:.0}-map", curves * 100.0));
+            h.state_mut().tools.settle.mark = None;
+        }
+    }
+    for (n, curves) in [0.0f32, 0.0, 0.5, 1.0].into_iter().enumerate().filter(|_| shots) {
+        build_with_curves(&mut h, vid, curves);
+        let y = settlements(&h).buildings.iter().find(|b| b.village == Some(vid)).map_or(64, |b| b.origin[1]) as f64;
+        shot3d(&mut h, [150.0, y, 392.0], 105.0, 0.85, 0.35, &format!("curves-{:.0}-near", curves * 100.0));
+        // (The first is taken again: the 3D view opens in its own mode.)
+        if n > 0 {
+            shot3d(&mut h, [205.0, y, 320.0], 230.0, 1.05, 0.35, &format!("curves-{:.0}-wide", curves * 100.0));
+        }
+    }
+    assert!(off.iter().all(|o| o.1 >= 0.95 && o.4 == Some(k)), "built where it is shown, and picked by a click there: {off:?}");
+    assert!(off.iter().all(|o| o.2 >= 3 && o.3 == 0), "houses along the bend, none on it: {off:?}");
+    assert!(off[0].0 < 1.0 && off[1].0 >= 4.0 && off[2].0 >= off[1].0 + 3.0, "its corner as drawn at 0, rounded at 50 %, more at 100 %: {off:?}");
+}
+
+/// A Medieval village of houses of cells grown round its rallying point,
+/// built: its id.
+fn a_built_medieval_village(h: &mut Harness<'_, MassifApp>) -> massif_core::settlements::Id {
+    builtin_packs_dir();
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    h.run_steps(4);
+    new_village_of(h, "Medieval");
+    zoom(h, 1.6, [230.0, 250.0]);
+    h.run_steps(3);
+    click(h, 230.0, 250.0);
+    h.run_steps(3);
+    let vid = settlements(h).villages[0].id;
+    {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(h, 240);
+    vid
+}
+
+/// Built again, a village takes back the houses of cells it built but
+/// those changed by hand: one of another type, one of another wealth and
+/// one of another seed stay as they are.
+#[test]
+fn houses_of_a_village_changed_by_hand_are_kept_when_it_is_built_again() {
+    let mut h = app(Tool::Structure);
+    let vid = a_built_medieval_village(&mut h);
+    let s = settlements(&h);
+    let houses: Vec<massif_core::settlements::Id> = s.buildings.iter().filter(|b| b.village == Some(vid) && b.model.is_none() && b.params.contains_key("pack house")).map(|b| b.id).collect();
+    assert!(houses.len() >= 6, "{} houses of cells", houses.len());
+    let (retyped, richer, reseeded, left) = (houses[0], houses[1], houses[2], houses[3]);
+    {
+        let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        let b = s.building_mut(retyped).unwrap();
+        b.cells = crate::settlements_ui::style_cells("Tower", 1, 1, 1);
+        let w = s.building(richer).unwrap().params.get("wealth").copied().unwrap_or(2.0);
+        s.building_mut(richer).unwrap().params.insert("wealth".into(), if w >= 3.0 { 1.0 } else { 3.0 });
+        s.building_mut(reseeded).unwrap().seed ^= 0x5eed;
+        crate::settlements_ui::commit(&mut app.doc, "by hand", s);
+    }
+    let changed: Vec<massif_core::settlements::Building> = [retyped, richer, reseeded].iter().map(|id| settlements(&h).building(*id).cloned().unwrap()).collect();
+    assert!(changed.iter().all(|b| !b.params.contains_key("pack house")), "houses of their own");
+    assert!(settlements(&h).building(left).unwrap().params.contains_key("pack house"), "the others still the village's");
+    {
+        let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        s.village_mut(vid).unwrap().seed = 41;
+        crate::settlements_ui::commit(&mut app.doc, "seed", s);
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 240);
+    let s = settlements(&h);
+    for b in &changed {
+        assert_eq!(s.building(b.id), Some(b), "kept as it was changed");
+    }
+    assert!(s.building(left).is_none(), "the others built again");
+}
+
+/// A path of the Path tool in the style `id` between two points, laid on
+/// the map: its structure's number (0: none).
+fn a_path(h: &mut Harness<'_, MassifApp>, id: &str, points: [(f32, f32); 2]) -> u32 {
+    use massif_core::path::{CurveKind, PathPoint, PathSpec, plan_path, style};
+    let doc = &mut h.state_mut().doc;
+    let spec = PathSpec { style: style(id).unwrap().resolved(&|b| crate::path_draft::has_block(None, b)), width: 3.0, curve: CurveKind::Smooth, edges: 0.5, decoration: 1.0, lamps: 16, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.4, seed: 7 };
+    let plan = plan_path(&doc.world, doc.dim, &points.map(PathPoint::new), &spec);
+    doc.history.begin("Path", doc.dim);
+    let laid = crate::path_draft::lay(&mut doc.history, &mut doc.world, doc.dim, &plan, &spec, None);
+    doc.commit();
+    h.run_steps(2);
+    laid.id
+}
+
+/// The paths of the Path tool across a village stay as they lie each time
+/// it is built: the one it is built over, and one laid through it since.
+/// Their blocks do not change, nor the land under them; nothing of the
+/// village nor of its houses takes their place; and its own roads come out
+/// on the first.
+#[test]
+fn a_village_built_again_keeps_the_paths_across_it() {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+    // A path, and the height of the land in each of its columns.
+    type Lain = (Arc<massif_core::structures::Structure>, HashMap<(i32, i32), f32>);
+    let lie = |h: &Harness<'_, MassifApp>, id: u32| -> Lain {
+        let dim = h.state().doc.dimension();
+        let path = dim.structures.iter().find(|s| s.id == id).expect("the path").clone();
+        let way = path.way.iter().flat_map(|&[x, z, n]| (x..x + n).map(move |x| (x, z)));
+        let land = path.tops().into_keys().chain(way).filter_map(|c| massif_core::ops::height_at(dim, 0, c.0, c.1, massif_core::ops::Surface::Top).map(|y| (c, y))).collect();
+        (path, land)
+    };
+    let check = |h: &Harness<'_, MassifApp>, was: &Lain, when: &str| {
+        let (path, land) = lie(h, was.0.id);
+        assert!(path.sections == was.0.sections && path.palette == was.0.palette && path.way == was.0.way, "{when}: the path's blocks");
+        assert!(land == was.1, "{when}: the land under the path");
+        let tops = path.tops();
+        for st in h.state().doc.dimension().structures.iter().filter(|s| !s.is_path()) {
+            let house = matches!(st.owner, Some(Item::Building(_)));
+            for sec in &st.sections {
+                for &(i, k) in &sec.blocks {
+                    let [x, y, z] = sec.block(i);
+                    let Some(ground) = land.get(&(x, z)) else { continue };
+                    let top = tops.get(&(x, z)).map_or((ground + 0.5).floor() as i32 - 1, |t| t.0);
+                    assert!(!house && y > top + 3, "{when}: {} of {} at {x}, {y}, {z}, on a path", st.palette[k as usize], st.name);
+                }
+            }
+        }
+    };
+    let mut h = app(Tool::Structure);
+    let first = a_path(&mut h, "town", [(110.0, 222.0), (350.0, 234.0)]);
+    let lain = lie(&h, first);
+    let vid = a_built_medieval_village(&mut h);
+    check(&h, &lain, "built over it");
+    // It lies along it, and its roads come out on it.
+    let st = structure_of(&h, vid).expect("built");
+    let street: Vec<bool> = st.palette.iter().map(|p| massif_core::settlements::street_kind(p) == 1).collect();
+    let way: HashSet<(i32, i32)> = lain.0.way.iter().flat_map(|&[x, z, n]| (x..x + n).map(move |x| (x, z))).collect();
+    let near = |c: (i32, i32), r: i32| (-r..=r).any(|dz| (-r..=r).any(|dx| way.contains(&(c.0 + dx, c.1 + dz))));
+    let tops = st.tops();
+    let along = tops.keys().filter(|c| near(**c, 4)).count();
+    let meet = tops.iter().filter(|(c, t)| street[t.1 as usize] && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|d| way.contains(&(c.0 + d.0, c.1 + d.1)))).count();
+    eprintln!("{along} columns of the village within 4 blocks of the path, {meet} of its roads against it");
+    assert!(along > 100 && meet > 0, "{along} columns of the village along the path, {meet} of its roads against it");
+    // Another through the village as it stands, then the village again.
+    let second = a_path(&mut h, "country", [(206.0, 150.0), (214.0, 350.0)]);
+    let lain = [lie(&h, first), lie(&h, second)];
+    for when in ["built again", "built once more"] {
+        let before = built_of(&h, vid);
+        {
+            let app = h.state_mut();
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        }
+        h.run_steps(2);
+        settle_jobs(&mut h, 240);
+        let now = built_of(&h, vid);
+        assert!(!now.is_empty() && !now.iter().any(|s| before.iter().any(|b| Arc::ptr_eq(s, b))), "{when}: not built");
+        for p in &lain {
+            check(&h, p, when);
+        }
+        let houses = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid)).count();
+        assert!(houses >= 6, "{when}: {houses} houses");
+    }
+}
+
+/// Two villages of the test pack side by side, the first twice as wide as
+/// deep, built (both asked for at once, built in turn): the harness, the
+/// pack's folder and their ids.
+fn two_built_villages(name: &str) -> (Harness<'static, MassifApp>, std::path::PathBuf, Vec<massif_core::settlements::Id>) {
+    let dir = std::env::temp_dir().join(format!("massif-village-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    massif_structures::village::testpack::write_pack(&dir).unwrap();
+    let mut h = app(Tool::VillagePlan);
+    h.state_mut().tools.settle.village_pack = format!("folder:{}", dir.display());
+    drag(&mut h, (100.0, 100.0), (280.0, 190.0));
+    drag(&mut h, (320.0, 100.0), (440.0, 220.0));
+    let ids: Vec<massif_core::settlements::Id> = settlements(&h).villages.iter().map(|v| v.id).collect();
+    assert_eq!(ids.len(), 2);
+    {
+        let app = h.state_mut();
+        for &v in &ids {
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, v);
+        }
+        assert_eq!(app.tools.village.rt.queued(), ids.iter().map(|v| Some(*v)).collect::<Vec<_>>(), "both asked for, in turn");
+    }
+    settle_jobs(&mut h, 240);
+    (h, dir, ids)
+}
+
+/// The structure village `v` built, if any.
+fn structure_of(h: &Harness<'_, MassifApp>, v: massif_core::settlements::Id) -> Option<massif_core::structures::Structure> {
+    h.state().doc.dimension().structures.iter().find(|st| st.owner == Some(Item::Village(v))).map(|st| (**st).clone())
+}
+
+/// Each of villages `ids` built again (its structure no longer `first`)
+/// inside its outline as it now is.
+fn built_again_where_they_are(h: &Harness<'_, MassifApp>, ids: &[massif_core::settlements::Id], first: &[u32]) {
+    let s = settlements(h);
+    for (k, v) in ids.iter().enumerate() {
+        let st = structure_of(h, *v).expect("built again");
+        let inside = share_inside(&st, &s.village(*v).unwrap().outline);
+        eprintln!("village {v}: structure {} → {}, {inside:.3} inside its outline", first[k], st.id);
+        assert!(st.id != first[k] && inside > 0.97, "village {v} built again where it now is");
+    }
+}
+
+/// Two built villages moved together are both built again where they now
+/// are, in the step of the move: one step to undo.
+#[test]
+fn villages_moved_together_are_all_built_again() {
+    let (mut h, dir, ids) = two_built_villages("pair");
+    let first: Vec<u32> = ids.iter().map(|v| structure_of(&h, *v).expect("built").id).collect();
+    let steps = h.state().doc.history.undo_count();
+    {
+        let app = h.state_mut();
+        app.tools.select(Tool::Selection);
+        app.tools.settle.selected = ids.iter().map(|v| Item::Village(*v)).collect();
+        app.tools.settle.gesture = Some(crate::settlements_ui::Gesture::Move { from: [100.0, 100.0], to: [100.0, 160.0] });
+        crate::settlements_ui::release(&mut app.doc, &mut app.tools);
+    }
+    settle_jobs(&mut h, 240);
+    built_again_where_they_are(&h, &ids, &first);
+    assert_eq!(h.state().doc.history.undo_count(), steps + 1, "one step");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A village turned with R, and villages spread with the Spread button,
+/// turn and spread as with the box's handles: their outlines and steps,
+/// built again where they now are (only their houses turned or spread
+/// before, their outlines left as they were).
+#[test]
+fn villages_turned_by_key_or_spread_by_button_are_built_again() {
+    let (mut h, dir, ids) = two_built_villages("turned");
+    let outline = |h: &Harness<'_, MassifApp>, v| settlements(h).village(v).unwrap().outline.clone();
+    let wide = |o: &[[i32; 2]]| o.iter().map(|p| p[0]).max().unwrap() - o.iter().map(|p| p[0]).min().unwrap();
+    let o0 = outline(&h, ids[0]);
+    let first: Vec<u32> = ids.iter().map(|v| structure_of(&h, *v).expect("built").id).collect();
+    // R over the map, the first selected.
+    {
+        let app = h.state_mut();
+        app.tools.select(Tool::Selection);
+        app.tools.settle.selected = vec![Item::Village(ids[0])];
+    }
+    h.run_steps(2);
+    let p = screen_of(&h, 190.0, 145.0);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(2);
+    key(&mut h, egui::Key::R);
+    h.run_steps(2);
+    settle_jobs(&mut h, 240);
+    let turned = outline(&h, ids[0]);
+    eprintln!("turned with R: {} → {} blocks across", wide(&o0), wide(&turned));
+    assert!(wide(&turned) + 60 < wide(&o0), "its outline turned");
+    built_again_where_they_are(&h, &ids[..1], &first[..1]);
+    // Both, spread with the button.
+    let first: Vec<u32> = ids.iter().map(|v| structure_of(&h, *v).expect("built").id).collect();
+    let (o0, o1) = (outline(&h, ids[0]), outline(&h, ids[1]));
+    h.state_mut().tools.settle.selected = ids.iter().map(|v| Item::Village(*v)).collect();
+    h.run_steps(3);
+    h.get_by_label_contains("Spread").scroll_to_me();
+    h.run_steps(30);
+    h.get_by_label_contains("Spread").click();
+    h.run_steps(2);
+    settle_jobs(&mut h, 240);
+    for (v, o) in ids.iter().zip([&o0, &o1]) {
+        let now = outline(&h, *v);
+        eprintln!("village {v}: {} → {} blocks across", wide(o), wide(&now));
+        assert!(wide(&now) > wide(o) + 10, "its outline spread");
+    }
+    built_again_where_they_are(&h, &ids, &first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The rallying point of a built village moved with the Selection tool
+/// takes its outline with it, and the village is built again round it
+/// there (its outline stayed where it was); that of a locked village does
+/// not move.
+#[test]
+fn a_rallying_point_moved_takes_its_village_s_outline_with_it() {
+    let mut h = app(Tool::Structure);
+    let vid = a_built_medieval_village(&mut h);
+    let k = settlements(&h).village(vid).unwrap().marks.iter().position(|m| m.step == "square").unwrap();
+    let point = |h: &Harness<'_, MassifApp>| match settlements(h).village(vid).unwrap().marks[k].shape {
+        massif_core::settlements::Shape::Point(q) => q,
+        _ => unreachable!(),
+    };
+    let at = point(&h);
+    let first = structure_of(&h, vid).expect("built").id;
+    let mv = |h: &mut Harness<'_, MassifApp>| {
+        let app = h.state_mut();
+        app.tools.select(Tool::Selection);
+        // (Picked alone, as a click on it picks it.)
+        app.tools.settle.selected.clear();
+        app.tools.settle.mark = Some((vid, k));
+        app.tools.settle.gesture = Some(crate::settlements_ui::Gesture::Move { from: [at[0] as f64 + 0.5, at[1] as f64 + 0.5], to: [at[0] as f64 + 120.5, at[1] as f64 + 0.5] });
+        crate::settlements_ui::release(&mut app.doc, &mut app.tools);
+    };
+    mv(&mut h);
+    settle_jobs(&mut h, 240);
+    let now = point(&h);
+    assert_eq!(now, [at[0] + 120, at[1]], "moved");
+    let outline = settlements(&h).village(vid).unwrap().outline.clone();
+    let (x0, x1) = (outline.iter().map(|p| p[0]).min().unwrap(), outline.iter().map(|p| p[0]).max().unwrap());
+    eprintln!("rallying point at {now:?}, outline from x {x0} to {x1}");
+    assert!(massif_core::settlements::inside(&outline, now[0] as f64 + 0.5, now[1] as f64 + 0.5) && ((x0 + x1) / 2 - now[0]).abs() <= 2, "its outline round it");
+    let st = structure_of(&h, vid).expect("built again");
+    assert!(st.id != first && share_inside(&st, &outline) > 0.97, "built again there");
+    // Locked, it stays.
+    {
+        let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        s.village_mut(vid).unwrap().locked = true;
+        crate::settlements_ui::commit(&mut app.doc, "Lock", s);
+    }
+    let at = point(&h);
+    mv(&mut h);
+    assert_eq!(point(&h), at, "a locked village's rallying point stays");
+}
+
+/// The Building Designer applied after its village was built again under
+/// it (its house gone, another built in its place) lays the design where
+/// the house stood, a house of the user's in place of the village's, kept
+/// when the village is built again (the work was lost, the window closed
+/// with nothing said).
+#[test]
+fn a_design_applied_after_its_village_was_built_again_is_laid_where_its_house_stood() {
+    let mut h = app(Tool::Structure);
+    let vid = a_built_medieval_village(&mut h);
+    let house = settlements(&h).buildings.iter().find(|b| b.village == Some(vid) && b.model.is_none() && b.params.contains_key("pack house")).cloned().unwrap();
+    let mut d = crate::settlements_ui::Designer::new(house.clone());
+    d.building.seed ^= 0xd5;
+    let rebuild = |h: &mut Harness<'_, MassifApp>| {
+        {
+            let app = h.state_mut();
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        }
+        h.run_steps(2);
+        settle_jobs(h, 240);
+    };
+    rebuild(&mut h);
+    assert!(settlements(&h).building(house.id).is_none(), "its house built anew");
+    let said = crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d).expect("applied");
+    eprintln!("{said:?}");
+    let s = settlements(&h);
+    let laid = s.buildings.iter().find(|b| b.seed == d.building.seed).cloned().expect("the design laid");
+    assert_eq!((laid.cells.clone(), [laid.origin[0], laid.origin[2]]), (d.building.cells.clone(), [house.origin[0], house.origin[2]]), "where it stood");
+    assert!(laid.moved && !laid.params.contains_key("pack house") && s.clash(laid.id).is_none(), "the user's, alone there");
+    rebuild(&mut h);
+    assert_eq!(settlements(&h).building(laid.id).map(|b| b.seed), Some(d.building.seed), "kept when its village is built again");
+}
+
+/// The distance from `p` to the segment `a`–`b`.
+fn seg_dist(p: [f64; 2], a: [i32; 2], b: [i32; 2]) -> f64 {
+    let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz).max(1e-9)).clamp(0.0, 1.0);
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dz)
 }
 
 /// Village `vid`'s buildings as the export lays them, over land Populate
@@ -1831,7 +2342,7 @@ fn village_controls_round_trip_and_move_a_single_point() {
     assert_eq!(v.marks.len(), 1);
     assert_ne!(v.marks, first);
     let mut s = settlements(&h);
-    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), gardens: Some(false), houses: None };
+    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), curves: Some(0.25), gardens: Some(false), fields: Some(0.3), houses: None };
     let text = serde_json::to_string(&s).unwrap();
     let again: massif_core::settlements::Settlements = serde_json::from_str(&text).unwrap();
     assert_eq!(s, again);
@@ -1839,7 +2350,8 @@ fn village_controls_round_trip_and_move_a_single_point() {
     h.run_steps(3);
     save(&mut h, "village-manual");
     h.state_mut().doc.undo();
-    assert!(settlements(&h).villages[0].settings.is_default());
+    // (A new village's own: its Curves alone.)
+    assert_eq!(settlements(&h).villages[0].settings, massif_core::settlements::Settings { curves: Some(0.5), ..Default::default() });
     h.get_by_label_contains("Place a structure").click();
     h.run_steps(3);
     assert!(!crate::settlements_ui::laying(&h.state().tools));
@@ -1863,7 +2375,7 @@ fn the_building_designer_grows_round_its_rooms() {
         let mut d = crate::settlements_ui::Designer::new(b.clone());
         d.building.cells.push(Cell { at: [-1, 0, 0], kind: CellKind::Room });
         d.building.cells.push(Cell { at: [0, 0, -1], kind: CellKind::Room });
-        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d);
+        crate::settlements_ui::apply_designer(&mut h.state_mut().doc, &d).unwrap();
         let new = settlements(&h).buildings[0].clone();
         assert_eq!(new.to_world(4, 4), b.to_world(0, 0));
     }
@@ -2963,9 +3475,9 @@ fn shot3d(h: &mut Harness<'_, MassifApp>, target: [f64; 3], distance: f32, pitch
 
 /// A Medieval village built on the Alpine range sample over a forest
 /// painted under it, as the user did: the forest opens round the village
-/// (no tree in its bounds, fewer at its edge), the church and the town
-/// hall reach the square. With MASSIF_SNAPSHOT_DIR, textured views:
-/// `forest-*`.
+/// (no tree among its houses, its gardens and its fields, fewer at their
+/// edge), the church and the town hall reach the square. With
+/// MASSIF_SNAPSHOT_DIR, textured views: `forest-*`.
 #[test]
 fn an_alpine_village_in_a_forest() {
     if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {

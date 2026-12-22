@@ -1816,7 +1816,20 @@ pub fn load_with_mods(path: &Path, version: &str, mods: &[PathBuf]) -> Result<Ca
     // The textures the blocks show (block textures, and the items a few
     // blocks are drawn with), with water, lava and the sky's, decoded in
     // parallel.
-    let mut needed: Vec<&str> = blocks.iter().flat_map(|b| [&b.top, &b.side, &b.bottom]).flatten().map(String::as_str).collect();
+    // (A crop's later ages, a tall plant's upper half and wet farmland with
+    // them, which the first model does not name.)
+    let later: Vec<String> = blocks
+        .iter()
+        .flat_map(|b| [&b.top, &b.side])
+        .flatten()
+        .flat_map(|k| match (k.strip_suffix("_stage0"), k.strip_suffix("_bottom")) {
+            (Some(stem), _) => (1..8).map(|n| format!("{stem}_stage{n}")).collect(),
+            (_, Some(stem)) => vec![format!("{stem}_top")],
+            _ if k == "block/farmland" => vec!["block/farmland_moist".to_owned()],
+            _ => Vec::new(),
+        })
+        .collect();
+    let mut needed: Vec<&str> = blocks.iter().flat_map(|b| [&b.top, &b.side, &b.bottom]).flatten().chain(&later).map(String::as_str).collect();
     needed.extend(["block/water_still", "block/lava_still", "environment/clouds", "environment/sun"]);
     needed.sort_unstable();
     needed.dedup();

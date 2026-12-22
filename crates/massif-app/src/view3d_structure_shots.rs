@@ -203,6 +203,8 @@ fn shapes_house(dim: &massif_core::Dimension, x0: i32, z0: i32) -> massif_core::
         recipe: None,
         ground: Vec::new(),
         owner: None,
+        wild: Vec::new(),
+        way: Vec::new(),
     };
     st.finish();
     st

@@ -114,10 +114,10 @@ pub struct SettleState {
     /// A building to open in the Building Designer.
     #[serde(skip)]
     pub open_designer: Option<Id>,
-    /// A village moved, grown or turned, being built again, and the step
-    /// of that gesture, which the building joins.
+    /// The villages moved, grown or turned, being built again, and the
+    /// step of that gesture, which each one's building joins.
     #[serde(skip)]
-    pub join: Option<(Id, u64)>,
+    pub join: Vec<(Id, u64)>,
     /// The building the Building Designer is open on (set by the app).
     #[serde(skip)]
     pub designing: Option<Id>,
@@ -191,7 +191,7 @@ impl Default for SettleState {
             clipboard: Default::default(),
             structure_clip: None,
             open_designer: None,
-            join: None,
+            join: Vec::new(),
             designing: None,
             step: None,
             line: Vec::new(),
@@ -234,10 +234,18 @@ pub fn laying_village(doc: &Document, tools: &ToolState) -> Option<Id> {
     (doc.dimension().settlements.village(vid)?.pack.as_deref() == Some(tools.settle.village_pack.as_str())).then_some(vid)
 }
 
+/// How much a new village's roads drawn are rounded at their corners (its
+/// Curves); one saved before has none, its roads as drawn.
+const CURVES: f32 = 0.5;
+
+/// How much of the open land round its houses a village works, unless its
+/// Fields say otherwise.
+const FIELDS: f32 = 0.8;
+
 /// A village of the pack picked, not drawn yet: what the steps are
 /// checked against before the first is drawn.
 fn blank_village(tools: &ToolState) -> Village {
-    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None }
+    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { curves: Some(CURVES), ..Default::default() }, built_with: None, built_marks: None }
 }
 
 /// The village laid out, made in `s` if there is none yet (selected).
@@ -363,13 +371,22 @@ pub fn commit(doc: &mut Document, label: &str, s: Settlements) -> bool {
         return false;
     }
     // A building its village built, moved or turned by hand (not with its
-    // village), is kept where it is when the village is built again.
+    // village), is kept where it is when the village is built again; a
+    // house of cells whose type, wealth, seed or rooms are changed by hand
+    // is a house of its own, kept as it is.
     let mut s = s;
     let before = &doc.dimension().settlements;
     let still: Vec<Id> = s.villages.iter().filter(|v| before.village(v.id).is_some_and(|b| b.outline == v.outline)).map(|v| v.id).collect();
-    for b in s.buildings.iter_mut().filter(|b| b.of_pack() && !b.moved && b.village.is_some_and(|v| still.contains(&v))) {
-        if before.building(b.id).is_some_and(|o| o.origin != b.origin || o.turns != b.turns) {
+    fn own(b: &Building) -> Vec<(&String, &f32)> {
+        b.params.iter().filter(|(k, _)| k.as_str() != "pack house").collect()
+    }
+    for b in s.buildings.iter_mut().filter(|b| b.of_pack() && b.village.is_some_and(|v| still.contains(&v))) {
+        let Some(o) = before.building(b.id) else { continue };
+        if !b.moved && (o.origin != b.origin || o.turns != b.turns) {
             b.moved = true;
+        }
+        if b.model.is_none() && (o.cells != b.cells || o.cell != b.cell || o.seed != b.seed || o.source != b.source || own(o) != own(b)) {
+            b.params.remove("pack house");
         }
     }
     let dim = doc.dim;
@@ -513,7 +530,7 @@ pub fn press(doc: &mut Document, tools: &mut ToolState, at: (f64, f64), pointer:
             }
             if !piece && !shift {
                 // A road, wall, square or gate drawn for a village's steps.
-                let marked = s.villages.iter().filter(|_| !only_buildings).find_map(|v| (0..v.marks.len()).find(|k| crate::layout_ui::nearest_mark(v, *k, p, 3.0)).map(|k| (v.id, k)));
+                let marked = s.villages.iter().filter(|_| !only_buildings).find_map(|v| crate::layout_ui::mark_at(v, v.pack.as_deref().and_then(|p| layout_in(tools, p)).as_ref(), p, 3.0).map(|k| (v.id, k)));
                 if let Some(m) = marked {
                     tools.settle.selected.clear();
                     tools.settle.mark = Some(m);
@@ -690,7 +707,7 @@ fn layout_press(doc: &mut Document, tools: &mut ToolState, mut s: Settlements, v
     let p = [at.0, at.1];
     let v = vid.and_then(|vid| s.village(vid).cloned()).unwrap_or_else(|| blank_village(tools));
     let delete_near = |doc: &mut Document, mut s: Settlements| -> Feedback {
-        let k = crate::layout_ui::nearest(&v, &step.id, p, 6.0)?;
+        let k = crate::layout_ui::nearest(&v, layout, &step.id, p, 6.0)?;
         let v = s.village_mut(vid?)?;
         v.marks.remove(k);
         fit_outline(v, layout.reach);
@@ -835,31 +852,17 @@ pub fn transformed(doc: &Document, tools: &ToolState) -> Option<Settlements> {
             let (dx, dz) = ((to[0] - from[0]).round() as i32, (to[1] - from[1]).round() as i32);
             let movable: Vec<Item> = sel.iter().copied().filter(|i| !s.is_locked(*i)).collect();
             s.translate_with(&movable, dx, dz, |x, z| Some(ground(doc, x, z)));
-            // A step drawn for a village (its rallying point, a road), moved.
+            // A step drawn for a village (its rallying point, a road), moved
+            // (not that of a village locked).
             if let Some((vid, k)) = tools.settle.mark
+                && !s.is_locked(Item::Village(vid))
                 && let Some(m) = s.village_mut(vid).and_then(|v| v.marks.get_mut(k))
             {
                 shift_mark(m, dx, dz);
             }
         }
-        // A village selected: its outline and steps, built again on
-        // release; buildings alone otherwise.
-        Gesture::Spread { from, now, .. } => {
-            let f = (now / from).clamp(0.25, 4.0);
-            for v in villages_of(sel).into_iter().filter(|v| !s.is_locked(Item::Village(*v))).collect::<Vec<_>>() {
-                s.scale_village(v, f);
-            }
-            let alone: Vec<Item> = sel.iter().copied().filter(|i| !matches!(i, Item::Village(_))).collect();
-            s.spread(&buildings_of(&s, &alone), f);
-        }
-        Gesture::Rotate { from, now, .. } => {
-            let turns = quarter_turns(*from, *now);
-            for v in villages_of(sel).into_iter().filter(|v| !s.is_locked(Item::Village(*v))).collect::<Vec<_>>() {
-                s.turn_village(v, turns);
-            }
-            let alone: Vec<Item> = sel.iter().copied().filter(|i| !matches!(i, Item::Village(_))).collect();
-            s.rotate(&buildings_of(&s, &alone), turns);
-        }
+        Gesture::Spread { from, now, .. } => turn_and_spread(&mut s, sel, 0, (now / from).clamp(0.25, 4.0)),
+        Gesture::Rotate { from, now, .. } => turn_and_spread(&mut s, sel, quarter_turns(*from, *now), 1.0),
         _ => return None,
     }
     // Moved buildings sit on the land where they land, their foundation
@@ -872,6 +875,50 @@ pub fn transformed(doc: &Document, tools: &ToolState) -> Option<Settlements> {
         }
     }
     Some(s)
+}
+
+/// The selection `sel` turned `turns` quarters about its centre and spread
+/// from it by `f` (1: as it is), by the box's handles, a key or a button
+/// alike: a village selected, its outline, steps and buildings (built
+/// again where it now is, see `commit_moved`); buildings alone otherwise.
+fn turn_and_spread(s: &mut Settlements, sel: &[Item], turns: u8, f: f64) {
+    let villages: Vec<Id> = villages_of(sel).into_iter().filter(|v| !s.is_locked(Item::Village(*v))).collect();
+    for &v in &villages {
+        if (f - 1.0).abs() > 1e-9 {
+            s.scale_village(v, f);
+        }
+        if !turns.is_multiple_of(4) {
+            s.turn_village(v, turns);
+        }
+    }
+    // (Not twice those of a village turned with it.)
+    let alone: Vec<Item> = sel.iter().copied().filter(|i| !matches!(i, Item::Village(_))).collect();
+    let ids: Vec<Id> = buildings_of(s, &alone).into_iter().filter(|id| s.building(*id).is_none_or(|b| b.village.is_none_or(|v| !villages.contains(&v)))).collect();
+    if (f - 1.0).abs() > 1e-9 {
+        s.spread(&ids, f);
+    }
+    if !turns.is_multiple_of(4) {
+        s.rotate(&ids, turns);
+    }
+}
+
+/// Make `after` the dimension's settlements, as one step to undo `label`:
+/// each village built from its pack whose outline or steps it moves is
+/// built again where it now is, its building joining that step.
+fn commit_moved(doc: &mut Document, tools: &mut ToolState, label: &str, after: Settlements) -> bool {
+    let before = doc.dimension().settlements.clone();
+    let moved: Vec<Id> = after.villages.iter().filter(|v| before.village(v.id).is_some_and(|b| b.outline != v.outline || b.marks != v.marks)).map(|v| v.id).collect();
+    let done = commit(doc, label, after);
+    for vid in moved {
+        if doc.dimension().structures.iter().any(|st| st.owner == Some(Item::Village(vid))) {
+            if let Some(step) = doc.history.last_id() {
+                tools.settle.join.retain(|(v, _)| *v != vid);
+                tools.settle.join.push((vid, step));
+            }
+            build_village(doc, tools, vid);
+        }
+    }
+    done
 }
 
 /// Mark `m` moved by `dx`, `dz` blocks.
@@ -935,7 +982,17 @@ pub fn release(doc: &mut Document, tools: &mut ToolState) -> Feedback {
             Some(tr!("{n} selected", n))
         }
         Gesture::Move { .. } | Gesture::Spread { .. } | Gesture::Rotate { .. } | Gesture::Paint { .. } => {
-            let after = after?;
+            let mut after = after?;
+            // A step of a village moved (its rallying point, a road): its
+            // outline fitted again round what is drawn, built there.
+            if matches!(gesture, Gesture::Move { .. })
+                && let Some((vid, _)) = tools.settle.mark
+            {
+                let reach = after.village(vid).and_then(|v| v.pack.clone()).and_then(|p| layout_in(tools, &p)).map_or(16, |l| l.reach);
+                if let Some(v) = after.village_mut(vid) {
+                    fit_outline(v, reach);
+                }
+            }
             let label = match gesture {
                 Gesture::Move { .. } => tr!("Move"),
                 Gesture::Spread { .. } => tr!("Spread"),
@@ -943,16 +1000,7 @@ pub fn release(doc: &mut Document, tools: &mut ToolState) -> Feedback {
             };
             // A village built from its pack and moved is built again where
             // it now is.
-            let before = doc.dimension().settlements.clone();
-            let moved: Vec<Id> = after.villages.iter().filter(|v| before.village(v.id).is_some_and(|b| b.outline != v.outline || b.marks != v.marks)).map(|v| v.id).collect();
-            let done = commit(doc, label, after);
-            for vid in moved {
-                if doc.dimension().structures.iter().any(|st| st.owner == Some(Item::Village(vid))) {
-                    tools.settle.join = doc.history.last_id().map(|step| (vid, step));
-                    build_village(doc, tools, vid);
-                }
-            }
-            done.then(|| label.to_owned())
+            commit_moved(doc, tools, label, after).then(|| label.to_owned())
         }
     }
 }
@@ -965,7 +1013,7 @@ fn new_area(doc: &mut Document, tools: &mut ToolState, s: &mut Settlements, outl
             let id = s.take_id();
             let n = s.villages.len() + 1;
             let name = format!("{} {n}", tr!("Village"));
-            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
+            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { curves: Some(CURVES), ..Default::default() }, built_with: None, built_marks: None });
             // Buildings already there join it.
             let ids: Vec<Id> = s.buildings.iter().map(|b| b.id).collect();
             for b in ids {
@@ -1082,7 +1130,10 @@ pub fn build_village(doc: &Document, tools: &mut ToolState, vid: Id) -> Feedback
     if pack == MEDIEVAL_PACK || pack == JAPANESE_PACK {
         theme_of(tools, pack);
     }
-    let plan = layout_in(tools, pack).map(|l| massif_structures::village::layout::plan(&l, &v.marks)).filter(|p| p.usable());
+    let plan = layout_in(tools, pack).map(|l| massif_structures::village::layout::plan(&l, &v.marks)).filter(|p| p.usable()).map(|mut p| {
+        p.curves = v.settings.curves.unwrap_or(0.0);
+        p
+    });
     let main = match part(tools, &v, pack, &v.outline, None, true, &holes, &kept, v.walls.as_deref(), plan) {
         Ok(p) => p,
         Err(e) => return Some(e),
@@ -1140,6 +1191,7 @@ fn part(tools: &mut ToolState, v: &Village, pack: &str, outline: &[[i32; 2]], de
             params.street_width = Some(w);
         }
         params.gardens = v.settings.gardens;
+        params.fields = v.settings.fields.unwrap_or(FIELDS);
         // Its pack's own roads (the Medieval pack's of gravel), not the
         // Structures tool's road type.
         params.road = massif_structures::village::RoadType::Theme;
@@ -1216,13 +1268,14 @@ pub struct Piece {
 }
 
 /// Take the buildings out of village `built`: their blocks each a model of
-/// its own, the village keeping its streets, props, fields and villagers.
+/// its own, the village keeping its streets, props, fields, villagers and
+/// what grows under the eaves.
 pub fn take_buildings(built: &mut massif_structures::vanilla::Built) -> Vec<Piece> {
     let s = &mut built.structure;
     let found: Vec<(String, [i32; 3], [i32; 3])> = s.pieces.iter().filter(|p| is_building(&p.template)).map(|p| (p.template.clone(), p.min, p.max)).collect();
     s.pieces.retain(|p| !is_building(&p.template));
     let boxes: Vec<([i32; 3], [i32; 3])> = found.iter().map(|f| (f.1, f.2)).collect();
-    let models = massif_core::settlements::take_models(s, &boxes);
+    let models = massif_core::settlements::take_models(s, &boxes, &built.land);
     found.into_iter().zip(models).filter(|(_, m)| !m.blocks.is_empty()).map(|((template, min, max), mut model)| {
         // The land under its middle, as the village levelled it.
         let mid = ((min[0] + max[0]) / 2, (min[2] + max[2]) / 2);
@@ -1338,6 +1391,7 @@ pub fn settle_built(s: &mut Settlements, vid: Id, district: Option<Id>, pieces: 
     if let Some(v) = s.village_mut(vid) {
         v.built = true;
         v.built_with = Some((v.settings.clone(), v.seed));
+        v.built_marks = Some(v.marks.clone());
         match district.and_then(|d| v.districts.iter_mut().find(|x| x.id == d)) {
             Some(d) => d.streets = streets,
             None => v.streets = streets,
@@ -1487,8 +1541,9 @@ pub fn keys(ctx: &egui::Context, doc: &mut Document, tools: &mut ToolState, hove
             }
             if (turn > 0 || r_key) && !tools.settle.selected.is_empty() {
                 let mut s = current(doc);
-                s.rotate(&buildings_of(&s, &tools.settle.selected), if turn > 0 { turn } else { 1 });
-                commit(doc, tr!("Turn"), s);
+                let sel = tools.settle.selected.clone();
+                turn_and_spread(&mut s, &sel, if turn > 0 { turn } else { 1 }, 1.0);
+                commit_moved(doc, tools, tr!("Turn"), s);
                 return Some(tr!("Turned a quarter").into());
             }
             if copy || cut {
@@ -1555,7 +1610,7 @@ pub fn delete(doc: &mut Document, tools: &mut ToolState) -> Feedback {
     tools.settle.selected.retain(|i| s.is_locked(*i));
     if n > 0 {
         // What the villages deleted had built goes with them, the land it
-        // levelled given back.
+        // levelled given back (but where a path stands on it).
         let gone: Vec<Id> = doc.dimension().settlements.villages.iter().filter(|v| s.village(v.id).is_none()).map(|v| v.id).collect();
         let gone_d: Vec<Id> = doc.dimension().settlements.villages.iter().flat_map(|v| &v.districts).filter(|d| s.district(d.id).is_none()).map(|d| d.id).collect();
         if *doc.dimension().settlements != s {
@@ -1568,9 +1623,7 @@ pub fn delete(doc: &mut Document, tools: &mut ToolState) -> Feedback {
                     Some(Item::District(d)) => gone_d.contains(&d),
                     _ => false,
                 }) {
-                    let ground = edit.dim().structures[k].ground.clone();
-                    massif_core::structures::restore_ground(&mut edit, &ground);
-                    edit.structures_mut().remove(k);
+                    massif_core::structures::take_away(&mut edit, k);
                 }
                 edit.set_settlements(s);
             }
@@ -1643,9 +1696,9 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
         }
         // The road, wall or point selected.
         if let Some((vid, k)) = tools.settle.mark
-            && let Some(m) = s.village(vid).and_then(|v| v.marks.get(k))
+            && let Some(v) = s.village(vid)
         {
-            crate::layout_ui::draw_selected(painter, screen, &m.shape, Palette::of(ui).accent);
+            crate::layout_ui::draw_selected(painter, screen, v, v.pack.as_deref().and_then(|p| layout_in(tools, p)).as_ref(), k, Palette::of(ui).accent);
         }
         // What the step in hand is drawing: the road or wall clicked so
         // far and on to the pointer, the zone's brush and its strokes.
@@ -1889,14 +1942,14 @@ fn medieval_pack_root() -> std::path::PathBuf {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         massif_structures::village::medieval::house_variants().hash(&mut h);
-        format!("medieval-10-{:08x}", h.finish() as u32)
+        format!("medieval-11-{:08x}", h.finish() as u32)
     });
     builtin_packs().join(name).join("Medieval")
 }
 
 /// Where the Japanese pack's folder is, written or not.
 fn japanese_pack_root() -> std::path::PathBuf {
-    builtin_packs().join("japanese-1").join("Japanese")
+    builtin_packs().join("japanese-2").join("Japanese")
 }
 
 /// The folder of Village Pack `pack` (an installed package's id, Massif's
@@ -2475,6 +2528,8 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
     }
     let mut next = s.clone();
     let mut label: Option<&str> = None;
+    // (Turned or spread: its villages built again where they now are.)
+    let mut regrow = false;
     if let [item] = sel[..] {
         match item {
             Item::Building(id) => {
@@ -2711,12 +2766,26 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
                                 label = Some(tr!("Roads"));
                             }
                         });
+                        widgets::row(ui, tr!("Curves"), |ui| {
+                            let mut c = (st.curves.unwrap_or(0.0) * 100.0).round() as i32;
+                            if ui.add(Field::new(&mut c, 0..=100).suffix(" %")).on_hover_text(tr!("Rounds the corners of the roads drawn: 0 % keeps them as drawn")).changed() {
+                                st.curves = Some(c as f32 / 100.0);
+                                label = Some(tr!("Curves"));
+                            }
+                        });
                         widgets::row(ui, tr!("Gardens"), |ui| {
                             let kinds = [None, Some(true), Some(false)];
                             let on = kinds.map(|g| g == st.gardens);
                             if let Some(k) = widgets::button_group(ui, "village gardens", &[tr!("Pack"), tr!("On"), tr!("Off")], &on) {
                                 st.gardens = kinds[k];
                                 label = Some(tr!("Gardens"));
+                            }
+                        });
+                        widgets::row(ui, tr!("Fields"), |ui| {
+                            let mut f = (st.fields.unwrap_or(FIELDS) * 100.0).round() as i32;
+                            if ui.add(Field::new(&mut f, 0..=100).suffix(" %")).on_hover_text(tr!("How much of the open land round the houses is worked")).changed() {
+                                st.fields = Some(f as f32 / 100.0);
+                                label = Some(tr!("Fields"));
                             }
                         });
                         // Houses of cells (the Building Designer's), its
@@ -2759,16 +2828,16 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
         let ids = buildings_of(&next, &sel);
         ui.horizontal_wrapped(|ui| {
             if button(ui, theme::with_icon(Icon::RotateCw, tr!("Turn"))).clicked() {
-                next.rotate(&ids, 1);
-                label = Some(tr!("Turn"));
+                turn_and_spread(&mut next, &sel, 1, 1.0);
+                (label, regrow) = (Some(tr!("Turn")), true);
             }
             if button(ui, theme::with_icon(Icon::Expand, tr!("Spread"))).on_hover_text(tr!("Further apart; the box's corners spread them by hand")).clicked() {
-                next.spread(&ids, 1.25);
-                label = Some(tr!("Spread"));
+                turn_and_spread(&mut next, &sel, 0, 1.25);
+                (label, regrow) = (Some(tr!("Spread")), true);
             }
             if button(ui, theme::with_icon(Icon::Scaling, tr!("Gather"))).clicked() {
-                next.spread(&ids, 0.8);
-                label = Some(tr!("Gather"));
+                turn_and_spread(&mut next, &sel, 0, 0.8);
+                (label, regrow) = (Some(tr!("Gather")), true);
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -2845,6 +2914,9 @@ fn selection_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) ->
             // cells, its turn) stays as it was.
             match runs_into(&s, &next) {
                 Some((a, o)) => said = Some(tr!("No room: {a} would run into {b}", a = name_of(&next, a), b = name_of(&next, o))),
+                None if regrow => {
+                    commit_moved(doc, tools, l, next);
+                }
                 None => {
                     commit(doc, l, next);
                 }
@@ -3733,24 +3805,17 @@ fn house_model(ctx: &egui::Context, b: &Building, home: [i32; 3], cat: Option<&m
     model
 }
 
-/// Put the Designer's building in place of the map's, as one step to undo.
-pub fn apply_designer(doc: &mut Document, d: &Designer) -> Feedback {
+/// Put the Designer's building in place of the map's, as one step to undo:
+/// what to say, or why the Designer stays open, its work kept.
+pub fn apply_designer(doc: &mut Document, d: &Designer) -> Result<Feedback, String> {
     let mut s = current(doc);
-    let b = s.building_mut(d.building.id)?;
-    if b.locked {
-        return Some(tr!("Locked: not changed").into());
-    }
-    let anchor=b.cells.iter().find(|c|d.building.cells.iter().any(|n|n.at==c.at)).map(|c|c.at);
-    let world=|b:&Building,at:[i32;3]|{
-        let (lo,_)=b.cell_bounds();
-        b.to_world((at[0]-lo[0])*(b.cell[0]-1),(at[2]-lo[2])*(b.cell[2]-1))
+    let Some(b) = s.building_mut(d.building.id) else {
+        return design_anew(doc, s, d);
     };
-    let mut origin=b.origin;
-    if let Some(at)=anchor {
-        let old=world(b,at);
-        let new=world(&d.building,at);
-        origin[0]+=old[0]-new[0];origin[2]+=old[1]-new[1];
+    if b.locked {
+        return Ok(Some(tr!("Locked: not changed").into()));
     }
+    let origin = designed_origin(b, &d.building);
     *b = d.building.clone();
     b.origin = origin;
     // Designed, a house its pack drew is the user's: kept when its village
@@ -3758,7 +3823,45 @@ pub fn apply_designer(doc: &mut Document, d: &Designer) -> Feedback {
     b.params.remove("pack house");
     let name = b.source.label().to_owned();
     commit(doc, &tr!("Design {name}", name = name.clone()), s);
-    Some(tr!("{name} changed", name))
+    Ok(Some(tr!("{name} changed", name)))
+}
+
+/// Where `designed`, building `was` as designed, stands: a cell both have
+/// where it was (its cells grown on any side).
+fn designed_origin(was: &Building, designed: &Building) -> [i32; 3] {
+    let world = |b: &Building, at: [i32; 3]| {
+        let (lo, _) = b.cell_bounds();
+        b.to_world((at[0] - lo[0]) * (b.cell[0] - 1), (at[2] - lo[2]) * (b.cell[2] - 1))
+    };
+    let mut origin = was.origin;
+    if let Some(at) = was.cells.iter().find(|c| designed.cells.iter().any(|n| n.at == c.at)).map(|c| c.at) {
+        let (old, new) = (world(was, at), world(designed, at));
+        origin[0] += old[0] - new[0];
+        origin[2] += old[1] - new[1];
+    }
+    origin
+}
+
+/// The Designer's building laid anew where it stood, its own gone meanwhile
+/// (its village built again under it): a house of the user's, kept when
+/// its village is built again, in place of what the village built there;
+/// or, something laid by hand there, why not.
+fn design_anew(doc: &mut Document, mut s: Settlements, d: &Designer) -> Result<Feedback, String> {
+    let was = d.undo.first().unwrap_or(&d.building);
+    let mut b = d.building.clone();
+    b.origin = designed_origin(was, &d.building);
+    b.id = s.take_id();
+    b.params.remove("pack house");
+    (b.moved, b.locked) = (true, false);
+    let (id, f, name) = (b.id, b.footprint(), b.source.label().to_owned());
+    s.buildings.retain(|o| !(o.village.is_some() && rebuilt(o) && o.footprint().overlaps(&f)));
+    s.buildings.push(b);
+    s.settle(id);
+    if let Some((a, o)) = runs_into(&current(doc), &s) {
+        return Err(tr!("No room: {a} would run into {b}", a = name_of(&s, a), b = name_of(&s, o)).to_owned());
+    }
+    commit(doc, &tr!("Design {name}", name = name.clone()), s);
+    Ok(Some(tr!("{name} laid again where it stood: its village was built again meanwhile", name)))
 }
 
 // ------------------------------------------------------ Asset Library --
