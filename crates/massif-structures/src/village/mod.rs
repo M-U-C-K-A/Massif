@@ -845,8 +845,9 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         if moved {
             buildings.heights = buildings::levelled(&buildings.placed, &buildings.fields, ground);
         }
-        // Behind each house its garden, fenced, at its floor.
-        buildings.gardens = buildings::gardens(&buildings.placed, &buildings.fields, &cells, ground, &area, theme, seed);
+        // Behind each house its garden, fenced, at its floor; none with
+        // Gardens off.
+        buildings.gardens = if req.params.gardens == Some(false) { Default::default() } else { buildings::gardens(&buildings.placed, &buildings.fields, &cells, ground, &area, theme, seed) };
         if !buildings.gardens.is_empty() {
             buildings.heights = buildings::levelled_with(&buildings.placed, &buildings.fields, &buildings.gardens, &cells, ground);
         }

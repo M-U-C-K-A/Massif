@@ -890,6 +890,25 @@ fn a_pack_s_rules_say_how_many_of_a_type_a_village_has() {
 }
 
 #[test]
+fn gardens_off_lays_no_fenced_garden() {
+    use super::plan::Plan;
+    let t = Temp::new("gardens-off");
+    let root = super::medieval::write_medieval_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let ground = flat();
+    let rect = BlockRect::new(0, 0, 200, 200);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mark = massif_core::settlements::Mark { step: "square".into(), shape: massif_core::settlements::Shape::Point([100, 100]) };
+    let plan: Plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
+    let gardens = |g: Option<bool>| {
+        let req = request(th, rect, &inside, Params { density: 0.7, gardens: g, plan: Some(Box::new(plan.clone())), ..Params::default() });
+        stages(None, &ground, &req).unwrap().0.buildings.gardens.len()
+    };
+    let (on, off) = (gardens(None), gardens(Some(false)));
+    assert!(on > 0 && off == 0, "{on} gardens as the pack says, {off} with Gardens off");
+}
+
+#[test]
 fn the_medieval_square_is_paved_and_its_houses_have_gardens() {
     use super::plan::Plan;
     let t = Temp::new("paving");
