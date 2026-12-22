@@ -272,6 +272,21 @@ pub struct ChunkFaces {
     /// drawn as two crossed (see [`CROSS`]), thinned with distance (see
     /// [`PLANT_FULL`]).
     pub plants: Vec<Face>,
+    /// The blocks that have a model of their own (a mod's leaves, branches,
+    /// slabs; see [`crate::view3d_models`]) as whole cubes, seen from afar,
+    /// and as an instance each of their model, near the eyes: a chunk shows
+    /// the ones or the others.
+    pub cubes: Vec<Face>,
+    pub models: Vec<Face>,
+    /// The plants whose model is among `models`, drawn crossed from afar.
+    pub modelled_plants: Vec<Face>,
+}
+
+impl ChunkFaces {
+    /// How many it holds, but for what the graphics card thins out.
+    fn count(&self) -> usize {
+        self.solid.len() + self.water.len() + self.models.len()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -350,6 +365,23 @@ const SHAPED: u8 = 2;
 /// draws flowers, saplings and grass.
 const CROSSED: u32 = u32::MAX - SHAPED as u32;
 
+/// What a block over a column is, when it has a model of its own: this, and
+/// where it is among the area's models (see [`Stood::looks`]); with
+/// [`MODEL_LAID`], a structure's, in place of the ground's top block.
+const MODEL: u32 = 0x4000_0000;
+const MODEL_LAID: u32 = 0x2000_0000;
+
+/// A block with a model of its own, over the land.
+#[derive(Clone, Copy)]
+struct Modelled {
+    x: i32,
+    y: i32,
+    z: i32,
+    color: [u8; 3],
+    mat: u16,
+    model: crate::view3d_models::Model,
+}
+
 /// A structure's block that is not a whole cube (stairs, a slab, a fence,
 /// a door…): at `(x, y, z)`, its boxes (see [`crate::block_shapes`]),
 /// colour and material.
@@ -373,18 +405,25 @@ struct Stood {
     /// Where the structures set a block, their air included: no plant of
     /// a cover stays there, as in the export.
     taken: std::collections::HashSet<(i32, i32, i32)>,
+    /// The models of the blocks that have one of their own, by [`MODEL`]
+    /// number, and those blocks.
+    looks: Vec<crate::view3d_models::Model>,
+    models: Vec<Modelled>,
 }
 
 /// A block over a column: its height, colour, material, and what it is
-/// ([`OBJECT`], [`STRUCTURE`], or [`SHAPED`] + its shape's number).
+/// ([`OBJECT`], [`STRUCTURE`], [`SHAPED`] + its shape's number, or
+/// [`MODEL`] + its model's).
 type StoodBlock = (i32, [u8; 3], u16, u32);
 
 /// How a structure's block is drawn: colour, material, shape.
-type StructureLook = ([u8; 3], u16, Option<u32>);
+type StructureLook = ([u8; 3], u16, u32);
 
 /// How a structure's palette entry `k` is drawn: its colour and material,
-/// and its shape (`None`: a whole cube), numbered in `shapes`.
-fn structure_look(st: &massif_core::structures::Structure, k: u16, s: &Standing, base: u32, biome: u16, shapes: &mut Vec<Vec<crate::block_shapes::Box16>>, cat: Option<&massif_assets::Catalogue>) -> StructureLook {
+/// and what it is (see [`StoodBlock`]), its shape or model numbered in
+/// `out`.
+#[allow(clippy::too_many_arguments)]
+fn structure_look(st: &massif_core::structures::Structure, k: u16, s: &Standing, base: u32, biome: u16, out: &mut Stood, cat: Option<&massif_assets::Catalogue>, models: Option<&crate::view3d_models::Models>) -> StructureLook {
     let state = st.palette.get(k as usize).map_or("minecraft:stone", String::as_str);
     let mat = material(base + crate::textures::structure_state(state));
     // The colour of the block in the game, as the atlas has it (its
@@ -394,20 +433,38 @@ fn structure_look(st: &massif_core::structures::Structure, k: u16, s: &Standing,
         Some(t) => t.any_state(state, own, biome, 64).map(|v| v.round().clamp(0.0, 255.0) as u8),
         None => own,
     };
-    if crate::block_shapes::crossed(state, cat) {
-        return (color, mat, Some(CROSSED));
+    // A mod's block, or one of the game's that a mod remodels; the game's
+    // own shapes are drawn as boxes.
+    let shape = crate::block_shapes::shape_of(state);
+    let boxes = matches!(shape, crate::block_shapes::Shape::Boxes(_)) && state.starts_with("minecraft:");
+    if !boxes && let Some(m) = models.and_then(|m| m.of(state)) {
+        return (color, mat, MODEL_LAID | out.look(m));
     }
-    let shape = match crate::block_shapes::shape_of(state) {
-        crate::block_shapes::Shape::Full => None,
-        crate::block_shapes::Shape::Boxes(b) => match shapes.iter().position(|x| *x == b) {
-            Some(i) => Some(i as u32),
+    if crate::block_shapes::crossed(state, cat) {
+        return (color, mat, SHAPED as u32 + CROSSED);
+    }
+    let kind = match shape {
+        crate::block_shapes::Shape::Full => STRUCTURE as u32,
+        crate::block_shapes::Shape::Boxes(b) => match out.shapes.iter().position(|x| *x == b) {
+            Some(i) => SHAPED as u32 + i as u32,
             None => {
-                shapes.push(b);
-                Some(shapes.len() as u32 - 1)
+                out.shapes.push(b);
+                SHAPED as u32 + out.shapes.len() as u32 - 1
             }
         },
     };
-    (color, mat, shape)
+    (color, mat, kind)
+}
+
+impl Stood {
+    /// What a block with model `m` is (see [`MODEL`]).
+    fn look(&mut self, m: crate::view3d_models::Model) -> u32 {
+        let k = self.looks.iter().position(|x| *x == m).unwrap_or_else(|| {
+            self.looks.push(m);
+            self.looks.len() - 1
+        });
+        MODEL | k as u32
+    }
 }
 
 /// The blocks of the objects standing over the `w` × `d` rectangle at
@@ -443,7 +500,9 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
     let cat = crate::true_color::catalogue();
     // The objects' plants (a patch of flowers, a sapling): crossed faces,
     // as the game draws them, by object.
-    let mut crosses: HashMap<u32, Vec<bool>> = HashMap::new();
+    // And those with a model of their own (a mod's leaves, branches…).
+    let mut kinds: HashMap<u32, Vec<u32>> = HashMap::new();
+    let models = crate::view3d_models::current();
     for p in &placed {
         let def = &reg.objects[p.object as usize];
         let base = bases.get(p.object as usize).copied().unwrap_or(0);
@@ -453,7 +512,14 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         let foot = if def.source == massif_core::treegen::SOURCE { def.anchor[1] as i32 } else { 0 };
         // Its fallen leaves and petals, which the view would draw as whole
         // blocks, are left to the game.
-        let crossed = crosses.entry(p.object).or_insert_with(|| def.palette.iter().map(|s| crate::block_shapes::crossed(s, cat.as_deref())).collect());
+        let kinds = kinds.entry(p.object).or_insert_with(|| {
+            let kind = |s: &String| match models.as_ref().and_then(|m| m.of(s)) {
+                Some(m) => out.look(m),
+                None if crate::block_shapes::crossed(s, cat.as_deref()) => SHAPED as u32 + CROSSED,
+                None => OBJECT as u32,
+            };
+            def.palette.iter().map(kind).collect()
+        });
         let fallen: Vec<bool> = if foot > 0 { def.palette.iter().map(|s| s.starts_with("minecraft:leaf_litter") || s.starts_with("minecraft:pink_petals")).collect() } else { Vec::new() };
         for bz in 0..bl {
             for bx in 0..bw {
@@ -467,7 +533,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                 for by in 0..bh {
                     let k = def.at(bx as usize, by as usize, bz as usize);
                     if k != 0 && (by >= foot || top.is_some_and(|t| y + by < t)) && !fallen.get(k as usize).copied().unwrap_or(false) {
-                        let kind = if crossed.get(k as usize).copied().unwrap_or(false) { SHAPED as u32 + CROSSED } else { OBJECT as u32 };
+                        let kind = kinds.get(k as usize).copied().unwrap_or(OBJECT as u32);
                         column.push((y + by, def.color(k), material(base + k as u32), kind));
                     }
                 }
@@ -500,8 +566,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                     continue;
                 }
                 let Some(look) = looks.get_mut(k as usize) else { continue };
-                let (color, mat, shape) = *look.get_or_insert_with(|| structure_look(st, k, &s, structure_base, biome, &mut out.shapes, cat.as_deref()));
-                let kind = shape.map_or(STRUCTURE as u32, |n| SHAPED as u32 + n);
+                let (color, mat, kind) = *look.get_or_insert_with(|| structure_look(st, k, &s, structure_base, biome, &mut out, cat.as_deref(), models.as_deref()));
                 blocks[j as usize * w + i as usize].push((y, color, mat, kind));
             }
         }
@@ -512,8 +577,15 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         column.sort_by_key(|b| b.0);
         column.dedup_by_key(|b| b.0);
         for &(y, color, mat, kind) in column.iter() {
-            if kind >= SHAPED as u32 {
-                let (x, z) = (x0 + (c % w) as i32, z0 + (c / w) as i32);
+            let (x, z) = (x0 + (c % w) as i32, z0 + (c / w) as i32);
+            if kind >> 30 == 1 {
+                let model = out.looks[(kind & (MODEL_LAID - 1)) as usize];
+                out.models.push(Modelled { x, y, z, color, mat, model });
+                // An object's hides nothing of the column.
+                if kind & MODEL_LAID == 0 {
+                    continue;
+                }
+            } else if kind >= SHAPED as u32 {
                 out.fine.push(Fine { x, y, z, shape: kind - SHAPED as u32, color, mat });
                 // A plant stands in the air: no run of the column.
                 if kind - SHAPED as u32 == CROSSED {
@@ -594,6 +666,10 @@ fn smooth_pieces(dim: &Dimension, reg: &Registry, seed: i64, settings: &massif_c
         if grid.spans[k + 1..b].iter().any(|s| s.y0 <= piece.y.max(c.y1) && !stands(s)) {
             continue;
         }
+        // So does a block with a model of its own (see [`Modelled`]).
+        if (c.y1..=piece.y.max(c.y1)).any(|y| grid.modelled.get(&(x, y, z)).is_some_and(|m| !(piece.replaces && y == c.y1 && reaching.contains(m)))) {
+            continue;
+        }
         if piece.replaces {
             grid.spans[k].y1 -= 1;
             grid.spans[k].top -= 1.0;
@@ -660,6 +736,10 @@ struct Grid {
     shapes: Vec<Vec<crate::block_shapes::Box16>>,
     /// Where the structures set a block, their air included.
     taken: std::collections::HashSet<(i32, i32, i32)>,
+    /// The blocks with a model of their own, and where they are, with their
+    /// material.
+    models: Vec<Modelled>,
+    modelled: HashMap<(i32, i32, i32), u16>,
 }
 
 impl Grid {
@@ -849,7 +929,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
             row
         })
         .collect();
-    let (fine, shapes, taken) = stood.map_or_else(Default::default, |s| (s.fine, s.shapes, s.taken));
+    let (fine, shapes, taken, models) = stood.map_or_else(Default::default, |s| (s.fine, s.shapes, s.taken, s.models));
     let mut grid = Grid {
         x0,
         z0,
@@ -858,6 +938,8 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
         fine,
         shapes,
         taken,
+        modelled: models.iter().map(|m| ((m.x, m.y, m.z), m.mat)).collect(),
+        models,
         offsets: Vec::with_capacity(w * d + 1),
         spans: Vec::with_capacity(rows.iter().map(|r| r.spans.len()).sum()),
         water: Vec::with_capacity(w * d),
@@ -1018,6 +1100,8 @@ struct Colors<'a> {
     notes: Vec<Option<([u8; 3], f32)>>,
     /// The game's colours, in True Colour (see `true_color`).
     truth: Option<std::sync::Arc<crate::true_color::TrueColors>>,
+    /// The models of the blocks with one of their own.
+    models: Option<std::sync::Arc<crate::view3d_models::Models>>,
 }
 
 impl Colors<'_> {
@@ -1140,7 +1224,7 @@ impl Colors<'_> {
             return None;
         }
         let state = def.plants.get(g.plant)?.0.as_str();
-        if !crate::block_shapes::is_cross(state) {
+        if !crate::block_shapes::is_cross(state) && self.models.as_ref().is_none_or(|m| m.of(state).is_none()) {
             return None;
         }
         if def.soil_only {
@@ -1190,6 +1274,13 @@ impl Colors<'_> {
 
 fn rgba(c: [u8; 3], a: u8) -> [u8; 4] {
     [c[0], c[1], c[2], a]
+}
+
+/// The instance of a block of model `m` (see `view3d_models::MODEL_WGSL`):
+/// its number of faces in `len`, its first face in `mat` and `h`, its tint
+/// and its light in `color`.
+fn model_face(x: u8, z: u8, y: i16, first: u32, m: crate::view3d_models::Model, light: u8) -> Face {
+    Face { x, z, dir: 0, len: m.count, y, h: (first >> 16) as i16, color: rgba(m.tint, light), mat: first as u16, pad: 0 }
 }
 
 /// Parts of `[a, b)` not covered by `cover` (sorted, disjoint).
@@ -1385,6 +1476,7 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
         lava: style.lava,
         notes: note_colors(reg, style.notes),
         truth: truth.clone(),
+        models: crate::view3d_models::current(),
     };
     let (min_y, max_y) = (dim.min_y, dim.max_y);
     let clamp16 = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
@@ -1701,12 +1793,64 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
         }
     }
 
+    // The blocks with a model of their own: near the eyes an instance of it,
+    // left out where blocks stand all around; as a whole cube from afar.
+    let mut cubes: Vec<Face> = Vec::new();
+    for m in &grid.models {
+        let (i, j) = (m.x - cx, m.z - cz);
+        if i < 0 || j < 0 || i >= n as i32 || j >= n as i32 || solid_at(m.x, m.z, m.y) {
+            continue;
+        }
+        let around = [(UP, (0, 1, 0)), (DOWN, (0, -1, 0)), (EAST, (1, 0, 0)), (WEST, (-1, 0, 0)), (SOUTH, (0, 0, 1)), (NORTH, (0, 0, -1))];
+        let mut hidden = 0;
+        for (dir, (dx, dy, dz)) in around {
+            if grid.modelled.contains_key(&(m.x + dx, m.y + dy, m.z + dz)) || solid_at(m.x + dx, m.z + dz, m.y + dy) {
+                hidden += 1;
+                continue;
+            }
+            let c = if dir == DOWN { rgba(m.color.map(|v| (v as f32 * 0.6) as u8), 255) } else { rgba(m.color, 255) };
+            cubes.push(face((i + dx.max(0)) as u8, (j + dz.max(0)) as u8, dir, 1, clamp16(m.y + dy.max(0)), 1, c, m.mat));
+        }
+        if hidden < around.len() {
+            // Darker among others, as the light the blocks around leave.
+            out.models.push(model_face(i as u8, j as u8, clamp16(m.y), m.model.first_at(m.x, m.y, m.z), m.model, 255 - 20 * hidden as u8));
+        }
+    }
+    // The cubes' faces side by side and alike make one.
+    let across = |f: &Face| if matches!(f.dir, EAST | WEST) { f.z } else { f.x };
+    cubes.sort_unstable_by_key(|f| (f.dir, f.y, if matches!(f.dir, EAST | WEST) { f.x } else { f.z }, across(f)));
+    for f in cubes {
+        match out.cubes.last_mut() {
+            Some(l) if (l.dir, l.y, l.color, l.mat) == (f.dir, f.y, f.color, f.mat) && across(l) as u32 + l.len as u32 == across(&f) as u32 && (if matches!(f.dir, EAST | WEST) { l.x == f.x } else { l.z == f.z }) => l.len += 1,
+            _ => out.cubes.push(f),
+        }
+    }
+
     // The plants of the covers on the ground, where the game grows them on
     // the top of the land in the air: two faces crossed over the block,
     // one or two blocks high.
     if matches!(style.mode, MapMode::Terrain | MapMode::TrueColour) {
         let base = crate::textures::structure_base(reg);
         let mut mats: HashMap<String, u16> = HashMap::new();
+        // A mod's plants, and those it remodels, near the eyes.
+        let models = crate::view3d_models::current();
+        let mut looks: HashMap<String, Option<crate::view3d_models::Model>> = HashMap::new();
+        let mut stand = |out: &mut ChunkFaces, state: &str, f: Face| {
+            let look = match looks.get(state) {
+                Some(l) => *l,
+                None => *looks.entry(state.to_owned()).or_insert(models.as_ref().and_then(|m| m.of(state))),
+            };
+            match look {
+                Some(m) => {
+                    out.models.push(model_face(f.x, f.z, f.y, m.first_at(cx + f.x as i32, f.y as i32, cz + f.z as i32), m, 255));
+                    // A mod's own has no cross: its colour is on the ground.
+                    if crate::block_shapes::is_cross(state) {
+                        out.modelled_plants.push(f);
+                    }
+                }
+                None => out.plants.push(f),
+            }
+        };
         for j in 0..n {
             for i in 0..n {
                 let (x, z) = (cx + i as i32, cz + j as i32);
@@ -1731,11 +1875,11 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
                     let name = state.split('[').next().unwrap_or(state);
                     let upper = format!("{name}[half=upper]");
                     let up = *mats.entry(upper.clone()).or_insert_with(|| material(base + crate::textures::structure_state(&upper)));
-                    out.plants.push(face(i as u8, j as u8, CROSS, 1, clamp16(top.y1), 1, color, mat));
-                    out.plants.push(face(i as u8, j as u8, CROSS, 1, clamp16(top.y1 + 1), 1, color, up));
+                    stand(&mut out, state, face(i as u8, j as u8, CROSS, 1, clamp16(top.y1), 1, color, mat));
+                    stand(&mut out, &upper, face(i as u8, j as u8, CROSS, 1, clamp16(top.y1 + 1), 1, color, up));
                     continue;
                 }
-                out.plants.push(face(i as u8, j as u8, CROSS, 1, clamp16(top.y1), 1, color, mat));
+                stand(&mut out, state, face(i as u8, j as u8, CROSS, 1, clamp16(top.y1), 1, color, mat));
             }
         }
     }
@@ -3410,15 +3554,27 @@ struct Range {
 /// solid faces and water.
 struct GpuChunk {
     slot: u16,
-    solid: Option<Range>,
-    water: Option<Range>,
-    xray: Option<Range>,
-    plants: Option<Range>,
+    /// Its faces of each kind (see [`Renderer3d::arenas`]).
+    ranges: [Option<Range>; KINDS],
     /// How many of its plants, in the order they lie (by [`plant_rank`]),
     /// have a rank under each 64th: the first `plant_share[q]` are those
-    /// the eyes see where q 64ths of them are drawn.
-    plant_share: [u32; 65],
+    /// the eyes see where q 64ths of them are drawn. Then the same of its
+    /// modelled plants.
+    plant_share: [[u32; 65]; 2],
+    /// Its models by class (see [`crate::view3d_models::CLASSES`]), one
+    /// after the other in their range: how many of each.
+    classes: [u32; crate::view3d_models::CLASSES.len()],
+    /// The heights its models lie between.
+    model_y: (i16, i16),
 }
+
+/// The kinds of faces of a chunk: solid, water, X-ray, plants, cubes,
+/// models, modelled plants (see [`ChunkFaces`]).
+const KINDS: usize = 7;
+const PLANTS: usize = 3;
+const CUBES: usize = 4;
+const MODELS: usize = 5;
+const MODELLED_PLANTS: usize = 6;
 
 /// Within this many blocks of the eyes every plant is drawn; beyond, a
 /// share falling as the square of the distance, each plant sinking into
@@ -3601,8 +3757,15 @@ pub struct Renderer3d {
     chunk_group: wgpu::BindGroup,
     slot_tiles: Vec<[i32; 2]>,
     free_slots: Vec<u16>,
-    /// The faces of every chunk: solid, then water.
-    arenas: [Vec<Arena>; 4],
+    /// The faces of every chunk: solid, water, X-ray, plants, then the
+    /// blocks with a model of their own, as cubes, as models, and the
+    /// plants among them.
+    arenas: [Vec<Arena>; KINDS],
+    /// The models near the eyes: their faces and textures, whose they are,
+    /// and how they are drawn, textured and in the game's look.
+    model_table: crate::view3d_models::ModelTable,
+    models: Option<std::sync::Arc<crate::view3d_models::Models>>,
+    model_pipeline: [wgpu::RenderPipeline; 2],
     terrain: wgpu::Buffer,
     palette: wgpu::Texture,
     /// The blocks of every colour pair (see [`Skin`]).
@@ -3886,6 +4049,26 @@ impl Renderer3d {
         let water_pipeline = water_shaders.each_ref().map(|m| pipeline("massif 3d water", wgpu::BlendState::ALPHA_BLENDING, false, wgpu::CompareFunction::Greater, None, m));
         let xray_pipeline = mesh_shaders.each_ref().map(|m| pipeline("massif 3d x-ray", wgpu::BlendState::ALPHA_BLENDING, false, wgpu::CompareFunction::Always, None, m));
         let plant_pipeline = plant_shaders.each_ref().map(|m| pipeline("massif 3d plants", wgpu::BlendState::REPLACE, true, wgpu::CompareFunction::Greater, None, m));
+        let model_table = crate::view3d_models::ModelTable::new(device, queue);
+        let model_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("massif 3d models"),
+            bind_group_layouts: &[Some(&layout), Some(&chunk_layout), Some(&look_layout), Some(&model_table.layout)],
+            immediate_size: 0,
+        });
+        let model_pipeline = [Look::Textured, Look::Game].map(|look| {
+            let module = shader("massif 3d models", crate::view3d_models::MODEL_WGSL, look);
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("massif 3d models"),
+                layout: Some(&model_layout),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_model"), compilation_options: Default::default(), buffers: &buffers },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: depth(true, wgpu::CompareFunction::Greater, Default::default()),
+                multisample,
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_model"), compilation_options: Default::default(), targets: &target(wgpu::BlendState::REPLACE) }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         let trace = |trace_shader: &wgpu::ShaderModule, compare: wgpu::CompareFunction| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("massif 3d tracer"),
             layout: Some(&trace_pipeline_layout),
@@ -4005,7 +4188,10 @@ impl Renderer3d {
             chunk_group,
             slot_tiles: Vec::new(),
             free_slots: Vec::new(),
-            arenas: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            arenas: Default::default(),
+            model_table,
+            models: None,
+            model_pipeline,
             terrain,
             palette,
             pair_mats,
@@ -4367,7 +4553,7 @@ impl Renderer3d {
                 // A new page, twice the last (or as large as these faces).
                 let capacity = arenas.last().map_or(FIRST_ARENA_FACES, |a| (a.capacity * 2).min(ARENA_FACES)).max(count);
                 let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(["massif 3d faces", "massif 3d water faces", "massif 3d x-ray faces", "massif 3d plants"][kind]),
+                    label: Some(["massif 3d faces", "massif 3d water faces", "massif 3d x-ray faces", "massif 3d plants", "massif 3d cubes", "massif 3d models", "massif 3d modelled plants"][kind]),
                     size: capacity as u64 * size_of::<Face>() as u64,
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
@@ -4385,7 +4571,7 @@ impl Renderer3d {
 
     /// Give a chunk's faces and slot back.
     fn free_chunk(&mut self, chunk: GpuChunk) {
-        for (kind, range) in [(0, chunk.solid), (1, chunk.water), (2, chunk.xray), (3, chunk.plants)] {
+        for (kind, range) in chunk.ranges.into_iter().enumerate() {
             if let Some(r) = range {
                 self.arenas[kind][r.page as usize].free.give(r.start, r.count);
             }
@@ -4746,24 +4932,61 @@ impl Renderer3d {
         if let Some(old) = self.chunks.remove(&tile) {
             self.free_chunk(old);
         }
-        if faces.solid.is_empty() && faces.water.is_empty() && faces.xray.is_empty() && faces.plants.is_empty() {
+        let lists = [&faces.solid, &faces.water, &faces.xray, &faces.plants, &faces.cubes, &faces.models, &faces.modelled_plants];
+        if lists.iter().all(|l| l.is_empty()) {
             return;
         }
         let slot = self.take_slot(tile);
-        let solid = self.place(0, &faces.solid, slot);
-        let water = self.place(1, &faces.water, slot);
-        let xray = self.place(2, &faces.xray, slot);
         // The plants by rank, so that the first of them are a share spread
         // over the whole tile (see `render`).
         let rank = |f: &Face| plant_rank(tile.x * TILE_SIZE + f.x as i32, tile.z * TILE_SIZE + f.z as i32);
-        let mut sorted = faces.plants.clone();
-        sorted.sort_by_key(rank);
-        let mut plant_share = [0u32; 65];
-        for (q, share) in plant_share.iter_mut().enumerate() {
-            *share = sorted.partition_point(|f| ((rank(f) >> 26) as usize) < q) as u32;
+        let mut plant_share = [[0u32; 65]; 2];
+        // The models by class: each class is drawn on its own.
+        let class = |f: &Face| crate::view3d_models::Model::class(f.len);
+        let mut classes = [0u32; crate::view3d_models::CLASSES.len()];
+        for f in &faces.models {
+            classes[class(f)] += 1;
         }
-        let plants = self.place(3, &sorted, slot);
-        self.chunks.insert(tile, GpuChunk { slot, solid, water, xray, plants, plant_share });
+        let model_y = faces.models.iter().fold((i16::MAX, i16::MIN), |(lo, hi), f| (lo.min(f.y), hi.max(f.y)));
+        let mut ranges = [None; KINDS];
+        for (kind, list) in lists.into_iter().enumerate() {
+            let mut sorted = Vec::new();
+            let list = match kind {
+                PLANTS | MODELLED_PLANTS => {
+                    sorted.clone_from(list);
+                    sorted.sort_by_key(rank);
+                    for (q, share) in plant_share[(kind == MODELLED_PLANTS) as usize].iter_mut().enumerate() {
+                        *share = sorted.partition_point(|f| ((rank(f) >> 26) as usize) < q) as u32;
+                    }
+                    &sorted
+                }
+                MODELS => {
+                    sorted.clone_from(list);
+                    sorted.sort_by_key(class);
+                    &sorted
+                }
+                _ => list,
+            };
+            ranges[kind] = self.place(kind, list, slot);
+        }
+        self.chunks.insert(tile, GpuChunk { slot, ranges, plant_share, classes, model_y });
+    }
+
+    /// The models of the blocks read: those of another catalogue go, the
+    /// chunks showing cubes until they are built again. Whether they are
+    /// another's.
+    pub fn set_models(&mut self, models: Option<std::sync::Arc<crate::view3d_models::Models>>) -> bool {
+        let id = |m: &Option<std::sync::Arc<crate::view3d_models::Models>>| m.as_ref().map(std::sync::Arc::as_ptr);
+        if id(&models) == id(&self.models) {
+            return false;
+        }
+        self.models = models;
+        for c in self.chunks.values_mut() {
+            if let Some(r) = c.ranges[MODELS].take() {
+                self.arenas[MODELS][r.page as usize].free.give(r.start, r.count);
+            }
+        }
+        true
     }
 
     /// Forget a tile that left the map.
@@ -4776,7 +4999,7 @@ impl Renderer3d {
 
     pub fn clear(&mut self) {
         self.chunks.clear();
-        self.arenas = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        self.arenas = Default::default();
         self.slot_tiles.clear();
         self.free_slots.clear();
         self.tracer = None;
@@ -4785,7 +5008,7 @@ impl Renderer3d {
 
     /// Bytes of GPU memory the terrain takes.
     pub fn bytes(&self) -> u64 {
-        let faces: u64 = self.arenas.iter().flatten().map(|a| a.capacity as u64 * size_of::<Face>() as u64).sum();
+        let faces: u64 = self.arenas.iter().flatten().map(|a| a.capacity as u64 * size_of::<Face>() as u64).sum::<u64>() + self.model_table.bytes();
         [&self.tracer, &self.near, &self.near_next].into_iter().flatten().map(|t| t.bytes).sum::<u64>() + faces + self.chunk_tiles.height() as u64 * SLOT_ROW as u64 * 8
     }
 
@@ -4872,26 +5095,40 @@ impl Renderer3d {
         // The plants of every tile, as far as the land is drawn: of a tile
         // far from the eyes, only the share the eyes see there.
         let (ex, ez) = (globals.eye[0] as f64 + origin.0 as f64, globals.eye[2] as f64 + origin.1 as f64);
-        let plant_count = |t: &TilePos, c: &GpuChunk, r: Range| -> u32 {
+        let away = |t: &TilePos| -> f64 {
             let (x, z) = ((t.x * TILE_SIZE + TILE_SIZE / 2) as f64, (t.z * TILE_SIZE + TILE_SIZE / 2) as f64);
             let half = TILE_SIZE as f64 / 2.0;
-            let d = ((x - ex).abs() - half).max(0.0).hypot(((z - ez).abs() - half).max(0.0));
+            ((x - ex).abs() - half).max(0.0).hypot(((z - ez).abs() - half).max(0.0))
+        };
+        // The models of the chunks near the eyes, in the textured looks.
+        self.model_table.update(&self.device, &self.queue, self.models.as_ref());
+        let look = if self.looks_failed.is_some() { Look::Flat } else { Look::of(globals) };
+        let ey = globals.eye[1] as f64;
+        let near = |t: &TilePos, c: &GpuChunk| -> bool {
+            let (lo, hi) = (c.model_y.0 as f64, c.model_y.1 as f64);
+            look != Look::Flat && c.ranges[MODELS].is_some() && away(t).hypot((lo - ey).max(ey - hi).max(0.0)) < crate::view3d_models::NEAR as f64
+        };
+        let plant_count = |t: &TilePos, c: &GpuChunk, r: Range, modelled: bool| -> u32 {
+            let d = away(t);
             let keep = (PLANT_FULL * PLANT_FULL / (d * d).max(1.0)).min(1.0);
             let q = ((keep * 64.0).ceil() as usize).min(64);
-            c.plant_share[q].min(r.count)
+            c.plant_share[modelled as usize][q].min(r.count)
         };
         #[cfg(test)]
-        let plant_count = |t: &TilePos, c: &GpuChunk, r: Range| if NO_PLANTS.load(std::sync::atomic::Ordering::Relaxed) { 0 } else { plant_count(t, c, r) };
+        let plant_count = |t: &TilePos, c: &GpuChunk, r: Range, modelled: bool| if NO_PLANTS.load(std::sync::atomic::Ordering::Relaxed) { 0 } else { plant_count(t, c, r, modelled) };
         let runs = |kind: usize| -> Vec<Range> {
             let mut ranges: Vec<Range> = tiles
                 .iter()
                 .filter_map(|t| self.chunks.get(t).map(|c| (t, c)))
                 .filter_map(|(t, c)| {
-                    let r = [c.solid, c.water, c.xray, c.plants][kind]?;
-                    if kind != 3 {
+                    let r = c.ranges[kind]?;
+                    if matches!(kind, CUBES | MODELLED_PLANTS) && near(t, c) {
+                        return None;
+                    }
+                    if !matches!(kind, PLANTS | MODELLED_PLANTS) {
                         return Some(r);
                     }
-                    let count = plant_count(t, c, r);
+                    let count = plant_count(t, c, r, kind == MODELLED_PLANTS);
                     (count > 0).then_some(Range { count, ..r })
                 })
                 .collect();
@@ -4905,7 +5142,16 @@ impl Renderer3d {
             }
             runs
         };
-        let draws = [runs(0), runs(1), runs(2), runs(3)];
+        // The plants with the solid faces, before the water.
+        let draws = [0, CUBES, PLANTS, MODELLED_PLANTS, 1, 2].map(|kind| (kind, runs(kind)));
+        let mut modelled: Vec<(usize, Range)> = Vec::new();
+        for (_, c) in tiles.iter().filter_map(|t| self.chunks.get(t).map(|c| (t, c))).filter(|(t, c)| near(t, c)) {
+            let Some(mut r) = c.ranges[MODELS] else { continue };
+            for (class, &count) in c.classes.iter().enumerate().filter(|(_, n)| **n > 0) {
+                modelled.push((class, Range { count, ..r }));
+                r.start += count;
+            }
+        }
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(globals));
         let unit = |c: [u8; 3]| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
         let uniform = |tr: &Tracer, hole: [i32; 4]| {
@@ -4993,7 +5239,7 @@ impl Renderer3d {
             pass.set_viewport(0.0, 0.0, shown_region[0] as f32, shown_region[1] as f32, 0.0, 1.0);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_bind_group(2, &self.look_group, &[]);
-            let look = if self.looks_failed.is_some() { Look::Flat as usize } else { Look::of(globals) as usize };
+            let look = look as usize;
             // The traced ground first, then the meshed chunks, then the
             // water over everything.
             if let Some(tr) = &self.tracer {
@@ -5009,13 +5255,24 @@ impl Renderer3d {
                     pass.draw(0..3, 0..1);
                 }
             }
-            // The plants with the solid faces, before the water.
-            for kind in [0, 3, 1, 2] {
-                let runs = &draws[kind];
+            for (kind, runs) in &draws {
+                let kind = *kind;
+                // The models last of what is solid: what they stand before
+                // is there already, for the water to come over.
+                if kind == 1 && !modelled.is_empty() {
+                    pass.set_pipeline(&self.model_pipeline[(look == Look::Game as usize) as usize]);
+                    pass.set_bind_group(1, &self.chunk_group, &[]);
+                    pass.set_bind_group(3, &self.model_table.group, &[]);
+                    for (class, r) in &modelled {
+                        pass.set_vertex_buffer(0, self.arenas[MODELS][r.page as usize].buffer.slice(..));
+                        pass.draw(0..crate::view3d_models::CLASSES[*class] as u32 * 6, r.start..r.start + r.count);
+                    }
+                }
                 if runs.is_empty() {
                     continue;
                 }
-                pass.set_pipeline([&self.opaque_pipeline[look], &self.water_pipeline[look], &self.xray_pipeline[look], &self.plant_pipeline[look]][kind]);
+                let (opaque, plants) = (&self.opaque_pipeline[look], &self.plant_pipeline[look]);
+                pass.set_pipeline([opaque, &self.water_pipeline[look], &self.xray_pipeline[look], plants, opaque, opaque, plants][kind]);
                 pass.set_bind_group(1, &self.chunk_group, &[]);
                 let mut page = u32::MAX;
                 for r in runs {
@@ -5024,7 +5281,7 @@ impl Renderer3d {
                         pass.set_vertex_buffer(0, self.arenas[kind][page as usize].buffer.slice(..));
                     }
                     // A plant is drawn as two crossed faces.
-                    pass.draw(if kind == 3 { 0..12 } else { 0..6 }, r.start..r.start + r.count);
+                    pass.draw(if matches!(kind, PLANTS | MODELLED_PLANTS) { 0..12 } else { 0..6 }, r.start..r.start + r.count);
                 }
             }
         }
@@ -5609,6 +5866,7 @@ fn build_glimpse(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, cell: Til
         lava: style.lava,
         notes: note_colors(reg, style.notes),
         truth: (style.mode == MapMode::TrueColour).then(|| crate::true_color::current(reg)),
+        models: None,
     };
     let mut pair = |skin: Skin| *index.entry(skin).or_insert_with(|| {
         pairs.push(skin);
@@ -6474,7 +6732,7 @@ impl View3d {
                 if n.stale.contains(t) {
                     continue;
                 }
-                n.built.insert(*t, b.faces.solid.len() + b.faces.water.len());
+                n.built.insert(*t, b.faces.count());
                 built_any = true;
             }
         }
@@ -6497,7 +6755,7 @@ impl View3d {
                         renderer.upload_near_columns(t, &packed, next);
                         renderer.upload(t, &b.faces);
                         let n = if next { self.near_next.as_mut() } else { self.near.as_mut() }.expect("listed above");
-                        n.built.insert(t, b.faces.solid.len() + b.faces.water.len());
+                        n.built.insert(t, b.faces.count());
                         n.stale.remove(&t);
                         built_any = true;
                     }
@@ -7311,7 +7569,7 @@ impl View3d {
                         self.tiles.insert(
                             t,
                             TileInfo {
-                                faces: built.faces.solid.len() + built.faces.water.len(),
+                                faces: built.faces.count(),
                                 // A first look stays to build.
                                 stale: edited || level.is_none(),
                                 level: level.unwrap_or(FIRST_LOOK),
@@ -7428,7 +7686,7 @@ impl View3d {
                     self.tiles.insert(
                         t,
                         TileInfo {
-                            faces: b.faces.solid.len() + b.faces.water.len(),
+                            faces: b.faces.count(),
                             stale: false,
                             level,
                         },
@@ -7563,6 +7821,18 @@ impl View3d {
                 around: around_at,
                 full: crate::lod::Rings::around(at).full,
             });
+        }
+    }
+
+    /// The models of the blocks read, for those that are not cubes, once
+    /// they are read (away from the frames): the tiles then show them.
+    fn update_models(&mut self, renderer: &mut Renderer3d, ctx: &egui::Context) {
+        if let Some(cat) = &self.catalogue {
+            crate::view3d_models::read(cat, Some(ctx));
+        }
+        if renderer.set_models(crate::view3d_models::current().filter(|_| self.catalogue.is_some())) {
+            self.invalidate_all();
+            self.needs_render = true;
         }
     }
 
@@ -7719,6 +7989,7 @@ impl View3d {
             .renderer
             .take()
             .unwrap_or_else(|| Renderer3d::with_samples(&render_state.device, &render_state.queue, graphics.samples()));
+        self.update_models(&mut renderer, ui.ctx());
         self.update_look(doc, &mut renderer);
 
         // A new world: show all of it, forget the old tiles, and a stroke
@@ -9003,6 +9274,10 @@ impl Still3d {
         cells.sort_unstable_by_key(|t| (t.z, t.x));
         cells.dedup();
         let (sea, seed) = (world.meta.sea_level as f32, world.meta.seed);
+        if let Some(cat) = crate::true_color::catalogue().filter(|_| catalogue.is_some()) {
+            crate::view3d_models::read(&cat, None);
+            renderer.set_models(crate::view3d_models::current());
+        }
         let mut pairs = Pairs::default();
         let mut tiles = Vec::new();
         // A few at a time: the builds of a large map would not all fit.
@@ -9013,7 +9288,7 @@ impl Still3d {
             let built: Vec<(TilePos, TileBuild)> = part.par_iter().map(|&c| (c, build_cell(d, reg, sea, seed, c, shape.stride, style))).collect();
             for (c, b) in built {
                 renderer.upload_columns(c, &pairs.pack(&b));
-                if !b.faces.solid.is_empty() || !b.faces.water.is_empty() {
+                if b.faces.count() > 0 {
                     renderer.upload(c, &b.faces);
                     tiles.push(c);
                 }

@@ -1,0 +1,3 @@
+**A mod's trees and plants look like the mod's in the 3D View**
+
+With Conquest Reforged loaded, the 3D View drew every block of a tree as a whole cube: its beeches and spruces were heaps of dark cubes, easily taken for the game's own trees. Near the eyes, leaves, branches, roots, slabs, needles, grass and flowers are now drawn as the models the mod gives them, with their own textures, turned as in the game; further off they stay cubes. A map whose trees are still made of the game's blocks can take the mod's: open the layer's settings and press **Use Conquest Reforged's blocks**. Each tree is grown again where it stands, and Undo gives the old ones back. Populate, run again on such a map, does it for the layers it lays, where it used to keep the game's trees.

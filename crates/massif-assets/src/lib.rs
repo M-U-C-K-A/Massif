@@ -828,10 +828,26 @@ pub fn namespace(id: &str) -> &str {
     id.split_once(':').map_or("minecraft", |(ns, _)| ns)
 }
 
+/// The name block `id` had before the game renamed it, or has since: short
+/// grass was `grass` until 1.20.3.
+pub fn other_name(id: &str) -> Option<&'static str> {
+    match id.split('[').next()? {
+        "minecraft:short_grass" => Some("minecraft:grass"),
+        "minecraft:grass" => Some("minecraft:short_grass"),
+        _ => None,
+    }
+}
+
 impl Catalogue {
     pub fn block(&self, id: &str) -> Option<&Block> {
         let id = id.split('[').next().unwrap_or(id);
         self.blocks.binary_search_by(|b| b.id.as_str().cmp(id)).ok().map(|i| &self.blocks[i])
+    }
+
+    /// Block `id` to be drawn: as [`Self::block`], or by its name in the
+    /// game read when that is another (see [`other_name`]).
+    pub fn drawn(&self, id: &str) -> Option<&Block> {
+        self.block(id).or_else(|| self.block(other_name(id)?))
     }
 
     pub fn texture(&self, key: &str) -> Option<&Arc<Texture>> {
