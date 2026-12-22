@@ -55,6 +55,10 @@ fn a_populated_sample_shows_the_mods_blocks() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(crate::grow_trees::conquest_loaded(h.state().blocks.catalogue.as_deref()));
+    let cat = h.state().blocks.catalogue.clone().unwrap();
+    let started = std::time::Instant::now();
+    crate::view3d_models::read(&cat, None);
+    eprintln!("models read in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
     h.state_mut().layout.show_side(crate::layout::Side::World);
     h.run_steps(3);
     h.state_mut().command(&ctx, Command::Populate);
@@ -129,4 +133,34 @@ fn a_populated_sample_shows_the_mods_blocks() {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// A map whose trees are the game's, grown before Conquest Reforged was
+/// loaded: a layer of them grown again in the mod's blocks where it stands,
+/// the others as they were, and Undo gives them back.
+#[test]
+fn a_layer_of_the_games_trees_takes_the_mods_blocks() {
+    let mut h = harness_with(ThemeChoice::Dark, 1.0);
+    let doc = &mut h.state_mut().doc;
+    let reg = &mut doc.world.registry;
+    let install = |reg: &mut massif_core::registry::Registry, name: &str| {
+        let s = massif_core::species::find(&reg.species, name).unwrap();
+        massif_core::species::install(&s, reg) as usize - 1
+    };
+    let (oaks, spruces) = (install(reg, "big_oaks"), install(reg, "spruce"));
+    let before = reg.objects.clone();
+    let layer = reg.object_layers[oaks].clone();
+    assert!(crate::populate_ui::in_game_blocks(reg, oaks) && crate::populate_ui::in_game_blocks(reg, spruces));
+    let n = crate::populate_ui::conquest_layer(doc, oaks);
+    let reg = &doc.world.registry;
+    assert_eq!(n, layer.objects.len());
+    assert!(!crate::populate_ui::in_game_blocks(reg, oaks), "the oaks are the mod's");
+    assert!(crate::populate_ui::in_game_blocks(reg, spruces), "the others stay the game's");
+    // The same objects, so that what is painted stands where it did.
+    assert_eq!((reg.object_layers[oaks].objects.clone(), reg.objects.len()), (layer.objects.clone(), before.len()));
+    let log = |k: u32| reg.objects[k as usize].palette.iter().any(|b| b.starts_with("minecraft:oak_"));
+    assert!(layer.objects.iter().all(|o| !log(o.0)), "none of the game's oak");
+    let doc = &mut h.state_mut().doc;
+    doc.history.undo(&mut doc.world);
+    assert_eq!(doc.world.registry.objects[layer.objects[0].0 as usize].palette, before[layer.objects[0].0 as usize].palette);
 }

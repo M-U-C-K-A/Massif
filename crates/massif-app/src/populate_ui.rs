@@ -469,6 +469,14 @@ pub fn populate(world: &mut massif_core::world::World, dim: usize, settings: &Se
     // as Grow trees grows them: never the game's.)
     if crate::grow_trees::conquest_loaded(catalogue) {
         conquest_species(&mut reg);
+        // The layers it lays, made before in the game's blocks: theirs too.
+        let bushes = massif_core::treepack::TreeKind::Bush.name();
+        for k in 0..reg.object_layers.len() {
+            let name = reg.object_layers[k].name.as_str();
+            if (name == bushes || massif_core::populate::TREE_SETS.iter().any(|s| s.name == name)) && in_game_blocks(&reg, k) {
+                massif_core::species::regrow_layer(&mut reg, k);
+            }
+        }
     }
     let mut history = massif_core::history::History::new(1);
     history.begin(tr!("Populate"), dim);
@@ -526,6 +534,27 @@ pub fn populate(world: &mut massif_core::world::World, dim: usize, settings: &Se
     let tiles = changed.iter().filter_map(|&pos| level.blob(pos).map(|b| (pos, b))).collect();
     let structures = (villages > 0).then(|| world.dims[dim].structures.clone());
     Some(Populated { tiles, structures, registry: laid.registry.clone(), meta, laid, villages })
+}
+
+/// Whether object layer `k` of `reg` has trees of a species with none of
+/// Conquest Reforged's blocks: trees of the game's.
+pub fn in_game_blocks(reg: &massif_core::registry::Registry, k: usize) -> bool {
+    reg.object_layers.get(k).is_some_and(|l| {
+        !l.removed && l.objects.iter().filter_map(|o| reg.objects.get(o.0 as usize)).any(|o| o.origin.is_some() && !o.palette.iter().any(|b| b.starts_with("conquest:")))
+    })
+}
+
+/// The trees of object layer `k` of the map grown again in Conquest
+/// Reforged's blocks, where they stand, as one step to undo. Gives how many.
+pub fn conquest_layer(doc: &mut crate::doc::Document, k: usize) -> usize {
+    let mut reg = doc.world.registry.clone();
+    conquest_species(&mut reg);
+    let n = massif_core::species::regrow_layer(&mut reg, k);
+    doc.history.begin(tr!("Conquest Reforged's trees"), 0);
+    doc.history.set_settings(&mut doc.world, None, Some(reg));
+    doc.history.commit();
+    doc.mark_changed();
+    n
 }
 
 /// Every grown species of `reg` (the built-in ones made its own) laid in

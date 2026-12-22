@@ -1703,10 +1703,12 @@ pub fn object_layer_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Docum
     );
 
     let mut add = false;
+    let mut conquest = false;
     if list {
         section(ui, Icon::Boxes, &tr!("Objects · {n}", n = layer.objects.len()));
         reg.objects = objects;
         crate::object_list::object_list(ui, reg, k);
+        let game_trees = crate::grow_trees::conquest_loaded(blocks.catalogue.as_deref()) && crate::populate_ui::in_game_blocks(reg, k);
         let objects = std::mem::take(&mut reg.objects);
         let layer = &mut reg.object_layers[k];
         ui.horizontal(|ui| {
@@ -1715,6 +1717,11 @@ pub fn object_layer_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Docum
                 tools.grow_trees = true;
             }
         });
+        if game_trees {
+            conquest = crate::widgets::button(ui, theme::with_icon(Icon::Trees, tr!("Use Conquest Reforged's blocks")))
+                .on_hover_text(tr!("This layer's trees are made of the game's blocks: each is grown again in the mod's, where it stands"))
+                .clicked();
+        }
         if layer.objects.is_empty() {
             hint(ui, tr!("Nothing stands yet: add objects."));
         }
@@ -1749,6 +1756,9 @@ pub fn object_layer_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Docum
             massif_core::ops::move_object_layer(&mut doc.history.edit(&mut doc.world, level), n, under);
         }
         doc.history.commit();
+    }
+    if conquest {
+        crate::populate_ui::conquest_layer(doc, k);
     }
     if add {
         let files = pick(tr!("Add objects"));
