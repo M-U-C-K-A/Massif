@@ -314,3 +314,63 @@ fn a_card_of_the_library_is_taken_in_hand() {
     h.run_steps(3);
     assert_eq!((h.state().tools.tool, h.state().tools.structure.kind.as_str()), (Tool::Structure, "igloo"));
 }
+
+/// A terrain applied under a building placed by hand carries it: the same
+/// blocks, on the new land as it stood on the old, its foundation built
+/// again; one step to undo with the terrain.
+#[test]
+fn a_terrain_applied_keeps_the_buildings_placed() {
+    use massif_structures::hand::{Ask, How, apply};
+    use massif_structures::placed::Recipe;
+    let packs = std::env::temp_dir().join(format!("massif-hand-apply-{}", std::process::id()));
+    let root = massif_structures::village::medieval::write_medieval_pack(&packs).unwrap();
+    let world = massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 4, tiles_z: 4, landform: massif_core::generate::Landform::Flat, ..Default::default() });
+    let mut doc = crate::doc::Document::new(world, None, 1);
+    for (x, z, stand) in [(-60, -40, Stand::Found), (50, 70, Stand::Level), (80, -90, Stand::Leave)] {
+        let recipe = Recipe::Schematic { file: root.join("house/maison_bois.schem").to_string_lossy().into_owned(), at: [x, 0, z], turn: Some(0), seed: 1, flatten: stand == Stand::Level };
+        let laid = crate::structure_ghost::lay(None, &doc.world, 0, &Ask::New(recipe, How { stand, ..How::default() })).unwrap();
+        doc.history.begin("Place", 0);
+        apply(&mut doc.history.edit(&mut doc.world, 0), &laid);
+        doc.commit();
+    }
+    let before = structures(&doc.world);
+    let steps = doc.history.undo_count();
+    let graph = massif_terrain::model::Graph::from_json(r#"{ "nodes": { "land": { "type": "noise.fbm", "params": { "scale": 300, "height": 60, "base": 80 } }, "out": { "type": "output.map", "inputs": { "height": "land" } } } }"#).unwrap();
+    let engine = std::sync::Arc::new(massif_terrain::engine::Engine::new(Default::default()));
+    let env: std::sync::Arc<dyn massif_terrain::kernel::Env> = std::sync::Arc::new(massif_terrain::world::MapEnv::new(&doc.world, 0, 1, "."));
+    let blocks = crate::blocks::BlockLibrary::default();
+    let mut a = crate::terrain::apply::Applying::start(engine, &graph, &mut doc, env, 1, false, None).unwrap();
+    let t0 = std::time::Instant::now();
+    loop {
+        if let Some(r) = a.step(&mut doc, &blocks, None) {
+            r.unwrap();
+            break;
+        }
+        assert!(t0.elapsed().as_secs() < 120, "Apply never finished");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(doc.history.undo_count(), steps + 1, "one step");
+    let after = structures(&doc.world);
+    assert_eq!(after.len(), 3);
+    let mut moved = 0;
+    for (was, now) in before.iter().zip(&after) {
+        let (a, b) = (Hand::kept(was).unwrap(), Hand::kept(now).unwrap());
+        assert_eq!((was.id, a.area, a.stand), (now.id, b.area, b.stand), "the same, there");
+        assert_eq!(was.max[1] - a.line, now.max[1] - b.line, "as high above its floor");
+        moved += (a.line != b.line) as u32;
+        // Its floor at the land's height: most of its columns are there.
+        let mut heights: Vec<i32> = (b.area[1]..b.area[3]).flat_map(|z| (b.area[0]..b.area[2]).map(move |x| (x, z))).map(|(x, z)| massif_core::ops::height_at(doc.dimension(), 0, x, z, massif_core::ops::Surface::Top).unwrap().round() as i32).collect();
+        heights.sort_unstable();
+        assert!(heights[0] <= b.line + 1 && b.line - 1 <= heights[heights.len() - 1], "{:?}: floor {} on {}..{}", b.stand, b.line, heights[0], heights[heights.len() - 1]);
+        // The foundation of the new land, not the old one's.
+        if b.stand == Stand::Found {
+            for c in &b.below {
+                assert!((c[2] - massif_core::ops::height_at(doc.dimension(), 0, c[0], c[1], massif_core::ops::Surface::Top).unwrap().round() as i32).abs() <= 1, "{c:?} down to the land");
+            }
+        }
+    }
+    assert!(moved > 0, "the land moved under them");
+    doc.undo();
+    assert!(structures(&doc.world) == before, "undone with the terrain");
+    let _ = std::fs::remove_dir_all(&packs);
+}

@@ -112,6 +112,9 @@ pub struct Applying {
     /// The engine's cache budget before Apply raised it, given back when
     /// Apply ends.
     budget: usize,
+    /// The map before, when buildings placed by hand stand on it: they are
+    /// set on the new land at the end.
+    before: Option<massif_core::World>,
 }
 
 /// Where an Apply writes, when not over the whole map (see
@@ -356,6 +359,8 @@ impl Applying {
         // Two windows waiting at most: memory stays at a few windows.
         let (tx, rx) = sync_channel::<Msg>(2);
         let kept = Some(massif_terrain::underground::HandEdits::capture_in(&compiled, doc.dimension(), clip.as_ref().map(|c| &c.1)));
+        // The map before, for the buildings placed by hand on it.
+        let before = (!over && doc.dimension().structures.iter().any(|s| s.source.is_user())).then(|| doc.world.copy_unfrozen());
         doc.history.begin(if area.is_some() { t!("Apply the graph area") } else { t!("Apply the terrain graph") }, doc.dim);
         // An area keeps the ground under it as it was before its first
         // Apply: the result blends into that again.
@@ -405,7 +410,7 @@ impl Applying {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Applying { rx, cancel, made, gauge, making, refined, shown: Default::default(), timings: Timings::default(), under_from: None, windows, written: 0, phase: Phase::Terrain, started: Instant::now(), engine, compiled, folder, revision, geometry: None, trees: None, notes: Vec::new(), heights, levels: None, over: over && heights, overlay: None, under: None, prepared: None, kept, clip, budget })
+        Ok(Applying { rx, cancel, made, gauge, making, refined, shown: Default::default(), timings: Timings::default(), under_from: None, windows, written: 0, phase: Phase::Terrain, started: Instant::now(), engine, compiled, folder, revision, geometry: None, trees: None, notes: Vec::new(), heights, levels: None, over: over && heights, overlay: None, under: None, prepared: None, kept, clip, budget, before })
     }
 
     /// Stops it: what was written is taken back.
@@ -546,6 +551,12 @@ impl Applying {
             Phase::Villages => {
                 let t = Instant::now();
                 let villages = self.write_villages(doc, lib);
+                // The buildings placed by hand, set on the new land.
+                if let Some(before) = self.before.take() {
+                    let kept = massif_structures::hand::keep_through(&before, &doc.world, doc.dim);
+                    let (buildings, villages) = kept.apply(&mut doc.history.edit(&mut doc.world, 0));
+                    log::info!("terrain apply: {buildings} buildings set on the new land, {villages} villages kept on theirs");
+                }
                 self.timings.villages = t.elapsed().as_secs_f64();
                 let t = Instant::now();
                 let trees = self.write_forest(doc);
