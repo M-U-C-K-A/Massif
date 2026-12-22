@@ -76,7 +76,6 @@ pub(super) fn shot_over(h: &mut Harness<'_, MassifApp>, dir: &std::path::Path, n
 /// panes with open trapdoors for shutters, a door, a wall torch, a fence
 /// with a gate and a lantern, a low stone wall and a path to the door.
 fn shapes_house(dim: &massif_core::Dimension, x0: i32, z0: i32) -> massif_core::structures::Structure {
-    use massif_core::structures::{Section, Structure};
     let ground = |x: i32, z: i32| dim.ground().view(TilePos::containing(x, z)).map_or(64, |v| v.top.get(massif_core::coords::local_index(x, z)).floor() as i32);
     let mut blocks: std::collections::BTreeMap<(i32, i32, i32), &str> = std::collections::BTreeMap::new();
     let (w, d) = (9, 7);
@@ -168,9 +167,15 @@ fn shapes_house(dim: &massif_core::Dimension, x0: i32, z0: i32) -> massif_core::
         }
         put(x, base + 1, d + 1, "minecraft:oak_slab[type=top,waterlogged=false]");
     }
+    structure_of(&blocks)
+}
+
+/// A structure of `blocks`, each one's state by its place.
+fn structure_of(blocks: &std::collections::BTreeMap<(i32, i32, i32), &str>) -> massif_core::structures::Structure {
+    use massif_core::structures::{Section, Structure};
     let mut palette: Vec<String> = Vec::new();
     let mut sections: std::collections::BTreeMap<[i32; 3], Vec<(u16, u16)>> = std::collections::BTreeMap::new();
-    for (&(x, y, z), &state) in &blocks {
+    for (&(x, y, z), &state) in blocks {
         let k = palette.iter().position(|p| p == state).unwrap_or_else(|| {
             palette.push(state.to_owned());
             palette.len() - 1
@@ -406,6 +411,77 @@ fn structure_shapes_and_plants_are_meshed() {
         (x0..x0 + 9).contains(&x) && (z0..z0 + 7).contains(&z)
     });
     assert_eq!(under.count(), 0, "no plant on the house's floor");
+}
+
+/// A structure's crop, where the blocks' models are read: its model near the
+/// eyes, a crossed plant from afar as the covers' are, never a whole block;
+/// a flower, the game's plain cross, needs no model. Both give the ground
+/// under them some of their colour.
+#[test]
+fn a_structures_crop_is_its_model_near_and_a_plant_from_afar() {
+    let png = |c: [u8; 3]| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([c[0], c[1], c[2], 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let (green, gold, red) = ([60, 140, 40], [200, 170, 60], [210, 40, 40]);
+    // A game of these two plants, their models made as its own are.
+    let crop = br##"{"elements":[
+        {"from":[4,-1,0],"to":[4,15,16],"faces":{"west":{"uv":[0,0,16,16],"texture":"#crop"},"east":{"uv":[0,0,16,16],"texture":"#crop"}}},
+        {"from":[12,-1,0],"to":[12,15,16],"faces":{"west":{"uv":[0,0,16,16],"texture":"#crop"},"east":{"uv":[0,0,16,16],"texture":"#crop"}}},
+        {"from":[0,-1,4],"to":[16,15,4],"faces":{"north":{"uv":[0,0,16,16],"texture":"#crop"},"south":{"uv":[0,0,16,16],"texture":"#crop"}}},
+        {"from":[0,-1,12],"to":[16,15,12],"faces":{"north":{"uv":[0,0,16,16],"texture":"#crop"},"south":{"uv":[0,0,16,16],"texture":"#crop"}}}]}"##;
+    let cross = br##"{"elements":[
+        {"from":[0.8,0,8],"to":[15.2,16,8],"rotation":{"origin":[8,8,8],"axis":"y","angle":45,"rescale":true},"faces":{"north":{"uv":[0,0,16,16],"texture":"#cross"},"south":{"uv":[0,0,16,16],"texture":"#cross"}}},
+        {"from":[8,0,0.8],"to":[8,16,15.2],"rotation":{"origin":[8,8,8],"axis":"y","angle":45,"rescale":true},"faces":{"west":{"uv":[0,0,16,16],"texture":"#cross"},"east":{"uv":[0,0,16,16],"texture":"#cross"}}}]}"##;
+    let mut jar = massif_core::zip::Writer::default();
+    for (name, data) in [
+        ("blockstates/wheat.json", br#"{"variants":{"age=0":{"model":"minecraft:block/wheat_stage0"},"age=7":{"model":"minecraft:block/wheat_stage7"}}}"#.to_vec()),
+        ("blockstates/poppy.json", br#"{"variants":{"":{"model":"minecraft:block/poppy"}}}"#.to_vec()),
+        ("models/block/crop.json", crop.to_vec()),
+        ("models/block/cross.json", cross.to_vec()),
+        ("models/block/wheat_stage0.json", br#"{"parent":"minecraft:block/crop","textures":{"crop":"minecraft:block/wheat_stage0"}}"#.to_vec()),
+        ("models/block/wheat_stage7.json", br#"{"parent":"minecraft:block/crop","textures":{"crop":"minecraft:block/wheat_stage7"}}"#.to_vec()),
+        ("models/block/poppy.json", br#"{"parent":"minecraft:block/cross","textures":{"cross":"minecraft:block/poppy"}}"#.to_vec()),
+        ("textures/block/wheat_stage0.png", png(green)),
+        ("textures/block/wheat_stage7.png", png(gold)),
+        ("textures/block/poppy.png", png(red)),
+    ] {
+        jar.add(&format!("assets/minecraft/{name}"), &data);
+    }
+    let dir = std::env::temp_dir().join(format!("massif-crop-models-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("game.jar");
+    std::fs::write(&path, jar.finish()).unwrap();
+    let cat = std::sync::Arc::new(massif_assets::load(&path, "1.21").unwrap());
+
+    let mut world = generate(&GenParams { tiles_x: 1, tiles_z: 1, landform: Landform::Flat, ..GenParams::default() });
+    let pos = world.dims[0].ground().positions().next().unwrap();
+    let (x, z) = (pos.x * 128 + 40, pos.z * 128 + 40);
+    let top = massif_core::compose::block_top(world.dims[0].ground().view(pos).unwrap().top.get(massif_core::coords::local_index(x, z)));
+    let field = structure_of(&[((x, top - 1, z), "minecraft:dirt"), ((x, top, z), "minecraft:wheat[age=7]"), ((x + 2, top - 1, z), "minecraft:dirt"), ((x + 2, top, z), "minecraft:poppy")].into());
+    world.dims[0].structures.push(std::sync::Arc::new(field));
+    let style = crate::view3d::Style { mode: crate::map_render::MapMode::Terrain, water: true, lava: false, notes: None, caves: massif_core::compose::Caves::Openings, xray: false, objects: true, density: false };
+    // (Another test's frames note the blocks that it reads: built again then.)
+    let faces = loop {
+        crate::true_color::note_catalogue(Some(&cat));
+        crate::view3d_models::read(&cat, None);
+        let noted = crate::true_color::noted();
+        let b = crate::view3d::build_tile(&world.dims[0], &world.registry, world.meta.sea_level as f32, world.meta.seed, pos, style);
+        if crate::true_color::noted() == noted && crate::view3d_models::current().is_some() {
+            break b.faces;
+        }
+    };
+    crate::true_color::note_catalogue(None);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let at = |f: &crate::view3d::Face, dx: u8| (f.x, f.y as i32, f.z) == (40 + dx, top, 40);
+    assert!(matches!(&faces.models[..], [f] if at(f, 0) && f.len == 4), "the wheat's four planes: {:?}", faces.models);
+    assert!(matches!(&faces.modelled_plants[..], [f] if at(f, 0) && f.dir == crate::view3d::CROSS && f.color[..3] == gold), "the wheat from afar, ripe: {:?}", faces.modelled_plants);
+    assert!(faces.cubes.is_empty(), "no whole block: {:?}", faces.cubes);
+    assert!(faces.plants.iter().any(|f| at(f, 2)) && !faces.plants.iter().any(|f| at(f, 0)), "the poppy crossed, the wheat once only");
+    let ground = |dx: u8| faces.solid.iter().find(|f| f.dir == crate::view3d::UP && at(f, dx)).expect("the dirt's top").color;
+    assert_ne!(ground(0), ground(2), "each plant's colour on its ground");
 }
 
 /// Waits for the game's blocks to be read (again).

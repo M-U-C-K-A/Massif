@@ -385,9 +385,11 @@ const CROSSED: u32 = u32::MAX - SHAPED as u32;
 
 /// What a block over a column is, when it has a model of its own: this, and
 /// where it is among the area's models (see [`Stood::looks`]); with
-/// [`MODEL_LAID`], a structure's, in place of the ground's top block.
+/// [`MODEL_LAID`], a structure's, in place of the ground's top block; with
+/// [`MODEL_PLANT`], a structure's plant, crossed from afar as the covers' are.
 const MODEL: u32 = 0x4000_0000;
 const MODEL_LAID: u32 = 0x2000_0000;
+const MODEL_PLANT: u32 = 0x1000_0000;
 
 /// A block with a model of its own, over the land.
 #[derive(Clone, Copy)]
@@ -398,6 +400,8 @@ struct Modelled {
     color: [u8; 3],
     mat: u16,
     model: crate::view3d_models::Model,
+    /// A structure's plant (see [`MODEL_PLANT`]).
+    plant: bool,
 }
 
 /// A structure's block that is not a whole cube (stairs, a slab, a fence,
@@ -447,18 +451,22 @@ fn structure_look(st: &massif_core::structures::Structure, k: u16, s: &Standing,
     // The colour of the block in the game, as the atlas has it (its
     // textures take no tint then); a guess without the game's blocks.
     let own = cat.map_or_else(|| st.color(k), |c| crate::textures::structure_color(c, state));
-    let color = match s.truth {
+    // (A crop's own at its age: no biome tints it.)
+    let color = match s.truth.filter(|_| cat.is_none_or(|c| crate::textures::crop_color(c, state).is_none())) {
         Some(t) => t.any_state(state, own, biome, 64).map(|v| v.round().clamp(0.0, 255.0) as u8),
         None => own,
     };
     // A mod's block, or one of the game's that a mod remodels; the game's
-    // own shapes are drawn as boxes.
+    // own shapes are drawn as boxes, but for its plants (a crop's four
+    // planes, the grass and flowers as a mod draws them).
     let shape = crate::block_shapes::shape_of(state);
+    let plant = crate::block_shapes::crossed(state, cat);
     let boxes = matches!(shape, crate::block_shapes::Shape::Boxes(_)) && state.starts_with("minecraft:");
-    if !boxes && let Some(m) = models.and_then(|m| m.of(state)) {
-        return (color, mat, MODEL_LAID | out.look(m));
+    if (plant || !boxes) && let Some(m) = models.and_then(|m| m.of(state)) {
+        let how = if plant { MODEL_PLANT } else { MODEL_LAID };
+        return (color, mat, how | out.look(m));
     }
-    if crate::block_shapes::crossed(state, cat) {
+    if plant {
         return (color, mat, SHAPED as u32 + CROSSED);
     }
     let kind = match shape {
@@ -594,12 +602,23 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         column.reverse();
         column.sort_by_key(|b| b.0);
         column.dedup_by_key(|b| b.0);
+        // The block under a plant drawn on its own takes some of its colour,
+        // as the ground does under the covers' (see `Colors::bare_top`):
+        // what is seen from afar, where so thin a thing is lost.
+        let plant = |kind: u32| kind == SHAPED as u32 + CROSSED || kind >> 30 == 1 && kind & MODEL_PLANT != 0;
+        for k in 1..column.len() {
+            let (y, color, _, kind) = column[k];
+            let under = &mut column[k - 1];
+            if plant(kind) && under.0 + 1 == y && !plant(under.3) {
+                under.1 = std::array::from_fn(|c| (under.1[c] as f32 + (color[c] as f32 - under.1[c] as f32) * 0.42) as u8);
+            }
+        }
         for &(y, color, mat, kind) in column.iter() {
             let (x, z) = (x0 + (c % w) as i32, z0 + (c / w) as i32);
             if kind >> 30 == 1 {
-                let model = out.looks[(kind & (MODEL_LAID - 1)) as usize];
-                out.models.push(Modelled { x, y, z, color, mat, model });
-                // An object's hides nothing of the column.
+                let model = out.looks[(kind & (MODEL_PLANT - 1)) as usize];
+                out.models.push(Modelled { x, y, z, color, mat, model, plant: kind & MODEL_PLANT != 0 });
+                // An object's, or a plant, hides nothing of the column.
                 if kind & MODEL_LAID == 0 {
                     continue;
                 }
@@ -755,7 +774,7 @@ struct Grid {
     /// Where the structures set a block, their air included.
     taken: std::collections::HashSet<(i32, i32, i32)>,
     /// The blocks with a model of their own, and where they are, with their
-    /// material.
+    /// material (but for the structures' plants, which hide nothing).
     models: Vec<Modelled>,
     modelled: HashMap<(i32, i32, i32), u16>,
 }
@@ -956,7 +975,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
         fine,
         shapes,
         taken,
-        modelled: models.iter().map(|m| ((m.x, m.y, m.z), m.mat)).collect(),
+        modelled: models.iter().filter(|m| !m.plant).map(|m| ((m.x, m.y, m.z), m.mat)).collect(),
         models,
         offsets: Vec::with_capacity(w * d + 1),
         spans: Vec::with_capacity(rows.iter().map(|r| r.spans.len()).sum()),
@@ -1829,6 +1848,12 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
     for m in &grid.models {
         let (i, j) = (m.x - cx, m.z - cz);
         if i < 0 || j < 0 || i >= n as i32 || j >= n as i32 || solid_at(m.x, m.z, m.y) {
+            continue;
+        }
+        // A structure's plant, as the covers': crossed from afar.
+        if m.plant {
+            out.models.push(model_face(i as u8, j as u8, clamp16(m.y), m.model.first_at(m.x, m.y, m.z), m.model, 255));
+            out.modelled_plants.push(face(i as u8, j as u8, CROSS, 1, clamp16(m.y), 1, rgba(m.color, 255), m.mat));
             continue;
         }
         let around = [(UP, (0, 1, 0)), (DOWN, (0, -1, 0)), (EAST, (1, 0, 0)), (WEST, (-1, 0, 0)), (SOUTH, (0, 0, 1)), (NORTH, (0, 0, -1))];

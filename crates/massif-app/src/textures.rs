@@ -143,6 +143,9 @@ type States = (Vec<String>, Option<HashMap<String, u32>>);
 /// The colour a structure's block is drawn in: the game's own, a plant
 /// crossed over its block (grass, ferns) tinted as its faces are.
 pub fn structure_color(cat: &Catalogue, state: &str) -> [u8; 3] {
+    if let Some(c) = crop_color(cat, state) {
+        return c;
+    }
     match cat.block(state.split('[').next().unwrap_or(state)) {
         Some(b) if (crate::block_shapes::is_cross(state) || b.cross) && b.top_tint == Tint::None && b.side_tint != Tint::None => {
             let t = b.side_tint.color();
@@ -256,7 +259,12 @@ pub fn atlas_after(reg: &Registry, cat: &Catalogue, most: usize, held: Option<&H
                 let k = key.as_ref()?;
                 (crate::block_shapes::is_double_plant(name) && state.contains("half=upper")).then(|| k.replace("_bottom", "_top")).filter(|t| cat.texture(t).is_some())
             };
-            let (top_key, side_key) = (upper(&block.top).or_else(|| block.top.clone()), upper(&block.side).or_else(|| block.side.clone()));
+            // A crop's texture at its age, farmland's as wet as it is (their
+            // first model's otherwise).
+            let wet = name == "minecraft:farmland" && state.contains("moisture=7");
+            let grown = |key: &Option<String>| key.as_ref().and_then(|k| if wet && k == "block/farmland" { Some("block/farmland_moist".to_owned()) } else { at_age(state, k) }).filter(|t| cat.texture(t).is_some());
+            let of_state = |key: &Option<String>| upper(key).or_else(|| grown(key)).or_else(|| key.clone());
+            let (top_key, side_key) = (of_state(&block.top), of_state(&block.side));
             let top = get(&top_key, top_tint);
             let side = if water || lava { top } else { get(&side_key, block.side_tint) };
             // The bottom takes the tint of the top or the sides when it is
@@ -307,6 +315,26 @@ pub fn atlas_after(reg: &Registry, cat: &Catalogue, most: usize, held: Option<&H
     out.layers = many(&out.made.layers, out.held, make);
     *CAPPED.lock().unwrap_or_else(|e| e.into_inner()) = out.capped_from.map(|from| (from, out.side));
     out
+}
+
+/// The colour of crop `state` at its age (ripe wheat is gold), if it is one.
+pub fn crop_color(cat: &Catalogue, state: &str) -> Option<[u8; 3]> {
+    let key = cat.block(state)?.side.as_ref()?;
+    at_age(state, key).and_then(|t| cat.texture(&t)).map(|t| t.mean(Tint::None))
+}
+
+/// The texture of crop `state` at its age, `key` being its youngest's
+/// (`block/wheat_stage0`), as the game's models name them: carrots and
+/// potatoes show four of their eight ages, nether wart three of its four.
+fn at_age(state: &str, key: &str) -> Option<String> {
+    let stem = key.strip_suffix("_stage0")?;
+    let age: usize = state.split_once("age=")?.1.split([',', ']']).next()?.parse().ok()?;
+    let stage = match state.split('[').next()?.rsplit(':').next()? {
+        "carrots" | "potatoes" => [0, 0, 1, 1, 2, 2, 2, 3][age.min(7)],
+        "nether_wart" => [0, 1, 1, 2][age.min(3)],
+        _ => age,
+    };
+    Some(format!("{stem}_stage{stage}"))
 }
 
 /// `make` of each of `items` with its place, the first `ready` of them
@@ -857,6 +885,15 @@ pub fn test_pack() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crop_takes_its_texture_at_its_age() {
+        assert_eq!(at_age("minecraft:wheat[age=7]", "block/wheat_stage0").as_deref(), Some("block/wheat_stage7"));
+        assert_eq!(at_age("minecraft:carrots[age=3]", "block/carrots_stage0").as_deref(), Some("block/carrots_stage1"));
+        assert_eq!(at_age("minecraft:nether_wart[age=3]", "block/nether_wart_stage0").as_deref(), Some("block/nether_wart_stage2"));
+        assert_eq!(at_age("minecraft:wheat", "block/wheat_stage0"), None);
+        assert_eq!(at_age("minecraft:poppy", "block/poppy"), None);
+    }
 
     #[test]
     fn mips_average_in_linear_light() {
