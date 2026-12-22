@@ -7617,8 +7617,14 @@ impl MassifApp {
                 } else {
                     Villages::Ready
                 };
+                // The mods' blocks still being read: it would lay the game's
+                // trees where theirs are wanted.
+                let mods_read = !self.blocks.is_loading() || self.settings.mod_jars.is_empty();
+                if !mods_read {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                }
                 let response = modal(ctx, "populate").show(ctx, |ui| {
-                    choice = form.ui(ui, &villages);
+                    choice = form.ui(ui, &villages, mods_read);
                 });
                 if response.should_close() {
                     keep = false;
