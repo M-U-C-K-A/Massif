@@ -24,6 +24,9 @@ pub const MOST_FACES: u32 = 3_000_000;
 /// How many blocks farther than the others a cell keeps its models, once it
 /// has them: at the edge, a step back and forth changes nothing.
 const HOLD: f64 = 12.0;
+/// Tests: no models at all, to compare the cubes with them.
+#[cfg(test)]
+pub static ONLY_CUBES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How many of a chunk's faces lie in each cell, and the heights they are
 /// between.
@@ -118,6 +121,10 @@ pub type Close = (f64, u32, TilePos, usize);
 /// faces allow, those the eyes are in at least, and those of `last`, the
 /// ones drawn before, a little farther.
 pub fn within(mut close: Vec<Close>, last: &HashMap<TilePos, u16>, most: u32) -> Vec<Close> {
+    #[cfg(test)]
+    if ONLY_CUBES.load(std::sync::atomic::Ordering::Relaxed) {
+        return Vec::new();
+    }
     close.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.2.x, a.2.z, a.3).cmp(&(b.2.x, b.2.z, b.3))));
     let (mut sum, mut edge) = (0u32, f64::MAX);
     close.retain(|(d, faces, t, k)| {

@@ -301,7 +301,32 @@ fn a_dense_forest_costs() {
             eprintln!("{ppp}x {name}: interface {} ms; graphics card {} ms", say(&mut cpu), say(&mut gpu));
             if let Some(dir) = &out {
                 std::fs::create_dir_all(dir).unwrap();
-                h.render().unwrap().save(dir.join(format!("forest-{}-{ppp}x.png", name.replace(' ', "-")))).unwrap();
+                let near = h.render().unwrap();
+                near.save(dir.join(format!("forest-{}-{ppp}x.png", name.replace(' ', "-")))).unwrap();
+                // The same as whole cubes: their mean colour is the models'.
+                crate::view3d_cells::ONLY_CUBES.store(true, std::sync::atomic::Ordering::Relaxed);
+                h.state_mut().slot3d(id).draw_again();
+                h.run_steps(2);
+                let far = h.render().unwrap();
+                crate::view3d_cells::ONLY_CUBES.store(false, std::sync::atomic::Ordering::Relaxed);
+                far.save(dir.join(format!("forest-{}-{ppp}x-cubes.png", name.replace(' ', "-")))).unwrap();
+                h.state_mut().slot3d(id).draw_again();
+                h.run_steps(2);
+                let mean = |img: &image::RgbaImage| {
+                    let (w, h) = img.dimensions();
+                    let (mut sum, mut n) = ([0.0f64; 3], 0.0);
+                    for y in h / 2..h * 9 / 10 {
+                        for x in w / 10..w * 9 / 10 {
+                            let p = img.get_pixel(x, y);
+                            for k in 0..3 {
+                                sum[k] += (p[k] as f64 / 255.0).powf(2.2);
+                            }
+                            n += 1.0;
+                        }
+                    }
+                    sum.map(|s| ((s / n).powf(1.0 / 2.2) * 2550.0).round() / 10.0)
+                };
+                eprintln!("{ppp}x {name}: mean colour near {:?}, as cubes {:?}", mean(&near), mean(&far));
             }
         }
         // A chunk of the woods changed: built again and drawn, on the

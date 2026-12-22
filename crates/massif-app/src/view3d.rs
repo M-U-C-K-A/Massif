@@ -295,6 +295,9 @@ impl ChunkFaces {
             ModelCells::sort_models(&mut self.models);
             ModelCells::sort_plants(&mut self.modelled_plants);
             self.cells = Some(Box::new(ModelCells::of(&self.cubes, &self.models, &self.modelled_plants)));
+            for f in self.cubes.iter_mut().filter(|f| f.color[3] == CUBE_LIGHT) {
+                f.dir |= UNSHADED;
+            }
         }
     }
 
@@ -1287,6 +1290,18 @@ impl Colors<'_> {
     }
 }
 
+/// Toward the views' sun.
+pub fn sun() -> Vec3 {
+    Vec3::new(-0.42, 0.82, -0.38).normalize()
+}
+
+/// The light left to a mod's leaves drawn as whole cubes from afar: the mean
+/// of what the blocks around leave their models near the eyes, and of what
+/// shows between their leaves.
+const CUBE_LIGHT: u8 = 190;
+/// Over the direction of such a cube's face: lit alike whichever way it looks.
+const UNSHADED: u8 = 128;
+
 fn rgba(c: [u8; 3], a: u8) -> [u8; 4] {
     [c[0], c[1], c[2], a]
 }
@@ -1823,8 +1838,12 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
                 hidden += 1;
                 continue;
             }
-            let c = if dir == DOWN { rgba(m.color.map(|v| (v as f32 * 0.6) as u8), 255) } else { rgba(m.color, 255) };
-            cubes.push(face((i + dx.max(0)) as u8, (j + dz.max(0)) as u8, dir, 1, clamp16(m.y + dy.max(0)), 1, c, m.mat));
+            let (c, mat) = match m.model.far {
+                Some(c) => (rgba(c, CUBE_LIGHT), 0),
+                None if dir == DOWN => (rgba(m.color.map(|v| (v as f32 * 0.6) as u8), 255), m.mat),
+                None => (rgba(m.color, 255), m.mat),
+            };
+            cubes.push(face((i + dx.max(0)) as u8, (j + dz.max(0)) as u8, dir, 1, clamp16(m.y + dy.max(0)), 1, c, mat));
         }
         if hidden < around.len() {
             // Darker among others, as the light the blocks around leave:
@@ -2406,6 +2425,15 @@ fn block_tint(world: vec3<f32>, n: vec3<f32>, d: f32) -> f32 {
     return (1.0 + jitter * 0.09 * (0.4 + 0.6 * near)) * (1.0 - 0.16 * edge * near);
 }
 
+/// The light of a mod's leaves drawn as a whole cube, on its face turned `n`:
+/// `mean` in all, tops a little lighter and sides darker, so that a wood far
+/// off keeps its relief.
+fn leaves_light(n: vec3<f32>, mean: f32) -> f32 {
+    let own = g.fog.z * (0.72 + 0.28 * n.y) + g.fog.w * max(dot(n, g.sun.xyz), 0.0);
+    let top = g.fog.z + g.fog.w * g.sun.y;
+    return pow(mean, 2.2) * (0.6 + 0.5 * own / top);
+}
+
 /// The sky in direction `d`: the horizon colour low, the zenith's high.
 fn sky_color(d: vec3<f32>) -> vec3<f32> {
     let t = clamp(d.y * 1.8 + 0.06, 0.0, 1.0);
@@ -2429,6 +2457,8 @@ struct VertexOut {
     @location(0) color: vec4<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) world: vec3<f32>,
+    // Water: 1. A mod's leaves as a whole cube: -1 (see `UNSHADED`), lit
+    // alike whichever way they look, by the light in their colour's alpha.
     @location(3) water: f32,
     @location(4) @interpolate(flat) mat: u32,
     // A plant's face: where on its texture (repeated each block up).
@@ -2580,7 +2610,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, f: FaceIn) -> VertexOut {
     out.color = f.color;
     out.normal = n;
     out.world = world;
-    out.water = select(0.0, 1.0, WATER);
+    out.water = select(select(0.0, -1.0, (f.xz_dir_len.z & 128u) != 0u), 1.0, WATER);
     out.mat = f.mat.x;
     out.uv = vec2<f32>(u, (1.0 - v) * h);
     return out;
@@ -2638,6 +2668,7 @@ fn game_fragment(in: VertexOut, n: vec3<f32>, d: f32) -> vec4<f32> {
         c = mix(c, cl.rgb, cl.a);
         return vec4<f32>(c, max(tex.a, 0.55));
     }
+    let leaves = in.water < -0.5;
     let layer = face_layer(in.mat, n, in.world.y);
     // Without the game's textures, its colour, block by block.
     var base = to_linear(in.color.rgb) * block_tint(in.world, n, d);
@@ -2647,7 +2678,7 @@ fn game_fragment(in: VertexOut, n: vec3<f32>, d: f32) -> vec4<f32> {
             base *= top_tint(in.mat, in.color.rgb) * ground_shade(in.mat, in.world, n);
         }
     }
-    var c = game_light(base, n, 1.0, d);
+    var c = game_light(base, select(n, vec3<f32>(0.0, 1.0, 0.0), leaves), select(1.0, pow(leaves_light(n, in.color.a), 1.0 / 2.2), leaves), d);
     c = game_marks(c, in.world, n, d);
     let cl = game_clouds(g.eye.xyz, view, d);
     return vec4<f32>(mix(c, cl.rgb, cl.a), in.color.a);
@@ -2711,6 +2742,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         c = mix(c, to_linear(g.mist.rgb), max(f * f * g.mist.w, edge_haze()));
         return vec4<f32>(c, mix(in.color.a, 1.0, 0.55 * fres));
     }
+    let leaves = in.water < -0.5;
+    let lit_n = select(n, vec3<f32>(0.0, 1.0, 0.0), leaves);
+    let light = select(1.0, leaves_light(n, in.color.a), leaves);
     if (TEXTURED) {
         // The views' own light on the game's textures (Settings ▸
         // Graphics): the block's texture, tinted on a top by what grows
@@ -2722,10 +2756,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             if (n.y > 0.5) {
                 base *= top_tint(in.mat, in.color.rgb) * ground_shade(in.mat, in.world, n);
             }
-            return vec4<f32>(shade_lit(base, n, d, 1.0), in.color.a);
+            return vec4<f32>(shade_lit(base, lit_n, d, light), in.color.a);
         }
     }
-    let c = shade(in.color.rgb, n, d) * block_tint(in.world, n, d);
+    let c = shade_lit(to_linear(in.color.rgb), lit_n, d, light) * block_tint(in.world, n, d);
     return vec4<f32>(c, in.color.a);
 }
 "#;
@@ -5582,7 +5616,7 @@ impl Camera {
         let aspect = aspect.max(0.01);
         let proj = perspective(fov, aspect, near, far);
         let view = look_at(eye, target, Vec3::Y);
-        let sun = Vec3::new(-0.42, 0.82, -0.38).normalize();
+        let sun = sun();
         let f = (target - eye).normalize();
         let s = f.cross(Vec3::Y).normalize();
         let u = s.cross(f);
