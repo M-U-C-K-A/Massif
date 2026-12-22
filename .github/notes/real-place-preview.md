@@ -1,0 +1,1 @@
+**A real place's preview is always whole.** Offline, the elevation already in memory could be pushed out by the tiles that could not be had, asked for again and again, and the preview of New World from a Real Place stayed empty or in pieces. What is in view now stays in memory.

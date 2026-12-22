@@ -112,7 +112,19 @@ impl TileStore {
     #[cfg(test)]
     pub fn insert(&self, key: TileKey, tile: Arc<DemTile>) {
         self.slots.lock().expect("not poisoned").insert(key, Slot::Ready(tile));
-        self.order.lock().expect("not poisoned").push_back(key);
+        self.used(key);
+    }
+
+    /// Tile `key` is the last to leave the memory: each is there once, so
+    /// that those that fail again and again do not push out those in view.
+    fn used(&self, key: TileKey) {
+        let mut order = self.order.lock().expect("not poisoned");
+        if order.back() != Some(&key) {
+            if let Some(k) = order.iter().rposition(|k| *k == key) {
+                order.remove(k);
+            }
+            order.push_back(key);
+        }
     }
 
     /// The tile when it is in memory; else asked for in the background
@@ -122,7 +134,10 @@ impl TileStore {
         {
             let mut slots = self.slots.lock().expect("not poisoned");
             match slots.get(&key) {
-                Some(Slot::Ready(t)) => return Some(t.clone()),
+                Some(Slot::Ready(t)) => {
+                    self.used(key);
+                    return Some(t.clone());
+                }
                 Some(Slot::Asked) => return None,
                 Some(Slot::Failed(when)) if when.elapsed() < OFFLINE_FOR => return None,
                 _ => {}
@@ -184,8 +199,8 @@ impl TileStore {
                     continue;
                 }
                 slots.insert(key, slot);
+                self.used(key);
                 let mut order = self.order.lock().expect("not poisoned");
-                order.push_back(key);
                 while order.len() > KEEP {
                     if let Some(old) = order.pop_front() {
                         slots.remove(&old);
@@ -720,6 +735,26 @@ mod tests {
         assert!(!store.failed(key));
     }
     use massif_core::real::{TILE_PX, encode_terrarium};
+
+    /// A tile in view stays in memory, however many others are asked for
+    /// and cannot be had meanwhile (offline, its place in memory would go to
+    /// them and the preview never be whole again).
+    #[test]
+    fn a_tile_in_view_is_not_pushed_out() {
+        let store = Arc::new(TileStore::new(None, false));
+        let ctx = egui::Context::default();
+        let seen = TileKey { z: 3, x: 4, y: 2 };
+        store.insert(seen, Arc::new(DemTile { metres: vec![1.0; TILE_PX * TILE_PX] }));
+        for x in 0..2 * KEEP as u32 {
+            let key = TileKey { z: 14, x, y: 7 };
+            assert!(store.get(key, &ctx).is_none());
+            while !store.failed(key) {
+                std::thread::yield_now();
+            }
+            assert!(store.get(seen, &ctx).is_some(), "pushed out by {x} others");
+        }
+        assert!(store.order.lock().unwrap().len() <= KEEP);
+    }
 
     #[test]
     fn coordinates_typed() {
