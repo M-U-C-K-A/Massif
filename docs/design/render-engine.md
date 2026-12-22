@@ -185,6 +185,29 @@ One `Light` and one `Camera` feed both. Preview becomes the new engine at one bo
 that holds 60 frames a second. Until then, a test compares the sun's direction and light, the sky's mean and the
 framing of the two.
 
+### Drawn looks: Comic and Neon
+
+The Comic and Neon looks (branch `render-styles`, `look.wgsl` and `look.rs`) do not restyle a traced image: they draw
+their own from the scene, with one ray to see and one for a hard shadow. They ask little of the engine under them,
+which was checked name by name against this one's shaders:
+
+- **There already, under the same names**: the scene's buffers and textures with their bindings, `Hit`, `material_at`,
+  `class_of`, the texture and model helpers, `sky`, the parameters.
+- **To add**, in a file of some thirty lines put between the two: `trace(ro, rd, tmax, mode)` over `cast`, with the modes
+  `SEE` and `SHADOW`; `SHARP`, for textures without a level of detail picked at random; `value_noise`; `history.w`, which says
+  that the light is the moon's.
+- **To move**: `accum` and `out_image`, in the scene's group in the first engine, get a group of their own, the third.
+  The scene's group then stays read only and is shared by every pass.
+
+A look replaces every pass from `primary` to `resolve`; its jobs go through the same `Job` list, cut into bands. It keeps
+its own mean of 32 samples, so nothing of the reprojection touches its lines. `look.wgsl` stays one file, included by
+both engines while both live: the same image from both, but for the rays' walk, is the test. This comes with step 2
+below, once `render-styles` is on `main`. The other styles, made from the finished image, need nothing.
+
+The camera is the application's: the engine takes a `Camera` by value each frame and keeps the last one for its
+reprojection, so the shared camera of `navigation-3d` needs no change here. A jump of the camera (a view recalled, a
+frame on another point) costs a frame's history, as anything newly seen does.
+
 ## 4. Platforms
 
 | | Path |
