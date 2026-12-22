@@ -63,9 +63,10 @@ fn same(p: Plane, q: vec2<i32>, g: vec4<u32>, step: f32) -> f32 {
 }
 
 @compute @workgroup_size(8, 8)
-fn spread(@builtin(global_invocation_id) id: vec3<u32>) {
-    let px = vec2<i32>(id.xy);
-    if (any(id.xy >= F.size.xy)) {
+fn spread(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    let px = vec2<i32>(id);
+    if (any(id >= F.size.xy)) {
         return;
     }
     let g = textureLoad(seen, px, 0);
@@ -121,9 +122,10 @@ fn spread(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
-fn smooth_pass(@builtin(global_invocation_id) id: vec3<u32>) {
-    let px = vec2<i32>(id.xy);
-    if (any(id.xy >= F.size.xy)) {
+fn smooth_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    let px = vec2<i32>(id);
+    if (any(id >= F.size.xy)) {
         return;
     }
     let g = textureLoad(seen, px, 0);

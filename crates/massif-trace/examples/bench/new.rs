@@ -23,8 +23,17 @@ fn frame(gpu: &Gpu, e: &mut Engine, s: &Scene, camera: &massif_render::Camera, e
     let jobs = e.render(camera, &s.light);
     let t = Instant::now();
     if let Some(each) = each {
+        // One job alone at a time: the passes' times, the longest job's, and
+        // what the next frame is cut by.
+        let mut passes: BTreeMap<&'static str, f64> = BTreeMap::new();
         for j in jobs {
-            each.entry(j.label).or_default().push(gpu.time(j.commands));
+            let ms = gpu.time(j.commands);
+            e.took(j.part, ms as f32);
+            *passes.entry(j.label).or_default() += ms;
+            each.entry("longest job").or_default().push(ms);
+        }
+        for (label, ms) in passes {
+            each.entry(label).or_default().push(ms);
         }
     } else {
         gpu.queue.submit(jobs.into_iter().map(|j| j.commands));
@@ -71,9 +80,10 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     let first = frame(gpu, &mut e, s, &s.camera, None);
     let mut all: Vec<f64> = (0..20).map(|_| frame(gpu, &mut e, s, &s.camera, None)).collect();
     all.sort_by(f64::total_cmp);
-    let mut each = BTreeMap::new();
-    for _ in 0..10 {
-        frame(gpu, &mut e, s, &s.camera, Some(&mut each));
+    let (mut warm, mut each) = (BTreeMap::new(), BTreeMap::new());
+    for k in 0..16 {
+        // (The first ones find where to cut.)
+        frame(gpu, &mut e, s, &s.camera, Some(if k < 6 { &mut warm } else { &mut each }));
     }
     let m = e.memory().map(|b| b as f64 / 1048576.0);
     eprintln!("  new {o:?}");
@@ -81,7 +91,8 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     let mut line = String::new();
     for (k, v) in &mut each {
         v.sort_by(f64::total_cmp);
-        line += &format!(" {k} {:.2}", v[0]);
+        let (best, worst) = (v[0], v[v.len() - 1]);
+        line += &if *k == "longest job" { format!(" {k} {worst:.2} (of {} a frame);", v.len() / 10) } else { format!(" {k} {best:.2}") };
     }
     eprintln!("  new jobs, best:{line}");
     // Settled: the plain mean, more bounces, nothing held back.

@@ -9,21 +9,22 @@
 const LEAF_THROUGH: f32 = 0.18;
 
 @compute @workgroup_size(8, 8)
-fn primary(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (any(id.xy >= F.size.xy)) {
+fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    if (any(id >= F.size.xy)) {
         return;
     }
-    start(id.xy);
+    start(id);
     LOD_U = pair(0u).x;
-    let along = ray_of(vec2<f32>(id.xy) + F.jitter.xy, vec2<f32>(F.size.xy));
+    let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.xy));
     let rd = normalize(along);
     let h = walk(P.eye.xyz, rd, 1e30);
     if (!h.found) {
-        textureStore(seen_out, id.xy, vec4<u32>(0u));
+        textureStore(seen_out, id, vec4<u32>(0u));
         return;
     }
     let s = surface(h, P.eye.xyz, rd);
-    textureStore(seen_out, id.xy, pack_seen(h.t / length(along), s));
+    textureStore(seen_out, id, pack_seen(h.t / length(along), s));
 }
 
 struct Lit {
@@ -192,42 +193,44 @@ fn sound(c: vec3<f32>, plain: vec3<f32>) -> vec4<f32> {
 }
 
 @compute @workgroup_size(8, 8)
-fn direct(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (any(id.xy >= F.size.xy)) {
+fn direct(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    if (any(id >= F.size.xy)) {
         return;
     }
-    let g = textureLoad(seen, id.xy, 0);
+    let g = textureLoad(seen, id, 0);
     if (g.x == 0u) {
-        textureStore(light_out, id.xy, vec4<f32>(0.0));
+        textureStore(light_out, id, vec4<f32>(0.0));
         return;
     }
-    start(id.xy);
+    start(id);
     LOD_U = pair(0u).x;
     let e = unpack_seen(g);
-    let along = ray_of(vec2<f32>(id.xy) + F.jitter.xy, vec2<f32>(F.size.xy));
+    let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.xy));
     let x = P.eye.xyz + along * e.z;
     let v = -normalize(along);
     let s = lit(e.albedo, e.n, e.rough, e.metal, e.leaf);
     let c = sun_on(x, s, v, pair(1u)) + blocks_on(x, s, v, 8u);
-    textureStore(light_out, id.xy, sound(c, plain_colour(e.albedo, e.metal)));
+    textureStore(light_out, id, sound(c, plain_colour(e.albedo, e.metal)));
 }
 
 @compute @workgroup_size(8, 8)
-fn indirect(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (any(id.xy >= F.size.xy)) {
+fn indirect(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    if (any(id >= F.size.xy)) {
         return;
     }
-    let g = textureLoad(seen, id.xy, 0);
+    let g = textureLoad(seen, id, 0);
     // One pixel in each small square a frame, each in its turn.
     let side = F.options.w;
     if (g.x == 0u || (side > 1u && (id.x + id.y + F.counts.x) % side != 0u)) {
-        textureStore(light_out, id.xy, vec4<f32>(0.0));
+        textureStore(light_out, id, vec4<f32>(0.0));
         return;
     }
-    start(id.xy);
+    start(id);
     LOD_U = pair(0u).x;
     let e = unpack_seen(g);
-    let along = ray_of(vec2<f32>(id.xy) + F.jitter.xy, vec2<f32>(F.size.xy));
+    let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.xy));
     var x = P.eye.xyz + along * e.z;
     var v = -normalize(along);
     var s = lit(e.albedo, e.n, e.rough, e.metal, e.leaf);
@@ -266,5 +269,5 @@ fn indirect(@builtin(global_invocation_id) id: vec3<u32>) {
         s = lit(m.albedo, m.n, select(m.rough, max(m.rough, 0.3), F.options.z == 1u), m.metal, m.leaf);
         sum += through * (sun_on(x, s, v, pair(k + 2u)) + blocks_on(x, s, v, 4u));
     }
-    textureStore(light_out, id.xy, sound(sum, plain_colour(e.albedo, e.metal)));
+    textureStore(light_out, id, sound(sum, plain_colour(e.albedo, e.metal)));
 }

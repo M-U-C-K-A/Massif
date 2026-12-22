@@ -65,13 +65,14 @@ fn air_between(rd: vec3<f32>, t_end: f32, all: bool) -> Air2 {
 }
 
 @compute @workgroup_size(8, 8)
-fn compose(@builtin(global_invocation_id) id: vec3<u32>) {
-    let px = vec2<i32>(id.xy);
-    if (any(id.xy >= F.size.xy)) {
+fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    let px = vec2<i32>(id);
+    if (any(id >= F.size.xy)) {
         return;
     }
     let g = textureLoad(seen, px, 0);
-    let along = ray_of(vec2<f32>(id.xy) + F.jitter.xy, vec2<f32>(F.size.xy));
+    let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.xy));
     let rd = normalize(along);
     if (g.x == 0u) {
         var s = sky(rd);
@@ -126,15 +127,16 @@ fn before_at(at: vec2<f32>) -> vec4<f32> {
 }
 
 @compute @workgroup_size(8, 8)
-fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
-    let px = vec2<i32>(id.xy);
-    if (any(id.xy >= F.size.zw)) {
+fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    let px = vec2<i32>(id);
+    if (any(id >= F.size.zw)) {
         return;
     }
     let shown = vec2<f32>(F.size.zw);
     let taken = vec2<f32>(F.size.xy);
     let scale = shown / taken;
-    let centre = vec2<f32>(id.xy) + 0.5;
+    let centre = vec2<f32>(id) + 0.5;
     let near = vec2<i32>(floor(centre / scale));
     var sum = vec3<f32>(0.0);
     var raw = vec3<f32>(0.0);

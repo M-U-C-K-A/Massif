@@ -70,6 +70,10 @@ fn a_map_gives_an_image_the_same_each_time() {
     let tones: std::collections::HashSet<_> = one.chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
     assert!(tones.len() > 200, "land, shade and sky: {} colours", tones.len());
     assert!(one == drawn(&device, &queue, &h, Options::default(), 8), "another image the second time");
+    // Cut in as many bands as there may be, or in none.
+    for budget in [1e-3, 1e9] {
+        assert!(one == drawn(&device, &queue, &h, Options { budget, ..Options::default() }, 8), "another image in bands of {budget} ms");
+    }
 }
 
 /// What is smoothed and what is only added up come to the same light.

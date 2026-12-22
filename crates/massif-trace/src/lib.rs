@@ -9,10 +9,13 @@
 //! plain mean of the paths, which nothing has smoothed.
 
 mod arena;
+mod bands;
 pub mod noise;
 pub mod scene;
 
 use arena::storage;
+pub use bands::Part;
+use bands::{Costs, GROUP};
 use bytemuck::{Pod, Zeroable};
 use massif_render::scene::GpuChunk;
 use massif_render::sky::{ATMOSPHERE, Sky, SkyState};
@@ -100,11 +103,13 @@ pub struct Options {
     pub history: u32,
     /// Hold back rare bright paths.
     pub clamp: bool,
+    /// What a job is to take at most, in milliseconds.
+    pub budget: f32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { scale: 1.0, bounces: 4, passes: 4, every: 1, history: 64, clamp: true }
+        Self { scale: 1.0, bounces: 4, passes: 4, every: 1, history: 64, clamp: true, budget: 5.0 }
     }
 }
 
@@ -139,6 +144,8 @@ enum Slot {
 }
 
 struct Stage {
+    /// Its place among the costs.
+    pass: usize,
     label: &'static str,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
@@ -154,6 +161,9 @@ pub struct Engine {
     pub sea_level: f64,
     params: wgpu::Buffer,
     frame: wgpu::Buffer,
+    /// The first row of each band there may be, and the way to it.
+    bands: wgpu::BindGroup,
+    costs: Vec<Costs>,
     blue: wgpu::Buffer,
     passes: Vec<wgpu::Buffer>,
     sampler: wgpu::Sampler,
@@ -179,6 +189,8 @@ pub struct Engine {
 /// A piece of a frame: what it is, and its commands, to be sent in order.
 pub struct Job {
     pub label: &'static str,
+    /// What it is a part of, for [`Engine::took`].
+    pub part: Part,
     pub commands: wgpu::CommandBuffer,
 }
 
@@ -187,11 +199,20 @@ const F32: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const SEEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The passes of the filter at most.
 const PASSES: u32 = 6;
+/// The passes of a frame, the filter's counted once.
+const STAGES: usize = 8;
+/// Bytes from a band's first row to the next one's: what every graphics
+/// card takes.
+const APART: u32 = 256;
+/// Rows of the largest image: 8K upright.
+const MOST_ROWS: u32 = 8192;
 
 impl Engine {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, extent: Extent) -> Self {
         let scene_layout = scene_layout(device);
-        let stage = |label: &'static str, body: &str, entry: &str, slots: &[(u32, Slot)]| make_stage(device, &scene_layout, label, body, entry, slots);
+        let (band_layout, bands) = band_group(device, queue);
+        let made = std::cell::Cell::new(0);
+        let stage = |label: &'static str, body: &str, entry: &str, slots: &[(u32, Slot)]| make_stage(device, [&scene_layout, &band_layout], made.replace(made.get() + 1), label, body, entry, slots);
         let of = |name| shaders(&["cast", "scene", "frame", name]);
         let (trace, temporal, filter, resolve) = (of("trace"), of("temporal"), of("filter"), of("resolve"));
         use Slot::*;
@@ -221,6 +242,8 @@ impl Engine {
             sea_level: 63.0,
             params: uniform("trace params", size_of::<Params>() as u64),
             frame: uniform("trace frame", size_of::<Frame>() as u64),
+            bands,
+            costs: (0..STAGES).map(|_| Costs::default()).collect(),
             blue,
             passes,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -287,6 +310,11 @@ impl Engine {
     #[doc(hidden)]
     pub fn scene_parts(&self) -> (&wgpu::BindGroupLayout, &wgpu::BindGroup) {
         (&self.scene_layout, &self.scene_group.as_ref().expect("a frame first").1)
+    }
+
+    /// How long a job took, in milliseconds: the next frames' are cut by it.
+    pub fn took(&mut self, part: Part, ms: f32) {
+        self.costs[part.pass].measured(part.from, part.rows, ms);
     }
 
     /// Start as if nothing had been drawn.
@@ -375,6 +403,7 @@ impl Engine {
         let i = self.image.as_ref().expect("resized");
         let (now, was) = ((n & 1) as usize, (n & 1) as usize ^ 1);
         let mut jobs = Vec::new();
+        let costs = &mut self.costs;
         let mut run = |stage: &Stage, label: &'static str, views: &[&wgpu::TextureView], buffer: Option<&wgpu::Buffer>, area: [u32; 2]| {
             let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: self.blue.as_entire_binding() }];
             entries.extend(stage.at.iter().zip(views).map(|(&binding, v)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }));
@@ -382,15 +411,21 @@ impl Engine {
                 entries.push(wgpu::BindGroupEntry { binding: *stage.at.last().expect("slots"), resource: b.as_entire_binding() });
             }
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(stage.label), layout: &stage.layout, entries: &entries });
-            let mut enc = if jobs.is_empty() { std::mem::replace(&mut first, self.device.create_command_encoder(&Default::default())) } else { self.device.create_command_encoder(&Default::default()) };
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(stage.label), timestamp_writes: None });
-                pass.set_pipeline(&stage.pipeline);
-                pass.set_bind_group(0, scene, &[]);
-                pass.set_bind_group(1, &group, &[]);
-                pass.dispatch_workgroups(area[0].div_ceil(8), area[1].div_ceil(8), 1);
+            let rows = area[1].div_ceil(GROUP).min(MOST_ROWS / GROUP);
+            // (Not measured yet: as if a pass took 60 ms for a million pixels.)
+            let guess = area[0] as f32 * GROUP as f32 * 6e-5;
+            for (from, rows) in costs[stage.pass].cut(rows, o.budget, guess) {
+                let mut enc = if jobs.is_empty() { std::mem::replace(&mut first, self.device.create_command_encoder(&Default::default())) } else { self.device.create_command_encoder(&Default::default()) };
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(stage.label), timestamp_writes: None });
+                    pass.set_pipeline(&stage.pipeline);
+                    pass.set_bind_group(0, scene, &[]);
+                    pass.set_bind_group(1, &group, &[]);
+                    pass.set_bind_group(2, &self.bands, &[from * APART]);
+                    pass.dispatch_workgroups(area[0].div_ceil(8), rows, 1);
+                }
+                jobs.push(Job { label, part: Part { pass: stage.pass, from, rows }, commands: enc.finish() });
             }
-            jobs.push(Job { label, commands: enc.finish() });
         };
         let taken = [size[0], size[1]];
         run(&self.primary, "primary", &[&i.seen[now]], None, taken);
@@ -477,7 +512,29 @@ fn scene_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-fn make_stage(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, label: &'static str, body: &str, entry: &str, slots: &[(u32, Slot)]) -> Stage {
+/// The first rows of the bands, one after the other, taken by an offset.
+fn band_group(device: &wgpu::Device, queue: &wgpu::Queue) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
+    let count = MOST_ROWS / GROUP;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("trace bands"), size: (count * APART) as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let mut words = vec![0u32; (count * APART / 4) as usize];
+    for k in 0..count {
+        words[(k * APART / 4) as usize] = k * GROUP;
+    }
+    queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&words));
+    let size = std::num::NonZeroU64::new(16);
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("trace bands"),
+        entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: size }, count: None }],
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("trace bands"),
+        layout: &layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &buffer, offset: 0, size }) }],
+    });
+    (layout, group)
+}
+
+fn make_stage(device: &wgpu::Device, [scene, bands]: [&wgpu::BindGroupLayout; 2], pass: usize, label: &'static str, body: &str, entry: &str, slots: &[(u32, Slot)]) -> Stage {
     let source = format!("{ATMOSPHERE}\n{PARAMS}\n{GROUND_WGSL}\n{body}");
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) });
     let entry_of = |binding: u32, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
@@ -495,9 +552,9 @@ fn make_stage(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, label: &'sta
         entry_of(at, ty)
     }));
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries: &entries });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(scene), Some(&layout)], immediate_size: 0 });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(scene), Some(&layout), Some(bands)], immediate_size: 0 });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&pipeline_layout), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
-    Stage { label, pipeline, layout, at: slots.iter().map(|s| s.0).collect() }
+    Stage { pass, label, pipeline, layout, at: slots.iter().map(|s| s.0).collect() }
 }
 
 impl Image {

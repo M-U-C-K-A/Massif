@@ -24,6 +24,13 @@ struct Frame {
 @group(1) @binding(0) var<uniform> F: Frame;
 @group(1) @binding(1) var<storage, read> blue: array<f32>;
 
+// The first row of the band this job draws.
+@group(2) @binding(0) var<uniform> BAND: vec4<u32>;
+
+fn placed(gid: vec3<u32>) -> vec2<u32> {
+    return vec2<u32>(gid.x, gid.y + BAND.x);
+}
+
 const NOISE: u32 = 64u;
 
 var<private> PX: vec2<u32>;

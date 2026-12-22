@@ -18,10 +18,11 @@ fn lum(c: vec3<f32>) -> f32 {
 }
 
 @compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let px = vec2<i32>(id.xy);
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    let px = vec2<i32>(id);
     let size = vec2<f32>(F.size.xy);
-    if (any(id.xy >= F.size.xy)) {
+    if (any(id >= F.size.xy)) {
         return;
     }
     let g = textureLoad(seen, px, 0);
@@ -32,7 +33,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let e = unpack_seen(g);
-    let x = P.eye.xyz + ray_of(vec2<f32>(id.xy) + F.jitter.xy, size) * e.z;
+    let x = P.eye.xyz + ray_of(vec2<f32>(id) + F.jitter.xy, size) * e.z;
     let d = textureLoad(direct_in, px, 0);
     let i = textureLoad(indirect_in, px, 0);
     var old_d = vec4<f32>(0.0);
