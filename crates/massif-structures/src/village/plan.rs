@@ -59,6 +59,9 @@ pub struct Plan {
     /// How far in blocks the village grows round its square when no road
     /// is drawn for it to follow.
     pub reach: i32,
+    /// Whether its area was painted (its Area step): it grows over all of
+    /// it, its houses as many as it holds.
+    pub painted: bool,
 }
 
 impl Plan {
@@ -448,7 +451,7 @@ pub struct Home {
 /// the lots stand: the room kept between them, and how near the square
 /// the homes keep.
 #[allow(clippy::too_many_arguments)]
-pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[[i32; 2]], centre: [i32; 2], reach: i32, width: i32, square: i32, homes: usize, max_slope: i32, density: f32, seed: u64) -> (Vec<Road>, Vec<Home>) {
+pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[[i32; 2]], centre: [i32; 2], reach: i32, extent: i32, width: i32, square: i32, homes: usize, max_slope: i32, density: f32, seed: u64) -> (Vec<Road>, Vec<Home>) {
     use super::Side;
     use std::collections::{BinaryHeap, HashMap};
     // A lot: its half width, its house's depth, its depth with the garden.
@@ -464,8 +467,11 @@ pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[
     let at = |p: [i32; 2]| super::height(ground, p[0], p[1]);
     let half = square / 2;
     let in_square = |x: i32, z: i32| (x - centre[0]).abs() <= half && (z - centre[1]).abs() <= half;
-    let lo = [centre[0] - reach - 8, centre[1] - reach - 8];
-    let side = (2 * (reach + 8) + 1) as usize;
+    // Its lots and paths sought out to `extent` (the farthest edge of its
+    // area), its ways out walked to `reach`.
+    let extent = extent.max(reach);
+    let lo = [centre[0] - extent - 8, centre[1] - extent - 8];
+    let side = (2 * (extent + 8) + 1) as usize;
     let n = side * side;
     let idx = |x: i32, z: i32| -> Option<usize> {
         let (i, j) = (x - lo[0], z - lo[1]);
@@ -951,7 +957,7 @@ pub fn traffic_plan(ground: &dyn Ground, area: &Area, blocked: &Cells, given: &[
                     None => continue,
                 }
             };
-            let dc = (((s[0] - centre[0]).pow(2) + (s[1] - centre[1]).pow(2)) as f32).sqrt() / reach.max(1) as f32;
+            let dc = (((s[0] - centre[0]).pow(2) + (s[1] - centre[1]).pow(2)) as f32).sqrt() / extent.max(1) as f32;
             let busy = if branch { 0.0 } else { 0.6 * ((1 + traffic[a]) as f32).ln() / norm };
             let score = busy - 1.6 * (0.4 + density) * dc + 0.9 * rng.float();
             if best.as_ref().is_none_or(|b| score > b.0) {

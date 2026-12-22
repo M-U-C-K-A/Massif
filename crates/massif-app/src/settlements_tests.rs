@@ -475,7 +475,7 @@ fn a_village_is_built_from_its_pack_inside_its_outline() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
+        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None });
         crate::settlements_ui::commit(&mut app.doc, "L", s);
         crate::settlements_ui::build_village(&app.doc, &mut app.tools, id);
         id
@@ -751,7 +751,7 @@ fn a_pack_with_layout_steps_lists_them_as_a_checklist() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None });
+        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None, built_marks: None });
         crate::settlements_ui::commit(&mut app.doc, "layout", s);
         app.tools.settle.selected = vec![Item::Village(id)];
         app.tools.settle.step = Some("rich".into());
@@ -1438,6 +1438,91 @@ fn a_japanese_village_grows_in_its_painted_area() {
         let y = own.first().map_or(64, |b| b.origin[1]) as f64;
         shot3d(&mut h, [196.0, y, 300.0], 185.0, 1.15, 0.35, "painted-area-top");
     }
+}
+
+/// A Japanese village whose Area is painted wide, as the user did: round
+/// its temple forecourt and in a large lobe to the south-west, a sandō
+/// drawn by hand through the lobe. It grows over the whole Area, denser
+/// near the forecourt: houses in the lobe too, along its sandō, none out
+/// of the Area. With MASSIF_SNAPSHOT_DIR, the map with the Area and a
+/// textured view (`area-fill-map`, `area-fill-3d`).
+#[test]
+fn a_village_fills_its_whole_painted_area() {
+    builtin_packs_dir();
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    let mut h = app(Tool::Structure);
+    if shots {
+        h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    }
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    {
+        let app = h.state_mut();
+        let world = generate(&GenParams { tiles_x: 8, tiles_z: 8, landform: Landform::Plains, relief: 100.0, seed: 3, ..GenParams::default() });
+        app.doc = crate::doc::Document::new(world, None, 51);
+    }
+    h.run_steps(4);
+    new_village_of(&mut h, "Japanese");
+    zoom(&mut h, 0.9, [200.0, 310.0]);
+    h.run_steps(3);
+    click(&mut h, 250.0, 240.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    // Its Area: round the forecourt, then down to a lobe to the south-west.
+    h.state_mut().tools.settle.step = Some(massif_structures::village::layout::AREA.into());
+    h.state_mut().tools.settle.zone_radius = 40.0;
+    for (a, b) in [((210.0, 230.0), (290.0, 250.0)), ((250.0, 250.0), (170.0, 330.0)), ((170.0, 330.0), (120.0, 400.0)), ((140.0, 360.0), (190.0, 400.0))] {
+        let (pa, pb) = (screen_of(&h, a.0, a.1), screen_of(&h, b.0, b.1));
+        drag_screen(&mut h, pa, pb, None);
+    }
+    // A sandō drawn by hand through the lobe.
+    let sando = vec![[200, 290], [150, 350], [120, 410], [175, 420]];
+    {
+        let app = h.state_mut();
+        let mut s = (*app.doc.dimension().settlements).clone();
+        let v = s.villages.iter_mut().find(|v| v.id == vid).unwrap();
+        v.marks.push(massif_core::settlements::Mark { step: "main_road".into(), shape: massif_core::settlements::Shape::Line(sando.clone()) });
+        crate::settlements_ui::commit(&mut app.doc, "Draw the sandō", s);
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+    }
+    h.run_steps(2);
+    settle_jobs(&mut h, 240);
+    let s = settlements(&h);
+    let outline = s.village(vid).unwrap().outline.clone();
+    let own: Vec<&massif_core::settlements::Building> = s.buildings.iter().filter(|b| b.village == Some(vid)).collect();
+    let centre = |b: &massif_core::settlements::Building| b.footprint().centre();
+    let lobe = own.iter().filter(|b| { let c = centre(b); c[0] < 195.0 && c[1] > 330.0 }).count();
+    let far = own.iter().map(|b| { let c = centre(b); ((c[0] - 250.0).powi(2) + (c[1] - 240.0).powi(2)).sqrt() }).fold(0.0, f64::max);
+    let near_sando = own.iter().filter(|b| { let c = centre(b); c[1] > 330.0 && sando.windows(2).any(|w| seg_dist([c[0], c[1]], w[0], w[1]) < 16.0) }).count();
+    let out = own.iter().filter(|b| { let f = b.footprint(); [[f.min[0], f.min[1]], [f.max[0], f.max[1]], [f.min[0], f.max[1]], [f.max[0], f.min[1]]].iter().any(|c| !massif_core::settlements::inside(&outline, c[0] as f64 + 0.5, c[1] as f64 + 0.5)) }).count();
+    eprintln!("{} buildings, {lobe} in the lobe, {near_sando} by its sandō, the farthest {far:.0} blocks from the forecourt, {out} out of the Area", own.len());
+    let (n, ok) = (own.len(), out == 0 && lobe >= 6 && near_sando >= 3 && far > 140.0);
+    // Its Area painted further once built: the panel says it is to build
+    // again (it was not, its steps not being compared).
+    assert!(!settlements(&h).village(vid).unwrap().to_rebuild());
+    let (pa, pb) = (screen_of(&h, 300.0, 230.0), screen_of(&h, 330.0, 230.0));
+    drag_screen(&mut h, pa, pb, None);
+    assert!(settlements(&h).village(vid).unwrap().to_rebuild(), "painted otherwise since it was built");
+    if shots {
+        h.state_mut().tools.select(Tool::Selection);
+        h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
+        for m in h.state_mut().maps.values_mut() {
+            m.mode = crate::map_render::MapMode::TrueColour;
+        }
+        h.run_steps(6);
+        save(&mut h, "area-fill-map");
+        h.state_mut().tools.settle.selected.clear();
+        let y = own.first().map_or(64, |b| b.origin[1]) as f64;
+        shot3d(&mut h, [205.0, y, 320.0], 230.0, 1.05, 0.35, "area-fill-3d");
+    }
+    assert!(ok, "{n} buildings, {lobe} in the lobe, {near_sando} by its sandō, the farthest {far:.0}, {out} out");
+}
+
+/// The distance from `p` to the segment `a`–`b`.
+fn seg_dist(p: [f64; 2], a: [i32; 2], b: [i32; 2]) -> f64 {
+    let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz).max(1e-9)).clamp(0.0, 1.0);
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dz)
 }
 
 /// Village `vid`'s buildings as the export lays them, over land Populate

@@ -237,7 +237,7 @@ pub fn laying_village(doc: &Document, tools: &ToolState) -> Option<Id> {
 /// A village of the pack picked, not drawn yet: what the steps are
 /// checked against before the first is drawn.
 fn blank_village(tools: &ToolState) -> Village {
-    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None }
+    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None }
 }
 
 /// The village laid out, made in `s` if there is none yet (selected).
@@ -965,7 +965,7 @@ fn new_area(doc: &mut Document, tools: &mut ToolState, s: &mut Settlements, outl
             let id = s.take_id();
             let n = s.villages.len() + 1;
             let name = format!("{} {n}", tr!("Village"));
-            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
+            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None });
             // Buildings already there join it.
             let ids: Vec<Id> = s.buildings.iter().map(|b| b.id).collect();
             for b in ids {
@@ -1338,6 +1338,7 @@ pub fn settle_built(s: &mut Settlements, vid: Id, district: Option<Id>, pieces: 
     if let Some(v) = s.village_mut(vid) {
         v.built = true;
         v.built_with = Some((v.settings.clone(), v.seed));
+        v.built_marks = Some(v.marks.clone());
         match district.and_then(|d| v.districts.iter_mut().find(|x| x.id == d)) {
             Some(d) => d.streets = streets,
             None => v.streets = streets,

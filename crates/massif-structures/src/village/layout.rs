@@ -618,7 +618,8 @@ pub fn plan(layout: &Layout, marks: &[Mark]) -> super::plan::Plan {
                 _ => out.squares.push(*p),
             },
             // (The village's area bounds it: no district.)
-            (Shape::Cells { size, cells }, Kind::Zone) if !cells.is_empty() && step.role != AREA => {
+            (Shape::Cells { cells, .. }, Kind::Zone) if !cells.is_empty() && step.role == AREA => out.painted = true,
+            (Shape::Cells { size, cells }, Kind::Zone) if !cells.is_empty() => {
                 let effect = step.zone.clone().unwrap_or_default();
                 let tag = if effect.tag.is_empty() { step.id.clone() } else { effect.tag };
                 out.zones.push(super::plan::Zone { tag, size: *size, cells: cells.iter().map(|c| [c[0] * size, c[1] * size]).collect(), density: effect.density, types: effect.types });

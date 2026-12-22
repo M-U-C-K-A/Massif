@@ -77,6 +77,10 @@ pub struct Village {
     /// others, it is to be built again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_with: Option<(Settings, u64)>,
+    /// Its steps as drawn when it was last built (its Area painted, its
+    /// roads): drawn otherwise since, it is to build again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_marks: Option<Vec<Mark>>,
 }
 
 /// A village's own settings, over its Village Pack's: each none keeps the
@@ -115,7 +119,7 @@ impl Settings {
 impl Village {
     /// Built, but with other settings or another draw than it has now.
     pub fn to_rebuild(&self) -> bool {
-        self.built && self.built_with.as_ref().is_some_and(|(s, seed)| *s != self.settings || *seed != self.seed)
+        self.built && (self.built_with.as_ref().is_some_and(|(s, seed)| *s != self.settings || *seed != self.seed) || self.built_marks.as_ref().is_some_and(|m| *m != self.marks))
     }
 }
 
@@ -1526,7 +1530,7 @@ mod tests {
         let mut s = Settlements::default();
         let vid = s.take_id();
         let did = s.take_id();
-        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None });
+        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None });
         let bid = s.take_id();
         s.buildings.push(Building::new(bid, [10, 64, 10], BuildingSource::Architecture { pack: "preview".into(), style: "House".into() }));
         s.settle(bid);

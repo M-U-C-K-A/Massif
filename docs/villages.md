@@ -57,7 +57,14 @@ tool in hand, or of what is selected.
   the largest patch painted (a patch touching it only corner to corner
   is apart) and the village built in it alone; rubbed out, the village
   grows again in a square round what is drawn. Its districts are painted
-  apart from it and lie in it.
+  apart from it and lie in it. A village grown from its rallying point
+  grows over all of its Area, out to its farthest lobes: its lots and
+  paths are sought in the whole of it, the nearer the square the likelier,
+  along the roads drawn in it, and it holds as many houses as the Area
+  does (one to 500 blocks of it at 60 %, 120 at most) unless Buildings
+  says otherwise. Its steps drawn otherwise once it is built (its Area
+  painted, a road drawn), the panel says it has changed since it was
+  built.
 - The checklist: red, a required step not drawn yet (**Build the village**
   waits for it); yellow, drawn but off the pack's ideal values (main roads
   too close, a district too large, a road across water), which still

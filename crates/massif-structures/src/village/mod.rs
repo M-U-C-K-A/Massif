@@ -164,6 +164,11 @@ impl Area {
         BlockRect::new(self.rect[0], self.rect[1], self.rect[2], self.rect[3])
     }
 
+    /// How many columns are in it.
+    pub fn count(&self) -> usize {
+        self.bits.iter().map(|b| b.count_ones() as usize).sum()
+    }
+
     pub fn contains(&self, x: i32, z: i32) -> bool {
         let [x0, z0, x1, z1] = self.rect;
         if x < x0 || z < z0 || x >= x1 || z >= z1 {
@@ -460,10 +465,20 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                     // houses asked for, some lots going to its other
                     // buildings; a lane no door opens on goes below.
                     // (As many as its Density asks, unless counted: 30 at
-                    // the packs' 60 %.)
-                    let asked = p.houses.unwrap_or_else(|| (30.0 * p.density.clamp(0.2, 1.0) / 0.6).round() as u32) as usize;
+                    // the packs' 60 %; in a painted Area, as many as it
+                    // holds, one to 500 blocks of it at 60 %, 120 at most.)
+                    let d = p.density.clamp(0.2, 1.0);
+                    let by_area = if pl.painted { area.count() as f32 * d / 300.0 } else { 0.0 };
+                    let asked = p.houses.unwrap_or_else(|| (30.0 * d / 0.6).max(by_area).min(120.0).round() as u32) as usize;
+                    // In a painted Area, it grows out to the Area's
+                    // farthest edge (its lobes too), 400 blocks at most:
+                    // its lots and paths sought in all of it, the nearer
+                    // the square the likelier; its ways out as long as
+                    // before. Else as before, round its square.
+                    let [ax0, az0, ax1, az1] = area.rect;
+                    let span = if pl.painted { (c[0] - ax0).max(ax1 - 1 - c[0]).max(c[1] - az0).max(az1 - 1 - c[1]).min(400) } else { 0 };
                     let given: Vec<[i32; 2]> = r.lines.iter().filter(|l| l.kind != roads::RoadKind::Square).flat_map(|l| l.points.iter().copied()).collect();
-                    let (lanes, homes) = plan::traffic_plan(ground, &area, &kept, &given, c, (pl.reach.max(40) as f32 * 1.15f32.powi(k)) as i32, main_w, theme.square_width(), asked + asked * (3 + k as usize) / 10 + 6, p.max_slope, p.density, seed.wrapping_add(k as u64 * 0x9e37_79b9));
+                    let (lanes, homes) = plan::traffic_plan(ground, &area, &kept, &given, c, (pl.reach.max(40) as f32 * 1.15f32.powi(k)) as i32, span, main_w, theme.square_width(), asked + asked * (3 + k as usize) / 10 + 6, p.max_slope, p.density, seed.wrapping_add(k as u64 * 0x9e37_79b9));
                     grown = homes;
                     grew = true;
                     for mut lane in lanes {
