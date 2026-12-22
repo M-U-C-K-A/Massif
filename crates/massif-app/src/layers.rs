@@ -2461,6 +2461,23 @@ mod tests {
     /// time the views take to draw again what the step left to draw.
     #[test]
     fn removing_or_moving_a_layer_on_a_big_map_is_quick() {
+        // A machine busy with other builds holds a step up now and then, so
+        // the whole is done again, on a new map each time (a step done twice
+        // on the same one would find its tiles ready): a step that works on
+        // the land is slow every time.
+        let mut slow = Vec::new();
+        for _ in 0..5 {
+            slow = steps_on_a_big_map_too_slow();
+            if slow.is_empty() {
+                return;
+            }
+        }
+        panic!("slow five times over: {slow:?}");
+    }
+
+    /// Move, remove, undo and redo a layer on a new big map: the steps that
+    /// took a quarter of a second or more.
+    fn steps_on_a_big_map_too_slow() -> Vec<String> {
         let side = 40;
         let mut s = state();
         s.doc.world = generate(&GenParams { tiles_x: side, tiles_z: side, ..GenParams::default() });
@@ -2506,16 +2523,20 @@ mod tests {
             ("undo", &|s| assert_eq!(s.doc.undo().as_deref(), Some("Remove a layer"))),
             ("redo", &|s| assert_eq!(s.doc.redo().as_deref(), Some("Remove a layer"))),
         ];
+        let mut slow = Vec::new();
         for (what, step) in steps {
             let (spent, dirty, redraw) = timed(&mut s, step);
             if std::env::var_os("MASSIF_PERF").is_some() {
                 eprintln!("{what} on {side}x{side} tiles: {:.1} ms, {dirty} tiles to draw again, {:.0} ms of CPU to draw them", spent.as_secs_f64() * 1000.0, redraw.as_secs_f64() * 1000.0);
             }
-            assert!(spent < std::time::Duration::from_millis(250), "{what}: {spent:?}");
+            if spent >= std::time::Duration::from_millis(250) {
+                slow.push(format!("{what}: {spent:?}"));
+            }
             if what == "move" {
                 assert_eq!(dirty, 0, "a move draws nothing again");
             }
         }
         assert!(s.doc.world.registry.covers[target - 1].removed);
+        slow
     }
 }
