@@ -230,15 +230,6 @@ impl Orbit {
         *self = Orbit::from_eye([pivot[0] + v.x, pivot[1] + v.y, pivot[2] + v.z], yaw, pitch, self.distance);
     }
 
-    /// Closer to `point` (or farther) by `factor` of the way, the view's
-    /// direction kept: Blender's "Zoom to Mouse Position", `point` the
-    /// surface under the pointer, so that it stays under it.
-    fn zoom_toward(&mut self, point: [f64; 3], factor: f64) {
-        let eye = self.eye();
-        let eye = [point[0] + (eye[0] - point[0]) * factor, point[1] + (eye[1] - point[1]) * factor, point[2] + (eye[2] - point[2]) * factor];
-        *self = Orbit::from_eye(eye, self.yaw, self.pitch, (self.distance * factor).max(0.5));
-    }
-
     /// The eye and the ray through the point `at` of `view`.
     fn ray(&self, fov: f32, view: Rect, at: egui::Pos2) -> ([f64; 3], [f64; 3]) {
         let camera = self.camera(fov);
@@ -400,7 +391,6 @@ pub struct RenderSide {
     /// are taken from.
     /// The next click in the Render Viewport sets the focus distance.
     pick_focus: bool,
-    focus_here: bool,
     /// Preview: the 3D view's quick image of the same camera and sun (see
     /// [`crate::view3d::Drive`]), with tools of its own that do nothing.
     preview: Option<Box<(crate::view3d::View3d, crate::tools::ToolState)>>,
@@ -464,7 +454,6 @@ impl Default for RenderSide {
             timeline_pass: 0,
             most_samples: MOST_SAMPLES,
             pick_focus: false,
-            focus_here: false,
             preview: None,
         }
     }
@@ -1252,7 +1241,6 @@ impl RenderSide {
             let (eye, dir) = orbit.ray(fov, view, at);
             (eye, dir, renderer.pick(eye, dir, 60000.0))
         };
-        let point_at = |eye: [f64; 3], dir: [f64; 3], t: f64| [eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t];
         // The mouse, the keys and the wheel move the camera as in the 3D
         // View: its view, drawn (Preview) or not (Rendered), steers it
         // below. Here, the numeric pad's views.
@@ -1262,8 +1250,7 @@ impl RenderSide {
             use egui::Key;
             // The numeric pad's views, as Blender's: 1 from the front, 3
             // from the right, 7 from above (Ctrl: the other side), about
-            // the point looked at; . in close on the point under the
-            // pointer.
+            // the point looked at.
             ui.input_mut(|i| {
                 use egui::Modifiers;
                 let view_at = |i: &mut egui::InputState, key: Key| {
@@ -1284,24 +1271,7 @@ impl RenderSide {
                 if let Some(below) = view_at(i, Key::Num7) {
                     *orbit = Orbit { pitch: if below { 1.55 } else { -1.55 }, ..*orbit };
                 }
-                if i.consume_key(Modifiers::NONE, Key::Period) {
-                    self.focus_here = true;
-                }
             });
-        }
-        let focus = std::mem::take(&mut self.focus_here);
-        if focus
-            && let Some(at) = pointer
-        {
-            // In close on the point there, half the way.
-            match under(orbit, at) {
-                (eye, dir, Some(t)) => {
-                    let point = point_at(eye, dir, t);
-                    *orbit = Orbit::between(eye, point);
-                    orbit.zoom_toward(point, 0.5);
-                }
-                _ => *orbit = framing(&map, reach, doc.world.meta.sea_level as f64),
-            }
         }
         if std::mem::take(&mut self.playback.frame_all) {
             *orbit = framing(&map, reach, doc.world.meta.sea_level as f64);
@@ -2822,64 +2792,15 @@ fn framing(map: &Extent, reach: Option<f64>, sea: f64) -> Orbit {
 }
 
 #[cfg(test)]
-mod nav_tests {
+mod tests {
     use super::*;
 
-    fn close(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
-        (0..3).all(|k| (a[k] - b[k]).abs() < tol)
-    }
-
-    /// Orbiting about a point keeps it as far and in the same place on the
-    /// screen (the direction to it from the eye, in the view's own frame).
+    /// The shaders of the looks, for the check of the shaders.
     /// Here, not in massif-render, whose tests run on a Mac alone.
     #[test]
     fn the_looks_shaders_are_kept_for_the_check() {
         massif_render::gpu::keep_looks_for_the_check();
     }
-
-    #[test]
-    fn orbiting_about_a_point_keeps_it_in_place() {
-        let mut o = Orbit { target: [100.0, 70.0, -40.0], yaw: 0.7, pitch: -0.4, distance: 80.0 };
-        let pivot = [130.0, 64.0, -90.0];
-        let rel = |o: &Orbit| {
-            let e = o.eye();
-            let b = o.camera(50.0).basis();
-            let d = glam::DVec3::new(pivot[0] - e[0], pivot[1] - e[1], pivot[2] - e[2]);
-            let f = |v: glam::Vec3| glam::DVec3::new(v.x as f64, v.y as f64, v.z as f64);
-            [d.dot(f(b.right)), d.dot(f(b.up)), d.dot(f(b.forward))]
-        };
-        let before = rel(&o);
-        o.orbit_about(pivot, 0.5, 0.2);
-        assert!(close(rel(&o), before, 1e-3), "{:?} {:?}", rel(&o), before);
-        assert!((o.yaw - 1.2).abs() < 1e-6 && (o.pitch + 0.2).abs() < 1e-6);
-    }
-
-    /// Zooming toward the point under the pointer keeps it under the pointer
-    /// (on the same ray from the eye) and comes that much closer.
-    #[test]
-    fn zooming_keeps_the_point_under_the_pointer() {
-        let mut o = Orbit { target: [0.0, 64.0, 0.0], yaw: 2.0, pitch: -0.5, distance: 300.0 };
-        let point = [40.0, 60.0, 25.0];
-        let ray = |o: &Orbit| {
-            let e = o.eye();
-            let d = glam::DVec3::new(point[0] - e[0], point[1] - e[1], point[2] - e[2]);
-            (d.normalize(), d.length())
-        };
-        let (dir, far) = ray(&o);
-        o.zoom_toward(point, 0.5);
-        let (dir2, far2) = ray(&o);
-        assert!(dir.dot(dir2) > 1.0 - 1e-9 && (far2 - far * 0.5).abs() < 1e-6);
-        // At 2 blocks and at 2000, the same wheel step is the same share.
-        let mut near = Orbit { target: [0.0, 64.0, 0.0], yaw: 0.0, pitch: -0.3, distance: 2.0 };
-        near.zoom_toward(near.target, 0.8);
-        assert!((near.distance - 1.6).abs() < 1e-9);
-    }
-
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     /// The frames of an animation waiting to be written fit in half a
     /// gigabyte, a larger one waiting alone.

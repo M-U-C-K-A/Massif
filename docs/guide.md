@@ -2553,9 +2553,11 @@ of the ground; the water and the ice of Frost stay as they are.
 
 **3D View** shows the whole map in 3D, block by block, with the game's textures. Put it in any area; each 3D View area has its own mode, water and camera.
 
-- Left drag turns the view, right drag moves it. Scroll flies toward the land under the cursor and back; Alt + scroll comes closer around the point the view turns about, Shift + scroll moves the view. Double-click looks at the point under the cursor.
-- **W A S D** (by their places: Z Q S D on an AZERTY keyboard) or the arrows fly over the map, **Q** and **E** go down and up, at the speed set by the slider at the view's bottom right (blocks a second, 1 to 400), the same near a wall as high over the map; **Shift** three times faster, **Alt** three times slower; the wheel while a flying key is held sets it. The same speed sets how far the mouse moves the camera: a right drag over the land, a turn of the wheel and the glide to a double-clicked point go further and faster at a high speed and slower at a low one (at 20, the default, as before). The 3D views keep one speed and the Render another, both with the project.
-- The eyes never go into a solid block, of the ground or of a structure (its walls, and its roofs' stairs and slabs, its fences, panes and doors as well; not its plants, torches, lanterns or carpets): flying (at any speed), zooming, panning, gliding to a double-clicked point or turning into one, the camera stops at it and slides along it, as a player does, and a block close to the eyes is never cut through. A camera put inside blocks (a path played, the minimap, Spectator turned off underground) goes to the nearest free spot, and the eyes never go under the bottom of the world. The ghost beside the speed (**Spectator**) lets the camera through, as the game's spectator mode, kept with the speed. The same corner says how the camera moves now (**Orbit** round the point looked at, or **Fly** with the keys) and its **Recentre** button puts the whole map in view.
+- **Left drag** turns the view about the point under the pointer (the land, a house, a tree's trunk near by), which keeps its place on the screen; far off toward the horizon, about a nearer point on the same line. **Right drag**, the middle button or **Shift** + left drag moves the view across: the land taken hold of stays under the pointer.
+- **Scroll** or a pinch comes toward what is under the pointer and goes back, a share of the way at a time, so slower and slower near it, and stops a block and a half before it: never through a wall, a roof or the ground. **Alt** + scroll does so toward the middle of the view, **Shift** + scroll goes forward or back over the land. Sideways, a trackpad's fingers do nothing. The mouse goes as far whatever the speed of flight.
+- **Double-click** brings the point under the pointer to the middle of the view, **.** comes in close on it (half the way), **Home** with the pointer over the view, or **Recentre** in the bottom right corner, puts the whole map in view. The camera glides there where nothing stands in between, else it is there at once.
+- **W A S D** or the arrows fly over the map, **Q** and **E** go down and up; a left drag then looks around. The slider at the view's bottom right sets the speed (blocks a second, 1 to 400): it is the speed 16 blocks over the ground, faster the higher over the land (at 300 blocks, some ten times), slower close to it, but not under 10 blocks a second unless a lower speed is set. **Shift** three times faster, **Alt** three times slower; the wheel while a flying key is held sets it. The 3D views keep one speed and the Render another, both with the project. Flight goes as far at any frame rate.
+- The eyes never go into a solid block: the ground, a structure's walls, roofs, stairs, slabs, fences, panes and shut doors, and, in the views that show the objects, the trunks and rocks within about 48 blocks. Whatever moves the camera, from however far, it stops at them and slides along them; a right drag against a slope or a wall climbs it. Leaves, plants, torches, lanterns, carpets, and doors, gates and trapdoors left open let it through, so an open door is the way into a house. A block close to the eyes is never cut through. A camera found inside blocks (blocks laid where it is, Spectator turned off underground) comes out gently at the nearest free spot; one put there (the minimap) is put out of them at once. The eyes never go under the bottom of the world, nor so far off the map that it is lost. The ghost beside the speed (**Spectator**) lets the camera through, as the game's spectator mode, kept with the speed. The same corner says how the camera moves now (**Orbit** or **Fly**).
 - The header picks the mode (**Terrain**, **Height**, **Slope**, **Biome**, **Relief**, **True Colour**), **Show water**, **X-ray** (the caves under the ground drawn through it, warm near the surface, cold deep down), **Spawn point** (the house's pin: the pin on the map and in 3D at once, as the same button of the map's header), **Objects** (the trees, bushes and rocks of the layers shown or hidden: shown by default in Terrain and True Colour, hidden in Height, Slope, Biome and Relief, each family of modes keeping its own choice) and **Density** (the land coloured by how many objects its layers will place, from few in blue to many in red), **Shaders** (the sun: the look of a Minecraft shader pack, with the sun's shadows cast by the hills and the trees, shade where blocks close in, warmer sunlight and the Render side's AgX colours; remembered from one session to the next), **Studio** (the aperture: a plain dark sky, without fog, haze, clouds or shaders, the land whole with its sides; remembered from one session to the next), and buttons to look at the middle of the map view or show the whole map. In Height, Slope and Biome the map's outer sides are drawn in a neutral grey rather than in each edge column's colour all the way down. The layers, slabs and stairs of **Smooth terrain** take the colours of these modes as the ground they lie on.
 - In an area too narrow for its header, the modes fold into one menu that shows the current one; narrower still, the last buttons go into the menu of the sliders at the end of the row, where they work the same. The map's header, 3D Sculpt's and the Render Viewport's **Preview** and **Rendered** fold the same way.
 
@@ -2638,10 +2640,9 @@ to the shared one.)
   player's view the blocks of those columns marked at any height, cliffs
   included. The tools that shape in 3D show the brush laid along the slope.
 - Shift + drag moves the view, Alt + drag (or the middle button) turns it.
-  The wheel flies toward the land under the cursor, down to a few blocks
-  over it on a map of any size, and the view turns about that point
-  from then on; Alt + wheel brings the view closer around what it turns
-  about; Shift + wheel moves forward over the land; ⌘ (Ctrl) + wheel
+  The wheel comes toward what is under the cursor, up to a block and a
+  half before it; Alt + wheel toward the middle of the view, Shift + wheel
+  forward over the land (see The 3D views); ⌘ (Ctrl) + wheel
   sizes the brush. In 3D a brush
   sculpts 64 blocks around at most: the work of a dab grows with the cube
   of its size — a dab of Raise / Lower takes about 18 ms at 64, 50 ms at
@@ -3909,12 +3910,13 @@ area draws the viewport at a time; a second one says where it is.
   far, the part around it is built in the background while the land
   already there stays shown, and takes its place once whole.
 - The view moves as the **3D View** does, with the same buttons and keys:
-  a **left drag** turns it, a **right drag** (or the middle button) moves it
-  over the land, the **wheel** comes toward the land under the pointer,
-  **Alt** + wheel closer around the point it turns about, **Shift** +
-  wheel forward or back. **Double-click** looks at the point there; **.**
-  comes in close on it (on the sky, the whole map). **Numpad 1, 3, 7** look
-  from the front, the right, above (with **Ctrl**, the other side);
+  a **left drag** turns it about the point under the pointer, a **right
+  drag** (or the middle button) moves it over the land, the **wheel** comes
+  toward what is under the pointer, **Alt** + wheel toward the middle of
+  the view, **Shift** + wheel forward or back. **Double-click** looks at
+  the point there; **.** comes in close on it; **Home** shows the whole
+  map. **Numpad 1, 3, 7** look from the front, the right, above (with
+  **Ctrl**, the other side), about the point looked at;
   **Shift-click** focuses the lens there. Moving the camera by hand stops a
   camera path playing.
 - The **map** button at the view's top right shows a minimap of the whole
@@ -4581,10 +4583,11 @@ In the 3D view:
 
 | Input | Action |
 |---|---|
-| Left drag / right drag | Turn / move the view |
-| Scroll, pinch | Come closer / go back |
+| Left drag / right drag, Shift + left drag | Turn about the point under the pointer / move the view |
+| Scroll, pinch | Come closer to what is under the pointer / go back (Alt: the middle of the view; Shift: forward over the land) |
 | W A S D or arrows, Q / E | Fly over the map, down / up, at the speed in the corner (Shift: faster, Alt: slower; the wheel while flying sets it) |
-| Double-click | Look at the point under the cursor |
+| Double-click, . | Look at the point under the cursor; in close on it |
+| Home, over the view | The whole map in view |
 | Header buttons | Look at the middle of the map view; show the whole map |
 | The dot on the 2D map | Where the 3D view is (the point it turns about, or the player, ringed), with a wedge the way it looks; it follows the view live, and dragging it moves the 3D view there. With the grid shown, a small faint plus marks the world's origin, x 0, z 0 |
 | In 3D Sculpt, with the tool of the Tools panel | Left uses it where the cursor points, right inverts; middle drag or Alt + drag turns, Shift + middle drag moves |
@@ -4614,7 +4617,8 @@ The map and the 3D view are made to follow the hand:
   middle of the view, and land exactly there.
 - In 3D, a turn or a move let go while moving goes on for a moment, flying
   with W A S D starts and stops over a tenth of a second, a double-click and
-  the header's *look at the map view* glide there.
+  the header's *look at the map view* glide there; none of it with **Reduce
+  motion** (Settings ▸ Accessibility).
 - While the 3D view moves it is drawn at 60 % of its size on a Retina
   screen (80 % elsewhere) and stretched, then sharp again 150 ms after it
   stops: tracing millions of pixels a frame was what made turning heavy.

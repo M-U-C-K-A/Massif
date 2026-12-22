@@ -1177,11 +1177,11 @@ fn the_camera_never_ends_in_the_ground_or_a_cliff() {
     check(&mut h, "found in the cliff");
 }
 
-/// The speed of flight set in the corner moves the camera by the mouse as
-/// by the keys: a right drag pans, a turn of the wheel comes closer and a
-/// glide to a double-clicked point goes, much farther at 320 blocks a second than at 20.
+/// The mouse moves the camera as far whatever the speed of flight: a right
+/// drag keeps the land under the pointer, a turn of the wheel goes the same
+/// share of the way.
 #[test]
-fn the_speed_of_flight_scales_the_mouse() {
+fn the_mouse_goes_the_same_at_every_speed_of_flight() {
     use egui::Modifiers;
     let mut h = harness_with(ThemeChoice::Dark, 1.0);
     h.set_size(egui::vec2(1600.0, 900.0));
@@ -1218,7 +1218,6 @@ fn the_speed_of_flight_scales_the_mouse() {
     let gone = |a: crate::view3d::Camera, b: crate::view3d::Camera| (a.target[0] - b.target[0]).hypot(a.target[2] - b.target[2]);
     let mut pan = [0.0; 2];
     let mut wheel = [0.0; 2];
-    let mut glide = [0.0; 2];
     for (k, speed) in [20.0, 320.0].into_iter().enumerate() {
         // A right drag of 40 points.
         put(&mut h, speed);
@@ -1239,17 +1238,11 @@ fn the_speed_of_flight_scales_the_mouse() {
         put(&mut h, speed);
         h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 12.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
         h.run_steps(20);
-        wheel[k] = (start.distance / at(&mut h).distance).ln() as f64;
-        // A glide to a point beside, as a double click starts: a few frames.
-        put(&mut h, speed);
-        h.state_mut().slot3d(vid).glide_to([mx + 2000.0, g, mz]);
-        h.step();
-        glide[k] = gone(start, at(&mut h));
+        wheel[k] = start.eye()[1] - at(&mut h).eye()[1];
     }
-    eprintln!("pan {pan:?}, wheel {wheel:?}, glide {glide:?}");
-    assert!(pan[0] > 0.1 && pan[1] > pan[0] * 8.0, "a drag much farther: {pan:?}");
-    assert!(wheel[0] > 0.0 && wheel[1] > wheel[0] * 4.0, "the wheel much farther: {wheel:?}");
-    assert!(glide[0] > 0.1 && glide[1] > glide[0] * 1.3, "the glide faster: {glide:?}");
+    eprintln!("pan {pan:?}, wheel {wheel:?}");
+    assert!(pan[0] > 0.5 && (pan[1] - pan[0]).abs() < 1e-3, "a drag as far: {pan:?}");
+    assert!(wheel[0] > 1.0 && (wheel[1] - wheel[0]).abs() < 1e-3, "the wheel as close: {wheel:?}");
 }
 
 /// Bands of moss, of a mossy stone (stone with moss in it) and of grass on a
@@ -1550,4 +1543,33 @@ fn the_camera_slides_along_a_village_s_walls_and_roofs() {
             assert!((w[1][0] - w[0][0]).abs() < 0.05 && (w[1][2] - w[0][2]).abs() < 0.05, "{speed} b/s: jumped on the roof: {:?} then {:?}", w[0], w[1]);
         }
     }
+}
+
+/// A house is seen, and met by the wheel, before the land behind it, and
+/// its shutters left open stop nothing.
+#[test]
+fn a_house_hides_the_land_behind_it() {
+    use crate::nav::Land;
+    let mut world = generate(&GenParams { tiles_x: 1, tiles_z: 1, landform: Landform::Flat, ..GenParams::default() });
+    let (lo, _) = world.dims[0].bounds().unwrap();
+    let (x, z) = (lo.x * 128 + 64, lo.z * 128 + 50);
+    let house = shapes_house(&world.dims[0], x, z);
+    let base = (house.min[1]..house.max[1]).find(|&y| block_of(&house, x, y, z).starts_with("minecraft:cobblestone")).expect("its floor");
+    let o = [x as f64 + 1.5, base as f64 + 1.5, z as f64 + 9.5];
+    let d = [0.0, 0.0, -1.0];
+    let bare = crate::nav_land::MapLand::new(&world.dims[0], None, false, false).cast(o, d, 200.0);
+    world.dims[0].structures.push(std::sync::Arc::new(house));
+    let hit = crate::nav_land::MapLand::new(&world.dims[0], None, false, false).cast(o, d, 200.0).expect("the house");
+    assert!((hit - 2.5).abs() < 1e-6 && bare.is_none_or(|b| b > hit), "its south wall two blocks and a half off: {hit}, {bare:?} without it");
+    let s = &world.dims[0].structures[0];
+    assert!(block_of(s, x + 1, base + 2, z + 7).contains("open=true"));
+    let hit = crate::nav_land::MapLand::new(&world.dims[0], None, false, false).cast([o[0], base as f64 + 2.5, o[2]], d, 200.0).unwrap();
+    assert!((hit - 2.5).abs() < 1e-6, "through the shutter, up to the wall: {hit}");
+}
+
+/// The block of `s` at a place, empty where it has none.
+fn block_of(s: &massif_core::structures::Structure, x: i32, y: i32, z: i32) -> String {
+    let mut blocks = Vec::new();
+    s.column(x, z, &mut blocks);
+    blocks.iter().find(|b| b.0 == y).and_then(|&(_, k)| s.palette.get(k as usize).cloned()).unwrap_or_default()
 }

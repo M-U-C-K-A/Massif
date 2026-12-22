@@ -138,6 +138,13 @@ impl<'a> MapBlocks<'a> {
     pub fn top(&mut self, x: i32, z: i32) -> Option<i32> {
         self.column(x, z).solid.iter().map(|s| s.1).max()
     }
+
+    /// The top of what is under height `y` in column `(x, z)`: the ground,
+    /// a floor, a fluid's surface.
+    pub fn floor_under(&mut self, x: i32, y: f64, z: i32) -> Option<f64> {
+        let c = self.column(x, z);
+        c.solid.iter().chain(&c.fluid).map(|s| s.1 as f64).filter(|top| *top <= y).max_by(f64::total_cmp)
+    }
 }
 
 impl Blocks for MapBlocks<'_> {
@@ -157,10 +164,11 @@ impl Blocks for MapBlocks<'_> {
 /// Whether a structure's block `state` stops the camera's eyes: a whole
 /// block, or one whose boxes take an eighth of the block or more (stairs,
 /// slabs, fences, walls, panes, doors, trapdoors); not a plant, a torch, a
-/// lantern, a carpet or a button, which the eyes go through.
+/// lantern, a carpet or a button, which the eyes go through, nor a door, a
+/// gate or a trapdoor left open.
 pub fn stops_eyes(state: &str) -> bool {
     use crate::block_shapes::{Shape, is_cross, shape_of};
-    if is_cross(state) {
+    if is_cross(state) || state.contains("open=true") {
         return false;
     }
     match shape_of(state) {
@@ -520,7 +528,7 @@ fn layer(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3], axis: usize, c: i
 
 /// How far the box `lo`..`hi` goes when moved by `d` along `axis`, up to
 /// the first solid block.
-fn sweep(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3], axis: usize, d: f64) -> f64 {
+pub fn sweep(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3], axis: usize, d: f64) -> f64 {
     if d > 0.0 {
         let first = (hi[axis] - EPS).floor() as i32 + 1;
         let last = (hi[axis] + d - EPS).floor() as i32;

@@ -59,6 +59,8 @@ mod lod;
 mod map_render;
 mod map_view;
 mod mc_import;
+mod nav;
+mod nav_land;
 mod measure;
 mod memory;
 mod paint_check;

@@ -5825,9 +5825,14 @@ impl MassifApp {
                 self.layout.toggle_maximize(id);
             }
         }
-        // The whole map in view (Home).
+        // The whole map in view (Home): the 3D View's under the pointer,
+        // else the map's.
         if pressed(Action::MapFit) {
-            self.fit_map();
+            let over = ctx.input(|i| i.pointer.hover_pos()).and_then(|p| self.area_at(ctx, p));
+            match over.filter(|&id| self.layout.current().root.editor_of(id) == Some(EditorKind::View3d)) {
+                Some(id) => self.slot3d(id).show_all(),
+                None => self.fit_map(),
+            }
         }
         if pressed(Action::ShowWater) {
             self.show_water(!self.water_shown());
@@ -14930,10 +14935,15 @@ mod tests {
             h.run_steps(2);
         };
         let (yaw, _, target, _) = h.state().render_side.view_now().unwrap();
+        let far = |h: &egui_kittest::Harness<'static, MassifApp>, p: [f64; 3]| {
+            let eye = h.state().render_side.view_now().unwrap().3;
+            (0..3).map(|k| (eye[k] - p[k]).powi(2)).sum::<f64>().sqrt()
+        };
+        let before = far(&h, target);
         drag(&mut h, PointerButton::Primary, vec2(120.0, 0.0));
-        let (yaw2, _, target2, _) = h.state().render_side.view_now().unwrap();
+        let (yaw2, _, _, _) = h.state().render_side.view_now().unwrap();
         assert!((yaw2 - yaw).abs() > 0.3, "a left drag turned the view ({yaw} to {yaw2})");
-        assert!((0..3).all(|k| (target2[k] - target[k]).abs() < 1e-6), "about the point looked at");
+        assert!(far(&h, target) > before * 0.4 && far(&h, target) < before * 2.5, "about the land, not away from it");
         h.run_steps(30);
         let (yaw, _, target, _) = h.state().render_side.view_now().unwrap();
         drag(&mut h, PointerButton::Secondary, vec2(80.0, 40.0));
@@ -14952,7 +14962,7 @@ mod tests {
         h.run_steps(12);
         let eye2 = h.state().render_side.view_now().unwrap().3;
         assert!(eye2[1] < eye[1] - 2.0, "the wheel came closer: {} to {}", eye[1], eye2[1]);
-        // Flying: as far in a time high up as low down.
+        // Flying: farther in a time high up than low down.
         let fly = |h: &mut egui_kittest::Harness<'static, MassifApp>, eye: [f64; 3]| {
             h.state_mut().render_side.set_view(eye, [eye[0] + 100.0, eye[1] - 10.0, eye[2] + 100.0]);
             h.run_steps(2);
@@ -14965,7 +14975,7 @@ mod tests {
             (after[0] - before[0]).hypot(after[2] - before[2])
         };
         let (high, low) = (fly(&mut h, [300.0, 900.0, 300.0]), fly(&mut h, [300.0, 120.0, 300.0]));
-        assert!(high > 1.0 && (high / low - 1.0).abs() < 0.2, "one speed high and low: {high} and {low}");
+        assert!(low > 1.0 && high > low * 2.0, "faster high over the land: {high} and {low}");
         // The wheel while flying: faster, kept with the project.
         let speed = h.state().doc.world.meta.fly.get("render").map_or(20.0, |f| f.speed);
         h.key_down(Key::W);
