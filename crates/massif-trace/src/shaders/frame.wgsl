@@ -132,3 +132,44 @@ fn unpack_seen(g: vec4<u32>) -> Seen {
 fn plain_colour(albedo: vec3<f32>, metal: f32) -> vec3<f32> {
     return max(albedo + 0.04 * (1.0 - metal), vec3<f32>(0.02));
 }
+
+// The plane of the surface at a pixel, to weigh the others' depth by.
+struct Plane {
+    n: vec3<f32>,
+    x: vec3<f32>,
+    leaf: bool,
+    water: bool,
+    foot: f32,
+}
+
+fn plane_at(px: vec2<i32>, g: vec4<u32>, size: vec2<f32>) -> Plane {
+    var p: Plane;
+    let z = bitcast<f32>(g.x);
+    p.n = oct_decode(unpack2x16snorm(g.y));
+    p.x = ray_of(vec2<f32>(px) + F.jitter.xy, size) * z;
+    p.leaf = (g.w >> 31u) == 1u;
+    p.water = is_water(g);
+    p.foot = z * P.eye.w * 2.0 / size.y;
+    return p;
+}
+
+fn same(p: Plane, q: vec2<i32>, g: vec4<u32>, step: f32) -> f32 {
+    if (g.x == 0u) {
+        return 0.0;
+    }
+    let x = ray_of(vec2<f32>(q) + F.jitter.xy, vec2<f32>(F.size.xy)) * bitcast<f32>(g.x);
+    let leaf = (g.w >> 31u) == 1u;
+    if (p.leaf != leaf || p.water != is_water(g)) {
+        return 0.0;
+    }
+    if (leaf) {
+        // Leaves face every way: near ones count, however they face.
+        let d = distance(x, p.x) / (0.5 + 4.0 * p.foot * step);
+        return exp(-d * d);
+    }
+    let n = oct_decode(unpack2x16snorm(g.y));
+    let c = max(dot(n, p.n), 0.0);
+    // A step of one block apart counts far off, where it is a pixel.
+    let away = abs(dot(p.n, x - p.x)) / (0.03 + 1.5 * p.foot * step);
+    return pow(c, 32.0) * exp(-away);
+}

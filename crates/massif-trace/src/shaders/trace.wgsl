@@ -8,15 +8,11 @@
 
 const LEAF_THROUGH: f32 = 0.18;
 
-@compute @workgroup_size(8, 8)
-fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let id = placed(gid);
-    if (any(id >= F.size.xy)) {
-        return;
-    }
+// What the sample of a pixel sees, in an image of so many.
+fn look(id: vec2<u32>, size: vec2<u32>) {
     start(id);
     LOD_U = pair(0u).x;
-    let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.xy));
+    let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(size));
     let rd = normalize(along);
     let h = walk(P.eye.xyz, rd, 1e30);
     if (!h.found) {
@@ -35,6 +31,24 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
         s = water_seen(P.eye.xyz + rd * h.t, s.n, h.t, rd);
     }
     textureStore(seen_out, id, pack_seen(h.t / length(along), s));
+}
+
+@compute @workgroup_size(8, 8)
+fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    if (all(id < F.size.xy)) {
+        look(id, F.size.xy);
+    }
+}
+
+// As many samples as the image shown has pixels, where light is found for
+// fewer: blocks and textures stay sharp.
+@compute @workgroup_size(8, 8)
+fn primary_shown(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = placed(gid);
+    if (all(id < F.size.zw)) {
+        look(id, F.size.zw);
+    }
 }
 
 struct Lit {

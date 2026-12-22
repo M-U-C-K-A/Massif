@@ -18,6 +18,8 @@
 // The light found so far and its square's mean, not smoothed.
 @group(1) @binding(15) var direct_mean: texture_2d<f32>;
 @group(1) @binding(16) var indirect_mean: texture_2d<f32>;
+// The samples the light was found for; `seen` are those shown.
+@group(1) @binding(17) var seen_lit: texture_2d<u32>;
 
 fn lum(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -71,11 +73,11 @@ fn air_between(rd: vec3<f32>, t_end: f32, all: bool) -> Air2 {
 fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = placed(gid);
     let px = vec2<i32>(id);
-    if (any(id >= F.size.xy)) {
+    if (any(id >= F.size.zw)) {
         return;
     }
     let g = textureLoad(seen, px, 0);
-    let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.xy));
+    let along = ray_of(vec2<f32>(id) + F.jitter.xy, vec2<f32>(F.size.zw));
     let rd = normalize(along);
     if (g.x == 0u) {
         var s = sky(rd);
@@ -92,16 +94,47 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let a = air_between(rd, e.z * length(along), true);
     let glow = e.albedo * (e.glow * 8.0 * GLOW * P.media.z);
     let plain = plain_colour(e.albedo, e.metal);
-    var light = textureLoad(direct_in, px, 0).rgb + textureLoad(indirect_in, px, 0).rgb;
+    // The light of the samples around it on the same surface; its own when
+    // light was found for each.
+    var near = px;
+    var light = vec3<f32>(0.0);
+    var raw = vec3<f32>(0.0);
+    if (all(F.size.xy == F.size.zw)) {
+        light = textureLoad(direct_in, px, 0).rgb + textureLoad(indirect_in, px, 0).rgb;
+        raw = textureLoad(direct_raw, px, 0).rgb + textureLoad(indirect_raw, px, 0).rgb * f32(F.options.w);
+    } else {
+        let size = vec2<f32>(F.size.zw);
+        let p = plane_at(px, g, size);
+        let at = (vec2<f32>(id) + F.jitter.xy) / size * vec2<f32>(F.size.xy) - F.jitter.xy;
+        near = clamp(vec2<i32>(round(at)), vec2<i32>(0), vec2<i32>(F.size.xy) - 1);
+        var total = 0.0;
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let q = clamp(near + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(F.size.xy) - 1);
+                let o = textureLoad(seen_lit, q, 0);
+                if (o.x == 0u) {
+                    continue;
+                }
+                let away = vec2<f32>(q) - at;
+                // (Where none is on the same surface, a blade of grass, the
+                // nearest will do.)
+                let w = exp(-dot(away, away) * 1.5) * (same(p, q, o, 2.0) + 1e-4);
+                light += w * (textureLoad(direct_in, q, 0).rgb + textureLoad(indirect_in, q, 0).rgb);
+                raw += w * (textureLoad(direct_raw, q, 0).rgb + textureLoad(indirect_raw, q, 0).rgb * f32(F.options.w));
+                total += w;
+            }
+        }
+        light /= max(total, 1e-9);
+        raw /= max(total, 1e-9);
+    }
     textureStore(colour_out, px, vec4<f32>((plain * light + glow) * a.through + a.light, e.z));
-    light = textureLoad(direct_raw, px, 0).rgb + textureLoad(indirect_raw, px, 0).rgb * f32(F.options.w);
     // Beside it, how much one sample's light strays from the mean.
-    let d = textureLoad(direct_mean, px, 0);
-    let i = textureLoad(indirect_mean, px, 0);
+    let d = textureLoad(direct_mean, near, 0);
+    let i = textureLoad(indirect_mean, near, 0);
     let ld = lum(d.rgb);
     let li = lum(i.rgb);
     let strays = sqrt(max(d.w - ld * ld, 0.0) + max(i.w - li * li, 0.0)) / max(ld + li, 1e-4);
-    textureStore(raw_out, px, vec4<f32>((plain * light + glow) * a.through + a.light, strays));
+    textureStore(raw_out, px, vec4<f32>((plain * raw + glow) * a.through + a.light, strays));
 }
 
 // Bright pixels held down while they are averaged, not to flicker.
@@ -143,35 +176,27 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let shown = vec2<f32>(F.size.zw);
-    let taken = vec2<f32>(F.size.xy);
-    let scale = shown / taken;
     let centre = vec2<f32>(id) + 0.5;
-    let near = vec2<i32>(floor(centre / scale));
+    let near = px;
     var sum = vec3<f32>(0.0);
     var raw = vec3<f32>(0.0);
     var weight = 0.0;
     var fine = 0.0;
-    var sharp = vec3<f32>(0.0);
-    var close = 0.0;
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
     var z = 1e30;
     var strays = 0.0;
-    let wide = 1.0 / (2.0 * 0.25 * max(scale.x * scale.x, 1.0));
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            let p = clamp(near + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(F.size.xy) - 1);
-            let d = (vec2<f32>(p) + F.jitter.xy) * scale - centre;
+            let p = clamp(near + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(F.size.zw) - 1);
+            let d = vec2<f32>(p) + F.jitter.xy - centre;
             let c = textureLoad(colour_in, p, 0);
             let h = held(c.rgb);
             let r = textureLoad(raw_in, p, 0);
             strays += r.w / 9.0;
-            let w = exp(-dot(d, d) * wide);
+            let w = exp(-dot(d, d) * 2.0);
             sum += w * c.rgb;
             weight += w;
-            let c1 = exp(-dot(d, d) * 2.0);
-            sharp += c1 * c.rgb;
-            close += c1;
             m1 += h;
             m2 += h * h;
             if (c.w > 0.0) {
@@ -186,9 +211,7 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    // What is near the pixel itself, not to blur what the frames before made
-    // out; little, where no sample fell there, of the wider mean.
-    let now = (sharp + 0.05 * sum / max(weight, 1e-6)) / (close + 0.05);
+    let now = sum / max(weight, 1e-6);
     m1 /= 9.0;
     let dev = sqrt(max(m2 / 9.0 - m1 * m1, vec3<f32>(0.0)));
     let i = id.y * F.size.z + id.x;
@@ -212,7 +235,7 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                 old.w = min(old.w, select(128.0, 1.0, still == 1u));
             }
             // A frame's say: as much as its samples are near this pixel.
-            let say = clamp(close + 0.05, 0.05, 1.0);
+            let say = clamp(weight, 0.05, 1.0);
             // (The mean of the light, not of what is held: edges and leaves
             // would come out darker than they are.)
             out = vec4<f32>(mix(let_go(old.rgb), now, say / (old.w + say)), old.w + say);

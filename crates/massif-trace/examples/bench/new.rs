@@ -26,12 +26,15 @@ fn frame(gpu: &Gpu, e: &mut Engine, s: &Scene, camera: &massif_render::Camera, e
         // One job alone at a time: the passes' times, the longest job's, and
         // what the next frame is cut by.
         let mut passes: BTreeMap<&'static str, f64> = BTreeMap::new();
+        let (mut longest, count) = (0f64, jobs.len());
         for j in jobs {
             let ms = gpu.time(j.commands);
             e.took(j.part, ms as f32);
             *passes.entry(j.label).or_default() += ms;
-            each.entry("longest job").or_default().push(ms);
+            longest = longest.max(ms);
         }
+        each.entry("longest job").or_default().push(longest);
+        each.entry("jobs").or_default().push(count as f64);
         for (label, ms) in passes {
             each.entry(label).or_default().push(ms);
         }
@@ -91,8 +94,7 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     let mut line = String::new();
     for (k, v) in &mut each {
         v.sort_by(f64::total_cmp);
-        let (best, worst) = (v[0], v[v.len() - 1]);
-        line += &if *k == "longest job" { format!(" {k} {worst:.2} (of {} a frame);", v.len() / 10) } else { format!(" {k} {best:.2}") };
+        line += &if *k == "longest job" { format!(" {k} {:.2}, middle {:.2}, worst {:.2};", v[0], v[v.len() / 2], v[v.len() - 1]) } else { format!(" {k} {:.2}", v[0]) };
     }
     eprintln!("  new jobs, best:{line}");
     // Settled: the plain mean, more bounces, nothing held back.

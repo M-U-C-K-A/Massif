@@ -92,7 +92,8 @@ struct Frame {
 /// How a frame is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
-    /// Samples a side for each pixel a side of the image (1: one a pixel).
+    /// Samples a side the light is found for, for each pixel a side of the
+    /// image (1: one a pixel). Blocks and textures are seen at each pixel.
     pub scale: f32,
     /// Bounces of light at most.
     pub bounces: u32,
@@ -118,6 +119,8 @@ struct Image {
     /// Samples a side, then the image shown.
     size: [u32; 4],
     seen: [wgpu::TextureView; 2],
+    /// What the pixels shown see, where light is found for fewer samples.
+    seen_shown: Option<wgpu::TextureView>,
     raw: [wgpu::TextureView; 2],
     direct: [wgpu::TextureView; 2],
     indirect: [wgpu::TextureView; 2],
@@ -171,6 +174,7 @@ pub struct Engine {
     scene_layout: wgpu::BindGroupLayout,
     scene_group: Option<(u64, wgpu::BindGroup)>,
     primary: Stage,
+    primary_shown: Stage,
     direct: Stage,
     indirect: Stage,
     temporal: Stage,
@@ -201,7 +205,7 @@ const SEEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The passes of the filter at most.
 const PASSES: u32 = 6;
 /// The passes of a frame, the filter's counted once.
-const STAGES: usize = 8;
+const STAGES: usize = 9;
 /// Bytes from a band's first row to the next one's: what every graphics
 /// card takes.
 const APART: u32 = 256;
@@ -231,12 +235,13 @@ impl Engine {
             .collect();
         Self {
             primary: stage("primary", &trace, "primary", &[(2, Out(SEEN))]),
+            primary_shown: stage("primary_shown", &trace, "primary_shown", &[(2, Out(SEEN))]),
             direct: stage("direct", &trace, "direct", &[(3, Seen), (4, Out(F16))]),
             indirect: stage("indirect", &trace, "indirect", &[(3, Seen), (4, Out(F16))]),
             temporal: stage("temporal", &temporal, "main", &[(2, Seen), (3, Seen), (4, Tex), (5, Tex), (6, Tex), (7, Tex), (8, Tex), (9, Out(F32)), (10, Out(F32)), (11, Out(F16))]),
             spread: stage("spread", &filter, "spread", &smooth_slots),
             smooth: stage("smooth", &filter, "smooth_pass", &smooth_slots),
-            compose: stage("compose", &resolve, "compose", &[(2, Seen), (3, Tex), (4, Tex), (5, Tex), (6, Tex), (7, Out(F16)), (8, Out(F16)), (15, Tex), (16, Tex)]),
+            compose: stage("compose", &resolve, "compose", &[(2, Seen), (3, Tex), (4, Tex), (5, Tex), (6, Tex), (7, Out(F16)), (8, Out(F16)), (15, Tex), (16, Tex), (17, Seen)]),
             resolve: stage("resolve", &resolve, "resolve", &[(9, Tex), (10, Tex), (11, Tex), (12, Out(F16)), (13, Out(wgpu::TextureFormat::Rgba8Unorm)), (14, Buffer)]),
             scene: Scene::new(device, queue, extent),
             sky: Sky::new(device),
@@ -441,8 +446,12 @@ impl Engine {
             run(&self.smooth, "smooth", &[&i.seen[now], &i.smooth[a][0], &i.smooth[a][1], &i.counts[now], &i.smooth[b][0], &i.smooth[b][1]], Some(&self.passes[k as usize]), taken);
         }
         let end = &i.smooth[(passes & 1) as usize];
-        run(&self.compose, "compose", &[&i.seen[now], &end[0], &end[1], &i.raw[0], &i.raw[1], &i.colour, &i.plain, &i.direct[now], &i.indirect[now]], None, taken);
-        run(&self.resolve, "resolve", &[&i.colour, &i.plain, &i.shown[was], &i.shown[now], &i.view], Some(&i.settled), [size[2], size[3]]);
+        let shown = [size[2], size[3]];
+        if let Some(seen) = &i.seen_shown {
+            run(&self.primary_shown, "primary", &[seen], None, shown);
+        }
+        run(&self.compose, "compose", &[i.seen_shown.as_ref().unwrap_or(&i.seen[now]), &end[0], &end[1], &i.raw[0], &i.raw[1], &i.colour, &i.plain, &i.direct[now], &i.indirect[now], &i.seen[now]], None, shown);
+        run(&self.resolve, "resolve", &[&i.colour, &i.plain, &i.shown[was], &i.shown[now], &i.view], Some(&i.settled), shown);
         self.before = Some((*camera, *light, jitter));
         self.frames = self.frames.wrapping_add(1);
         jobs
@@ -581,12 +590,13 @@ impl Image {
         let mut pair = |label: &str, at: [u32; 2], format| [view(label, at, format), view(label, at, format)];
         let (seen, raw, direct, indirect, counts) = (pair("seen", taken, SEEN), pair("raw", taken, F16), pair("direct", taken, F32), pair("indirect", taken, F32), pair("counts", taken, F16));
         let smooth = [pair("smooth", taken, F16), pair("smooth", taken, F16)];
-        let [colour, plain] = pair("colour", taken, F16);
+        let [colour, plain] = pair("colour", shown, F16);
         let shown_views = pair("shown", shown, F16);
+        let seen_shown = (taken != shown).then(|| view("seen shown", shown, SEEN));
         let texture = make("trace image", shown, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::COPY_SRC);
         let settled = storage(device, "trace settled", shown[0] as u64 * shown[1] as u64 * 16);
         bytes += settled.size();
-        Self { size, seen, raw, direct, indirect, counts, smooth, colour, plain, shown: shown_views, settled, view: texture.create_view(&Default::default()), texture, bytes }
+        Self { size, seen, seen_shown, raw, direct, indirect, counts, smooth, colour, plain, shown: shown_views, settled, view: texture.create_view(&Default::default()), texture, bytes }
     }
 }
 

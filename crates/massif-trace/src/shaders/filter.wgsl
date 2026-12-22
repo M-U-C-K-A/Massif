@@ -23,47 +23,6 @@ fn lum(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-// The plane of the surface at a pixel, to weigh the others' depth by.
-struct Plane {
-    n: vec3<f32>,
-    x: vec3<f32>,
-    leaf: bool,
-    water: bool,
-    foot: f32,
-}
-
-fn plane_at(px: vec2<i32>, g: vec4<u32>) -> Plane {
-    var p: Plane;
-    let z = bitcast<f32>(g.x);
-    p.n = oct_decode(unpack2x16snorm(g.y));
-    p.x = ray_of(vec2<f32>(px) + F.jitter.xy, vec2<f32>(F.size.xy)) * z;
-    p.leaf = (g.w >> 31u) == 1u;
-    p.water = is_water(g);
-    p.foot = z * P.eye.w * 2.0 / f32(F.size.y);
-    return p;
-}
-
-fn same(p: Plane, q: vec2<i32>, g: vec4<u32>, step: f32) -> f32 {
-    if (g.x == 0u) {
-        return 0.0;
-    }
-    let x = ray_of(vec2<f32>(q) + F.jitter.xy, vec2<f32>(F.size.xy)) * bitcast<f32>(g.x);
-    let leaf = (g.w >> 31u) == 1u;
-    if (p.leaf != leaf || p.water != is_water(g)) {
-        return 0.0;
-    }
-    if (leaf) {
-        // Leaves face every way: near ones count, however they face.
-        let d = distance(x, p.x) / (0.5 + 4.0 * p.foot * step);
-        return exp(-d * d);
-    }
-    let n = oct_decode(unpack2x16snorm(g.y));
-    let c = max(dot(n, p.n), 0.0);
-    // A step of one block apart counts far off, where it is a pixel.
-    let away = abs(dot(p.n, x - p.x)) / (0.03 + 1.5 * p.foot * step);
-    return pow(c, 32.0) * exp(-away);
-}
-
 @compute @workgroup_size(8, 8)
 fn spread(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = placed(gid);
@@ -84,7 +43,7 @@ fn spread(@builtin(global_invocation_id) gid: vec3<u32>) {
     var vi = max(i.w - lum(i.rgb) * lum(i.rgb), 0.0);
     // Too few frames to tell the noise by: what the neighbours show.
     if (min(n.x, n.y) < 32.0) {
-        let p = plane_at(px, g);
+        let p = plane_at(px, g, vec2<f32>(F.size.xy));
         var sd = vec4<f32>(0.0);
         var si = vec4<f32>(0.0);
         var wd = 0.0;
@@ -136,7 +95,7 @@ fn smooth_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(indirect_out, px, vec4<f32>(0.0));
         return;
     }
-    let p = plane_at(px, g);
+    let p = plane_at(px, g, vec2<f32>(F.size.xy));
     let d0 = textureLoad(direct_in, px, 0);
     let i0 = textureLoad(indirect_in, px, 0);
     // The noise around, steadier than the pixel's own.

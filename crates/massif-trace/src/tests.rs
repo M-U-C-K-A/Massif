@@ -84,6 +84,9 @@ fn the_filter_keeps_the_light() {
     let quick = mean(&drawn(&device, &queue, &h, Options { clamp: false, ..Options::default() }, 8));
     let plain = mean(&drawn(&device, &queue, &h, Options { clamp: false, passes: 0, ..Options::default() }, 96));
     assert!((quick - plain).abs() < 3.0, "{quick:.1} filtered, {plain:.1} settled");
+    // The light found for one pixel in four.
+    let fewer = mean(&drawn(&device, &queue, &h, Options { clamp: false, scale: 0.5, ..Options::default() }, 8));
+    assert!((fewer - plain).abs() < 3.5, "{fewer:.1} for fewer samples, {plain:.1} settled");
 }
 
 /// Around the map lies the sea, as real water or not: a mirror of the sky,
