@@ -254,6 +254,35 @@ impl Grid {
     }
 }
 
+/// What a plan has set so far by the squares it stands in, so that only
+/// what is about a place is looked at, however large the area.
+struct About {
+    side: f32,
+    squares: HashMap<(i32, i32), Vec<usize>>,
+}
+
+impl About {
+    fn new(side: f32) -> About {
+        About { side, squares: HashMap::new() }
+    }
+
+    fn square(&self, x: f32, z: f32) -> (i32, i32) {
+        ((x / self.side).floor() as i32, (z / self.side).floor() as i32)
+    }
+
+    fn put(&mut self, x: f32, z: f32, k: usize) {
+        let at = self.square(x, z);
+        self.squares.entry(at).or_default().push(k);
+    }
+
+    /// All that was put within `side` blocks of `(x, z)` along both axes,
+    /// and some a little further.
+    fn near(&self, x: f32, z: f32) -> impl Iterator<Item = usize> + '_ {
+        let (a, b) = self.square(x, z);
+        (0..9).filter_map(move |k: i32| self.squares.get(&(a + k % 3 - 1, b + k / 3 - 1))).flatten().copied()
+    }
+}
+
 /// Smooth noise in −1..1, its hills about `size` blocks across.
 fn noise(seed: u64, x: f32, z: f32, size: f32) -> f32 {
     let (x, z) = (x / size, z / size);
@@ -751,9 +780,11 @@ fn fields(c: &Ctx, gardens: &[Garden], style: &LandStyle, share: f32, painted: b
         far: f32,
     }
     let hb = if style.paddies { 1.15 } else { 3.0 };
+    // How far a field reaches from its middle at the most, along x or z.
+    const REACH: f32 = 60.0;
     let off = |s: &Seed, x: f32, z: f32, h: f32| -> f32 {
         let (dx, dz) = (x - s.x, z - s.z);
-        if dx.abs() > 60.0 || dz.abs() > 60.0 {
+        if dx.abs() > REACH || dz.abs() > REACH {
             return 1e6;
         }
         let (u, v) = (dx * s.t[0] + dz * s.t[1], dz * s.t[0] - dx * s.t[1]);
@@ -762,14 +793,16 @@ fn fields(c: &Ctx, gardens: &[Garden], style: &LandStyle, share: f32, painted: b
     let mut order: Vec<usize> = (0..n).filter(|&i| land[i]).collect();
     Rng::at(c.seed, [5, 73, 5]).shuffle(&mut order);
     let mut seeds: Vec<Seed> = Vec::new();
+    let mut about = About::new(REACH);
     for &i in &order {
         let (x, z) = g.at(i);
         let (x, z) = (x as f32, z as f32);
-        if tight[i] < 3.0 || seeds.iter().any(|s| off(s, x, z, hs[i]) < 1.0) {
+        if tight[i] < 3.0 || about.near(x, z).any(|k| off(&seeds[k], x, z, hs[i]) < 1.0) {
             continue;
         }
         let mut r = Rng::at(c.seed, [x as i32, 79, z as i32]);
         let (la, lb) = if style.paddies { (17.0 + 13.0 * r.float(), 7.5 + 4.5 * r.float()) } else { (24.0 + 16.0 * r.float(), 8.0 + 6.0 * r.float()) };
+        about.put(x, z, seeds.len());
         seeds.push(Seed { x, z, h: hs[i], t: way(i), la, lb, far: house[i].min(road[i] + 6.0) });
     }
     // Each column to its nearest field's middle, by the fields' own
@@ -779,7 +812,7 @@ fn fields(c: &Ctx, gardens: &[Garden], style: &LandStyle, share: f32, painted: b
         let (x, z) = g.at(i);
         let (x, z) = (x as f32, z as f32);
         let (wx, wz) = (x + 3.2 * noise(c.seed ^ 0x91, x, z, 15.0), z + 3.2 * noise(c.seed ^ 0x92, x, z, 15.0));
-        let best = seeds.iter().enumerate().map(|(k, s)| (off(s, wx, wz, hs[i]), k)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let best = about.near(wx, wz).map(|k| (off(&seeds[k], wx, wz, hs[i]), k)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         if let Some((d, k)) = best
             && d < 2.6
         {
@@ -1356,8 +1389,7 @@ impl Pen<'_, '_> {
         let mut dry: Vec<usize> = beds.to_vec();
         while !dry.is_empty() {
             let best = spots.iter().copied().filter(|&w| self.holds(w) && self.get(w, -1).is_none_or(|s| !wet(s))).map(|w| (dry.iter().filter(|&&i| near(self.c, w, i)).count(), w)).max();
-            let Some((n, w)) = best.filter(|b| b.0 > 0) else { break };
-            let _ = n;
+            let Some((_, w)) = best.filter(|b| b.0 > 0) else { break };
             self.soil(w, SOAK);
             self.set(w, 0, "minecraft:air");
             dry.retain(|&i| !near(self.c, w, i));
@@ -1930,7 +1962,7 @@ fn lay_parcel(p: &mut Pen, v: &Parcel) {
             let a = g.at(i);
             !drink.iter().any(|&w| { let b = g.at(w); (a.0 - b.0).abs() <= 4 && (a.1 - b.1).abs() <= 4 && (0..=1).contains(&(c.floor[w] - c.floor[i])) })
         }).collect();
-        p.watered(&dry, &dry.clone());
+        p.watered(&dry, &dry);
     }
     // The bales where it is mown, in lines along the field.
     if v.crop == "hay" {
@@ -2040,6 +2072,8 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
     let mut order: Vec<usize> = (0..n).filter(|&i| free(p, i) && house[i] >= 3.5 && lane[i] >= 2.0 && feet[i] == 0.0 && field[i] >= 2.0 && wall[i] >= 2.0).collect();
     Rng::at(p.c.seed, [7, 139, 7]).shuffle(&mut order);
     let mut stood: Vec<(i32, i32)> = Vec::new();
+    // (As far as any two are kept apart below.)
+    let mut about = About::new(26.0);
     let mut copses: Vec<Vec<(i32, i32)>> = Vec::new();
     // (The avenue before the rest.)
     for pass in 0..2 {
@@ -2067,7 +2101,7 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
                 continue;
             };
             let of = if own { avenue } else { trees };
-            if of.is_empty() || stood.iter().any(|s| ((s.0 - x) as f32).hypot((s.1 - z) as f32) < apart) {
+            if of.is_empty() || about.near(fx, fz).any(|k| ((stood[k].0 - x) as f32).hypot((stood[k].1 - z) as f32) < apart) {
                 continue;
             }
             let mut q = p.rng(i, 149);
@@ -2080,6 +2114,7 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
             let kind = ((noise(p.c.seed ^ 0x61, fx, fz, 26.0) + 1.0) * of.len() as f32 * 0.5) as usize;
             let t = (kind + q.below(3) as usize) % of.len();
             if p.tree(i, &of[t]) {
+                about.put(fx, fz, stood.len());
                 stood.push((x, z));
                 if wood {
                     let mut all = vec![(x, z)];
@@ -2091,7 +2126,11 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
             }
         }
     }
-    let shade = g.away(|i| { let (x, z) = g.at(i); stood.contains(&(x, z)) });
+    let mut trunk = vec![false; n];
+    for i in stood.iter().filter_map(|&(x, z)| g.idx(x, z)) {
+        trunk[i] = true;
+    }
+    let shade = g.away(|i| trunk[i]);
     for i in 0..n {
         // (Under the eaves too: a building's box is wider than its walls.)
         let eaves = p.c.is(i, BUILT) && !p.c.is(i, WET | ROAD | DOOR) && p.clear(i) && p.get(i, -1).is_none();
@@ -2792,6 +2831,25 @@ pub(super) mod tests {
         // Two blocks a step one way, then both.
         assert_eq!(on(&|_, z| 80 + 2 * z), Some(((2, 3), Side::West)));
         assert_eq!(on(&|x, z| 80 + 2 * (x + z)), None);
+    }
+
+    /// What is looked at about a place is all there is within reach of it,
+    /// each thing once, on both sides of the origin, and nothing far away.
+    #[test]
+    fn what_stands_about_a_place_is_all_found() {
+        let mut r = Rng::at(3, [1, 2, 3]);
+        let all: Vec<(f32, f32)> = (0..400).map(|_| (600.0 * r.float() - 300.0, 600.0 * r.float() - 300.0)).collect();
+        let mut about = About::new(26.0);
+        for (k, &(x, z)) in all.iter().enumerate() {
+            about.put(x, z, k);
+        }
+        for &(x, z) in &all {
+            let mut seen: Vec<usize> = about.near(x, z).collect();
+            seen.sort_unstable();
+            let within = |k: usize, reach: f32| (all[k].0 - x).abs() <= reach && (all[k].1 - z).abs() <= reach;
+            assert!((0..all.len()).all(|k| !within(k, 26.0) || seen.binary_search(&k).is_ok()), "one is missed about {x} {z}");
+            assert!(seen.iter().all(|&k| within(k, 52.0)) && seen.windows(2).all(|w| w[0] < w[1]), "too many about {x} {z}: {seen:?}");
+        }
     }
 
     /// A pack's `"land"`: its own parts, Massif's for the rest, and what it
