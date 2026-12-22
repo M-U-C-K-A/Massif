@@ -10870,6 +10870,10 @@ mod view3d_house_shots;
 mod populate_tests;
 
 #[cfg(test)]
+#[path = "mod_look_tests.rs"]
+mod mod_look_tests;
+
+#[cfg(test)]
 #[path = "ideas_tests.rs"]
 mod ideas_tests;
 #[cfg(test)]

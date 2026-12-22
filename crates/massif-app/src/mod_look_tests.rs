@@ -1,0 +1,132 @@
+//! A map with a mod's blocks loaded, as a user sees it: the Alpine range
+//! sample opened from the home screen with Conquest Reforged read, then
+//! populated, looked at in the 3D View and in the Render.
+
+use super::tests::harness_with;
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+/// Step until no job runs and no sample is being made.
+fn settle(h: &mut Harness<'_, MassifApp>) {
+    let started = std::time::Instant::now();
+    loop {
+        h.step();
+        if h.state().jobs.is_empty() && h.state().sample.is_none() {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 300, "still working");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    h.run_steps(3);
+}
+
+/// The Alpine range sample with Conquest Reforged's blocks read
+/// (MASSIF_CONQUEST_DIR, its instance), populated from the menu's dialog:
+/// every tree is the mod's. With MASSIF_SNAPSHOT_DIR, the 3D View over a
+/// wood and in it, and the Render of the same place (mod-look-*).
+#[test]
+fn a_populated_sample_shows_the_mods_blocks() {
+    let Some(dir) = std::env::var_os("MASSIF_CONQUEST_DIR").map(PathBuf::from) else {
+        eprintln!("needs MASSIF_CONQUEST_DIR=<a Conquest Reforged instance>: skipping");
+        return;
+    };
+    let Some(instance) = massif_assets::instance::with_mod_in(&dir, "conquest").into_iter().next() else {
+        eprintln!("no Conquest Reforged in {}: skipping", dir.display());
+        return;
+    };
+    let mut h = harness_with(ThemeChoice::Dark, 1.0);
+    h.set_size(egui::vec2(1600.0, 900.0));
+    h.run_steps(3);
+    // The mod's files as the settings keep them, read as the app starts.
+    let ctx = h.ctx.clone();
+    h.state_mut().settings.mod_jars = instance.files();
+    h.state_mut().blocks.load(&ctx, None, instance.files());
+    h.state_mut().has_map = false;
+    h.state_mut().open_home(crate::home::Page::NewMap);
+    h.run_steps(3);
+    h.get_by_label("Alpine range").click();
+    h.run_steps(2);
+    settle(&mut h);
+    let started = std::time::Instant::now();
+    while h.state().blocks.is_loading() || h.state().blocks.catalogue.is_none() {
+        assert!(started.elapsed().as_secs() < 180, "the blocks did not load: {:?}", h.state().blocks.error);
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(crate::grow_trees::conquest_loaded(h.state().blocks.catalogue.as_deref()));
+    h.state_mut().layout.show_side(crate::layout::Side::World);
+    h.run_steps(3);
+    h.state_mut().command(&ctx, Command::Populate);
+    h.run_steps(3);
+    let Some(Dialog::Populate(form)) = &mut h.state_mut().dialog else { panic!("the dialog opens") };
+    form.settings.villages.on = false;
+    h.run_steps(10);
+    h.get_by_label("Populate").click();
+    h.run_steps(2);
+    settle(&mut h);
+    let reg = &h.state().doc.world.registry;
+    let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
+    for l in reg.object_layers.iter().filter(|l| !l.removed) {
+        eprintln!("{}: {} objects", l.name, l.objects.len());
+        for &(k, _) in &l.objects {
+            let o = &reg.objects[k as usize];
+            for &b in o.blocks.iter().filter(|&&b| b != 0) {
+                *kinds.entry(o.palette[b as usize].split('[').next().unwrap_or("")).or_default() += 1;
+            }
+        }
+    }
+    eprintln!("blocks of the trees: {kinds:?}");
+    assert!(!kinds.is_empty(), "trees");
+    let game: Vec<_> = kinds.iter().filter(|(k, _)| k.starts_with("minecraft:") && (k.ends_with("_log") || k.ends_with("_leaves"))).collect();
+    assert!(game.is_empty(), "the game's own: {game:?}");
+    let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) else { return };
+    std::fs::create_dir_all(&out).unwrap();
+    // The first trees in from the middle of the map.
+    let at = {
+        let dim = h.state().doc.dimension();
+        let mut all: Vec<(i32, i32)> = dim.ground().positions().flat_map(|p| {
+            let t = dim.ground().view(p).unwrap();
+            (0..massif_core::coords::TILE_AREA).filter(|&i| t.objects.get(i) != 0).map(|i| (p.x * 128 + (i % 128) as i32, p.z * 128 + (i / 128) as i32)).collect::<Vec<_>>()
+        }).collect();
+        all.sort_by_key(|&(x, z)| (x - 40) * (x - 40) + (z - 150) * (z - 150));
+        *all.first().expect("a tree")
+    };
+    if let Some(&id) = h.state().maps.keys().next() {
+        h.state_mut().layout.current_mut().root.set_editor(id, crate::layout::EditorKind::View3d);
+    }
+    h.run_steps(5);
+    {
+        let app = h.state_mut();
+        let areas: Vec<_> = app.slots3d.keys().copied().collect();
+        for id in areas {
+            app.slot3d(id).mode = crate::map_render::MapMode::TrueColour;
+            app.layout.view3d.insert(id, crate::layout::View3dLook { mode: crate::map_render::MapMode::TrueColour, water: true });
+        }
+        app.view3d.mode = crate::map_render::MapMode::TrueColour;
+    }
+    h.run_steps(5);
+    let (x, z) = (at.0 as f64, at.1 as f64);
+    super::view3d_structure_shots::shot_over(&mut h, &out, "mod-look-3d-near", (x, z), 5.0, 0.7, 0.18, 26.0);
+    super::view3d_structure_shots::shot_over(&mut h, &out, "mod-look-3d-wood", (x, z), 6.0, 0.7, 0.4, 70.0);
+    super::view3d_structure_shots::shot_over(&mut h, &out, "mod-look-3d-far", (x, z), 6.0, 0.7, 0.45, 260.0);
+    let ground = massif_core::ops::height_at(h.state().doc.dimension(), 0, at.0, at.1, massif_core::ops::Surface::Top).unwrap_or(64.0) as f64;
+    h.state_mut().layout.show_side(crate::layout::Side::Render);
+    h.state_mut().doc.world.meta.render_traced = true;
+    h.run_steps(3);
+    for _ in 0..2 {
+        h.state_mut().render_side.set_view([x + 17.0, ground + 9.0, z + 19.0], [x, ground + 4.0, z]);
+        h.run_steps(3);
+        let started = std::time::Instant::now();
+        while h.state().render_side.building() && started.elapsed().as_secs() < 300 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    h.state_mut().render_side.save_still(out.join("mod-look-render.png"), [1600, 900], 32);
+    let started = std::time::Instant::now();
+    while h.state().render_side.saving() && started.elapsed().as_secs() < 600 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
