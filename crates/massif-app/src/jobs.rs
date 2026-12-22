@@ -30,6 +30,11 @@ pub enum Outcome {
         /// What the file holds, for the next save over it.
         held: Option<massif_format::Held>,
     },
+    /// A tree sheet drawn and written, its size in pixels.
+    TreeSheet {
+        path: PathBuf,
+        size: [u32; 2],
+    },
     Exported {
         dir: PathBuf,
         stats: ExportStats,
@@ -208,6 +213,7 @@ pub enum JobKind {
     SavePoint,
     /// A structure being assembled: editing goes on meanwhile.
     Structure,
+    TreeSheet,
 }
 
 impl JobKind {
@@ -348,6 +354,24 @@ impl Job {
         if let Some(p) = &self.progress {
             p.cancel();
         }
+    }
+
+    /// Draw the tree sheet of `packs` and write it to `path`.
+    pub fn tree_sheet(ctx: &egui::Context, path: PathBuf, packs: Vec<crate::tree_sheet::Pack>, options: crate::tree_sheet::Options, catalogue: Option<Arc<massif_assets::Catalogue>>) -> Job {
+        let progress = Arc::new(massif_core::auto::Steps::default());
+        let p = progress.clone();
+        Job::spawn(JobKind::TreeSheet, tr!("Tree sheet").to_owned(), Some(progress as Arc<dyn JobProgress>), ctx, move || {
+            let Some(img) = crate::tree_sheet::render(&packs, catalogue.as_deref(), options, &p) else { return Outcome::Cancelled };
+            let mut png = Vec::new();
+            let written = img
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .map_err(|e| e.to_string())
+                .and_then(|()| massif_core::atomic::write(&path, &png, true).map_err(|e| massif_core::atomic::describe(&e, &path)));
+            match written {
+                Ok(()) => Outcome::TreeSheet { size: [img.width(), img.height()], path },
+                Err(e) => Outcome::Failed(tr!("The sheet could not be saved: {e}", e)),
+            }
+        })
     }
 
     pub fn generate(ctx: &egui::Context, params: GenParams) -> Job {

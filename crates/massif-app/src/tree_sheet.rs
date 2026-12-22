@@ -17,8 +17,11 @@ use crate::share::Marks;
 use egui::{RichText, Ui};
 use image::{Rgba, RgbaImage};
 use massif_core::objects::ObjectDef;
+use massif_core::auto::Steps;
 use massif_core::tree_class::{self, Family};
+use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 /// The background, the ground lines and the inks of a light sheet (cream,
 /// as a printed plate) and of a dark one.
@@ -154,8 +157,9 @@ fn family_title(f: Family) -> &'static str {
 
 /// The sheet of `packs`, `width` pixels wide; `cat`, the game's and the
 /// mods' blocks, gives the trees their textures (without it, their
-/// colours).
-pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: Options) -> RgbaImage {
+/// colours). `steps` counts its trees as they are drawn; `None` once it is
+/// cancelled.
+pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: Options, steps: &Steps) -> Option<RgbaImage> {
     let Options { width, dark, all } = options;
     let inks = if dark { &DARK } else { &LIGHT };
     let entries = entries(packs, all);
@@ -167,7 +171,13 @@ pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: O
     let tallest = entries.iter().flat_map(|e| e.trees.iter().map(|(_, d)| tree_class::measure(d).0)).fold(1.0f32, f32::max);
     // (Seen three-quarters, a tree stands a little shorter than it is.)
     let ppb = (14.0 * s).min(600.0 * s / tallest).round().max(1.0);
-    let sprites: Vec<Vec<Sprite>> = entries.iter().map(|e| e.trees.iter().map(|(_, d)| sprite(d, cat, ppb)).collect()).collect();
+    steps.total.store(entries.iter().map(|e| e.trees.len()).sum(), Ordering::Relaxed);
+    let draw = |def: &ObjectDef| {
+        let drawn = (!steps.cancel.load(Ordering::Relaxed)).then(|| sprite(def, cat, ppb));
+        steps.done.fetch_add(1, Ordering::Relaxed);
+        drawn
+    };
+    let sprites: Vec<Vec<Sprite>> = entries.par_iter().map(|e| e.trees.par_iter().map(|(_, d)| draw(d)).collect::<Option<Vec<Sprite>>>()).collect::<Option<_>>()?;
     let known = entries.iter().any(|e| tree_class::latin(&e.name).is_some() || e.family != Family::Other);
     let section = |e: &Entry| if known { Section::Family(e.family) } else { Section::Pack(e.pack) };
     let mut order: Vec<usize> = (0..entries.len()).collect();
@@ -291,7 +301,7 @@ pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: O
         }
     }
     marks.finish(&mut img);
-    img
+    (!steps.cancel.load(Ordering::Relaxed)).then_some(img)
 }
 
 // ------------------------------------------------------------ the dialog --
@@ -328,7 +338,8 @@ impl SheetForm {
         SheetForm { packs, width: 0, dark: false, all: false, said: None }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) -> Choice {
+    /// `drawing`: a sheet is being drawn, the next waits for it.
+    pub fn ui(&mut self, ui: &mut Ui, drawing: bool) -> Choice {
         let pal = crate::theme::Palette::of(ui);
         let mut choice = Choice::Keep;
         ui.set_width(460.0);
@@ -372,7 +383,7 @@ impl SheetForm {
         }
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(ticked > 0, crate::theme::primary_button(ui, tr!("Export…"))).clicked() {
+            if ui.add_enabled(ticked > 0 && !drawing, crate::theme::primary_button(ui, tr!("Export…"))).clicked() {
                 choice = Choice::Export(self.packs.iter().filter(|p| p.1).map(|p| p.0.clone()).collect(), Options { width: WIDTHS[self.width.min(WIDTHS.len() - 1)], dark: self.dark, all: self.all });
             }
             if ui.button(tr!("Close")).clicked() {
@@ -399,6 +410,14 @@ mod tests {
         assert!(es.iter().any(|e| e.family == Family::Conifer));
     }
 
+    /// A sheet cancelled is no sheet.
+    #[test]
+    fn a_sheet_cancelled_is_not_drawn() {
+        let steps = Steps::default();
+        steps.cancel.store(true, Ordering::Relaxed);
+        assert!(render(&[tree_pack()], None, Options::default(), &steps).is_none());
+    }
+
     /// Draws the sheets of the built-in species (and of a pack of
     /// schematics, `MASSIF_SHEET_SCHEMS`, a folder of them) into
     /// `MASSIF_SHEET_DIR`.
@@ -409,7 +428,7 @@ mod tests {
         let cat = crate::gradient_ui::shots::catalogues().map(|(vanilla, modded)| modded.unwrap_or(vanilla));
         let options = Options { width: std::env::var("MASSIF_SHEET_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(WIDTHS[0]), dark: std::env::var_os("MASSIF_SHEET_DARK").is_some(), all: false };
         let t = std::time::Instant::now();
-        let img = render(&[generator_pack(), tree_pack()], cat.as_ref(), options);
+        let img = render(&[generator_pack(), tree_pack()], cat.as_ref(), options, &Steps::default()).unwrap();
         eprintln!("built-in: {}×{} in {:.2?}", img.width(), img.height(), t.elapsed());
         img.save(dir.join("tree-sheet-builtin.png")).unwrap();
         if let Some(schems) = std::env::var_os("MASSIF_SHEET_SCHEMS").map(std::path::PathBuf::from) {
@@ -428,7 +447,7 @@ mod tests {
             }
             let name = std::env::var("MASSIF_SHEET_NAME").ok().or_else(|| schems.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
             let t = std::time::Instant::now();
-            let img = render(&[Pack { name, trees }], cat.as_ref(), options);
+            let img = render(&[Pack { name, trees }], cat.as_ref(), options, &Steps::default()).unwrap();
             eprintln!("pack: {}×{} in {:.2?}", img.width(), img.height(), t.elapsed());
             img.save(dir.join("tree-sheet-pack.png")).unwrap();
         }

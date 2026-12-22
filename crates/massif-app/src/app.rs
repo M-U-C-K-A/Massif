@@ -4831,7 +4831,19 @@ impl MassifApp {
                     self.task_done(ctx, Cue::Ready, tr!("Export done"), &msg, secs);
                     self.say(ctx, msg, false, Some(dir));
                 }
+                Outcome::TreeSheet { path, size: [w, h] } => {
+                    let msg = tr!("Saved the sheet, {w} × {h} pixels, in {secs:.1} s", w, h, secs);
+                    if let Some(Dialog::TreeSheet(form)) = &mut self.dialog {
+                        form.said = Some(msg.clone());
+                    }
+                    self.say(ctx, msg, false, path.parent().map(|p| p.to_path_buf()));
+                }
                 Outcome::Failed(message) => {
+                    if job.kind == jobs::JobKind::TreeSheet
+                        && let Some(Dialog::TreeSheet(form)) = &mut self.dialog
+                    {
+                        form.said = Some(message.clone());
+                    }
                     if job.kind == jobs::JobKind::Structure {
                         self.tools.structure.rt.done(Some(message.clone()));
                         self.tools.village.rt.done(Some(message.clone()));
@@ -8277,7 +8289,7 @@ impl MassifApp {
                 use crate::tree_sheet::Choice;
                 let mut choice = Choice::Keep;
                 let response = modal(ctx, "tree sheet").show(ctx, |ui| {
-                    choice = form.ui(ui);
+                    choice = form.ui(ui, self.jobs.iter().any(|j| j.kind == jobs::JobKind::TreeSheet));
                 });
                 if response.should_close() {
                     keep = false;
@@ -8289,12 +8301,8 @@ impl MassifApp {
                         let names: Vec<&str> = packs.iter().map(|p| p.name.as_str()).collect();
                         let name = format!("{} {}", tr!("Tree sheet"), names.join(" "));
                         if let Some(path) = crate::file_names::dialog(crate::file_names::Export { name: &name, kind: tr!("Tree sheet"), size: None }, "png").set_title(tr!("Save the tree sheet")).add_filter("PNG", &["png"]).save_file().map(crate::file_names::saved) {
-                            let started = std::time::Instant::now();
-                            let img = crate::tree_sheet::render(&packs, self.blocks.catalogue.as_deref(), options);
-                            form.said = Some(match img.save(&path) {
-                                Ok(()) => tr!("Saved the sheet, {w} × {h} pixels, in {secs:.1} s", w = img.width(), h = img.height(), secs = started.elapsed().as_secs_f32()),
-                                Err(e) => tr!("The sheet could not be saved: {e}", e = e.to_string()),
-                            });
+                            form.said = None;
+                            self.jobs.push(Job::tree_sheet(ctx, path, packs, options, self.blocks.catalogue.clone()));
                         }
                     }
                 }
@@ -13581,6 +13589,30 @@ mod tests {
         assert!(!matches!(h.state().dialog, Some(Dialog::Crashed(..))), "the village's end was an error");
         let said = h.state().status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
         assert!(said.starts_with("Village: "), "{said:?}");
+    }
+
+    /// A tree sheet is drawn away from the interface, whose dialog says when
+    /// it is saved, or why it is not.
+    #[test]
+    fn a_tree_sheet_is_drawn_in_the_background() {
+        let mut h = harness_sized(ThemeChoice::Light, 1.0, 1);
+        h.run_steps(2);
+        let path = std::env::temp_dir().join(format!("massif-sheet-{}.png", std::process::id()));
+        for (path, saved) in [(path.clone(), true), (path.join("no-folder.png"), false)] {
+            let ctx = h.ctx.clone();
+            let app = h.state_mut();
+            app.dialog = Some(Dialog::TreeSheet(Box::new(crate::tree_sheet::SheetForm::new(&app.doc.world.registry))));
+            app.jobs.push(Job::tree_sheet(&ctx, path.clone(), vec![crate::tree_sheet::tree_pack()], Default::default(), None));
+            let started = std::time::Instant::now();
+            while !h.state().jobs.is_empty() && started.elapsed().as_secs() < 120 {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let Some(Dialog::TreeSheet(form)) = &h.state().dialog else { panic!("the dialog stays") };
+            assert!(form.said.is_some(), "{path:?}");
+            assert_eq!(image::open(&path).is_ok(), saved, "{:?}", form.said);
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// An image or an animation being drawn stops when another map is
