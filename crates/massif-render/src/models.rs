@@ -43,6 +43,9 @@ pub struct Quad {
     /// diagonal: a triangle.
     pub triangle: bool,
     pub tinted: bool,
+    /// Lit alike whichever way it looks, as the game does the elements with
+    /// `"shade": false` (a mod's leaves, plants).
+    pub unshaded: bool,
 }
 
 impl Quad {
@@ -260,7 +263,7 @@ impl Library {
                 let st = f.st.map(|[s, t]| [s, if flip { 1.0 - t } else { t }]);
                 // The block's units to pixels, as the elements'.
                 let px = |p: [f32; 3]| p.map(|c| c * 16.0);
-                let mut q = Quad { origin: px(f.p[0]), u: px(sub(f.p[1], f.p[0])), v: px(sub(f.p[2], f.p[0])), texture: Arc::from(texture), st, triangle: f.triangle, tinted: f.tinted };
+                let mut q = Quad { origin: px(f.p[0]), u: px(sub(f.p[1], f.p[0])), v: px(sub(f.p[2], f.p[0])), texture: Arc::from(texture), st, triangle: f.triangle, tinted: f.tinted, unshaded: false };
                 turn_state(&mut q, x, y);
                 q.origin = q.origin.map(|c| c / 16.0);
                 q.u = q.u.map(|c| c / 16.0);
@@ -278,12 +281,13 @@ impl Library {
             let (Some(from), Some(to)) = (corner("from"), corner("to")) else { continue };
             let Some(faces) = el.get("faces").and_then(Value::as_object) else { continue };
             let rotation = el.get("rotation").and_then(ElementRotation::of);
+            let unshaded = el.get("shade").and_then(Value::as_bool) == Some(false);
             for (dir, face) in faces {
                 let Some(texture) = face.get("texture").and_then(Value::as_str).and_then(resolve) else { continue };
                 let Some((origin, u, v, default_uv)) = face_frame(dir, from, to) else { continue };
                 let uv = face.get("uv").and_then(Value::as_array).and_then(|a| Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32, a.get(3)?.as_f64()? as f32])).unwrap_or(default_uv);
                 let turn = (face.get("rotation").and_then(Value::as_i64).unwrap_or(0).rem_euclid(360) / 90) as u8;
-                let mut q = Quad { origin, u, v, texture: Arc::from(texture), st: face_st(uv, turn), triangle: false, tinted: face.get("tintindex").is_some() };
+                let mut q = Quad { origin, u, v, texture: Arc::from(texture), st: face_st(uv, turn), triangle: false, tinted: face.get("tintindex").is_some(), unshaded };
                 if let Some(r) = &rotation {
                     r.apply(&mut q);
                 }
@@ -650,7 +654,7 @@ mod tests {
     #[test]
     fn any_angle_turns_as_quarters_do() {
         let (origin, u, v, _) = face_frame("north", [0.0, 2.0, 1.0], [16.0, 8.0, 16.0]).unwrap();
-        let q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: false };
+        let q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: false, unshaded: false };
         let block = |mut q: Quad| {
             (q.origin, q.u, q.v) = (q.origin.map(|c| c / 16.0), q.u.map(|c| c / 16.0), q.v.map(|c| c / 16.0));
             q
@@ -671,7 +675,7 @@ mod tests {
     fn faces_turn_with_the_state() {
         // The north face of a slab, turned 90° about y: the east face.
         let (origin, u, v, _) = face_frame("north", [0.0, 0.0, 0.0], [16.0, 8.0, 16.0]).unwrap();
-        let mut q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: false };
+        let mut q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: false, unshaded: false };
         turn_state(&mut q, 0, 90);
         let n = [q.u[1] * q.v[2] - q.u[2] * q.v[1], q.u[2] * q.v[0] - q.u[0] * q.v[2], q.u[0] * q.v[1] - q.u[1] * q.v[0]];
         // (Faces are seen from both sides: their normal's sign does not matter.)
@@ -679,7 +683,7 @@ mod tests {
         assert!((q.origin[0] - 16.0).abs() < 1e-4, "on the east side: {:?}", q.origin);
         // Upside down (x 180): the top face at the bottom.
         let (origin, u, v, _) = face_frame("up", [0.0, 0.0, 0.0], [16.0, 8.0, 16.0]).unwrap();
-        let mut q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: false };
+        let mut q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: false, unshaded: false };
         turn_state(&mut q, 180, 0);
         assert!((q.origin[1] - 8.0).abs() < 1e-4, "{:?}", q.origin);
     }
@@ -732,7 +736,7 @@ mod tests {
     fn a_cross_is_two_planes_across_the_block() {
         let r = ElementRotation { origin: [8.0, 8.0, 8.0], axis: 1, angle: 45f32.to_radians(), rescale: true };
         let (origin, u, v, _) = face_frame("north", [0.8, 0.0, 8.0], [15.2, 16.0, 8.0]).unwrap();
-        let mut q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: true };
+        let mut q = Quad { origin, u, v, texture: Arc::from("x"), st: [[0.0; 2]; 3], triangle: false, tinted: true, unshaded: false };
         r.apply(&mut q);
         let end = [q.origin[0] + q.u[0], q.origin[2] + q.u[2]];
         // From corner to corner of the block, diagonally (0.8 to 15.2, as

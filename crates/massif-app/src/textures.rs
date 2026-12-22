@@ -330,9 +330,8 @@ enum Kind {
     /// Leaves drawn whole, as the game's fast graphics do: dark between the
     /// leaves.
     Leaves,
-    /// A mod's leaves, whole from afar and sprigs near the eyes, their colour
-    /// kept between them: dark there, a wood changed colour where its trees
-    /// become whole blocks.
+    /// A mod's leaves, sprigs where its models are read: their colour kept
+    /// between them.
     Sprigs,
     /// Water and lava keep their transparency.
     Fluid,
@@ -363,7 +362,7 @@ fn make_layer(tex: &Texture, tint: [u8; 3], kind: Kind, side: usize) -> Layer {
     let mean: [u32; 3] = std::array::from_fn(|k| sum[k] / n.max(1) * tint[k] as u32 / 255);
     let under = match kind {
         Kind::Leaves => mean.map(|v| v * 2 / 5),
-        Kind::Sprigs => mean.map(|v| v * 4 / 5),
+        Kind::Sprigs => mean,
         _ => mean.map(|v| v * 3 / 5),
     };
     for y in 0..side {

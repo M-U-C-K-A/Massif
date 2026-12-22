@@ -39,6 +39,9 @@ pub struct Model {
     pub variants: u8,
     /// The biome's colour on its tinted faces.
     pub tint: [u8; 3],
+    /// Leaves, twigs: the mean of what its faces show near the eyes, tinted
+    /// and lit, which it is all of from afar, as a whole cube.
+    pub far: Option<[u8; 3]>,
 }
 
 /// The most models of a state picked among.
@@ -104,7 +107,27 @@ impl Models {
     fn variants(&self, state: &str) -> Vec<Vec<Quad>> {
         let (name, rest) = state.split_once('[').unwrap_or((state, ""));
         let props: Vec<(&str, &str)> = rest.trim_end_matches(']').split(',').filter_map(|p| p.trim().split_once('=')).collect();
-        self.lib.variants(name, &props, MOST_VARIANTS)
+        self.tiled(self.lib.variants(name, &props, MOST_VARIANTS))
+    }
+
+    /// The tiles a texture is picked among by place (OptiFine's random
+    /// ones, which Conquest Reforged's leaves have), one a variant.
+    fn tiled(&self, mut variants: Vec<Vec<Quad>>) -> Vec<Vec<Quad>> {
+        let tiles = |q: &Quad| random_tiles(&self.cat, &q.texture).map_or(1, <[_]>::len);
+        let most = variants.iter().flatten().map(tiles).max().unwrap_or(1).min(MOST_VARIANTS);
+        let own = variants.len();
+        for k in own..most * (own > 0) as usize {
+            variants.push(variants[k % own].clone());
+        }
+        for (k, quads) in variants.iter_mut().enumerate() {
+            for q in quads {
+                let n = tiles(q);
+                if n > 1 {
+                    q.texture = Arc::from(format!("{}#{}", q.texture, k % n));
+                }
+            }
+        }
+        variants
     }
 
     fn add(&self, t: &mut Table, state: &str, variants: &[Vec<Quad>]) -> Option<Model> {
@@ -118,21 +141,21 @@ impl Models {
         for q in variants.iter().flatten() {
             layers.push(self.layer(t, &q.texture)?);
         }
+        let name = state.split('[').next().unwrap_or(state);
+        let tint = self.cat.tint_rgb(name, self.cat.model_tint(name), None, 64);
+        let far = mean_shown(variants.iter().flatten().zip(layers.iter().map(|&l| t.layers[l as usize][0].as_slice())), tint, variants.len());
         let mut layers = layers.into_iter();
         let first = t.quads.len() as u32;
         for (k, quads) in variants.iter().enumerate() {
             for (q, layer) in quads.iter().zip(&mut layers) {
-                let flags = q.tinted as u32 | (q.triangle as u32) << 1;
+                let flags = q.tinted as u32 | (q.triangle as u32) << 1 | (q.unshaded as u32) << 2;
                 let ([ox, oy, oz], [ux, uy, uz], [vx, vy, vz], [s0, s1, s2]) = (q.origin, q.u, q.v, q.st);
-                t.quads.push([ox, oy, oz, (layer as u32 * 4 + flags) as f32, ux, uy, uz, s0[0], vx, vy, vz, s0[1], s1[0] - s0[0], s1[1] - s0[1], s2[0] - s0[0], s2[1] - s0[1]]);
+                t.quads.push([ox, oy, oz, (layer as u32 * 8 + flags) as f32, ux, uy, uz, s0[0], vx, vy, vz, s0[1], s1[0] - s0[0], s1[1] - s0[1], s2[0] - s0[0], s2[1] - s0[1]]);
             }
             // (One with fewer faces than another: the rest of no size.)
             t.quads.resize(first as usize + count * (k + 1), [0.0; TEXELS * 4]);
         }
-        // Tinted as the Render tints them.
-        let name = state.split('[').next().unwrap_or(state);
-        let tint = self.cat.model_tint(name);
-        Some(Model { first, count: count as u8, variants: variants.len() as u8, tint: self.cat.tint_rgb(name, tint, None, 64) })
+        Some(Model { first, count: count as u8, variants: variants.len() as u8, tint, far })
     }
 
     fn layer(&self, t: &mut Table, key: &Arc<str>) -> Option<u16> {
@@ -140,7 +163,7 @@ impl Models {
             return k;
         }
         let k = (t.layers.len() < MOST_LAYERS)
-            .then(|| match self.cat.texture(key) {
+            .then(|| match key.split_once('#').map_or_else(|| self.cat.texture(key), |(k, tile)| random_tiles(&self.cat, k)?.get(tile.parse::<usize>().ok()?).map(|t| &t.0)) {
                 Some(tex) => Some(make_fine(tex)),
                 None => self.lib.texture(key).map(|tex| make_fine(&tex)),
             })
@@ -158,6 +181,14 @@ impl Models {
     pub fn len(&self) -> (usize, usize) {
         let t = self.table.read().unwrap_or_else(|e| e.into_inner());
         (t.quads.len(), t.layers.len())
+    }
+}
+
+/// The tiles texture `key` is picked among by place, if it is.
+pub fn random_tiles<'a>(cat: &'a Catalogue, key: &str) -> Option<&'a [(Arc<massif_assets::Texture>, u32)]> {
+    match &cat.connected.get(key)?.kind {
+        massif_assets::connected::Kind::Random(t) if !t.is_empty() => Some(t),
+        _ => None,
     }
 }
 
@@ -380,17 +411,84 @@ impl ModelTable {
     }
 }
 
+/// The linear light of a texture's value, as the graphics card reads it.
+fn linear(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn encoded(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    ((if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }) * 255.0).round() as u8
+}
+
+/// The mean colour, in linear light, of what faces show with their textures
+/// (`FINE` pixels across): their pixels that are not clear, as large as they
+/// are, with their tint and the views' light on them next to a top's (as
+/// `fs_model` has it), as the colour that the shaders' `to_linear`, a plain
+/// power, makes that mean of. Those of `models` alike in all; the shade of a
+/// thin twig counts for less, as the lit leaves behind it show between its
+/// own. None for a block whose faces lie along its sides: from
+/// afar those are the cube's.
+fn mean_shown<'a>(faces: impl Iterator<Item = (&'a Quad, &'a [u8])>, tint: [u8; 3], models: usize) -> Option<[u8; 3]> {
+    let sun = crate::view3d::sun();
+    let light = |n: glam::Vec3| 0.62 * (0.72 + 0.28 * n.y) + 0.5 * n.dot(sun).max(0.0);
+    let (mut sum, mut unlit, mut seen, mut slanted, mut all) = ([0.0f32; 3], [0.0f32; 3], 0.0f32, 0.0f32, 0.0f32);
+    const STEPS: usize = 16;
+    for (q, texture) in faces {
+        let n = glam::Vec3::from(q.u).cross(glam::Vec3::from(q.v));
+        // (A triangle: the half of the points that are on it.)
+        let q_area = n.length() / (STEPS * STEPS) as f32;
+        let area = n.length() * if q.triangle { 0.5 } else { 1.0 };
+        let n = n.normalize_or_zero();
+        all += area;
+        let mut lit = 1.0;
+        if n.abs().max_element() < 0.98 {
+            slanted += area;
+            if !q.unshaded {
+                // Seen from either side.
+                let up = |x: f32| light(glam::Vec3::new(n.x * x, n.y.abs() + 0.6, n.z * x).normalize());
+                lit = 0.5 * (up(1.0) + up(-1.0)) / light(glam::Vec3::Y);
+            }
+        } else if !q.unshaded {
+            lit = 0.5 * (light(n) + light(-n)) / light(glam::Vec3::Y);
+        }
+        for k in 0..STEPS * STEPS {
+            let (a, b) = (((k % STEPS) as f32 + 0.5) / STEPS as f32, ((k / STEPS) as f32 + 0.5) / STEPS as f32);
+            if q.triangle && a + b > 1.0 {
+                continue;
+            }
+            let at = |c: usize| {
+                let s = q.st[0][c] + (q.st[1][c] - q.st[0][c]) * a + (q.st[2][c] - q.st[0][c]) * b;
+                ((s.rem_euclid(1.0) * FINE as f32) as usize).min(FINE - 1)
+            };
+            let p = &texture[(at(1) * FINE + at(0)) * 4..][..4];
+            if p[3] >= 128 {
+                for c in 0..3 {
+                    let own = linear(p[c]) * if q.tinted { (tint[c] as f32 / 255.0).powf(2.2) } else { 1.0 } * q_area;
+                    unlit[c] += own;
+                    sum[c] += own * lit;
+                }
+                seen += q_area;
+            }
+        }
+    }
+    // Three blocks' faces of leaves hide what is behind them.
+    let full = (seen / models.max(1) as f32 / 3.0).min(1.0);
+    (seen > 0.0 && slanted > 0.5 * all).then(|| std::array::from_fn(|c| (((sum[c] * full + unlit[c] * (1.0 - full)) / seen).powf(1.0 / 2.2) * 255.0).round() as u8))
+}
+
 /// `layer` with the colour of its clear pixels the mean of the others: far
 /// off, the smaller levels blend them in.
 fn filled(layer: &[u8]) -> Vec<u8> {
-    let (mut sum, mut n) = ([0u64; 3], 0u64);
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
     for p in layer.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128) {
         for k in 0..3 {
-            sum[k] += p[k] as u64;
+            sum[k] += linear(p[k]);
         }
-        n += 1;
+        n += 1.0;
     }
-    let mean = sum.map(|s| s.checked_div(n).unwrap_or(0) as u8);
+    let mean = sum.map(|s| encoded(s / n.max(1.0)));
     let mut out = layer.to_vec();
     for p in out.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] < 128) {
         p[..3].copy_from_slice(&mean);
@@ -402,8 +500,8 @@ fn filled(layer: &[u8]) -> Vec<u8> {
 pub const MODEL_WGSL: &str = r#"
 // The tile of every chunk (x, z), by its slot, as in the meshes' shader.
 @group(1) @binding(0) var chunk_tiles: texture_2d<i32>;
-// Four texels a face: its corner and its layer (× 4 + tinted + 2 × a
-// triangle), its sides u and v, where its corner is on its texture (their
+// Four texels a face: its corner and its layer (× 8 + tinted + 2 × a
+// triangle + 4 × unshaded), its sides u and v, where its corner is on its texture (their
 // w), and how its texture runs along them.
 @group(3) @binding(0) var quads: texture_2d<f32>;
 @group(3) @binding(1) var model_tex: texture_2d_array<f32>;
@@ -426,6 +524,8 @@ struct ModelOut {
     @location(2) uv: vec2<f32>,
     @location(3) @interpolate(flat) tint: vec4<f32>,
     @location(4) @interpolate(flat) layer: u32,
+    // 1: lit alike whichever way it looks.
+    @location(5) @interpolate(flat) unshaded: u32,
 };
 
 @vertex
@@ -460,7 +560,8 @@ fn vs_model(@builtin(vertex_index) vi: u32, b: BlockIn) -> ModelOut {
     out.normal = normalize(cross(q1.xyz, q2.xyz));
     out.uv = vec2<f32>(q1.w, q2.w) + q3.xy * u + q3.zw * v;
     out.tint = vec4<f32>(select(vec3<f32>(1.0), b.color.rgb, (code & 1u) != 0u), b.color.a);
-    out.layer = code >> 2u;
+    out.layer = code >> 3u;
+    out.unshaded = (code >> 2u) & 1u;
     return out;
 }
 
@@ -488,6 +589,7 @@ fn fs_model(in: ModelOut) -> @location(0) vec4<f32> {
     if (max(abs(n.x), max(abs(n.y), abs(n.z))) < 0.98) {
         n = normalize(vec3<f32>(n.x, abs(n.y) + 0.6, n.z));
     }
+    n = select(n, vec3<f32>(0.0, 1.0, 0.0), in.unshaded != 0u);
     let base = tex.rgb * to_linear(in.tint.rgb);
     if (GAME_LOOK) {
         let c = game_light(base, n, in.tint.a, d);
@@ -503,7 +605,7 @@ mod tests {
     use super::*;
 
     fn quad(origin: [f32; 3], u: [f32; 3], v: [f32; 3]) -> Quad {
-        Quad { origin, u, v, texture: Arc::from("block/a"), st: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], triangle: false, tinted: false }
+        Quad { origin, u, v, texture: Arc::from("block/a"), st: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], triangle: false, tinted: false, unshaded: false }
     }
 
     fn cube() -> Vec<Quad> {
@@ -526,6 +628,33 @@ mod tests {
         // A face and its back are one.
         let back = quad([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         assert_eq!(shown(vec![quad([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), back]).len(), 1);
+    }
+
+    #[test]
+    fn leaves_show_from_afar_the_mean_of_their_sprigs() {
+        // A quarter of the texture is leaves, the rest clear.
+        let mut texture = vec![0u8; FINE * FINE * 4];
+        for (k, p) in texture.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if k % FINE < FINE / 2 && k / FINE < FINE / 2 {
+                *p = [30, 40, 20, 255];
+            }
+        }
+        let sprig = |unshaded: bool, tinted: bool| -> Vec<Quad> {
+            let turned = |a: f32| Quad { unshaded, tinted, ..quad([-0.5, -0.5, a], [2.0, 0.0, 2.0 - 2.0 * a], [0.0, 2.0, 0.0]) };
+            vec![turned(-0.5), turned(2.0), turned(-0.5), turned(2.0)]
+        };
+        let far = |quads: &[Quad], tint: [u8; 3]| mean_shown(quads.iter().map(|q| (q, texture.as_slice())), tint, 1);
+        // Lit alike whichever way they look: the texture's own colour, as
+        // `to_linear` makes it.
+        let own = [30u8, 40, 20].map(|c| (linear(c).powf(1.0 / 2.2) * 255.0).round() as u8);
+        assert_eq!(far(&sprig(true, false), [0; 3]), Some(own));
+        // Shaded, darker, though not by half; tinted, of its tint.
+        let shaded = far(&sprig(false, false), [0; 3]).unwrap();
+        assert!((0..3).all(|k| shaded[k] < own[k] && shaded[k] > own[k] / 2), "{shaded:?} of {own:?}");
+        let green = far(&sprig(true, true), [0, 255, 0]).unwrap();
+        assert_eq!(green, [0, own[1], 0]);
+        // A block whose faces lie along its sides keeps its textures.
+        assert_eq!(far(&cube(), [255; 3]), None);
     }
 
     #[test]
