@@ -39,7 +39,7 @@ const PHOTO_WIDTH: u32 = 720;
 /// installed.
 const MAX_ARCHIVE: u64 = 64 << 20;
 /// Bumped when what is kept in `covers/` changes.
-const CACHE_FORMAT: u32 = 7;
+const CACHE_FORMAT: u32 = 9;
 
 // ------------------------------------------------------------------ kinds
 
@@ -418,6 +418,32 @@ fn clear_ground(img: image::DynamicImage) -> image::DynamicImage {
     image::DynamicImage::ImageRgba8(rgba)
 }
 
+/// `img` with its black sky made clear, for the card's own colour to be the
+/// sky in either theme: a relief drawn on black left a black corner on a
+/// light card. The black joined to the top edge, as long as nearly all of
+/// that edge is black; a picture with a sky of its own is left as it is.
+fn clear_sky(img: image::DynamicImage) -> image::DynamicImage {
+    const BLACK: u8 = 22;
+    let mut rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let black = |p: &image::Rgba<u8>| p[0].max(p[1]).max(p[2]) <= BLACK && p[3] > 0;
+    if h < 2 || (0..w).filter(|&x| black(rgba.get_pixel(x, 0))).count() * 10 < w as usize * 9 {
+        return image::DynamicImage::ImageRgba8(rgba);
+    }
+    let mut stack: Vec<(u32, u32)> = (0..w).map(|x| (x, 0)).collect();
+    while let Some((x, y)) = stack.pop() {
+        if !black(rgba.get_pixel(x, y)) {
+            continue;
+        }
+        rgba.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+        if x > 0 { stack.push((x - 1, y)); }
+        if y > 0 { stack.push((x, y - 1)); }
+        if x + 1 < w { stack.push((x + 1, y)); }
+        if y + 1 < h { stack.push((x, y + 1)); }
+    }
+    image::DynamicImage::ImageRgba8(rgba)
+}
+
 fn near(a: &image::Rgba<u8>, b: &image::Rgba<u8>) -> u32 {
     (0..3).map(|k| (a[k] as i32 - b[k] as i32).unsigned_abs()).max().unwrap_or(0)
 }
@@ -516,7 +542,7 @@ pub fn prepare(spec: &Spec, cache: Option<&Path>) -> Prepared {
             // The creator's picture, when there is one: the nodes are drawn
             // otherwise.
             let read = |rel: &str| dir.and_then(|d| image::open(d.join(rel)).ok());
-            spec.art.show.as_deref().and_then(read).or_else(|| spec.art.url.as_deref().and_then(fetched)).map(|img| img.resize(PHOTO_WIDTH, PHOTO_WIDTH, image::imageops::FilterType::Triangle))
+            spec.art.show.as_deref().and_then(read).or_else(|| spec.art.url.as_deref().and_then(fetched)).map(|img| clear_sky(img.resize(PHOTO_WIDTH, PHOTO_WIDTH, image::imageops::FilterType::Triangle)))
         }
         Kind::Map => map_world(spec).and_then(|w| crate::cover_render::columns(&w, 112)).map(|c| image::DynamicImage::ImageRgba8(crate::cover_render::diorama(&c, RENDER_SIDE))),
         Kind::TreePack => tree(spec).map(|o| image::DynamicImage::ImageRgba8(crate::cover_render::object(&o, RENDER_SIDE))),
@@ -971,20 +997,30 @@ pub fn paint(ui: &Ui, card: Rect, footer: f32, spec: &Spec, data: Option<&Ready>
     let h = g.size().y;
     p.galley(pos2(left, y), g, ink.credit);
     y += h + l.gap * 1.2;
-    // The chips, on a second row when the first is full (never past the
-    // card's edge).
+    // The chips, on a second row when the first is full: clear of the
+    // brushes and the tree on the right, and never past the card's edge.
+    let edge = rect.right() - l.pad * 0.5;
+    let drawn = data.is_some_and(|d| d.texture.is_some());
+    let clear = match spec.kind {
+        Kind::BrushPack if drawn => rect.left() + rect.width() * 950.0 / DESIGN.x - rect.height() * 0.3 - l.chip_size * 0.4,
+        Kind::TreePack if drawn => rect.left() + rect.width() * 0.74,
+        _ => edge,
+    };
     let mut x = left;
     let mut row = 0;
     for f in facts(spec, data.and_then(|d| d.count.as_deref())) {
         let g = text(ui, &f, l.chip_size, 500.0, ink.chip, 0.0, None);
         let w = g.size().x + l.chip_size * 1.1;
-        if x + w > rect.right() - l.pad * 0.5 {
-            if row == 1 || x == left {
+        if x > left && x + w > clear {
+            if row == 1 {
                 break;
             }
             row += 1;
             x = left;
             y += l.chip_height + l.chip_size * 0.4;
+        }
+        if x + w > edge {
+            break;
         }
         let chip = Rect::from_min_size(pos2(x, y), vec2(w, l.chip_height));
         p.rect(chip, theme::PILL, ink.bg, Stroke::new(1.0, ink.chip_line), egui::StrokeKind::Inside);
@@ -1590,6 +1626,17 @@ mod tests {
         let out = clear_ground(image::DynamicImage::ImageRgba8(img)).to_rgba8();
         assert_eq!(out.get_pixel(0, 0)[3], 0);
         assert_eq!(out.get_pixel(15, 15)[3], 255);
+    }
+
+    /// A relief drawn on black loses its black sky; black in the land stays,
+    /// and so does a picture with a sky of its own.
+    #[test]
+    fn a_black_sky_is_made_clear() {
+        let relief = |sky: [u8; 4]| image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(32, 32, |x, y| image::Rgba(if y < 12 { sky } else if (x, y) == (16, 24) { [0, 0, 0, 255] } else { [40, 120, 50, 255] })));
+        let out = clear_sky(relief([3, 3, 3, 255])).to_rgba8();
+        assert_eq!([out.get_pixel(5, 5)[3], out.get_pixel(16, 24)[3], out.get_pixel(5, 20)[3]], [0, 255, 255]);
+        let blue = relief([120, 170, 230, 255]);
+        assert_eq!(clear_sky(blue.clone()).to_rgba8(), blue.to_rgba8());
     }
 
     /// A brush pack's cover shows its brushes, two a row, on a clear
