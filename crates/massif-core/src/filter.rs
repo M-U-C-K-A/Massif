@@ -135,6 +135,13 @@ pub struct Filter {
     pub slope_above: bool,
     pub slope_below: bool,
     pub slope: f32,
+    /// Blocks around a column its slope is measured over, each way, 1 to
+    /// [`MAX_SLOPE_REACH`]: 1 follows every edge, as WorldPainter's; more
+    /// follow the trend of the hillside and leave its steps out. 0, what a
+    /// filter saved before it could be set reads as, is [`SLOPE_REACH`]
+    /// (see [`Filter::reach`]).
+    #[serde(default)]
+    pub slope_reach: i32,
     /// Act only in hollows / on bumps: columns at least `depth` blocks
     /// below / above the mean of the `radius` blocks around them.
     pub hollows: bool,
@@ -254,6 +261,7 @@ impl Default for Filter {
             slope_above: false,
             slope_below: false,
             slope: 45.0,
+            slope_reach: 1,
             hollows: false,
             bumps: false,
             depth: 1.0,
@@ -275,8 +283,10 @@ pub struct Column {
     pub terrain: u16,
     pub biome: u16,
     pub wet: bool,
-    /// Degrees.
+    /// Degrees, measured over the filter's reach.
     pub slope: f32,
+    /// Degrees, over [`SLOPE_REACH`]: the slope a hillside faces with.
+    pub trend: f32,
     /// Height minus the mean height around.
     pub relief: f32,
     /// The way the slope faces, in degrees (0 north, 90 east); `None`
@@ -337,7 +347,21 @@ impl Filter {
     }
 
     fn needs_slope(&self) -> bool {
-        self.slope_above || self.slope_below || self.facing_on
+        self.slope_above || self.slope_below
+    }
+
+    /// Blocks around a column its slope is measured over, each way.
+    pub fn reach(&self) -> i32 {
+        if self.slope_reach <= 0 { SLOPE_REACH } else { self.slope_reach.min(MAX_SLOPE_REACH) }
+    }
+
+    /// A filter saved before its reach could be set, made this version's:
+    /// one that tests slopes tests them as it did, the others start as a
+    /// new one does.
+    pub fn settle(&mut self) {
+        if self.slope_reach <= 0 {
+            self.slope_reach = if self.needs_slope() { SLOPE_REACH } else { Self::default().slope_reach };
+        }
     }
 
     /// Weight of the facing test for a slope of `slope` degrees that faces
@@ -464,7 +488,7 @@ impl Filter {
                 return 0.0;
             }
         }
-        self.height_weight(c.height) * self.facing_weight(c.slope, c.aspect)
+        self.height_weight(c.height) * self.facing_weight(c.trend, c.aspect)
     }
 
     /// The weights of the columns of `rect` (row-major), worked out by
@@ -482,6 +506,9 @@ impl Filter {
             ring = self.radius.clamp(1, 64);
         }
         if self.needs_slope() {
+            ring = ring.max(self.reach());
+        }
+        if self.facing_on {
             ring = ring.max(SLOPE_REACH);
         }
         let (w, d) = (rect.width() as usize, rect.depth() as usize);
@@ -502,13 +529,15 @@ impl Filter {
             .into_par_iter()
             .map(|part| {
                 let surface = Surface::gather(dim, part.expand(ring), self.needs_layers(), self.layered);
-                let relief = self.needs_relief().then(|| surface.local_means(ring));
+                let relief = self.needs_relief().then(|| surface.local_means(self.radius.clamp(1, 64)));
                 // The slope of every column, from the heights alone.
                 let (sw, sd) = (surface.rect.width() as usize, surface.rect.depth() as usize);
-                let gradients = self.needs_slope().then(|| {
-                    let heights: Vec<f32> = surface.columns.iter().map(|c| c.map_or(f32::NAN, |c| c.height)).collect();
-                    trend_gradients(&heights, sw, sd, SLOPE_REACH)
-                });
+                let heights: Vec<f32> = if self.needs_slope() || self.facing_on { surface.columns.iter().map(|c| c.map_or(f32::NAN, |c| c.height)).collect() } else { Vec::new() };
+                let gradients = self.needs_slope().then(|| trend_gradients(&heights, sw, sd, self.reach()));
+                // The way a hillside faces is that of its trend, whatever
+                // the slope is measured over: a step's tread faces nowhere.
+                let own = self.facing_on && !(self.needs_slope() && self.reach() == SLOPE_REACH);
+                let facing = own.then(|| trend_gradients(&heights, sw, sd, SLOPE_REACH));
                 let pw = part.width() as usize;
                 let mut out = vec![0u8; pw * part.depth() as usize];
                 out.par_chunks_mut(pw).enumerate().for_each(|(j, row)| {
@@ -519,9 +548,13 @@ impl Filter {
                         if let Some(gradients) = &gradients {
                             let (gx, gz) = gradients[surface.index(x, z)];
                             c.slope = gx.hypot(gz).atan().to_degrees();
-                            if self.facing_on {
-                                c.aspect = aspect_of(gx, gz);
-                            }
+                        }
+                        if self.facing_on
+                            && let Some(gradients) = facing.as_ref().or(gradients.as_ref())
+                        {
+                            let (gx, gz) = gradients[surface.index(x, z)];
+                            c.trend = gx.hypot(gz).atan().to_degrees();
+                            c.aspect = aspect_of(gx, gz);
                         }
                         if let Some(means) = &relief {
                             let m = means[surface.index(x, z)];
@@ -557,8 +590,12 @@ impl Filter {
     }
 }
 
-/// Blocks around a column the slope is measured over, each way.
+/// Blocks around a column the slope is measured over, each way: by the
+/// Slope view, the automatic tools and the gradients, and by the filters
+/// saved before they had a reach of their own ([`Filter::slope_reach`]).
 pub const SLOPE_REACH: i32 = 4;
+/// The most blocks a filter measures a slope over, each way.
+pub const MAX_SLOPE_REACH: i32 = 8;
 
 /// The height of the ground and its slope, in degrees, at every column of
 /// `rect` (row-major; NaN for both where there is no column, the slope NaN
@@ -707,6 +744,11 @@ pub struct Mask {
 }
 
 impl Mask {
+    /// The weights of all of its columns, row by row, 0 to 255.
+    pub fn weights(&self) -> &[u8] {
+        &self.weights
+    }
+
     /// A mask of the given weights (row-major over `rect`).
     pub(crate) fn from_weights(rect: BlockRect, weights: Vec<u8>) -> Self {
         debug_assert_eq!(weights.len(), rect.width() as usize * rect.depth() as usize);
@@ -808,6 +850,7 @@ impl Surface {
                             biome: biomes[cell],
                             wet: crate::ops::under_water(height, fluid, layered),
                             slope: 0.0,
+                            trend: 0.0,
                             relief: 0.0,
                             aspect: None,
                             painted,
@@ -983,6 +1026,7 @@ mod tests {
             biome: 0,
             wet: false,
             slope: 10.0,
+            trend: 10.0,
             relief: 0.0,
             aspect: None,
             painted: [0; 5],
@@ -1065,6 +1109,65 @@ mod tests {
         let f = Filter::default();
         assert!(!f.is_active());
         assert_eq!(f.weight(&column(-30.0)), 1.0);
+    }
+
+    /// A filter saved before its slope had a reach reads the slopes as it
+    /// did, over 9 × 9 blocks; a new one over 3 × 3, as fine as the land's
+    /// own edges; and hollows keep the blocks around they are asked for
+    /// beside it.
+    #[test]
+    fn the_slope_is_measured_over_the_reach_set() {
+        let saved = r#"{"slope_above":true,"slope":30.0}"#;
+        let mut old: Filter = serde_json::from_str(saved).unwrap();
+        assert_eq!(old.reach(), SLOPE_REACH);
+        old.settle();
+        assert_eq!((old.slope_reach, Filter::default().slope_reach), (SLOPE_REACH, 1));
+        // One that tests no slope starts as a new one.
+        let mut idle: Filter = serde_json::from_str(r#"{"above":70}"#).unwrap();
+        idle.settle();
+        assert_eq!(idle.slope_reach, 1);
+        // Said wide, kept to the most.
+        assert_eq!(Filter { slope_reach: 99, ..Filter::default() }.reach(), MAX_SLOPE_REACH);
+        // Ground at 60, a plateau 10 higher: how far from its edge the
+        // slope reads as steep.
+        let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+        let mut tile = Tile::ground(60.0, 1, crate::tile::NO_FLUID);
+        for z in 0..128 {
+            for x in 64..128 {
+                tile.top.set(local_index(x, z), 70.0);
+            }
+        }
+        dim.ground_mut().insert(TilePos::new(0, 0), tile);
+        let rect = BlockRect::new(0, 0, 128, 128);
+        let wide = |reach: i32| {
+            let m = Filter { slope_above: true, slope: 30.0, slope_reach: reach, ..Filter::default() }.mask(&dim, rect);
+            (0..128).filter(|&x| m.get(x, 64) > 0.0).count()
+        };
+        assert_eq!((wide(1), wide(4), wide(0)), (2, 8, 8));
+        assert!(wide(8) > 8 && wide(8) <= 16, "{}", wide(8));
+        assert_eq!(old.mask(&dim, rect).weights, Filter { slope_reach: 4, ..old.clone() }.mask(&dim, rect).weights);
+        // A bump of the plateau's edge over the 5 × 5 blocks around: as far
+        // from it whether the slope is read too or not.
+        let bumps = Filter { bumps: true, depth: 1.0, radius: 2, ..Filter::default() };
+        let both = Filter { slope_below: true, slope: 90.0, slope_reach: 8, ..bumps.clone() };
+        assert_eq!(bumps.mask(&dim, rect).weights, both.mask(&dim, rect).weights);
+    }
+
+    /// A stairway of one block every four faces its way all along, treads
+    /// included, however finely its slope is measured.
+    #[test]
+    fn a_hillside_faces_one_way_however_fine_its_slope() {
+        let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+        let mut tile = Tile::ground(60.0, 1, crate::tile::NO_FLUID);
+        for z in 0..128 {
+            for x in 0..128 {
+                tile.top.set(local_index(x, z), 60.0 + (x / 4) as f32);
+            }
+        }
+        dim.ground_mut().insert(TilePos::new(0, 0), tile);
+        let f = Filter { facing_on: true, facing: 270.0, slope_below: true, slope: 90.0, slope_reach: 1, ..Filter::default() };
+        let m = f.mask(&dim, BlockRect::new(16, 16, 112, 112));
+        assert!((16..112).all(|x| m.get(x, 64) == 1.0));
     }
 
     #[test]

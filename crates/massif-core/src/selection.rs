@@ -260,9 +260,15 @@ impl Selection {
 
     /// How many columns it holds, those of the edge counted by their weight.
     pub fn area(&self) -> f64 {
+        self.area_of(|_| true)
+    }
+
+    /// [`Selection::area`] of the tiles `within` takes.
+    pub fn area_of(&self, within: impl Fn(TilePos) -> bool) -> f64 {
         self.tiles
-            .values()
-            .map(|c| match c {
+            .iter()
+            .filter(|(p, _)| within(**p))
+            .map(|(_, c)| match c {
                 Cells::Full => TILE_AREA as f64,
                 Cells::Part(w) => w.iter().map(|&v| v as u64).sum::<u64>() as f64 / IN as f64,
             })

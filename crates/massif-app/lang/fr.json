@@ -4732,5 +4732,9 @@
  "Over a point: rounder or sharper": "Sur un point : plus rond ou plus vif",
  "Move a point, or pull the path to curve it": "Déplacer un point, ou tirer le chemin pour le courber",
  "Lays out a path in a style: its blocks, edges, lamps and bridges, graded into the land, shown before it is built.": "Trace un chemin dans un style : ses blocs, bords, lampes et ponts, adoucis dans le terrain, montrés avant d'être construits.",
- "On the map and in the 3D views. Its style, width, curves and lights are in its settings.": "Sur la carte et dans les vues 3D. Style, largeur, courbes et lumières sont dans ses réglages."
+ "On the map and in the 3D views. Its style, width, curves and lights are in its settings.": "Sur la carte et dans les vues 3D. Style, largeur, courbes et lumières sont dans ses réglages.",
+ "Shades the 2D map by these options: dark where the brush does nothing, tinted where it acts.": "Ombre la carte 2D selon ces options : sombre là où le pinceau ne fait rien, teintée là où il agit.",
+ " block": " bloc",
+ "Slope detail": "Détail de la pente",
+ "How far around each column its slope is measured. 1 follows every step of the land, as WorldPainter does; more follows the hillside as a whole and leaves its steps out.": "Jusqu'où, autour de chaque colonne, sa pente est mesurée. 1 suit chaque marche du terrain, comme WorldPainter ; plus haut, la pente suit le versant dans son ensemble et ignore ses marches."
 }

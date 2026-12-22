@@ -761,6 +761,9 @@ pub struct ToolState {
     /// How hard the brush presses drawn over the map, under the pointer (its
     /// lines show either way).
     pub show_strength: bool,
+    /// What the brush's options let through shaded over the map (see
+    /// `filter_preview`).
+    pub show_filter: bool,
     /// The Pencil, as WorldPainter's: the brushes draw a hard line at full
     /// strength, block after block, unbroken however fast the mouse goes.
     pub pencil: bool,
@@ -1566,6 +1569,7 @@ impl Default for ToolState {
             pattern: PatternSettings::default(),
             gradient: Default::default(),
             show_strength: true,
+            show_filter: false,
             pencil: false,
             pencil_width: 1,
             filter_sort: FilterSort::Used,
@@ -1647,6 +1651,8 @@ impl ToolState {
     /// panel, so that one is let go; and the 3D tools that panel does not
     /// show are its Raise / Lower (which sculpts in 3D) and Smooth.
     pub fn settle(&mut self) {
+        self.filter.settle();
+        self.select_by.settle();
         self.tool = match self.tool {
             Tool::Build | Tool::Dig => Tool::Raise,
             Tool::Smooth3d => Tool::Smooth,

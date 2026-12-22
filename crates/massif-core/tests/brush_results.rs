@@ -113,10 +113,12 @@ fn brushes_write_what_they_wrote() {
         // Terrain 2 under water: both, as WorldPainter's Only on (none here).
         Filter { only_on: Some(vec![Match::Terrain(2), Match::Water]), ..Default::default() },
         Filter { except_on: Some(vec![Match::Biome(5), Match::Terrain(3)]), ..Default::default() },
-        Filter { slope_above: true, slope: 25.0, ..Default::default() },
-        Filter { slope_below: true, slope: 12.0, above: Some(64.0), ..Default::default() },
+        // The slopes measured as filters always did (0: saved before the
+        // reach could be set).
+        Filter { slope_above: true, slope: 25.0, slope_reach: 0, ..Default::default() },
+        Filter { slope_below: true, slope: 12.0, slope_reach: 0, above: Some(64.0), ..Default::default() },
         Filter { facing_on: true, facing: 135.0, facing_spread: 50.0, ..Default::default() },
-        Filter { facing_on: true, facing: 300.0, facing_spread: 20.0, slope_above: true, slope: 10.0, ..Default::default() },
+        Filter { facing_on: true, facing: 300.0, facing_spread: 20.0, slope_above: true, slope: 10.0, slope_reach: 0, ..Default::default() },
         Filter { hollows: true, depth: 1.5, radius: 12, ..Default::default() },
         Filter { bumps: true, depth: 1.0, radius: 40, below: Some(95.0), fade: true, ..Default::default() },
     ];

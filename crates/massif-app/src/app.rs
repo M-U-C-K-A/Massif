@@ -10837,6 +10837,9 @@ mod apply_perf_tests;
 #[cfg(test)]
 #[path = "brush_edge_tests.rs"]
 mod brush_edge_tests;
+#[cfg(test)]
+#[path = "brush_use_tests.rs"]
+mod brush_use_tests;
 
 #[cfg(test)]
 #[path = "keep_away_tests.rs"]

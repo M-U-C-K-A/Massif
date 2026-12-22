@@ -4546,5 +4546,9 @@
  "Over a point: rounder or sharper": "Над точкой: круглее или острее",
  "Move a point, or pull the path to curve it": "Сдвинуть точку или потянуть дорожку, чтобы изогнуть",
  "Lays out a path in a style: its blocks, edges, lamps and bridges, graded into the land, shown before it is built.": "Прокладывает дорожку в выбранном стиле: блоки, края, фонари и мосты вписаны в рельеф и видны до постройки.",
- "On the map and in the 3D views. Its style, width, curves and lights are in its settings.": "На карте и в 3D-видах. Стиль, ширина, повороты и свет — в настройках."
+ "On the map and in the 3D views. Its style, width, curves and lights are in its settings.": "На карте и в 3D-видах. Стиль, ширина, повороты и свет — в настройках.",
+ "Shades the 2D map by these options: dark where the brush does nothing, tinted where it acts.": "Оттеняет 2D-карту по этим параметрам: темно там, где кисть ничего не делает, цветной оттенок там, где она действует.",
+ " block": " блок",
+ "Slope detail": "Точность уклона",
+ "How far around each column its slope is measured. 1 follows every step of the land, as WorldPainter does; more follows the hillside as a whole and leaves its steps out.": "На каком расстоянии вокруг столбца измеряется его уклон. 1 следует каждой ступени рельефа, как WorldPainter; больше — следует склону в целом и не замечает его ступеней."
 }

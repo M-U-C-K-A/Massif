@@ -1239,6 +1239,9 @@ pub fn brush_settings(ui: &mut Ui, tools: &mut ToolState, library: &mut BrushLib
         }
     });
 
+    crate::widgets::checkbox(ui, &mut tools.show_filter, tr!("Show on the map"))
+        .on_hover_text(tr!("Shades the 2D map by these options: dark where the brush does nothing, tinted where it acts."));
+
     section(ui, Icon::ArrowUpDown, tr!("Height limits"));
     height_limits(ui, f, heights, min_y, max_y, sea);
 
@@ -1255,6 +1258,14 @@ pub fn brush_settings(ui: &mut Ui, tools: &mut ToolState, library: &mut BrushLib
         crate::widgets::checkbox(ui, &mut f.slope_below, tr!("below"));
         crate::widgets::drag_enabled(ui, f.slope_above || f.slope_below, egui::DragValue::new(&mut f.slope).range(0.0..=90.0).speed(0.5).suffix("°"),
         );
+    });
+    ui.horizontal(|ui| {
+        ui.label(tr!("Slope detail")).on_hover_text(slope_detail_help());
+        let mut reach = f.reach();
+        let unit = if reach == 1 { tr!(" block") } else { tr!(" blocks") };
+        if crate::widgets::drag_enabled(ui, f.slope_above || f.slope_below, egui::DragValue::new(&mut reach).range(1..=massif_core::filter::MAX_SLOPE_REACH).speed(0.05).suffix(unit)).changed() {
+            f.slope_reach = reach;
+        }
     });
 
     section(ui, Icon::Compass, tr!("Facing"));
@@ -1312,6 +1323,11 @@ pub fn brush_settings(ui: &mut Ui, tools: &mut ToolState, library: &mut BrushLib
     section(ui, Icon::Ruler, tr!("Distance"));
     crate::keep_away_ui::keep_away_editor(ui, &mut f.keep_away, reg, &|| crate::keep_away_ui::structure_blocks(structures), "brush keep away", true);
     crate::keep_away_ui::only_near_editor(ui, &mut f.only_near, reg, &|| crate::keep_away_ui::structure_blocks(structures), "brush only near");
+}
+
+/// What Slope detail sets, where it is set.
+pub fn slope_detail_help() -> &'static str {
+    tr!("How far around each column its slope is measured. 1 follows every step of the land, as WorldPainter does; more follows the hillside as a whole and leaves its steps out.")
 }
 
 /// The pattern of the Paint tool: its shape, its terrains and their

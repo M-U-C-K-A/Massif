@@ -242,7 +242,8 @@ The header of the map picks what it shows:
 
 - **Terrain**: each column in the colour of its terrain, shaded by the relief.
 - **Height**: the heights in a colour scale.
-- **Slope**: how steep the ground is, as the brush's slope filter measures it.
+- **Slope**: how steep the ground is, as the brush's slope filter measures it at a
+  Slope detail of 4.
 - **Biome**: the biome of each column, painted or automatic.
 - **Relief**: the land shaded as a relief map.
 - **True Colour**: the map as it will look in the game (see [True Colour](#true-colour)).
@@ -479,10 +480,14 @@ what the map shows:
   water or land and each layer — shows by the pointer, and the one clicked
   becomes the filter. It is one shot: the brush is back in hand after, and
   Esc puts the eyedropper down.
-- **Slope**: above or below an angle. Slopes are the trend of the hillside
-  (a plane fitted over 9 × 9 columns), not the steps between single blocks;
-  the map and 3D views' Slope mode use the same measure (in 3D, a column's
-  walls take its colour too, as do they in Height and Biome).
+- **Slope**: above or below an angle. **Slope detail** is how far around each
+  column its slope is measured, 1 to 8 blocks. At 1, the first value, a plane
+  is fitted over 3 × 3 columns: every edge and step of the land counts, close
+  to what WorldPainter's brushes do. Higher, the slope is the trend of the
+  hillside, and its steps are left out; 4 (9 × 9 columns) is the measure of
+  the map and 3D views' Slope mode (in 3D, a column's walls take its colour
+  too, as do they in Height and Biome), and the one of the options set before
+  Slope detail was there, which keep it.
 - **Facing**: only the slopes turned a given way, give or take an angle —
   the side the sun lights, the side in the shade. A compass sets the
   direction (north up, as on the map); **Sun** and **Shade** take it from
@@ -507,6 +512,11 @@ what the map shows:
   **distance** it acts in full; a **soft edge** fades it out over that many
   blocks beyond. Both can be on at once: near the water but not on the
   path. With **Dry land** in Only on, it paints a ring of the shore.
+
+**Show on the map**, at the top of the options, shades the 2D map by all of
+them together: dark where the brush does nothing, tinted with the accent
+where it acts. It follows the options as you change them, and the map after
+each stroke.
 
 The options are read by squares of 4 × 4 tiles in parallel, each with the
 ring of columns around it its tests need, so that a brush of any size takes
@@ -569,7 +579,8 @@ terrain, a biome) sets it on that share of the columns, scattered.
 
 **Select by** picks columns over the whole map, as the brush filters read
 them: a terrain (the one picked in Terrain or Blocks), a band of heights, or
-slopes steeper or gentler than an angle. It combines with the selection as the
+slopes steeper or gentler than an angle, measured over their **Slope
+detail**. It combines with the selection as the
 mode buttons say, so "the grass between 70 and 90" is a Terrain selection,
 then a Height one with Intersect.
 
@@ -849,8 +860,8 @@ is worked out a square of 1,024 blocks at a time.
 distance: flat ground takes the first band, the steepest the last, and the
 bands between share the slopes in between, as WorldPainter's Slope Terrain
 Gradient plugin does. The slope is measured as the map's **Slope** view and
-the brush's slope filter measure it (the trend of the hillside over nine
-blocks), so the bands follow what the Slope view shows. In the editor,
+the brush's slope filter at a Slope detail of 4 measure it (the trend of the
+hillside over nine blocks), so the bands follow what the Slope view shows. In the editor,
 **Minimum slope** and **Maximum slope** bound the range: ground flatter than
 the minimum takes the first band, or is left as it is with **Flat ground ▸
 Untouched**; ground steeper than the maximum takes the last. Each band (and

@@ -40,6 +40,10 @@ pub struct SelectBy {
     pub slope: f32,
     /// Steeper than `slope` (else gentler).
     pub steeper: bool,
+    /// Blocks around a column its slope is measured over (see
+    /// [`Filter::slope_reach`]).
+    #[serde(default)]
+    pub slope_reach: i32,
 }
 
 impl Default for SelectBy {
@@ -50,11 +54,20 @@ impl Default for SelectBy {
             to: 90,
             slope: 30.0,
             steeper: true,
+            slope_reach: 1,
         }
     }
 }
 
 impl SelectBy {
+    /// Settings saved before the slope had a reach: those in use on slopes
+    /// select what they did.
+    pub fn settle(&mut self) {
+        if self.slope_reach <= 0 {
+            self.slope_reach = if self.what == ByWhat::Slope { massif_core::filter::SLOPE_REACH } else { 1 };
+        }
+    }
+
     /// The brush filter that picks the columns.
     pub fn filter(&self, terrain: u16) -> Filter {
         let mut f = Filter::default();
@@ -66,6 +79,7 @@ impl SelectBy {
             }
             ByWhat::Slope => {
                 f.slope = self.slope;
+                f.slope_reach = self.slope_reach;
                 f.slope_above = self.steeper;
                 f.slope_below = !self.steeper;
             }
@@ -110,6 +124,14 @@ pub fn invert(doc: &mut Document) -> bool {
 /// Select nothing: the tools act everywhere again.
 pub fn deselect(doc: &mut Document) -> bool {
     doc.select(tr!("Deselect"), None)
+}
+
+/// How many columns of the map are selected, those of a feathered edge by
+/// their weight: a shape drawn past the map's edge covers void there, which
+/// is none.
+pub fn selected_area(doc: &Document) -> f64 {
+    let dim = doc.dimension();
+    doc.selection().map_or(0.0, |s| s.area_of(|t| dim.levels.iter().any(|l| l.contains(t))))
 }
 
 /// `shape` worked into the selection there is, as `op` says.
@@ -253,7 +275,7 @@ impl SelectView {
         };
         apply(doc, label, shape, drag.op);
         Some(match doc.selection() {
-            Some(s) => tr!("{thousands} blocks selected", thousands = thousands(s.area().round() as u64)),
+            Some(_) => tr!("{thousands} blocks selected", thousands = thousands(selected_area(doc).round() as u64)),
             None => tr!("Nothing selected").into(),
         })
     }
@@ -334,7 +356,6 @@ impl SelectView {
     }
 }
 
-/// One dab of the selection brush, added to what it painted.
 /// What the selection brush painted, kept to where `filter` lets the
 /// brushes act and weighed as it weighs the columns (Only on dry land, a
 /// terrain, heights…): the selection a graph's area or a tool then keeps
@@ -350,6 +371,7 @@ fn filtered(painted: Selection, dim: &massif_core::Dimension, filter: &Filter) -
     painted.combine(&keep, Combine::Intersect)
 }
 
+/// One dab of the selection brush, added to what it painted.
 fn dab(drag: &mut Drag, brush: &Brush, at: (f32, f32)) {
     let rect = BlockRect::around(at.0, at.1, brush.reach());
     let w = brush.weigher();
@@ -488,8 +510,8 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
 
     section(ui, Icon::SquareDashed, tr!("Selection"));
     match doc.selection() {
-        Some(s) => {
-            let area = s.area();
+        Some(_) => {
+            let area = selected_area(doc);
             hint(ui, &tr!("{thousands} blocks selected. The tools act only inside, fading along a feathered edge.", thousands = thousands(area.round() as u64)));
         }
         None => hint(ui, tr!("Nothing selected: the tools act on the whole map.")),
@@ -542,6 +564,10 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
             });
             row(ui, tr!("Than"), |ui| {
                 ui.add(Field::new(&mut by.slope, 0.0..=89.0).suffix("°").max_decimals(0).width(120.0));
+            });
+            row(ui, tr!("Slope detail"), |ui| {
+                let unit = if by.slope_reach == 1 { tr!(" block") } else { tr!(" blocks") };
+                ui.add(Field::new(&mut by.slope_reach, 1..=massif_core::filter::MAX_SLOPE_REACH).suffix(unit).width(120.0)).on_hover_text(crate::panels::slope_detail_help());
             });
         }
     });

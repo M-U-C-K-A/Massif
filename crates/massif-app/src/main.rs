@@ -66,6 +66,7 @@ mod pack_share;
 mod packs;
 mod palettes;
 mod keep_away_ui;
+mod filter_preview;
 mod panels;
 mod perf;
 mod picker;

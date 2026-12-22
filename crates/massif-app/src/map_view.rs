@@ -325,6 +325,8 @@ pub struct MapView {
     /// them for the block it was last drawn at.
     keep_weights: Option<KeepWeights>,
     keep_hatch: Option<KeepHatch>,
+    /// What the brush's options let through, shaded over the map.
+    filter_preview: crate::filter_preview::FilterPreview,
     /// Where the view is gliding to: a zoom (around a point of the screen)
     /// or a framing, reached over a few frames.
     goal: Option<Goal>,
@@ -420,6 +422,7 @@ impl Default for MapView {
             auto_preview: None,
             keep_weights: None,
             keep_hatch: None,
+            filter_preview: Default::default(),
             auto_classes: None,
             goal: None,
             velocity: Vec2::ZERO,
@@ -961,6 +964,12 @@ impl MapView {
     #[cfg(test)]
     pub fn keep_hatched(&self) -> bool {
         self.keep_hatch.is_some()
+    }
+
+    /// Whether what the brush's options let through is shaded, up to date.
+    #[cfg(test)]
+    pub fn filter_shaded(&self) -> bool {
+        self.filter_preview.settled()
     }
 
     /// Hatch the columns under the brush where "Keep away from…" stops it,
@@ -2370,6 +2379,19 @@ impl MapView {
                 if rect.intersects(canvas) {
                     painter.image(*tex, rect, *uv, Color32::WHITE);
                 }
+            }
+
+            // What the brush's options let through.
+            if tools.show_filter && tools.tool.uses_brush() && tools.filter.is_active() {
+                let (x0, z0) = self.to_world(canvas, canvas.min);
+                let (x1, z1) = self.to_world(canvas, canvas.max);
+                let seen = massif_core::BlockRect::new(x0.floor() as i32, z0.floor() as i32, x1.ceil() as i32, z1.ceil() as i32);
+                let land: Vec<egui::Painter> = self.land_rects(canvas, doc, canvas).into_iter().map(|r| painter.with_clip_rect(r)).collect();
+                let mut preview = std::mem::take(&mut self.filter_preview);
+                preview.show(ui.ctx(), &land, seen, self.zoom, doc, &tools.filter, pal.accent, &|x, z| self.to_screen(canvas, x as f64, z as f64));
+                self.filter_preview = preview;
+            } else {
+                self.filter_preview.clear();
             }
 
             // Map outline.
