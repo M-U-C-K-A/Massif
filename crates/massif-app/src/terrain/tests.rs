@@ -564,6 +564,79 @@ fn the_search_finds_nodes() {
     assert!(super::canvas::find("zzqx", None).is_empty());
 }
 
+/// A node of type `spec`, as new.
+fn bare(spec: &massif_terrain::registry::NodeSpec) -> massif_terrain::model::Node {
+    serde_json::from_value(serde_json::json!({ "type": spec.type_name() })).unwrap()
+}
+
+/// Node Properties in a narrow panel: the controls of every type of node
+/// stay inside it. MASSIF_SNAPSHOT_DIR renders some.
+#[test]
+fn narrow_properties_hold_their_controls() {
+    let mut past = Vec::new();
+    for width in [200.0f32, 250.0, 330.0] {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 2400.0)).with_accessibility_check(false).build_ui_state(
+            |ui, p: &mut super::TerrainPanel| {
+                if ui.ctx().cumulative_pass_nr() == 0 {
+                    crate::theme::install(ui.ctx());
+                }
+                super::props::ui(p, ui);
+            },
+            cpu_panel(),
+        );
+        for spec in massif_terrain::registry::all() {
+            let mut g = Graph::default();
+            g.nodes.insert("a_node_with_a_long_id".into(), bare(spec));
+            h.state_mut().set_graph(g);
+            h.state_mut().selected = vec!["a_node_with_a_long_id".into()];
+            h.state_mut().show_advanced = true;
+            h.run_steps(2);
+            use egui_kittest::kittest::{By, NodeT, Queryable};
+            for n in h.get_all(By::new().predicate(|n| n.role() != egui::accesskit::Role::Window)) {
+                let Some(b) = n.accesskit_node().bounding_box() else { continue };
+                let r = egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
+                if r.is_finite() && r.width() > 0.0 && (r.right() > width + 0.5 || r.left() < -0.5) {
+                    past.push(format!("{width}: {} {:?} {:?} {r:?}", spec.id, n.accesskit_node().role(), n.accesskit_node().label().or(n.accesskit_node().value())));
+                }
+            }
+        }
+    }
+    eprintln!("{} controls past the edges", past.len());
+    assert!(past.is_empty(), "{:#?}", &past[..past.len().min(60)]);
+}
+
+/// Node Properties 220 points wide, for pictures of its rows.
+#[test]
+fn narrow_properties_render() {
+    let Some(dir) = snapshot_dir() else { return };
+    if Gpu::headless().is_none() {
+        return;
+    }
+    for (kind, name) in [("erosion.hydraulic", "erosion"), ("shape.primitive", "shape"), ("color.satmap", "satmap"), ("combine.blend", "blend"), ("mountain.range", "range")] {
+        let Some(spec) = massif_terrain::registry::latest(kind).or_else(|| massif_terrain::registry::all().iter().copied().find(|s| s.id.starts_with(kind.split('.').next().unwrap()))) else { continue };
+        for width in [220.0f32, 340.0] {
+            let mut p = cpu_panel();
+            let mut g = Graph::default();
+            g.nodes.insert("node".into(), bare(spec));
+            p.set_graph(g);
+            p.selected = vec!["node".into()];
+            p.show_advanced = true;
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 900.0)).with_accessibility_check(false).wgpu().build_ui_state(
+                |ui, p: &mut super::TerrainPanel| {
+                    if ui.ctx().cumulative_pass_nr() == 0 {
+                        crate::theme::install(ui.ctx());
+                    }
+                    ui.ctx().set_theme(egui::Theme::Dark);
+                    egui::Frame::new().fill(crate::theme::Palette::of(ui).panel).inner_margin(8.0).show(ui, |ui| super::props::ui(p, ui));
+                },
+                p,
+            );
+            h.run_steps(4);
+            h.render().unwrap().save(dir.join(format!("props-{name}-{width}.png"))).unwrap();
+        }
+    }
+}
+
 /// The document keeps the graph the panel edits: written when changed,
 /// read back when another world is opened, the map's square around it.
 #[test]

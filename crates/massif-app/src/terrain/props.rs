@@ -174,9 +174,11 @@ fn graph_ui(p: &mut TerrainPanel, ui: &mut Ui) {
         });
         hover_help(p, ui, top, "Samples a side erosion and water run at in previews: finer is sharper and slower. Builds run at the map's own resolution.");
         let top = ui.cursor().top();
-        widgets::row(ui, t!("Node thumbnails"), |ui| {
+        let surfaces = [t!("Clay"), t!("Colours")];
+        let need = widgets::group_width(ui, &surfaces);
+        widgets::row_fit(ui, t!("Node thumbnails"), need, |ui| {
             let colour = p.thumb_surface == super::shade::Surface::Colour;
-            if let Some(k) = widgets::button_group(ui, "terrain thumbs surface", &[t!("Clay"), t!("Colours")], &[!colour, colour]) {
+            if let Some(k) = widgets::button_group(ui, "terrain thumbs surface", &surfaces, &[!colour, colour]) {
                 p.thumb_surface = if k == 0 { super::shade::Surface::Clay } else { super::shade::Surface::Colour };
             }
         });
@@ -210,6 +212,23 @@ fn graph_ui(p: &mut TerrainPanel, ui: &mut Ui) {
             ui.label(egui::RichText::new(d).size(11.0).color(pal.weak));
         }
     }
+}
+
+/// The name of the node feeding an input, in the room a row leaves beside
+/// the input's name; cut with an ellipsis, whole on hover.
+fn named(ui: &mut Ui, name: impl Into<String>, color: Color32) {
+    let most = (ui.available_width() - 74.0).max(40.0);
+    ui.scope(|ui| {
+        ui.set_max_width(most);
+        ui.add(egui::Label::new(egui::RichText::new(name).size(12.0).color(color)).truncate());
+    });
+}
+
+/// The socket of an input, as the node draws it.
+fn socket(ui: &mut Ui, kind: PortKind, drives: bool, on: bool) {
+    let pal = Palette::of(ui);
+    let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    sockets::draw(ui.painter(), r.center(), 4.0, kind, if drives { sockets::Shape_::Diamond } else { sockets::shape(kind) }, on, &pal);
 }
 
 /// A text on the right of a row that leaves its name room: cut with an
@@ -255,7 +274,8 @@ fn node_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
         ui.painter().circle_filled(r.center(), 4.0, sockets::family(shape.family));
-        ui.add(egui::Label::new(egui::RichText::new(p.display_name(id)).size(14.0).strong()).truncate());
+        let title = p.display_name(id);
+        // The buttons first, from the right; the title in what they leave.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !read_only && icon_button(ui, Icon::Trash2, t!("Remove the node")) {
                 p.remove_nodes(&[id.to_owned()]);
@@ -272,6 +292,9 @@ fn node_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str) {
             if icon_button(ui, Icon::Eye, t!("View in the viewer (V)")) {
                 p.viewed = Some((p.crumbs(), super::eval::Shown { node: id.to_owned(), port: None }));
             }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(title).size(14.0).strong()).truncate());
+            });
         });
     });
     if !p.graph.nodes.contains_key(id) {
@@ -294,7 +317,7 @@ fn node_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str) {
         widgets::well(ui, |ui| {
             let top = ui.cursor().top();
             widgets::row(ui, t!("Name"), |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut name).id(ui.scope_id().with("node name")).hint_text(&shape.label).desired_width(150.0).font(FontId::proportional(12.0)));
+                let r = ui.add(egui::TextEdit::singleline(&mut name).id(ui.scope_id().with("node name")).hint_text(&shape.label).desired_width((ui.available_width() - 60.0).clamp(70.0, 150.0)).font(FontId::proportional(12.0)));
                 if r.changed() {
                     p.renaming_node = Some(name.clone());
                 }
@@ -305,7 +328,7 @@ fn node_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str) {
             });
             hover_help(p, ui, top, "The name the node shows. Wires and scripts name it by its id, which never changes.");
             widgets::row(ui, t!("Id"), |ui| {
-                ui.label(egui::RichText::new(id).size(11.5).color(pal.weak).monospace());
+                ui.add(egui::Label::new(egui::RichText::new(id).size(11.5).color(pal.weak).monospace()).truncate());
             });
             if let Some((ms, bytes)) = p.cost(id) {
                 let top = ui.cursor().top();
@@ -369,9 +392,10 @@ fn node_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str) {
         let mut blocks: Vec<(usize, &'static ParamSpec)> = Vec::new();
         ui.add_enabled_ui(!read_only, |ui| {
             widgets::well(ui, |ui| {
+                let names = name_column(ui, list.iter().map(|(_, q)| q.label));
                 for (k, q) in &list {
                     let top = ui.cursor().top();
-                    param_row(p, ui, &id, q, &params.values()[*k], expose_on);
+                    param_row(p, ui, &id, q, &params.values()[*k], expose_on, names);
                     hover_help(p, ui, top, q.help);
                     if matches!(q.kind, ParamKind::Profile { .. } | ParamKind::Gradient { .. } | ParamKind::Points { .. } | ParamKind::Curve { .. }) {
                         blocks.push((*k, q));
@@ -484,7 +508,7 @@ fn composite_node_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str, kind: &str, co
     let pal = Palette::of(ui);
     let read_only = p.read_only();
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if widgets::button(ui, format!("{}  {}", theme::glyph(Icon::Boxes), t!("Open"))).on_hover_text(t!("Edit what it holds (double-click the node)")).clicked() {
             p.open(id);
         }
@@ -539,17 +563,18 @@ fn composite_node_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str, kind: &str, co
         }
         ui.add_enabled_ui(!read_only, |ui| {
             widgets::well(ui, |ui| {
+                let names = name_column(ui, comp.exposed.iter().filter(|e| e.category == cat && e.advanced == adv).map(|e| e.label.as_str()));
                 for e in comp.exposed.iter().filter(|e| e.category == cat && e.advanced == adv) {
                     let Some((base_spec, base_q)) = super::shape::exposed_base(&doc, comp, e) else {
                         widgets::row(ui, &e.label, |ui| {
-                            ui.label(egui::RichText::new(t!("stands for nothing inside")).size(11.5).color(pal.danger));
+                            weak_text(ui, t!("stands for nothing inside"), pal.danger);
                         });
                         continue;
                     };
                     let q = super::shape::exposed_spec(base_q, e);
                     let v = exposed_value(&doc, comp, e, &p.graph.nodes[id].params, base_spec, base_q);
                     let top = ui.cursor().top();
-                    param_row(p, ui, id, q, &v, false);
+                    param_row(p, ui, id, q, &v, false, names);
                     hover_help(p, ui, top, if e.help.is_empty() { base_q.help } else { leak_help(&e.help) });
                 }
             });
@@ -882,7 +907,7 @@ fn inputs_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str, shape: &NodeShape) {
                             cut = Some(name.clone());
                         }
                         let from = massif_terrain::model::Source::parse(s);
-                        ui.label(egui::RichText::new(p.display_name(from.node)).size(12.0));
+                        named(ui, p.display_name(from.node), pal.text);
                     }
                     None => {
                         let required = default.is_empty() && !optional;
@@ -890,8 +915,7 @@ fn inputs_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str, shape: &NodeShape) {
                         weak_text(ui, &text, if required { pal.danger } else { pal.weak });
                     }
                 }
-                let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                sockets::draw(ui.painter(), r.center(), 4.0, *kind, if name.starts_with('@') { sockets::Shape_::Diamond } else { sockets::shape(*kind) }, src.is_some(), &pal);
+                socket(ui, *kind, name.starts_with('@'), src.is_some());
             });
             if !help.is_empty() {
                 hover_help(p, ui, top, leak_help(help));
@@ -919,9 +943,10 @@ fn output_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str, spec: &'static NodeSpe
         hover_help(p, ui, top, "Whether the map takes this output, when the graph has several.");
         // Its other settings (the blocks colours turn into…), as any node's.
         if let Some(params) = decoded(p, id) {
+            let names = name_column(ui, spec.params.iter().filter(|q| q.name != "active").map(|q| q.label));
             for (k, q) in spec.params.iter().enumerate().filter(|(_, q)| q.name != "active") {
                 let top = ui.cursor().top();
-                param_row(p, ui, id, q, &params.values()[k], false);
+                param_row(p, ui, id, q, &params.values()[k], false, names);
                 hover_help(p, ui, top, q.help);
             }
         }
@@ -953,14 +978,13 @@ fn output_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str, spec: &'static NodeSpe
                                 cut = Some(name.clone());
                             }
                             let from = massif_terrain::model::Source::parse(s);
-                            ui.label(egui::RichText::new(p.display_name(from.node)).size(12.0));
+                            named(ui, p.display_name(from.node), pal.text);
                         }
                         None => {
                             weak_text(ui, super::text::name(default), pal.weak);
                         }
                     }
-                    let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    sockets::draw(ui.painter(), r.center(), 4.0, kind, sockets::shape(kind), src.is_some(), &pal);
+                    socket(ui, kind, false, src.is_some());
                 });
                 hover_help(p, ui, top, help);
             }
@@ -970,7 +994,7 @@ fn output_ui(p: &mut TerrainPanel, ui: &mut Ui, id: &str, spec: &'static NodeSpe
     ui.add_space(8.0);
     let mut new_name: String = ui.data(|d| d.get_temp(ui.scope_id().with("new mask"))).unwrap_or_default();
     ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut new_name).hint_text(t!("moss, sand, path…")).desired_width(140.0));
+        let r = ui.add(egui::TextEdit::singleline(&mut new_name).hint_text(t!("moss, sand, path…")).desired_width((ui.available_width() - 100.0).clamp(60.0, 140.0)));
         let valid = massif_terrain::model::valid_id(new_name.trim());
         if (ui.add_enabled(valid, egui::Button::new(format!("{} {}", theme::glyph(Icon::Plus), t!("Mask")))).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid)) && valid {
             let name = format!("mask.{}", new_name.trim());
@@ -1017,14 +1041,53 @@ pub(crate) fn slider_range(name: &str, unit: Unit, soft: [f64; 2], size: f64) ->
     soft[0]..=hi
 }
 
-fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec, v: &Value, expose_on: bool) {
+/// What stands beside a setting's control: the diamond, the reset dot.
+const BESIDE: f32 = 18.0 + 12.0 + 3.0 * 8.0;
+/// The narrowest control beside its name.
+const CONTROL_MIN: f32 = 90.0;
+
+/// How wide the names of a well's settings are, so that they are read whole
+/// and its controls start at the same place: the longest that leaves the
+/// controls their room; a longer one stands over its control.
+fn name_column<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
+    let most = ui.available_width() - BESIDE - CONTROL_MIN - 8.0;
+    labels.into_iter().map(|l| ui.painter().layout_no_wrap(super::text::name_owned(l), FontId::proportional(12.5), Color32::WHITE).size().x + 1.0).filter(|w| *w <= most).fold(70.0, f32::max)
+}
+
+/// `names`: see [`name_column`].
+fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec, v: &Value, expose_on: bool, names: f32) {
     let pal = Palette::of(ui);
     let label = super::text::name_owned(q.label);
     let driven = p.graph.nodes[id].inputs.get(&format!("@{}", q.name)).cloned();
     let key = p.lkey(&format!("{id}.{}", q.name));
     let exposed = p.layout.exposed.contains(&key);
-    let height = if matches!(q.kind, ParamKind::Position { .. }) { widgets::POSITION_ROW_H } else { widgets::ROW_H };
-    widgets::row_of(ui, &label, height, |ui| {
+    // The names of a short choice's options, shown side by side when they fit.
+    let short: Option<Vec<&str>> = match q.kind {
+        ParamKind::Choice { options, .. } if options.len() <= 3 => Some(options.iter().map(|o| super::text::name(o.label)).collect::<Vec<_>>()).filter(|l| l.iter().map(|l| l.chars().count()).sum::<usize>() <= 22),
+        _ => None,
+    };
+    let need = BESIDE
+        + match (q.kind, &driven) {
+            (_, Some(_)) => 40.0,
+            (ParamKind::Bool { .. }, _) => 36.0,
+            (ParamKind::Position { .. }, _) => widgets::POSITION_SIDE + 80.0,
+            (ParamKind::Color { .. }, _) => 100.0,
+            (ParamKind::Points { .. } | ParamKind::Curve { .. }, _) => 150.0,
+            (ParamKind::Profile { .. } | ParamKind::Gradient { .. }, _) => 100.0,
+            _ => short.as_ref().map_or(CONTROL_MIN, |l| widgets::group_width(ui, l).min(170.0)),
+        };
+    let folded = widgets::folds(ui, &label, need);
+    let height = match (q.kind, v) {
+        (ParamKind::Position { .. }, _) => widgets::POSITION_ROW_H,
+        // As tall as the blocks listed, and the select that adds one.
+        (ParamKind::Text { .. }, Value::Text(s)) if q.picker == massif_terrain::registry::Picker::Blocks => blocks_height(ui, s, if folded { ui.available_width() - if q.drivable { BESIDE } else { 0.0 } } else { (ui.available_width() - BESIDE - names - 8.0).clamp(CONTROL_MIN, 170.0) }),
+        _ => widgets::ROW_H,
+    };
+    let row = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| if folded { widgets::row_folded(ui, &label, height, add) } else { widgets::row_of(ui, &label, height, add) };
+    let room = |ui: &Ui| if folded { ui.available_width().max(60.0) } else { (ui.available_width() - names - 8.0).clamp(CONTROL_MIN, 170.0) };
+    // The places of the diamond and the dot, kept where a row has neither.
+    let keep = |ui: &mut Ui, w: f32| if !folded { ui.allocate_exact_size(vec2(w, 18.0), Sense::hover()); };
+    row(ui, &mut |ui| {
         // ⤴: shown on the composite open, standing for this setting.
         if expose_on && ui.add(egui::Button::new(egui::RichText::new(theme::glyph(Icon::ArrowUpRight).to_string()).size(12.0).color(pal.weak)).frame(false)).on_hover_text(t!("Expose on the composite: its nodes show this setting")).clicked() {
             let mut name: String = q.name.to_owned();
@@ -1045,9 +1108,9 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
         // diamond's and reset dot's places kept: no field drives it, and
         // its reset is the dice.
         if let (ParamKind::Seed, Value::Seed(s)) = (q.kind, v) {
-            ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-            ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
-            let width = (ui.available_width() - 70.0).clamp(90.0, 170.0);
+            keep(ui, 18.0);
+            keep(ui, 12.0);
+            let width = room(ui);
             let mut x = *s as f64;
             if widgets::seed(ui, &mut x, 99_999.0, width) {
                 set(p, id, q, &Value::Seed(x.max(0.0) as u32));
@@ -1078,10 +1141,10 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
         } else {
             // Its place kept, so that every row's slider starts at the same
             // place.
-            ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            keep(ui, 18.0);
         }
         if let Some(src) = &driven {
-            ui.label(egui::RichText::new(t!("from {node}", node = p.display_name(massif_terrain::model::Source::parse(src).node))).size(12.0).color(pal.accent));
+            named(ui, t!("from {node}", node = p.display_name(massif_terrain::model::Source::parse(src).node)), pal.accent);
             return;
         }
         // The reset dot, when changed from the default.
@@ -1095,10 +1158,10 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
                 return;
             }
         } else {
-            ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
+            keep(ui, 12.0);
         }
         // As wide on every row of the well: the room the name column leaves.
-        let width = (ui.available_width() - 70.0).clamp(90.0, 170.0);
+        let width = room(ui);
         match (q.kind, v) {
             (ParamKind::Float { min, max, soft, unit, .. }, Value::Num(x)) => {
                 let mut x = *x;
@@ -1126,8 +1189,7 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
             }
             (ParamKind::Choice { options, .. }, Value::Choice(i)) => {
                 let labels: Vec<&str> = options.iter().map(|o| super::text::name(o.label)).collect();
-                let short = labels.len() <= 3 && labels.iter().map(|l| l.chars().count()).sum::<usize>() <= 22;
-                if short {
+                if short.is_some() && widgets::group_width(ui, &labels) <= ui.available_width() {
                     let on: Vec<bool> = (0..labels.len()).map(|k| k == *i).collect();
                     if let Some(k) = widgets::button_group(ui, &format!("{id}.{}", q.name), &labels, &on) {
                         set(p, id, q, &Value::Choice(k));
@@ -1151,7 +1213,7 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
                     }
                 } else {
                     let mut k = *i;
-                    widgets::combo(format!("terrain {id}.{}", q.name)).width(width).selected_text(labels.get(*i).copied().unwrap_or("")).show_ui(ui, |ui| {
+                    widgets::combo(format!("terrain {id}.{}", q.name)).width(width).truncate().selected_text(labels.get(*i).copied().unwrap_or("")).show_ui(ui, |ui| {
                         for (j, l) in labels.iter().enumerate() {
                             let r = ui.selectable_value(&mut k, j, *l);
                             if !options[j].help.is_empty() {
@@ -1237,19 +1299,19 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
             (ParamKind::Position { .. }, Value::Position(at)) => {
                 let mut at = *at;
                 let picture = position_picture(p, id);
-                if widgets::position(ui, &mut at, picture, (width * 0.55).clamp(72.0, 96.0)) {
+                if widgets::position(ui, &mut at, picture, if folded { ui.available_width() - widgets::POSITION_SIDE - 8.0 } else { width * 0.55 }.clamp(56.0, 96.0)) {
                     set(p, id, q, &Value::Position(at));
                 }
             }
             (ParamKind::Points { .. } | ParamKind::Curve { .. }, Value::Points(pts)) => {
                 let text = trn_points(pts.len());
-                ui.label(egui::RichText::new(format!("{text} · {}", t!("edit on the viewer"))).size(12.0).color(pal.accent));
+                ui.add(egui::Label::new(egui::RichText::new(format!("{text} · {}", t!("edit on the viewer"))).size(12.0).color(pal.accent)).truncate());
             }
             (ParamKind::Profile { .. }, _) => {
-                ui.label(egui::RichText::new(t!("drag the points")).size(11.5).color(pal.weak));
+                ui.add(egui::Label::new(egui::RichText::new(t!("drag the points")).size(11.5).color(pal.weak)).truncate());
             }
             (ParamKind::Gradient { .. }, _) => {
-                ui.label(egui::RichText::new(t!("click a stop to colour it")).size(11.5).color(pal.weak));
+                ui.add(egui::Label::new(egui::RichText::new(t!("click a stop to colour it")).size(11.5).color(pal.weak)).truncate());
             }
             _ => {}
         }
@@ -1680,11 +1742,13 @@ fn palette_combo(ui: &mut Ui, id: &str, labels: &[&str], options: &[massif_terra
     let rows = options.len() + installed.len();
     let current = shown.map_or(k, |s| options.len() + s);
     let (_, current_label, _, current_colours, _) = row(current.min(rows - 1));
+    // In a narrow panel its name rather than its colours.
+    let current_colours = current_colours.filter(|_| width >= 150.0);
     let mut picked = None;
     let pointed_key = egui::Id::unique(("satmap palette pointed", id));
     // The combo's own scroll is never needed: only the list scrolls, below,
     // the preview staying in view beside it.
-    let inner = widgets::combo(id).width(width).height(f32::INFINITY).selected_text(egui::RichText::new(format!("{}{current_label}", if current_colours.is_some() { "\u{2007}".repeat(9) } else { String::new() }))).show_ui(ui, |ui| {
+    let inner = widgets::combo(id).width(width).truncate().height(f32::INFINITY).selected_text(egui::RichText::new(format!("{}{current_label}", if current_colours.is_some() { "\u{2007}".repeat(9) } else { String::new() }))).show_ui(ui, |ui| {
         // Rows inside the menu's margin: their corners follow its own.
         let radius = theme::POPUP_RADIUS.saturating_sub(ui.spacing().menu_margin.left as u8);
         // As wide as its longest name takes, after the colours (up to a
@@ -1779,6 +1843,25 @@ fn ground_choices() -> Vec<String> {
     out
 }
 
+/// A block's name in a list of them.
+fn block_name(b: &str) -> String {
+    if b == massif_core::soil::SOIL { tr!("Every soil").to_string() } else { b.strip_prefix("minecraft:").unwrap_or(b).replace('_', " ") }
+}
+
+/// How tall [`blocks_list`] is, `width` wide.
+fn blocks_height(ui: &Ui, text: &str, width: f32) -> f32 {
+    let (mut lines, mut x) = (1, 0.0);
+    for b in massif_core::soil::parse_list(text) {
+        let w = ui.painter().layout_no_wrap(format!("{}  ×", block_name(&b)), FontId::proportional(11.5), Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x + 4.0;
+        if x > 0.0 && x + w > width {
+            lines += 1;
+            x = 0.0;
+        }
+        x += w;
+    }
+    (lines + 1) as f32 * (ui.spacing().interact_size.y + 4.0) + 2.0 * widgets::ROW_INSET
+}
+
 /// A list of blocks written with commas, as chips with a cross to take one
 /// out, and a menu to add one (searched, or typed as an id). The new list
 /// when changed.
@@ -1786,7 +1869,7 @@ fn blocks_list(ui: &mut egui::Ui, key: &str, text: &str, width: f32) -> Option<S
     let pal = Palette::of(ui);
     let list = massif_core::soil::parse_list(text);
     let mut out = None;
-    let name = |b: &str| if b == massif_core::soil::SOIL { tr!("Every soil").to_string() } else { b.strip_prefix("minecraft:").unwrap_or(b).replace('_', " ") };
+    let name = block_name;
     ui.vertical(|ui| {
         ui.set_max_width(width);
         ui.horizontal_wrapped(|ui| {

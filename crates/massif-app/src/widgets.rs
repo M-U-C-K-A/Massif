@@ -770,6 +770,42 @@ pub fn row_of(ui: &mut Ui, label: &str, height: f32, add: impl FnOnce(&mut Ui)) 
     name.add(egui::Label::new(egui::RichText::new(label).size(12.5)).truncate());
 }
 
+/// Whether a row's name and a control `need` wide (what stands beside it
+/// too) do not fit side by side in the panel: the row then folds
+/// ([`row_folded`]).
+pub fn folds(ui: &Ui, label: &str, need: f32) -> bool {
+    let name = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(12.5), Color32::WHITE).size().x;
+    name.min(130.0) + 8.0 + need > ui.available_width()
+}
+
+/// A row in a panel too narrow for its name beside its control: the name on
+/// a line of its own, the control under it with the whole width.
+pub fn row_folded(ui: &mut Ui, label: &str, height: f32, add: impl FnOnce(&mut Ui)) {
+    let pal = Palette::of(ui);
+    let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
+    const NAME_H: f32 = 24.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), NAME_H + height), Sense::hover());
+    if !first {
+        ui.painter().hline(rect.x_range().expand(12.0), rect.top(), Stroke::new(1.0, pal.border));
+    }
+    let line = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(rect.width(), NAME_H));
+    let mut name = ui.new_child(UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    name.add(egui::Label::new(egui::RichText::new(label).size(12.5)).truncate());
+    let reach = Rect::from_min_max(pos2(rect.left(), rect.top() + NAME_H), pos2(rect.right() + WELL_PAD_X - ROW_INSET, rect.bottom()));
+    let mut control = ui.new_child(UiBuilder::new().max_rect(reach).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    add(&mut control);
+}
+
+/// A [`row`], folded when its name and a control `need` wide do not fit.
+pub fn row_fit(ui: &mut Ui, label: &str, need: f32, add: impl FnOnce(&mut Ui)) {
+    if folds(ui, label, need) { row_folded(ui, label, ROW_H, add) } else { row(ui, label, add) }
+}
+
+/// How wide a [`button_group`] of `labels` is, its choices side by side.
+pub fn group_width(ui: &Ui, labels: &[&str]) -> f32 {
+    labels.iter().map(|t| ui.painter().layout_no_wrap((*t).to_owned(), FontId::proportional(12.5), Color32::WHITE).size().x + 26.0).sum::<f32>() + 6.0
+}
+
 /// The side of a Position's square, and the height of its row.
 pub const POSITION_SIDE: f32 = 84.0;
 pub const POSITION_ROW_H: f32 = POSITION_SIDE + 2.0 * ROW_INSET;
