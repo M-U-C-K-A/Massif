@@ -23,11 +23,13 @@
 //! in a hollow. Everything is in sequence or in deterministic parallel
 //! passes: the same input gives the same output, on any machine.
 
-use super::common::{DIST, NONE, coarser, down_avg, down_max, rand01, up_add, wnoise};
+use super::common::{DIST, NONE, coarser, down_avg, down_max, rand01, up_add};
+use super::drain::{Cells, Way, flood};
 use super::flow::{self, receivers};
 use super::stream::{refs, sediment_of, soft_mask};
 use super::{Strata, thermal_pass};
 use crate::kernel::{Ctx, Grid};
+use crate::noise::{ROW, gradient_row};
 use rayon::prelude::*;
 
 /// Levels go no coarser than this many samples a side.
@@ -138,20 +140,37 @@ fn up_warp(c: &[f32], base: Option<&[f32]>, n: usize, amp: f32, seed: u32) -> Ve
     }
     let m = coarser(n);
     let at = |x: usize, z: usize| c[z.min(m - 1) * m + x.min(m - 1)];
-    (0..n * n)
-        .into_par_iter()
-        .map(|k| {
-            let (fx, fz) = ((k % n) as f32 * 0.5, (k / n) as f32 * 0.5);
-            let wave = |s: u32| wnoise(fx * 0.25, fz * 0.25, s) + 0.5 * wnoise(fx * 0.5 + 7.1, fz * 0.5 - 3.3, s ^ 0x9e37);
-            let x = (fx + amp * wave(seed)).clamp(0.0, (m - 1) as f32);
-            let z = (fz + amp * wave(seed ^ 0x5bd1_e995)).clamp(0.0, (m - 1) as f32);
-            let (x0, z0) = (x.floor() as usize, z.floor() as usize);
-            let (tx, tz) = (x - x0 as f32, z - z0 as f32);
-            let a = at(x0, z0) + (at(x0 + 1, z0) - at(x0, z0)) * tx;
-            let b = at(x0, z0 + 1) + (at(x0 + 1, z0 + 1) - at(x0, z0 + 1)) * tx;
-            a + (b - a) * tz + base.map_or(0.0, |b| b[k])
-        })
-        .collect()
+    let mut out = vec![0.0f32; n * n];
+    out.par_chunks_mut(n).enumerate().for_each(|(row, out)| {
+        for (part, out) in out.chunks_mut(ROW).enumerate() {
+            let len = out.len();
+            let (first, fz) = (part * ROW, row as f32 * 0.5);
+            let fx = |i: usize| (first + i) as f32 * 0.5;
+            // Two octaves of noise, across and along.
+            let (mut xs, mut fine) = ([0.0f32; ROW], [0.0f32; ROW]);
+            let (xs, fine) = (&mut xs[..len], &mut fine[..len]);
+            let mut wave = |s: u32| {
+                let mut broad = [0.0f32; ROW];
+                xs.iter_mut().enumerate().for_each(|(i, x)| *x = fx(i) * 0.25);
+                gradient_row(xs, &[fz * 0.25; ROW][..len], s, &mut broad[..len]);
+                xs.iter_mut().enumerate().for_each(|(i, x)| *x = fx(i) * 0.5 + 7.1);
+                gradient_row(xs, &[fz * 0.5 - 3.3; ROW][..len], s ^ 0x9e37, fine);
+                broad.iter_mut().zip(&*fine).for_each(|(b, f)| *b += 0.5 * f);
+                broad
+            };
+            let (across, along) = (wave(seed), wave(seed ^ 0x5bd1_e995));
+            for (i, o) in out.iter_mut().enumerate() {
+                let x = (fx(i) + amp * across[i]).clamp(0.0, (m - 1) as f32);
+                let z = (fz + amp * along[i]).clamp(0.0, (m - 1) as f32);
+                let (x0, z0) = (x as usize, z as usize);
+                let (tx, tz) = (x - x0 as f32, z - z0 as f32);
+                let a = at(x0, z0) + (at(x0 + 1, z0) - at(x0, z0)) * tx;
+                let b = at(x0, z0 + 1) + (at(x0 + 1, z0 + 1) - at(x0, z0 + 1)) * tx;
+                *o = a + (b - a) * tz + base.map_or(0.0, |b| b[row * n + first + i]);
+            }
+        }
+    });
+    out
 }
 
 /// The levels: samples a side of each, finest first.
@@ -162,67 +181,6 @@ fn levels(n: usize) -> Vec<usize> {
         v.push(m);
     }
     v
-}
-
-/// The samples in an order where each comes after the one it drains to
-/// (outlets first): breadth first up the drainage from every outlet.
-fn stack(rcv: &[u32]) -> Vec<u32> {
-    let len = rcv.len();
-    let mut start = vec![0u32; len + 1];
-    for &r in rcv {
-        if r != NONE {
-            start[r as usize + 1] += 1;
-        }
-    }
-    for k in 0..len {
-        start[k + 1] += start[k];
-    }
-    let mut fill = start.clone();
-    let mut donors = vec![0u32; start[len] as usize];
-    for (k, &r) in rcv.iter().enumerate() {
-        if r != NONE {
-            donors[fill[r as usize] as usize] = k as u32;
-            fill[r as usize] += 1;
-        }
-    }
-    let mut order: Vec<u32> = (0..len as u32).filter(|&k| rcv[k as usize] == NONE).collect();
-    let mut i = 0;
-    while i < order.len() {
-        let k = order[i] as usize;
-        order.extend_from_slice(&donors[start[k] as usize..start[k + 1] as usize]);
-        i += 1;
-    }
-    order
-}
-
-/// The filled surface of `h`: hollows filled to where they spill, each
-/// sample a little above the one it was reached from (`eps`, varied by
-/// the seed), so that water crosses flats and lakes (priority flood,
-/// Barnes et al. 2014): outlets first, then always the lowest sample
-/// reached.
-pub(super) fn flood(h: &[f32], n: usize, base: f32, eps: f32, seed: u32) -> Vec<f32> {
-    use std::cmp::Reverse;
-    let mut w = vec![f32::MAX; n * n];
-    let mut heap = std::collections::BinaryHeap::with_capacity(4 * n);
-    for k in 0..n * n {
-        if flow::outlet(h, k % n, k / n, n, base) {
-            w[k] = h[k];
-            heap.push(Reverse((flow::ord(h[k]), k as u32)));
-        }
-    }
-    while let Some(Reverse((_, k))) = heap.pop() {
-        let k = k as usize;
-        let (x, z) = (k % n, k / n);
-        for d in 0..8 {
-            if let Some(j) = super::common::neighbour(x, z, n, d)
-                && w[j] == f32::MAX
-            {
-                w[j] = h[j].max(w[k] + eps * (0.25 + 1.5 * rand01((j % n) as u32, (j / n) as u32, seed)));
-                heap.push(Reverse((flow::ord(w[j]), j as u32)));
-            }
-        }
-    }
-    w
 }
 
 /// The rain at each sample, varied by the seed by up to a tenth so that
@@ -252,7 +210,7 @@ pub(super) struct Run {
 /// One level of the run: `steps` steps of `dt` on `h` (`n` a side, `sp`
 /// blocks between samples).
 #[allow(clippy::too_many_arguments)]
-fn level(p: &P, h: &mut [f32], worn: &mut [f32], laid: &mut [f32], n: usize, sp: f32, dt: f32, l: usize, hard: Option<&[f32]>, rain: &[f32], cancel: &(dyn Fn() -> bool + Sync)) -> Option<(Vec<f32>, Vec<f32>)> {
+fn level(p: &P, h: &mut Vec<f32>, worn: &mut [f32], laid: &mut [f32], n: usize, sp: f32, dt: f32, l: usize, hard: Option<&[f32]>, rain: &[f32], cancel: &(dyn Fn() -> bool + Sync)) -> Option<(Vec<f32>, Vec<f32>)> {
     let cells = n * n;
     let eps = 1e-3 * sp;
     let cell = sp * sp;
@@ -260,8 +218,6 @@ fn level(p: &P, h: &mut [f32], worn: &mut [f32], laid: &mut [f32], n: usize, sp:
     let (mut next, mut shed, mut total) = (vec![0.0; cells], vec![0.0; cells], vec![0.0; cells]);
     let mut area = vec![0.0f32; cells];
     let mut qs = vec![0.0f32; cells];
-    let mut qin = vec![0.0f32; cells];
-    let mut lowest = vec![0.0f32; cells];
     // The strength at each sample once its draining area is known.
     let mut f = vec![0.0f32; cells];
     let soft: Vec<f32> = (0..cells).into_par_iter().map(|k| 1.0 - 0.95 * hard.map_or(0.0, |m| m[k].clamp(0.0, 1.0))).collect();
@@ -270,7 +226,8 @@ fn level(p: &P, h: &mut [f32], worn: &mut [f32], laid: &mut [f32], n: usize, sp:
     let creep = p.creep * dt / cell;
     let substeps = (creep / 0.2).ceil().max(1.0) as usize;
     let mut rcv = Vec::new();
-    let mut order = Vec::new();
+    // Every sample's water has its way before the next's.
+    let in_turn = |_: usize, _: usize| false;
     for it in 0..p.steps {
         if cancel() {
             return None;
@@ -280,14 +237,11 @@ fn level(p: &P, h: &mut [f32], worn: &mut [f32], laid: &mut [f32], n: usize, sp:
         if it % 2 == 0 {
             let w = flood(h, n, p.base, eps, p.seed ^ l as u32);
             rcv = receivers(h, &w, n, p.base, p.seed ^ (it as u32).wrapping_mul(0x9e37_79b9) ^ ((l as u32) << 24));
-            order = stack(&rcv);
-            area.copy_from_slice(rain);
-            for &k in order.iter().rev() {
-                let r = rcv[k as usize];
-                if r != NONE {
-                    area[r as usize] += area[k as usize];
-                }
-            }
+        }
+        let way = Way::new(&rcv, n);
+        if it % 2 == 0 {
+            let drained = Cells::of(&mut area);
+            way.down(in_turn, |k| drained.set(k, way.donors(k).fold(rain[k], |a, j| a + drained.get(j))));
             f.par_iter_mut().enumerate().for_each(|(k, v)| {
                 let r = rcv[k];
                 *v = if r == NONE { 0.0 } else { k_eff * soft[k] * ((area[k] * cell).powf(p.m) - ac).max(0.0) / (dist(k, r as usize, n) * sp) };
@@ -295,35 +249,39 @@ fn level(p: &P, h: &mut [f32], worn: &mut [f32], laid: &mut [f32], n: usize, sp:
         }
         // Incision, outlets first: each bed lowered towards its receiver's
         // new height.
-        let before = h.to_vec();
-        for &k in &order {
-            let k = k as usize;
+        let before = &mut next;
+        before.par_iter_mut().zip(&*h).for_each(|(b, h)| *b = *h);
+        let before = &*before;
+        let bed = Cells::of(h);
+        way.up(in_turn, |k| {
             let r = rcv[k];
             if r == NONE || f[k] == 0.0 {
-                continue;
+                return;
             }
-            let hr = h[r as usize];
-            if h[k] > hr {
-                h[k] = (h[k] + f[k] * hr) / (1.0 + f[k]);
+            let (hk, hr) = (bed.get(k), bed.get(r as usize));
+            if hk > hr {
+                bed.set(k, (hk + f[k] * hr) / (1.0 + f[k]));
             }
-        }
+        });
         // Sediment, sources first: what was cut runs down and settles
         // over a length that grows with the river, at once where the
         // water stops (a hollow, the sea).
-        qin.iter_mut().for_each(|v| *v = 0.0);
-        lowest.iter_mut().for_each(|v| *v = f32::MAX);
-        for &k in order.iter().rev() {
-            let k = k as usize;
-            let e = (before[k] - h[k]).max(0.0);
-            worn[k] += e;
-            let q = qin[k] + e;
+        let (sent, worn, laid) = (Cells::of(&mut qs), Cells::of(worn), Cells::of(laid));
+        way.down(in_turn, |k| {
+            // What comes from above, and the lowest it comes from.
+            let (qin, lowest) = way.donors(k).fold((0.0f32, f32::MAX), |(q, low), j| (q + sent.get(j), low.min(bed.get(j))));
+            let hk = bed.get(k);
+            let e = (before[k] - hk).max(0.0);
+            worn.set(k, worn.get(k) + e);
+            let q = qin + e;
             let r = rcv[k];
             let frac = if r == NONE {
-                if flow::outlet(h, k % n, k / n, n, p.base) { if h[k] < p.base { 0.5 * p.settle } else { 0.0 } } else { 1.0 }
-            } else if h[k] < p.base {
+                let edge = k % n == 0 || k / n == 0 || k % n == n - 1 || k / n == n - 1;
+                if hk < p.base { 0.5 * p.settle } else if edge { 0.0 } else { 1.0 }
+            } else if hk < p.base {
                 0.5 * p.settle
             } else {
-                let slope = ((h[k] - h[r as usize]) / (dist(k, r as usize, n) * sp)).max(0.0);
+                let slope = ((hk - bed.get(r as usize)) / (dist(k, r as usize, n) * sp)).max(0.0);
                 let len = dist(k, r as usize, n) * sp;
                 (p.settle * 4.0 * len / (area[k] * cell).sqrt() / (1.0 + slope / 0.05)).min(1.0)
             };
@@ -331,21 +289,15 @@ fn level(p: &P, h: &mut [f32], worn: &mut [f32], laid: &mut [f32], n: usize, sp:
             let room = if r == NONE {
                 f32::MAX
             } else {
-                let top = if lowest[k] == f32::MAX { before[k] } else { lowest[k].max(before[k]) };
-                (top - h[k]).max(0.0)
+                let top = if lowest == f32::MAX { before[k] } else { lowest.max(before[k]) };
+                (top - hk).max(0.0)
             };
-            let room = if p.cap && h[k] < p.base { room.min(p.base - h[k]) } else { room };
+            let room = if p.cap && hk < p.base { room.min(p.base - hk) } else { room };
             let dep = (q * frac).min(room);
-            h[k] += dep;
-            laid[k] += dep;
-            let out = q - dep;
-            qs[k] = out;
-            if r != NONE {
-                let r = r as usize;
-                qin[r] += out;
-                lowest[r] = lowest[r].min(h[k]);
-            }
-        }
+            bed.set(k, hk + dep);
+            laid.set(k, laid.get(k) + dep);
+            sent.set(k, q - dep);
+        });
         // Creep, then loose rock sliding.
         for _ in 0..substeps {
             let c = creep / substeps as f32;
@@ -354,16 +306,19 @@ fn level(p: &P, h: &mut [f32], worn: &mut [f32], laid: &mut [f32], n: usize, sp:
             }
             let src: &[f32] = h;
             next.par_chunks_mut(n).enumerate().for_each(|(z, row)| {
-                for (x, o) in row.iter_mut().enumerate() {
-                    let at = |dx: i32, dz: i32| src[((z as i32 + dz).clamp(0, n as i32 - 1) as usize) * n + (x as i32 + dx).clamp(0, n as i32 - 1) as usize];
-                    let v = src[z * n + x];
-                    *o = v + c * soft[z * n + x] * (at(-1, 0) + at(1, 0) + at(0, -1) + at(0, 1) - 4.0 * v);
+                let (up, mid, down) = (&src[z.saturating_sub(1) * n..][..n], &src[z * n..][..n], &src[(z + 1).min(n - 1) * n..][..n]);
+                let soft = &soft[z * n..][..n];
+                let mut at = |x: usize, west: usize, east: usize| row[x] = mid[x] + c * soft[x] * (mid[west] + mid[east] + up[x] + down[x] - 4.0 * mid[x]);
+                at(0, 0, 1.min(n - 1));
+                for x in 1..n - 1 {
+                    at(x, x - 1, x + 1);
                 }
+                at(n - 1, n.saturating_sub(2), n - 1);
             });
-            h.copy_from_slice(&next);
+            std::mem::swap(h, &mut next);
         }
         thermal_pass(h, &mut next, &mut shed, &mut total, n, drop, 0.5, hard, &Strata::default());
-        h.copy_from_slice(&next);
+        std::mem::swap(h, &mut next);
     }
     Some((area, qs))
 }
@@ -452,11 +407,11 @@ fn run_levels(p: &P, h0: &[f32], n: usize, sp0: f32, hard: Option<&[f32]>, rain:
 /// A few passes of loose rock sliding over `h` (`n` a side) where it stands
 /// steeper than `drop` (straight and diagonal), so that nothing the
 /// enlarged change left stands as a needle.
-fn settle(h: &mut [f32], n: usize, drop: [f32; 2], hard: Option<&[f32]>) {
+fn settle(h: &mut Vec<f32>, n: usize, drop: [f32; 2], hard: Option<&[f32]>) {
     let (mut next, mut shed, mut total) = (vec![0.0; n * n], vec![0.0; n * n], vec![0.0; n * n]);
     for _ in 0..SETTLE_PASSES {
         thermal_pass(h, &mut next, &mut shed, &mut total, n, drop, 1.0, hard, &Strata::default());
-        h.copy_from_slice(&next);
+        std::mem::swap(h, &mut next);
     }
 }
 
@@ -505,13 +460,15 @@ pub(super) fn erosion6_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn
     let rolls = crate::noise::Fbm::down_to(scale * 6.0, scale, 0.5, ctx.seed ^ 0x1a7e_5eed);
     let amp = (0.1 * scale) as f32;
     let w = src.rect.w as usize;
-    let lay: Vec<f32> = (0..src.rect.area())
-        .into_par_iter()
-        .map(|k| {
-            let (x, z) = ctx.world(src.rect.x + (k % w) as i32, src.rect.z + (k / w) as i32);
-            amp * rolls.at(x, z)
-        })
-        .collect();
+    let mut lay = vec![0.0f32; src.rect.area()];
+    lay.par_chunks_mut(w).enumerate().for_each(|(j, row)| {
+        for (part, row) in row.chunks_mut(ROW).enumerate() {
+            let at: Vec<(f64, f64)> = (0..row.len()).map(|i| ctx.world(src.rect.x + (part * ROW + i) as i32, src.rect.z + j as i32)).collect();
+            let (xs, zs): (Vec<f64>, Vec<f64>) = at.into_iter().unzip();
+            rolls.at_row(&xs, &zs, row);
+            row.iter_mut().for_each(|v| *v *= amp);
+        }
+    });
     let mut laid = src.clone();
     for (v, l) in laid.data.iter_mut().zip(&lay) {
         *v += l;
@@ -610,23 +567,4 @@ fn erode(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Sync)
     let plane = |i: usize| inputs.get(i).copied().flatten().map(|g| g.plane(0));
     let r = run(&p, src.plane(0), n, ctx.spacing() as f32, plane(1), plane(2), cancel)?;
     Some(outputs(r, n))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_stack_puts_each_sample_after_its_receiver() {
-        // A 3 × 3 grid draining to its corner 0 along rows then the column.
-        let rcv = vec![NONE, 0, 1, 0, 3, 4, 3, 6, 7];
-        let order = stack(&rcv);
-        assert_eq!(order.len(), 9);
-        let pos: Vec<usize> = (0..9).map(|k| order.iter().position(|&o| o as usize == k).unwrap()).collect();
-        for (k, &r) in rcv.iter().enumerate() {
-            if r != NONE {
-                assert!(pos[r as usize] < pos[k]);
-            }
-        }
-    }
 }

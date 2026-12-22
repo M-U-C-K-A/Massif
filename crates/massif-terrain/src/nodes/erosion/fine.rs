@@ -25,20 +25,21 @@
 //!   made even, as glaciers leave them.
 
 use super::common::{DIST, NB, NONE, coarser, down_avg, ease, neighbour, rand01, up_add, wnoise};
+use super::drain::{Cells, Way};
 use super::flow;
 use super::stream::{refs, soft_mask};
 use super::{Strata, thermal_pass};
 use crate::kernel::{Ctx, GlobalFn, Grid};
+use crate::noise::{ROW, gradient_row};
 use crate::params::Params;
 use crate::space::Rect;
 use rayon::prelude::*;
 
-/// The samples sorted by `h`, lowest first (ties by index, so that the
-/// order is the same on every machine).
-fn by_height(h: &[f32]) -> Vec<u32> {
-    let mut keys: Vec<u64> = h.par_iter().enumerate().map(|(k, &v)| ((flow::ord(v) as u64) << 32) | k as u64).collect();
-    keys.par_sort_unstable();
-    keys.into_par_iter().map(|v| v as u32).collect()
+/// Where sample `k` comes among those of `h`, lowest first (ties by index,
+/// so that the order is the same on every machine).
+#[inline(always)]
+fn rank(h: &[f32], k: usize) -> u64 {
+    ((flow::ord(h[k]) as u64) << 32) | k as u64
 }
 
 /// Whether sample `k` lies on the terrain's edge.
@@ -74,7 +75,11 @@ fn downhill(h: &[f32], n: usize, seed: u32, at: Option<(i32, i32)>) -> Vec<u32> 
             let (mut best, mut s) = (NONE, 0.0f32);
             for (d, dist) in DIST.iter().enumerate() {
                 let j = (z as i32 + NB[d].1) as usize * n + (x as i32 + NB[d].0) as usize;
-                let t = (h[k] - h[j]) / dist * flow::jitter(key(k, n, at), d, seed);
+                let t = (h[k] - h[j]) / dist;
+                if flow::beaten(t, s) {
+                    continue;
+                }
+                let t = t * flow::jitter(key(k, n, at), d, seed);
                 if t > s {
                     (s, best) = (t, j as u32);
                 }
@@ -107,7 +112,11 @@ fn guided(h: &[f32], guide: &[f32], n: usize, seed: u32, at: Option<(i32, i32)>)
                 if dh > ls {
                     (ls, low) = (dh, j as u32);
                 }
-                let t = (guide[k] - guide[j]) / dist * flow::jitter(key(k, n, at), d, seed);
+                let t = (guide[k] - guide[j]) / dist;
+                if flow::beaten(t, s.max(0.0)) {
+                    continue;
+                }
+                let t = t * flow::jitter(key(k, n, at), d, seed);
                 if t > 0.0 && t > s {
                     (s, best) = (t, j as u32);
                 }
@@ -118,15 +127,26 @@ fn guided(h: &[f32], guide: &[f32], n: usize, seed: u32, at: Option<(i32, i32)>)
 }
 
 /// Smooth noise of three octaves, about −1 to 1, waves `size` samples
-/// wide.
-fn fbm(x: f32, z: f32, size: f32, seed: u32) -> f32 {
-    let (mut v, mut a, mut f) = (0.0, 0.6, 1.0 / size);
-    for o in 0..3 {
-        v += a * wnoise(x * f + 17.3 * o as f32, z * f - 9.1 * o as f32, seed.wrapping_add(o));
-        a *= 0.5;
-        f *= 2.0;
-    }
-    v
+/// wide, over the `n` × `n` samples from `(ox, oz)` on, `amp` times.
+fn fbm(n: usize, (ox, oz): (i32, i32), size: f32, seed: u32, amp: f32) -> Vec<f32> {
+    let mut out = vec![0.0f32; n * n];
+    out.par_chunks_mut(n).enumerate().for_each(|(j, row)| {
+        for (part, row) in row.chunks_mut(ROW).enumerate() {
+            let len = row.len();
+            let (mut xs, mut one) = ([0.0f32; ROW], [0.0f32; ROW]);
+            let z = (oz + j as i32) as f32;
+            let (mut a, mut f) = (0.6, 1.0 / size);
+            for o in 0..3 {
+                xs[..len].iter_mut().enumerate().for_each(|(i, x)| *x = (ox + (part * ROW + i) as i32) as f32 * f + 17.3 * o as f32);
+                gradient_row(&xs[..len], &[z * f - 9.1 * o as f32; ROW][..len], seed.wrapping_add(o), &mut one[..len]);
+                row.iter_mut().zip(&one).for_each(|(v, w)| *v += a * w);
+                a *= 0.5;
+                f *= 2.0;
+            }
+            row.iter_mut().for_each(|v| *v *= amp);
+        }
+    });
+    out
 }
 
 /// `v` averaged over squares `2r + 1` samples a side: rows, then columns
@@ -143,19 +163,27 @@ fn box_blur(v: &[f32], n: usize, r: usize) -> Vec<f32> {
         }
     });
     let mut out = vec![0.0f32; n * n];
-    let row = |z: usize| &rows[z.min(n - 1) * n..(z.min(n - 1) + 1) * n];
-    // Summed in the order the columns were, one by one, so the result
-    // stays the same to the last bit.
-    let mut acc = vec![0.0f32; n];
-    for k in 0..=r {
-        acc.iter_mut().zip(row(k)).for_each(|(a, &b)| *a += b);
+    // Strips of columns, each on a core. Summed in the order the columns
+    // were, one by one, so the result stays the same to the last bit.
+    const STRIP: usize = 256;
+    let mut strips: Vec<Vec<&mut [f32]>> = (0..n.div_ceil(STRIP)).map(|_| Vec::with_capacity(n)).collect();
+    for row in out.chunks_mut(n) {
+        row.chunks_mut(STRIP).zip(&mut strips).for_each(|(part, strip)| strip.push(part));
     }
-    acc.iter_mut().zip(row(0)).for_each(|(a, &b)| *a += r as f32 * b);
-    for z in 0..n {
-        out[z * n..(z + 1) * n].iter_mut().zip(&acc).for_each(|(o, &a)| *o = a / w);
-        let (add, sub) = (row(z + r + 1), row(z.saturating_sub(r)));
-        acc.iter_mut().zip(add.iter().zip(sub)).for_each(|(a, (&p, &m))| *a += p - m);
-    }
+    strips.into_par_iter().enumerate().for_each(|(i, strip)| {
+        let (from, len) = (i * STRIP, STRIP.min(n - i * STRIP));
+        let row = |z: usize| &rows[z.min(n - 1) * n + from..][..len];
+        let mut acc = vec![0.0f32; len];
+        for k in 0..=r {
+            acc.iter_mut().zip(row(k)).for_each(|(a, &b)| *a += b);
+        }
+        acc.iter_mut().zip(row(0)).for_each(|(a, &b)| *a += r as f32 * b);
+        for (z, out) in strip.into_iter().enumerate() {
+            out.iter_mut().zip(&acc).for_each(|(o, &a)| *o = a / w);
+            let (add, sub) = (row(z + r + 1), row(z.saturating_sub(r)));
+            acc.iter_mut().zip(add.iter().zip(sub)).for_each(|(a, (&p, &m))| *a += p - m);
+        }
+    });
     out
 }
 
@@ -165,20 +193,30 @@ fn dist(k: usize, r: usize, n: usize) -> f32 {
     if k % n != r % n && k / n != r / n { DIST[0] } else { 1.0 }
 }
 
-/// The samples draining through each (in samples), sources first along
-/// `order` (lowest first).
-fn areas(rcv: &[u32], order: &[u32], weight: Option<&[f32]>) -> Vec<f32> {
-    let mut a: Vec<f32> = match weight {
-        Some(w) => w.to_vec(),
-        None => vec![1.0; rcv.len()],
-    };
-    for &k in order.iter().rev() {
-        let r = rcv[k as usize];
-        if r != NONE {
-            a[r as usize] += a[k as usize];
+/// The samples draining through each (in samples, or in their `weight`),
+/// added up from the highest of `h` down to the lowest. A sample lower
+/// than the one it drains to (`h` is a few steps old) comes after it: what
+/// it brings stops there.
+fn areas(way: &Way, h: &[f32], weight: Option<&[f32]>) -> Vec<f32> {
+    let (rcv, n) = (way.rcv, way.n);
+    let late = |k: usize, r: usize| rank(h, k) < rank(h, r);
+    let mut sums = vec![0.0f32; n * n];
+    let a = Cells::of(&mut sums);
+    // What `k` starts with and those draining to it before it, or after.
+    let sum = |k: usize, start: f32, after: bool| {
+        // Whole numbers this small add up to the same in any order.
+        if weight.is_none() && n * n <= 1 << 24 {
+            way.donors(k).filter(|&j| late(j, k) == after).fold(start, |s, j| s + a.get(j))
+        } else {
+            way.donors_by(k, |j| rank(h, j)).filter(|&j| late(j, k) == after).fold(start, |s, j| s + a.get(j))
         }
+    };
+    way.down(late, |k| a.set(k, sum(k, weight.map_or(1.0, |w| w[k]), false)));
+    let after: Vec<(usize, f32)> = (0..n * n).into_par_iter().filter(|&k| rcv[k] != NONE && late(k, rcv[k] as usize)).map(|k| rcv[k] as usize).map(|r| (r, sum(r, a.get(r), true))).collect();
+    for (k, s) in after {
+        a.set(k, s);
     }
-    a
+    sums
 }
 
 /// A mask input's plane, if wired.
@@ -207,7 +245,6 @@ pub(super) fn micro_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() 
     // Micro erosion 3 draws its noise and varies its ways down by the
     // samples' places on the terrain rather than in the grid.
     let at = (ctx.params.spec().version >= 3).then_some((ctx.rect.x, ctx.rect.z));
-    let (ox, oz) = at.unwrap_or((0, 0));
     // Gullies begin where a few samples' worth of slope drains together,
     // and stop growing at sixteen times that: larger valleys are the
     // relief's own.
@@ -218,12 +255,14 @@ pub(super) fn micro_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() 
     let mut h = src.plane(0).to_vec();
     let wave = 2.0 * scale / sp;
     let half_width = (0.25 * scale / sp).round() as usize;
-    let bumps: Vec<f32> = (0..cells).into_par_iter().map(|k| 0.3 * scale * fbm((ox + (k % n) as i32) as f32, (oz + (k / n) as i32) as f32, wave, seed ^ 0x51ed)).collect();
+    let bumps = fbm(n, at.unwrap_or((0, 0)), wave, seed ^ 0x51ed, 0.3 * scale);
     let (mut worn, mut laid) = (vec![0.0f32; cells], vec![0.0f32; cells]);
     let (mut next, mut shed, mut total) = (vec![0.0; cells], vec![0.0; cells], vec![0.0; cells]);
-    let (mut qin, mut lowest, mut inflow) = (vec![0.0f32; cells], vec![0.0f32; cells], vec![0.0f32; cells]);
+    // What each sample sends on at a step (under 0: nothing), and how steep
+    // its way on is.
+    let (mut sent, mut steep) = (vec![0.0f32; cells], vec![0.0f32; cells]);
     let mut area = Vec::new();
-    let mut order = Vec::new();
+    let mut ranked = Vec::new();
     for step in 0..steps {
         if cancel() {
             return None;
@@ -233,29 +272,32 @@ pub(super) fn micro_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() 
         // then their own beds lead them.
         let guide: Vec<f32> = h.par_iter().enumerate().map(|(k, &v)| v + bumps[k]).collect();
         let rcv = guided(&h, &guide, n, seed ^ (step as u32 + 1).wrapping_mul(0x9e37_79b9), at);
-        // The order by height, found again every third step: heights move
+        // The heights they are ranked by, taken again every third step: they move
         // little in between, and a sample met before its receiver only
         // reads the receiver's height a step old.
         if step % 3 == 0 {
-            order = by_height(&h);
+            ranked.clone_from(&h);
         }
-        area = areas(&rcv, &order, None);
+        let way = Way::new(&rcv, n);
+        area = areas(&way, &ranked, None);
+        let late = |k: usize, r: usize| rank(&ranked, k) < rank(&ranked, r);
         // Incision, lowest first: each bed lowered towards its receiver's
         // new height.
         let before = h.clone();
-        for &k in &order {
-            let k = k as usize;
+        let bed = Cells::of(&mut h);
+        way.up(late, |k| {
             let r = rcv[k];
             if r == NONE {
-                continue;
+                return;
             }
+            let r = r as usize;
             let side = (area[k] * sp * sp).sqrt().min(most);
-            let f = k_eff * soft[k] * (side - start).max(0.0) / (dist(k, r as usize, n) * sp);
-            let hr = h[r as usize];
-            if f > 0.0 && h[k] > hr {
-                h[k] = (h[k] + f * hr) / (1.0 + f);
+            let f = k_eff * soft[k] * (side - start).max(0.0) / (dist(k, r, n) * sp);
+            let (hk, hr) = (bed.get(k), if late(k, r) { before[r] } else { bed.get(r) });
+            if f > 0.0 && hk > hr {
+                bed.set(k, (hk + f * hr) / (1.0 + f));
             }
-        }
+        });
         // Each bed cut as a V as wide as a quarter of the gullies' scale
         // either side: a gully one sample wide would only be filled again
         // by its walls sliding.
@@ -267,43 +309,46 @@ pub(super) fn micro_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() 
         }
         // What was cut runs down and settles where the water slows (all of
         // it in a hollow), never above where it came from.
-        qin.iter_mut().for_each(|v| *v = 0.0);
-        lowest.iter_mut().for_each(|v| *v = f32::MAX);
-        inflow.iter_mut().for_each(|v| *v = 0.0);
         let laid_before = spread_debris.then(|| laid.clone());
-        for &k in order.iter().rev() {
-            let k = k as usize;
-            let e = (before[k] - h[k]).max(0.0);
-            worn[k] += e;
-            let q = qin[k] + e;
-            let r = rcv[k];
-            let slope = if r == NONE { 0.0 } else { ((h[k] - h[r as usize]) / (dist(k, r as usize, n) * sp)).max(0.0) };
-            if r != NONE {
-                inflow[r as usize] = inflow[r as usize].max(slope);
+        let (bed, worn, laid_at) = (Cells::of(&mut h), Cells::of(&mut worn), Cells::of(&mut laid));
+        let (sent, steep) = (Cells::of(&mut sent), Cells::of(&mut steep));
+        way.down(late, |k| {
+            // What came down, the lowest it came from and how steeply.
+            let (mut qin, mut lowest, mut inflow) = (0.0f32, f32::MAX, 0.0f32);
+            for j in way.donors_by(k, |j| rank(&ranked, j)).filter(|&j| !late(j, k)) {
+                inflow = inflow.max(steep.get(j));
+                if sent.get(j) >= 0.0 {
+                    qin += sent.get(j);
+                    lowest = lowest.min(bed.get(j));
+                }
             }
+            let hk = bed.get(k);
+            let e = (before[k] - hk).max(0.0);
+            worn.set(k, worn.get(k) + e);
+            let q = qin + e;
+            let r = rcv[k];
+            let slope = if r == NONE { 0.0 } else { ((hk - bed.get(r as usize)) / (dist(k, r as usize, n) * sp)).max(0.0) };
+            steep.set(k, slope);
             if q <= 0.0 {
-                continue;
+                sent.set(k, -1.0);
+                return;
             }
             // Settles as the slope falls under the slope it came down:
             // nothing on an even slope, all of it where the slope falls
             // to a quarter.
             let frac = if r == NONE {
                 if on_edge(k, n) { 0.0 } else { 1.0 }
-            } else if inflow[k] > 0.0 {
-                debris * ease(2.0 * (1.0 - slope / inflow[k]) - 0.5)
+            } else if inflow > 0.0 {
+                debris * ease(2.0 * (1.0 - slope / inflow) - 0.5)
             } else {
                 0.0
             };
-            let top = if lowest[k] == f32::MAX { before[k] } else { lowest[k].max(before[k]) };
-            let dep = (q * frac).min((top - h[k]).max(0.0));
-            h[k] += dep;
-            laid[k] += dep;
-            if r != NONE {
-                let r = r as usize;
-                qin[r] += q - dep;
-                lowest[r] = lowest[r].min(h[k]);
-            }
-        }
+            let top = if lowest == f32::MAX { before[k] } else { lowest.max(before[k]) };
+            let dep = (q * frac).min((top - hk).max(0.0));
+            bed.set(k, hk + dep);
+            laid_at.set(k, laid_at.get(k) + dep);
+            sent.set(k, q - dep);
+        });
         // What settled this step spread over the samples around: laid
         // sample by sample down a gully's bed, it stood in beads.
         // (Micro erosion 2 on.)
@@ -487,28 +532,36 @@ pub(super) fn rockslide_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn F
         // The loose rock runs down while the ground is steeper than the
         // angle of repose, highest first.
         let rcv = downhill(&h, n, seed ^ (round as u32 + 1).wrapping_mul(0x85eb_ca6b), at);
-        let order = by_height(&h);
-        let area = areas(&rcv, &order, None);
-        for &k in order.iter().rev() {
-            let k = k as usize;
-            let r = rcv[k];
-            if loose[k] <= 0.0 || r == NONE {
-                continue;
+        let ranked = h.clone();
+        let way = Way::new(&rcv, n);
+        let area = areas(&way, &ranked, None);
+        let (top, over) = (Cells::of(&mut h), Cells::of(&mut loose));
+        // Each sample takes in turn what those above let go: every one
+        // that comes down raises it for the next.
+        way.down(|_, _| false, |r| {
+            for k in way.donors_by(r, |j| rank(&ranked, j)) {
+                let mut l = over.get(k);
+                if l <= 0.0 {
+                    continue;
+                }
+                let mut hk = top.get(k);
+                // A river takes what falls in it, as much as Removal says.
+                if area[k] >= river && removal > 0.0 {
+                    let gone = l * removal;
+                    l -= gone;
+                    hk -= gone;
+                }
+                let hr = top.get(r);
+                if (hk - hr) / (dist(k, r, n) * sp) > repose {
+                    over.set(r, over.get(r) + l);
+                    top.set(r, hr + l);
+                    hk -= l;
+                    l = 0.0;
+                }
+                top.set(k, hk);
+                over.set(k, l);
             }
-            // A river takes what falls in it, as much as Removal says.
-            if area[k] >= river && removal > 0.0 {
-                let gone = loose[k] * removal;
-                loose[k] -= gone;
-                h[k] -= gone;
-            }
-            let r = r as usize;
-            if (h[k] - h[r]) / (dist(k, r, n) * sp) > repose {
-                loose[r] += loose[k];
-                h[r] += loose[k];
-                h[k] -= loose[k];
-                loose[k] = 0.0;
-            }
-        }
+        });
         // Then it slides until it stands at the angle of repose.
         if !settle(&rock, &mut loose, n, sp, repose, SLIDES, levels, cancel) {
             return None;
@@ -567,10 +620,9 @@ fn valleys(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Syn
     // The valleys' beds, filled so that the troughs run through hollows
     // and lakes, and where the water goes: off the terrain's edge only
     // (the ice carves fjords below the sea).
-    let w = super::hydraulic::flood(h, n, f32::MIN, 1e-3 * sp, seed);
+    let w = super::drain::flood(h, n, f32::MIN, 1e-3 * sp, seed);
     let rcv = flow::receivers(h, &w, n, f32::MIN, seed);
-    let order = by_height(&w);
-    let area = areas(&rcv, &order, snow);
+    let area = areas(&Way::new(&rcv, n), &w, snow);
     if cancel() {
         return None;
     }
@@ -616,14 +668,11 @@ fn valleys(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Syn
     // that a valley does not step down where a larger one meets it and
     // its floor runs as evenly as a glacier leaves it.
     let passes = (0.5 * width / sp).ceil().clamp(1.0, 64.0) as usize;
+    let axes: Vec<(usize, usize)> = (0..cells).into_par_iter().filter(|&k| seeds[k] != NONE && rcv[k] != NONE && seeds[rcv[k] as usize] != NONE).map(|k| (k, rcv[k] as usize)).collect();
+    let mut eased = Vec::with_capacity(axes.len());
     for _ in 0..passes {
-        let prev = floor.clone();
-        floor.par_iter_mut().enumerate().for_each(|(k, f)| {
-            let r = rcv[k];
-            if seeds[k] != NONE && r != NONE && seeds[r as usize] != NONE {
-                *f = 0.5 * (prev[k] + prev[r as usize]).min(2.0 * prev[k]);
-            }
-        });
+        axes.par_iter().map(|&(k, r)| 0.5 * (floor[k] + floor[r]).min(2.0 * floor[k])).collect_into_vec(&mut eased);
+        axes.iter().zip(&eased).for_each(|(&(k, _), &f)| floor[k] = f);
     }
     deep.par_iter_mut().enumerate().for_each(|(k, d)| {
         if seeds[k] != NONE {
@@ -663,6 +712,10 @@ fn valleys(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Syn
                             continue;
                         }
                         let c = prev[cz as usize * n + cx as usize];
+                        // The same one, or one whose very floor is higher.
+                        if c == b || c == NONE || floor[c as usize] > bt {
+                            continue;
+                        }
                         let t = trough(x, z, c);
                         if t < bt || (t == bt && c < b) {
                             (b, bt) = (c, t);

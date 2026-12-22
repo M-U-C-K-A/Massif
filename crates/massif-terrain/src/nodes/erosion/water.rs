@@ -299,7 +299,7 @@ pub(super) fn rivers_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn()
     let least = p.least(land);
     let lake = |k: usize| !is_out(k) && w[k] - h[k] >= p.lake_depth;
     let ground: Vec<u32> = (0..n * n).into_par_iter().map(|k| ord(if lake(k) { w[k] } else { h[k] })).collect();
-    let lowest = lowest_upstream(&rcv, ground);
+    let lowest = lowest_upstream(&rcv, n, ground);
     let seeds: Vec<u32> = (0..n * n).into_par_iter().map(|k| if !is_out(k) && !lake(k) && acc[k] as f32 / scale >= least { k as u32 } else { NONE }).collect();
     let near = nearest(seeds, n, p.reach());
     let mut out = vec![vec![0.0; n * n], vec![0.0; n * n], vec![0.0; n * n]];
