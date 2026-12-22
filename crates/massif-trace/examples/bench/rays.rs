@@ -299,7 +299,8 @@ pub fn run(gpu: &Gpu, s: &Scene) {
     gpu.queue.submit(e.render(&s.camera, &s.light).into_iter().map(|j| j.commands));
     let (scene_layout, scene_group) = e.scene_parts();
     let d = &gpu.device;
-    let with_card = d.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+    // (A large map has more triangles than an instance can number.)
+    let with_card = d.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) && s.chunks.len() <= 10_000;
     let card = with_card.then(|| build(gpu, s));
     let pixels = SIZE[0] as u64 * SIZE[1] as u64;
     let storage = |bytes| d.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });

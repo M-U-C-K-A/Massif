@@ -1,15 +1,16 @@
 # The Render engine, second design
 
 Status: proposal, 22 December 2026, branch `render-engine-v2`. The new crate `massif-trace` holds a first
-slice of it, **written and not yet compiled or measured**: building waits until 1.6 is out. Every
-number below says where it comes from:
+slice of it, compiled, tested on a graphics card, and measured beside the old engine (§5.1). Every
+number says where it comes from:
 
 - **calculated**: worked out from the constants of the code, reproducible by hand;
 - **published**: from the source cited, on the hardware it names;
 - **goal**: what the benchmark must show before the choice next to it is final.
 
-No timing of either engine on the benchmark is in this document yet. §7 lists the measurements that may
-still overturn a choice.
+- **measured**: by the benchmark, on an Apple M4 at 1280 × 720.
+
+§7 lists the measurements that may still overturn a choice.
 
 Render is meant to be the built-in, free, cross-platform equivalent of Avoyd: the game's textures and
 resource packs, mods' models, a physical sky, PBR and water, stills up to 8K, and camera paths. The
@@ -185,24 +186,25 @@ One `Light` and one `Camera` feed both. Preview becomes the new engine at one bo
 that holds 60 frames a second. Until then, a test compares the sun's direction and light, the sky's mean and the
 framing of the two.
 
-### Drawn looks: Comic and Neon
+### 3.6 The looks drawn from the scene
 
-The Comic and Neon looks (branch `render-styles`, `look.wgsl` and `look.rs`) do not restyle a traced image: they draw
-their own from the scene, with one ray to see and one for a hard shadow. They ask little of the engine under them,
-which was checked name by name against this one's shaders:
+Five looks do not restyle a traced image but draw their own from the scene, with one ray to see and one for a hard
+shadow: Comic and Neon (branch `render-styles`, `look.wgsl` and `look.rs`), then an old map, a paper cut and a print
+(branch `render-styles-2`). Dramatic and Hand-painted go. All five were checked name by name against this engine's
+shaders, and ask for the same few things, so **one port serves them all**:
 
 - **There already, under the same names**: the scene's buffers and textures with their bindings, `Hit`, `material_at`,
   `class_of`, the texture and model helpers, `sky`, the parameters.
 - **To add**, in a file of some thirty lines put between the two: `trace(ro, rd, tmax, mode)` over `cast`, with the modes
-  `SEE` and `SHADOW`; `SHARP`, for textures without a level of detail picked at random; `value_noise`; `history.w`, which says
-  that the light is the moon's.
+  `SEE`, `SHADOW` and `UNDER_WATER`; `SHARP`, for textures without a level of detail picked at random; `value_noise`; the parameters' `history.w` (the light is
+  the moon's), `clouds` and `water`, left at 0 today.
 - **To move**: `accum` and `out_image`, in the scene's group in the first engine, get a group of their own, the third.
   The scene's group then stays read only and is shared by every pass.
 
 A look replaces every pass from `primary` to `resolve`; its jobs go through the same `Job` list, cut into bands. It keeps
-its own mean of 32 samples, so nothing of the reprojection touches its lines. `look.wgsl` stays one file, included by
+its own mean of 32 samples, so nothing of the reprojection touches its lines. The looks' shaders stay in one place, included by
 both engines while both live: the same image from both, but for the rays' walk, is the test. This comes with step 2
-below, once `render-styles` is on `main`. The other styles, made from the finished image, need nothing.
+below, once `render-styles` is on `main`.
 
 The camera is the application's: the engine takes a `Camera` by value each frame and keeps the last one for its
 reprojection, so the shared camera of `navigation-3d` needs no change here. A jump of the camera (a view recalled, a
