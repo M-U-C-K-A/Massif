@@ -799,6 +799,12 @@ pub struct ObjectLayerDef {
     /// intensity itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intensity: Option<[u8; 16]>,
+    /// The density the layer had in WorldPainter, for one that comes from
+    /// there (0: not): its objects then stand only where their solid blocks
+    /// meet no smooth ground cover (see [`Room`]), and one that does not is
+    /// tried elsewhere in its square as often as WorldPainter tries.
+    #[serde(default, skip_serializing_if = "crate::registry::is_zero")]
+    pub wp_density: u32,
 }
 
 /// How an object layer spaces its objects.
@@ -872,6 +878,7 @@ impl ObjectLayerDef {
             min_gap: default_gap(),
             size_density: Vec::new(),
             intensity: None,
+            wp_density: 0,
         }
     }
 
@@ -1207,6 +1214,96 @@ pub fn transform_state(state: &str, turn: u8, mirror: bool) -> String {
     format!("{name}[{}]", out.join(","))
 }
 
+/// Where the smooth ground covers of a WorldPainter map leave no room for an
+/// object: its exporter stands none that would put a solid block over the
+/// ground in the place of a block that is there already, which every block
+/// of a mod is to it (the layers and the plants of Conquest Reforged).
+struct Room<'a> {
+    reg: &'a Registry,
+    mat: &'a Materializer<'a>,
+    seed: u64,
+    dim: &'a crate::world::Dimension,
+    covers: Vec<bool>,
+    tiles: std::cell::RefCell<std::collections::HashMap<TilePos, Option<crate::level::TileRef<'a>>>>,
+}
+
+impl<'a> Room<'a> {
+    fn new(reg: &'a Registry, mat: &'a Materializer<'a>, seed: u64, dim: &'a crate::world::Dimension) -> Self {
+        let covers = reg.covers.iter().map(|d| d.smooth && !d.removed && !d.plants.is_empty()).collect();
+        Self { reg, mat, seed, dim, covers, tiles: Default::default() }
+    }
+
+    /// The heights the covers' blocks take on a column, from and to.
+    fn taken(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        let pos = TilePos::containing(x, z);
+        let mut tiles = self.tiles.borrow_mut();
+        let tile = tiles.entry(pos).or_insert_with(|| self.dim.ground().view(pos)).as_ref()?;
+        let i = local_index(x, z);
+        let smooth = |c: u16| c != 0 && self.covers.get(c as usize - 1).copied().unwrap_or(false);
+        let under = if tile.stacked.has(i) { tile.stacked.covers_under(i) } else { Vec::new() };
+        let covers: Vec<&crate::registry::CoverDef> = under.into_iter().chain([tile.cover.get(i)]).filter(|&c| smooth(c)).filter_map(|c| self.reg.cover(c)).collect();
+        if covers.is_empty() {
+            return None;
+        }
+        let top = tile.top.get(i);
+        let y1 = crate::compose::block_top(top);
+        let over = top - y1 as f32;
+        let mut h = y1;
+        for d in covers.iter().filter(|d| !d.perches() && !d.plants.iter().any(|p| p.0.starts_with("minecraft:snow"))) {
+            let eighths = (((over + d.height[0].max(1) as f32) * 8.0).round() as i32).max(1);
+            h = h.max(y1 + (eighths + 7) / 8);
+        }
+        // Plants with no layer under them: WorldPainter piles them, a block
+        // higher than here. On covers of layers made the ground's own, only
+        // the plants are in the way (objects stand on the land's layers),
+        // a block higher where Smooth terrain raises them.
+        let layered = self.mat.lays_layers(&Span { y0: y1 - 1, y1, terrain: crate::registry::TerrainId(tile.terrain.get(i)), top });
+        let bare = h == y1 && !layered;
+        let from = if h > y1 || bare {
+            y1
+        } else {
+            h += i32::from((over * 8.0).round() >= 1.0);
+            h
+        };
+        let base = h;
+        for d in covers.iter().filter(|d| d.perches()) {
+            let thick = d.height[0].max(1) as i32;
+            let count = if bare { (((over + (thick + 1) as f32) * 8.0).round() as i32 + 7) / 8 } else if d.piled { thick } else { 1 };
+            for k in 0..count {
+                let grown = d.growth_at(x, base + k, z, self.seed).and_then(|g| d.plants.get(g.plant)).is_some_and(|p| !is_nothing(&p.0));
+                if grown {
+                    h = h.max(base + k + 1);
+                }
+            }
+        }
+        (h > from).then_some((from, h))
+    }
+
+    /// Whether `p` has room among them.
+    fn holds(&self, p: &Placement) -> bool {
+        let Some(def) = self.reg.objects.get(p.object as usize) else { return true };
+        if def.rules.as_deref().is_none_or(|r| r.collision == Collision::Nothing) {
+            return true;
+        }
+        let solid: Vec<bool> = def.palette.iter().map(|s| !is_nothing(s) && (!s.starts_with("minecraft:") || crate::registry::plant_color(s).is_none() && !s.starts_with("minecraft:water") && !s.starts_with("minecraft:vine") && !s.split('[').next().unwrap_or(s).ends_with("_leaves"))).collect();
+        let base = p.y - def.anchor[1] as i32;
+        for bz in 0..def.size[2] as i32 {
+            for bx in 0..def.size[0] as i32 {
+                let (x, _, z) = p.world(def, bx, 0, bz);
+                let low = (0..def.size[1] as i32).take(24 + def.anchor[1] as usize).any(|by| solid[def.at(bx as usize, by as usize, bz as usize) as usize]);
+                if !low {
+                    continue;
+                }
+                let Some((from, to)) = self.taken(x, z) else { continue };
+                if (from.max(base)..to.min(base + def.size[1] as i32)).any(|y| solid[def.at(bx as usize, (y - base) as usize, bz as usize) as usize]) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 /// The objects standing with their anchor in tile `pos`, whose stack is
 /// `stack`: those of every layer painted there whose spot has the layer
 /// on its top, on soil or under water as the layer wants (never in lava).
@@ -1237,7 +1334,8 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
         painted.sort_unstable();
         painted.dedup();
     }
-    let (mut spans, mut fluids) = (Vec::new(), Vec::new());
+    let (mut spans, mut fluids, mut room_spans) = (Vec::new(), Vec::new(), Vec::new());
+    let room = stack.dimension().filter(|_| painted.iter().any(|&(_, n)| reg.object_layer(n).is_some_and(|l| l.wp_density > 0))).map(|dim| Room::new(reg, mat, seed, dim));
     // The trees of Forest nodes, where they were stood: on the ground as
     // it is now, never in water or past the top of the world.
     if let Some(dim) = stack.dimension() {
@@ -1284,6 +1382,7 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
             // The density of its size.
             (!thin || layer.size_density.is_empty() || (c.keep as f32) < layer.size_share(size) * u32::MAX as f32).then_some((object, size))
         };
+        let mut empty = std::collections::HashSet::new();
         let spots: Vec<(Candidate, u32, u16)> = match layer.spacing_mode {
             Spacing::Grid => {
                 let mut spots = Vec::new();
@@ -1295,13 +1394,20 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
                 let running = layer.running_weights();
                 for j in j0..=j1 {
                     for i in i0..=i1 {
-                        let Some(c) = layer.candidate_with(&running, seed, n, i, j) else { continue };
+                        // A layer of WorldPainter's keeps the squares its
+                        // density leaves empty too, for those with no room
+                        // (see below).
+                        let kept = layer.candidate_with(&running, seed, n, i, j);
+                        let Some(c) = kept.or_else(|| if layer.wp_density > 0 { layer.candidate_in(seed, n, 0, s, 1.0, i, j) } else { None }) else { continue };
                         if TilePos::containing(c.x, c.z) != pos || reg.objects.get(c.object as usize).is_none() {
                             continue;
                         }
                         let Some((_, asked)) = top_of(c.x, c.z, &mut spans) else { continue };
                         if let Some((object, size)) = choose(&c, asked, true) {
                             spots.push((c, object, size));
+                            if kept.is_none() {
+                                empty.insert((c.x, c.z));
+                            }
                         }
                     }
                 }
@@ -1309,38 +1415,41 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
             }
             Spacing::Canopy => canopy_spots(reg, layer, seed, n, under, stack, pos, &choose),
         };
-        for (c, object, _) in spots {
+        // Where a spot's object stands, if it may; `kept` when its share of
+        // the strength painted there was drawn already.
+        let mut stand = |c: &Candidate, object: u32, kept: bool| -> Option<Placement> {
             if in_clearing(&clearings, c.x, c.z) {
-                continue;
+                return None;
             }
             let cell = local_index(c.x, c.z);
             stack.spans(cell, &mut spans);
-            let Some(top) = spans.last().copied() else { continue };
+            let top = spans.last().copied()?;
             // A layer stacked at a strength stands that share of its objects
             // there (WorldPainter's intensity).
             if let Some(strength) = stack.surface_tree_strength(cell, &top, under, n)
                 && strength < 255
+                && !kept
                 && (crate::compose::hash2(c.x, c.z, 0x7374_7265_6e67 ^ n as u64) % 255) as u8 >= layer.share_at(strength)
             {
-                continue;
+                return None;
             }
             stack.fluids(cell, &spans, &mut fluids);
             let liquid = fluids.iter().find(|f| f.0 == top.y1).copied();
             let wet = liquid.is_some();
             let Some(rules) = reg.objects[object as usize].rules.as_deref() else {
                 if wet != layer.underwater || (wet && lava) {
-                    continue;
+                    return None;
                 }
                 if layer.soil_only && !is_soil(&reg.block(mat.block(&top, c.x, top.y1 - 1, c.z, wet)).state) {
-                    continue;
+                    return None;
                 }
                 // Too tall to stand under the top of the world here: left
                 // out rather than cut (a giant tree on a high summit).
                 let def = &reg.objects[object as usize];
                 if top.y1 - layer.sink as i32 - def.anchor[1] as i32 + def.size[1] as i32 > stack.max_y {
-                    continue;
+                    return None;
                 }
-                out.push(Placement {
+                return Some(Placement {
                     layer: n,
                     object,
                     x: c.x,
@@ -1350,17 +1459,16 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
                     mirror: c.mirror,
                     under,
                 });
-                continue;
             };
             // Its own rules: on the floor of the water or lava, or on its
             // top, if it may.
             let kind = liquid.map(|_| lava);
             let floor = !wet || rules.may_stand(kind, true);
             if !rules.may_stand(kind, floor) {
-                continue;
+                return None;
             }
             if floor && layer.soil_only && !is_soil(&reg.block(mat.block(&top, c.x, top.y1 - 1, c.z, wet)).state) {
-                continue;
+                return None;
             }
             let ground = if floor { top.y1 } else { liquid.map_or(top.y1, |f| f.1) };
             let v = rules.variation as i32;
@@ -1372,9 +1480,9 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
             let y = if rules.fixed_height { rules.offset as i32 + lift } else { ground + rules.offset as i32 + lift - layer.sink as i32 - lower };
             // Floating over the ground only when it may stand on air.
             if rules.fixed_height && y > ground && !rules.on_air {
-                continue;
+                return None;
             }
-            out.push(Placement {
+            Some(Placement {
                 layer: n,
                 object,
                 x: c.x,
@@ -1390,7 +1498,46 @@ pub fn tile_placements(reg: &Registry, mat: &Materializer, seed: u64, lava: bool
                     Mirroring::Always => true,
                 },
                 under,
-            });
+            })
+        };
+        let room = room.as_ref().filter(|_| layer.wp_density > 0);
+        for (c, object, size) in spots {
+            let drawn = if empty.contains(&(c.x, c.z)) { None } else { stand(&c, object, false) };
+            let refusing = room.filter(|r| stand(&c, object, true).is_some_and(|p| !r.holds(&p)));
+            let Some(room) = refusing else {
+                out.extend(drawn);
+                continue;
+            };
+            // No room there: tried again in its square, as many times as
+            // WorldPainter draws a column of it at the strength painted
+            // (the layer's density and that strength's share are what the
+            // objects leave each other room for on open land).
+            let s = layer.spacing.max(1) as i32;
+            if layer.spacing_mode != Spacing::Grid {
+                continue;
+            }
+            let (i, j) = (c.x.div_euclid(s), c.z.div_euclid(s));
+            let draw = |k: u32| crate::compose::hash2(i, j, seed ^ 0x7472_7969_6e67 ^ ((n as u64) << 32) ^ ((k as u64) << 40));
+            let strength = |x: i32, z: i32, spans: &mut Vec<Span>| {
+                let cell = local_index(x, z);
+                stack.spans(cell, spans);
+                spans.last().and_then(|top| stack.surface_tree_strength(cell, top, under, n)).map_or(0, |s| (s as u32 * 15 + 127) / 255)
+            };
+            let here = strength(c.x, c.z, &mut room_spans);
+            let tries = ((here * here + 1) as f32 / (64.0 * layer.wp_density as f32) * (s * s) as f32).round() as u32;
+            for k in 1..tries.min(256) {
+                let (x, z) = (i * s + (draw(2 * k) % s as u32) as i32, j * s + (draw(2 * k + 1) % s as u32) as i32);
+                if TilePos::containing(x, z) != pos || strength(x, z, &mut room_spans) == 0 {
+                    continue;
+                }
+                let h = draw(2 * k) >> 8;
+                let c = Candidate { x, z, pick: c.pick.wrapping_add(h.wrapping_mul(0x9e37_79b9)), spin: (h & 3) as u8, flip: h & 4 != 0, lift: h >> 3, ..c };
+                let object = layer.pick(c.pick, size, &classes).unwrap_or(object);
+                if let Some(p) = stand(&c, object, true).filter(|p| room.holds(p)) {
+                    out.push(p);
+                    break;
+                }
+            }
         }
     }
     out

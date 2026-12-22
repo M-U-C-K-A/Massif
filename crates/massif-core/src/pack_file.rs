@@ -791,6 +791,7 @@ impl Pack {
             min_gap: l.min_gap,
             size_density: l.size_density.clone(),
             intensity: None,
+            wp_density: 0,
         })
     }
 

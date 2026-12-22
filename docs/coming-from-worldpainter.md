@@ -167,8 +167,12 @@ the land itself. What still differs, and why:
   in the others too, where WorldPainter gives each dimension its own;
 - **water laid as a ground cover** becomes the map's water, which finds its
   level rather than standing in steps down a slope;
-- **trees and objects** are as many as in WorldPainter on open ground, not
-  the same ones at the same places.
+- **trees and objects** are about as many as in WorldPainter, not the same
+  ones at the same places. As there, a custom object layer stands none where
+  one of its solid blocks would take the place of a layer or a plant of a
+  smooth cover: trees raised by a block stand on layers one block high, not
+  where the layers are higher or a plant grows on them. Such a map imported
+  before 1.6 keeps its trees until it is imported again.
 
 Your **overlay images** (View ▸ Overlays) become reference images, at the
 same place, scale and opacity. Their files are looked for where WorldPainter
