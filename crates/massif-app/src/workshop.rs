@@ -974,6 +974,7 @@ impl Workshop {
                 icon: v.and_then(|v| v.icon.as_ref()).map(resolve),
                 archive: v.map(|v| resolve(&v.url)),
                 archive_size: v.map_or(0, |v| v.size),
+                archive_sha256: v.map(|v| v.sha256.clone()).unwrap_or_default(),
                 picture: v.and_then(|v| v.previews.first()).map(resolve),
             },
         }

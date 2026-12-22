@@ -20,6 +20,12 @@ pub enum ZipError {
     Io(#[from] std::io::Error),
 }
 
+/// The most an entry may hold, inflated: many times the largest texture or
+/// file of data of the game, of its mods and of resource packs (under 8 MB),
+/// and little enough that small files inflating without end, read on every
+/// core at once, cannot take the machine's memory.
+const MAX_ENTRY: u64 = 64 << 20;
+
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     method: u16,
@@ -272,15 +278,19 @@ impl Archive {
         }
         let name_len = u16_at(&local, 26).ok_or(ZipError::Damaged("local header"))? as u64;
         let extra_len = u16_at(&local, 28).ok_or(ZipError::Damaged("local header"))? as u64;
-        if e.compressed > 1 << 31 || e.size > 1 << 31 {
+        if e.compressed > MAX_ENTRY || e.size > 1 << 31 {
             return Err(ZipError::Damaged("entry size"));
         }
         let raw = self.data.read_at(e.header + 30 + name_len + extra_len, e.compressed as usize)?;
         match e.method {
             0 => Ok(raw),
             8 => {
-                let mut out = Vec::with_capacity(e.size as usize);
-                flate2::read::DeflateDecoder::new(&raw[..]).read_to_end(&mut out)?;
+                // The size it says is a hint, no more: some jars' are wrong.
+                let mut out = Vec::with_capacity(e.size.min(1 << 20) as usize);
+                flate2::read::DeflateDecoder::new(&raw[..]).take(MAX_ENTRY + 1).read_to_end(&mut out)?;
+                if out.len() as u64 > MAX_ENTRY {
+                    return Err(ZipError::Damaged("an entry too large"));
+                }
                 Ok(out)
             }
             m => Err(ZipError::Method(m)),
@@ -362,5 +372,27 @@ mod tests {
         std::fs::write(&path, b"nope").unwrap();
         assert!(Archive::list(&path).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// A small entry that inflates without end is refused past
+    /// [`MAX_ENTRY`], whatever size it says; one a little off its own size,
+    /// as some jars' are, is still read.
+    #[test]
+    fn an_entry_inflates_to_a_limit() {
+        let zeros = vec![0u8; MAX_ENTRY as usize + 1];
+        let mut bomb = tiny_zip(&[("bomb.png", &zeros, true)]);
+        drop(zeros);
+        assert!(bomb.len() < 1 << 20, "a small file ({} bytes)", bomb.len());
+        let said = |bytes: &mut Vec<u8>, size: u32| {
+            // The size its directory gives.
+            let at = bytes.windows(4).rposition(|w| w == [0x50, 0x4b, 1, 2]).unwrap() + 24;
+            bytes[at..at + 4].copy_from_slice(&size.to_le_bytes());
+        };
+        assert!(Archive::from_bytes(bomb.clone()).unwrap().read("bomb.png").unwrap().is_err());
+        said(&mut bomb, 10);
+        assert!(Archive::from_bytes(bomb).unwrap().read("bomb.png").unwrap().is_err());
+        let mut off = tiny_zip(&[("a.txt", b"hello hello hello", true)]);
+        said(&mut off, 3);
+        assert_eq!(Archive::from_bytes(off).unwrap().read("a.txt").unwrap().unwrap(), b"hello hello hello");
     }
 }

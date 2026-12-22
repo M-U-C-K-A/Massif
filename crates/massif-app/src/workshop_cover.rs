@@ -167,10 +167,11 @@ pub struct Source {
     pub url: Option<String>,
     /// The package's icon, resolved: a brush pack's brush when nothing else.
     pub icon: Option<String>,
-    /// The package's archive, resolved, and its size: read for a cover
-    /// when the package is not installed.
+    /// The package's archive, resolved, its size and its SHA-256 as the
+    /// index says: read for a cover when the package is not installed.
     pub archive: Option<String>,
     pub archive_size: u64,
+    pub archive_sha256: String,
     /// The package's first picture, resolved, shown when its card is
     /// hovered (an installed package's own `previews/` first).
     pub picture: Option<String>,
@@ -584,19 +585,25 @@ fn fetched(url: &str) -> Option<image::DynamicImage> {
     crate::workshop::fetch_picture(url).and_then(|b| image::load_from_memory(&b).ok())
 }
 
-/// The package's archive, when it is not installed and not too large.
-fn archive(spec: &Spec) -> Option<massif_assets::zip::Archive> {
+/// The package's archive, when it is not installed and not too large: the
+/// file the index names and no other, as an install checks it.
+fn archive(spec: &Spec) -> Option<Vec<u8>> {
     let url = spec.art.archive.as_deref().filter(|_| spec.art.archive_size <= MAX_ARCHIVE)?;
-    let bytes = massif_packages::fetch::fetch(url, MAX_ARCHIVE, &mut |_| {}).ok()?;
-    massif_assets::zip::Archive::from_bytes(bytes).ok()
+    let bytes = massif_packages::fetch::fetch(url, spec.art.archive_size, &mut |_| {}).ok()?;
+    if bytes.len() as u64 != spec.art.archive_size || !massif_packages::sha256_hex(&bytes).eq_ignore_ascii_case(&spec.art.archive_sha256) {
+        log::warn!("the cover of {}: its archive is not what the index says", spec.key);
+        return None;
+    }
+    Some(bytes)
 }
 
-/// The files of the archive under `folder` (`""`: anywhere) with one of
-/// `exts`, sorted, read.
-fn archive_files(a: &massif_assets::zip::Archive, exts: &[&str]) -> Vec<(String, Vec<u8>)> {
-    let mut names: Vec<String> = a.names().filter(|n| n.rsplit('.').next().is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))).map(str::to_owned).collect();
-    names.sort();
-    names.into_iter().filter_map(|n| a.read(&n).and_then(Result::ok).map(|b| (n, b))).collect()
+/// The files of the archive with one of `exts`, sorted, read: those within
+/// what a package may hold.
+fn archive_files(archive: &[u8], exts: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let Ok(zip) = massif_core::zip::Reader::new(archive, massif_core::package::ZIP_LIMITS) else { return Vec::new() };
+    let mut names: Vec<&str> = zip.names().filter(|n| n.rsplit('.').next().is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))).collect();
+    names.sort_unstable();
+    names.into_iter().filter_map(|n| zip.read(n).ok().flatten().map(|b| (n.to_owned(), b))).collect()
 }
 
 /// The brush a brush pack's cover shows: the one picked, its first, the
@@ -1383,6 +1390,34 @@ mod tests {
         // At the design's size, the design's numbers.
         let l = Layout::of(DESIGN);
         assert_eq!((l.pad, l.top, l.title_size, l.chip_height), (96.0, 112.0, 68.0, 53.0));
+    }
+
+    /// A cover is drawn from the archive the index names, and no other: one
+    /// changed since (another SHA-256 or size), or that inflates past what
+    /// a package may hold, is not read.
+    #[test]
+    fn a_cover_reads_only_the_archive_of_the_index() {
+        let dir = std::env::temp_dir().join(format!("massif-cover-archive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let palettes = |name: &str, files: &[(&str, &[u8])], sha256: Option<String>, off: u64| {
+            let mut z = massif_core::zip::Writer::default();
+            files.iter().for_each(|(n, b)| z.add(n, b));
+            let bytes = z.finish();
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let mut s = spec(Kind::GraphTemplate);
+            s.art = Source { archive: Some(path.to_string_lossy().into_owned()), archive_size: bytes.len() as u64 + off, archive_sha256: sha256.unwrap_or_else(|| massif_packages::sha256_hex(&bytes)), ..Source::default() };
+            prepare(&s, None).palettes.len()
+        };
+        let red: (&str, &[u8]) = ("palettes/red.json", br##"{"color": "#ff0000"}"##);
+        assert_eq!(palettes("good.zip", &[red], None, 0), 1);
+        assert_eq!(palettes("changed.zip", &[red], Some("0".repeat(64)), 0), 0, "not the file of the index");
+        assert_eq!(palettes("larger.zip", &[red], None, 1), 0, "not the size of the index");
+        // Whitespace that inflates past the largest file of a package.
+        let mut large = vec![b' '; massif_core::package::MAX_FILE_BYTES as usize + 1];
+        large.extend_from_slice(red.1);
+        assert_eq!(palettes("bomb.zip", &[("palettes/large.json", &large), red], None, 0), 1, "the file past the limit left out");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
