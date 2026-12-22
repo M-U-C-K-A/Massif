@@ -78,6 +78,11 @@ enum FrameData {
     Image(u32, u32, Vec<u8>),
 }
 
+/// Frames of an animation drawn and not written yet, at most: past them
+/// the next is not drawn, and the interface goes on, until the writer has
+/// caught up.
+const FRAMES_WAITING: u32 = 3;
+
 /// An animation being drawn along the Timeline's camera path, a still a
 /// frame, each written (MP4 or PNG images) on a thread of its own.
 struct Movie {
@@ -93,7 +98,7 @@ struct Movie {
     style: u32,
     light: Light,
     time: Time,
-    tx: Option<std::sync::mpsc::SyncSender<(u32, FrameData)>>,
+    tx: Option<std::sync::mpsc::Sender<(u32, FrameData)>>,
     written: Arc<std::sync::atomic::AtomicU32>,
     result: Receiver<Result<String, String>>,
     /// Closed before its last frame, as its map was left (`true`) or the
@@ -115,6 +120,12 @@ impl Movie {
         light.time = t;
         let camera = Orbit::between(pose.eye, pose.target).camera(pose.fov.clamp(10.0, 100.0));
         Some(Still { path: PathBuf::new(), size: self.size, samples: self.samples, camera, light, denoise: self.denoise, style: self.style, row: 0, started: Instant::now() }.ready())
+    }
+
+    /// Whether the writer has room for another frame: at most
+    /// [`FRAMES_WAITING`] wait for it, each as large as the image.
+    fn room(&self) -> bool {
+        self.frame - self.first < self.written.load(std::sync::atomic::Ordering::Relaxed) + FRAMES_WAITING
     }
 
     /// Frames drawn and written so far, of those to draw this time.
@@ -278,6 +289,9 @@ struct Playback {
 }
 
 pub struct RenderSide {
+    /// The writer of the animations waits while this is set (tests).
+    #[cfg(test)]
+    pub hold_writer: Arc<std::sync::atomic::AtomicBool>,
     scene: Option<Scene>,
     /// The scene around where the camera went, built in the background
     /// while the one shown stays: it takes its place once whole.
@@ -382,6 +396,8 @@ impl Default for RenderSide {
         let time = Time::default();
         light.set_time(time.hour, time.day, time.latitude, time.north);
         Self {
+            #[cfg(test)]
+            hold_writer: Default::default(),
             scene: None,
             next_scene: None,
             scenes_made: 0,
@@ -659,6 +675,13 @@ impl RenderSide {
         (self.movie.is_some(), self.movie_saved.as_ref())
     }
 
+    /// The frames of the animation under way given to its writer, and those
+    /// written (tests).
+    #[cfg(test)]
+    pub fn movie_frames(&self) -> (u32, u32) {
+        self.movie.as_ref().map_or((0, 0), |m| (m.frame - m.first, m.progress().0))
+    }
+
     /// Where a still of `size` is saved: under a free name in the folder
     /// chosen, else where the save dialog says (none if cancelled), in the
     /// format chosen.
@@ -864,6 +887,26 @@ impl RenderSide {
         self.preview.as_ref().is_some_and(|p| p.0.pending() > 0 || p.0.building())
     }
 
+    /// The Preview no longer shown stops building, and after a while gives
+    /// back its memory, as the other 3D views do.
+    pub fn rest_if_hidden(&mut self, ctx: &egui::Context) {
+        if let Some(p) = &mut self.preview {
+            p.0.rest_if_hidden(ctx);
+        }
+    }
+
+    /// What the Preview holds on the graphics card, in bytes (tests).
+    #[cfg(test)]
+    pub fn preview_bytes(&self) -> u64 {
+        self.preview.as_ref().map_or(0, |p| p.0.gpu_bytes())
+    }
+
+    /// The row the still being drawn is at (tests).
+    #[cfg(test)]
+    pub fn still_row(&self) -> Option<u32> {
+        self.still.as_ref().map(|s| s.row)
+    }
+
     /// The tiles edited reach the Preview too.
     fn invalidate_preview(&mut self, tiles: &[TilePos]) {
         if let Some(p) = &mut self.preview {
@@ -998,6 +1041,9 @@ impl RenderSide {
             ui.ctx().request_repaint();
             if next.builder.is_none() {
                 self.scene = self.next_scene.take();
+                if let Some(still) = &mut self.still {
+                    still.row = 0;
+                }
                 self.last = None;
                 self.texture_size = [0; 2];
             }
@@ -1262,7 +1308,21 @@ impl RenderSide {
             // A band once the last is done, so that the graphics card never
             // runs frames behind the interface (a 4K band can take longer
             // than a frame).
-            if ready && !scene.renderer.busy() {
+            // The scene still built (opened just before, or the map edited
+            // since): the image waits for all of it, and starts then.
+            let building = scene.builder.is_some();
+            if building {
+                if still.row > 0 || scene.renderer.samples > 0 {
+                    scene.renderer.restart();
+                }
+                still.row = 0;
+                still.started = Instant::now();
+            }
+            let whole = scene.renderer.samples >= still.samples;
+            // An animation's writer behind by too many frames: the next
+            // is kept until it has caught up.
+            let room = self.movie.as_ref().is_none_or(Movie::room);
+            if ready && !building && !whole && !scene.renderer.busy() {
                 if let Some(cmd) = scene.renderer.render_rows(&still.camera, &still.light, still.row, (still.row + rows).min(h)) {
                     scene.renderer.submit(cmd);
                 }
@@ -1272,8 +1332,13 @@ impl RenderSide {
                     scene.renderer.sample_done();
                 }
             }
-            ui.ctx().request_repaint();
-            if ready && scene.renderer.samples >= still.samples {
+            let whole = ready && !building && scene.renderer.samples >= still.samples;
+            if whole && !room {
+                ui.ctx().request_repaint_after(Duration::from_millis(20));
+            } else {
+                ui.ctx().request_repaint();
+            }
+            if whole && room {
                 // Done: read it back, and write it away from the frames.
                 let still = self.still.take().expect("drawn above");
                 // Denoised as Blender's renders are (Open Image Denoise, on
@@ -1479,7 +1544,11 @@ impl RenderSide {
                     });
                     self.movie = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.movie = None,
+                // Its writer is gone: its frame is no image of its own.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.movie = None;
+                    self.still = None;
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(100)),
             }
         }
@@ -2214,10 +2283,12 @@ impl RenderSide {
             self.movie_saved = Some(Ok(name));
             return;
         }
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(u32, FrameData)>(2);
+        let (tx, rx) = std::sync::mpsc::channel::<(u32, FrameData)>();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let written = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let count = written.clone();
+        #[cfg(test)]
+        let hold = self.hold_writer.clone();
         let started = Instant::now();
         std::thread::Builder::new()
             .name("massif animation writer".into())
@@ -2225,6 +2296,15 @@ impl RenderSide {
                 let mut sink = sink;
                 let mut failed = None;
                 for (index, data) in rx {
+                    // (A writer that takes its time, for the tests; not for
+                    // ever.)
+                    #[cfg(test)]
+                    for _ in 0..3000 {
+                        if !hold.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     let (w, h, rgba) = match data {
                         FrameData::Image(w, h, rgba) => (w, h, rgba),
                         FrameData::Samples(mut s) => {

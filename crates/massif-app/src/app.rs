@@ -9440,6 +9440,7 @@ impl MassifApp {
         for v in &mut self.extra3d {
             v.rest_if_hidden(&ctx);
         }
+        self.render_side.rest_if_hidden(&ctx);
         let open = self.dialog.is_some();
         if open != self.dialog_was_open {
             crate::sounds::play(if open { Cue::Open } else { Cue::Close });
@@ -13613,6 +13614,114 @@ mod tests {
             assert_eq!(image::open(&path).is_ok(), saved, "{:?}", form.said);
         }
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The Render's Preview, out of sight, gives its memory back as the
+    /// other 3D views do.
+    #[test]
+    fn the_render_s_preview_out_of_sight_gives_its_memory_back() {
+        use crate::layout::Side;
+        let mut h = harness_sized(ThemeChoice::Light, 1.0, 1);
+        h.run_steps(3);
+        h.state_mut().doc.world.meta.render_traced = false;
+        h.state_mut().layout.show_side(Side::Render);
+        let started = std::time::Instant::now();
+        while (h.state().render_side.preview_bytes() == 0 || h.state().render_side.preview_building()) && started.elapsed().as_secs() < 120 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(h.state().render_side.preview_bytes() > 0, "the Preview was shown");
+        h.state_mut().layout.show_side(Side::World);
+        // Over twenty seconds of the interface's own time.
+        let now = |h: &egui_kittest::Harness<'static, MassifApp>| h.ctx.input(|i| i.time);
+        let hidden = now(&h);
+        for _ in 0..5000 {
+            if now(&h) - hidden > 22.0 {
+                break;
+            }
+            h.step();
+        }
+        h.run_steps(2);
+        assert_eq!(h.state().render_side.preview_bytes(), 0, "after {} s", now(&h) - hidden);
+    }
+
+    /// An image asked for while the map is built, or edited as it is drawn,
+    /// waits for the whole map and starts then. The writer of an animation
+    /// behind, the interface goes on, at most three frames waiting for it.
+    #[test]
+    fn stills_wait_for_the_map_and_frames_for_their_writer() {
+        use crate::layout::Side;
+        let step = |h: &mut egui_kittest::Harness<'static, MassifApp>| {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        let mut h = harness_sized(ThemeChoice::Light, 1.0, 2);
+        h.run_steps(3);
+        h.state_mut().doc.world.meta.render_traced = true;
+        h.state_mut().layout.show_side(Side::Render);
+        h.run_steps(3);
+        let started = std::time::Instant::now();
+        while h.state().render_side.building() && started.elapsed().as_secs() < 120 {
+            step(&mut h);
+        }
+        h.run_steps(4);
+        let dir = std::env::temp_dir().join(format!("massif-render-waits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // An image that would take minutes, and tiles edited in the middle
+        // of a pass over its rows.
+        h.state_mut().render_side.save_still(dir.join("still.png"), [1920, 1080], 100_000);
+        let tiles: Vec<massif_core::TilePos> = h.state().doc.world.dims[0].ground().positions().collect();
+        let mut waited = 0;
+        let started = std::time::Instant::now();
+        while waited < 3 && started.elapsed().as_secs() < 120 {
+            if h.state().render_side.still_row().is_some_and(|r| r > 0) && !h.state().render_side.building() {
+                h.state_mut().render_side.invalidate(&tiles);
+            }
+            step(&mut h);
+            if h.state().render_side.building() {
+                assert_eq!(h.state().render_side.still_row(), Some(0), "drawn from half the map");
+                waited += 1;
+            }
+        }
+        assert!(waited > 0, "the map was never seen building");
+        let app = h.state_mut();
+        app.render_side = Default::default();
+        app.doc.world.meta.render_traced = true;
+        h.run_steps(3);
+        let started = std::time::Instant::now();
+        while h.state().render_side.building() && started.elapsed().as_secs() < 120 {
+            step(&mut h);
+        }
+        h.run_steps(4);
+
+        let hold = h.state().render_side.hold_writer.clone();
+        hold.store(true, std::sync::atomic::Ordering::SeqCst);
+        let pose = h.state().render_side.pose_now().unwrap();
+        let mut anim = massif_core::animation::Animation { fps: 12, duration: 0.5, ..Default::default() };
+        anim.set(0.0, pose);
+        anim.set(0.5, pose);
+        let frames = anim.frames();
+        assert!(frames > 4);
+        h.state_mut().render_side.render_movie(anim, dir.clone(), true, [160, 96], 1);
+        let started = std::time::Instant::now();
+        while h.state().render_side.movie_frames().0 < 3 && started.elapsed().as_secs() < 120 {
+            step(&mut h);
+        }
+        for _ in 0..60 {
+            step(&mut h);
+        }
+        assert_eq!(h.state().render_side.movie_frames(), (3, 0), "three frames wait, and the interface went on");
+        hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        while h.state().render_side.movie_state().0 && started.elapsed().as_secs() < 120 {
+            step(&mut h);
+        }
+        assert!(matches!(h.state().render_side.movie_state(), (false, Some(Ok(_)))), "{:?}", h.state().render_side.movie_state());
+        for k in 0..frames {
+            assert!(crate::video::png_path(&dir, "frames", k).exists(), "frame {k}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An image or an animation being drawn stops when another map is
