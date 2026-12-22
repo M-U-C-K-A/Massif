@@ -16,6 +16,7 @@
 //! samples themselves are the ones [`Renderer::render`] adds, bit for bit.
 
 use crate::gpu::{DENOISE_STRIDE, Params, RESOLVE, denoise_dispatch, denoise_schedule, denoise_words, seed};
+use crate::look::Drawing;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -33,6 +34,9 @@ const AHEAD: usize = 2;
 /// them. When another app keeps the graphics card, each takes longer
 /// whatever its size, and making them ever smaller would not help.
 const MOST_BANDS: u32 = 64;
+/// The costs of a look's lines, among the rows' (after whole samples' and
+/// coarse ones').
+const INK: usize = 2;
 /// Workgroups are 8 pixels high: a band is of whole ones, or two would write
 /// the same rows.
 const GROUP: u32 = 8;
@@ -79,6 +83,16 @@ pub(crate) struct Run {
     pub redraw: bool,
     pub lease: Instant,
     pub at: At,
+    /// Drawn in a look of its own, not traced.
+    pub look: Option<LookRun>,
+}
+
+/// The look an image is drawn in, and the scene's state its map of the
+/// ground is made from.
+#[derive(Clone)]
+pub(crate) struct LookRun {
+    pub drawing: Drawing,
+    pub scene: u64,
 }
 
 /// What of a sample is next.
@@ -89,6 +103,12 @@ pub(crate) enum At {
     /// The image, from this pass of the denoiser on: of the sample just
     /// drawn, or of those there were (`false`).
     Filter(u32, bool),
+    /// A look's: a job of the map of the ground, before a sample; the lines,
+    /// from this row on, once all rows are seen; the image shown (`true`: with
+    /// the sample just drawn).
+    Ground(u32),
+    Ink(u32),
+    Show(bool),
 }
 
 impl Run {
@@ -98,7 +118,7 @@ impl Run {
 
     /// The rows a workgroup covers.
     fn unit(&self) -> u32 {
-        GROUP << self.coarse as u32
+        GROUP << self.params.info[3]
     }
 
     /// Samples the image is the mean of, once the one being drawn is in.
@@ -281,9 +301,9 @@ impl Drop for Live {
 
 /// A job sent to the graphics card.
 struct Sent {
-    /// What it has: the workgroups' rows from the first (of a coarse sample
-    /// or not), or passes of the denoiser.
-    rows: Option<(u32, bool)>,
+    /// What it has: the workgroups' rows from the first, and which of the
+    /// costs are theirs, or passes of the denoiser (0: something else).
+    rows: Option<(u32, usize)>,
     n: u32,
     since: Instant,
     done: Arc<AtomicBool>,
@@ -295,9 +315,9 @@ impl Shared {
     }
 
     fn work(&self) {
-        // The rows' costs, of whole samples and of coarse ones; those of a
-        // pass of the denoiser.
-        let mut costs = [Costs::default(), Costs::default()];
+        // The rows' costs, of whole samples, of coarse ones and of a look's
+        // lines; those of a pass of the denoiser.
+        let mut costs = [Costs::default(), Costs::default(), Costs::default()];
         let mut pass_ms = 0.0f32;
         let mut sent: VecDeque<Sent> = VecDeque::new();
         let mut last = Instant::now();
@@ -331,19 +351,21 @@ impl Shared {
                 state.longest = state.longest.max(ms);
             }
             match job.rows {
-                Some((from, coarse)) => costs[coarse as usize].measured(from, job.n, ms),
+                Some((from, of)) => costs[of].measured(from, job.n, ms),
+                None if job.n == 0 => {}
                 None => pass_ms = settle(pass_ms, ms / job.n.max(1) as f32),
             }
         }
     }
 
     /// Send the next job of `run`.
-    fn send(&self, run: &mut Run, costs: &mut [Costs; 2], pass_ms: f32) -> Sent {
+    fn send(&self, run: &mut Run, costs: &mut [Costs; 3], pass_ms: f32) -> Sent {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render band") });
         let [w, h, ..] = run.params.size;
         let (n, next, adds, draws);
         let at = match run.at {
             // Nothing to add: the image alone.
+            At::Row(0) if run.samples >= run.wants.until && run.look.is_some() => At::Show(false),
             At::Row(0) if run.samples >= run.wants.until => At::Filter(0, false),
             at => at,
         };
@@ -354,13 +376,15 @@ impl Shared {
                 let known = &mut costs[run.coarse as usize];
                 let band = known.plan(y / unit, all, run.samples > 0);
                 run.params.lens[3] = y as f32;
-                run.params.history[2] = y >> run.coarse as u32;
+                run.params.history[2] = y >> run.params.info[3];
                 run.params.size[2] = seed(run.frame);
                 run.params.size[3] = run.samples;
                 // (The image is drawn from the samples, once whole.)
                 run.params.flags[0] = 1;
                 self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&run.params));
-                {
+                if let Some(look) = &run.look {
+                    look.drawing.encode_look(&mut encoder, &run.trace, band * unit);
+                } else {
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render trace"), timestamp_writes: None });
                     pass.set_pipeline(&self.trace);
                     pass.set_bind_group(0, &run.trace, &[]);
@@ -370,6 +394,8 @@ impl Shared {
                 n = band;
                 if end < h {
                     (next, adds, draws) = (At::Row(end), false, false);
+                } else if run.look.is_some() {
+                    (next, adds, draws) = (At::Ink(0), false, false);
                 } else {
                     let finish = run.finish(run.samples + 1);
                     if finish == Finish::Plain {
@@ -405,6 +431,26 @@ impl Shared {
                     (adds, draws) = (end && of_new, end);
                 }
             }
+            At::Ground(k) => {
+                let look = run.look.as_ref().expect("a look's");
+                run.params.lens[3] = look.drawing.ground_job(k).unwrap_or(0) as f32;
+                self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&run.params));
+                let last = look.drawing.encode_ground(&mut encoder, &run.trace, k, look.scene);
+                (n, next, adds, draws) = (0, if last { At::Row(0) } else { At::Ground(k + 1) }, false, false);
+            }
+            At::Ink(y) => {
+                let look = run.look.as_ref().expect("a look's");
+                let band = costs[INK].plan(y / GROUP, h.div_ceil(GROUP), true);
+                run.params.lens[3] = y as f32;
+                self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&run.params));
+                look.drawing.encode_ink(&mut encoder, &run.trace, band * GROUP);
+                let end = y + band * GROUP;
+                (n, next, adds, draws) = (band, if end < h { At::Ink(end) } else { At::Show(true) }, false, false);
+            }
+            At::Show(of_new) => {
+                run.look.as_ref().expect("a look's").drawing.encode_show(&mut encoder, &run.trace);
+                (n, next, adds, draws) = (0, At::Row(0), of_new, true);
+            }
         }
         let done = Arc::new(AtomicBool::new(false));
         self.queue.submit([encoder.finish()]);
@@ -427,8 +473,9 @@ impl Shared {
             (run.params, run.samples) = (params, 0);
         }
         let rows = match at {
-            At::Row(y) => Some((y / run.unit(), run.coarse)),
-            At::Filter(..) => None,
+            At::Row(y) => Some((y / run.unit(), run.coarse as usize)),
+            At::Ink(y) => Some((y / GROUP, INK)),
+            _ => None,
         };
         Sent { rows, n, since: Instant::now(), done }
     }

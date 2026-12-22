@@ -138,20 +138,40 @@ struct Material {
     turns: u16,
     /// Natural ground, its top shaded in wide patches (`ground.wgsl`).
     natural: bool,
+    /// For the drawn looks (`look.wgsl`), with or without the game's
+    /// textures: ground whose contours they draw, and leaves.
+    land: bool,
+    leaf: bool,
+    plant: bool,
+    glass: bool,
     /// The blocks around a shaped block its model reaches into (see
     /// [`reach_bit`]), and those around one whose models reach into it.
     reach: u32,
     ghosts: u32,
 }
 
+/// Whether the block is a low plant: grass, a flower, a crop.
+fn grows_low(short: &str) -> bool {
+    matches!(short, "short_grass" | "grass" | "tall_grass" | "fern" | "large_fern" | "dead_bush" | "bush" | "firefly_bush" | "short_dry_grass" | "tall_dry_grass" | "wheat" | "carrots" | "potatoes" | "beetroots" | "sugar_cane" | "sweet_berry_bush" | "dandelion" | "poppy" | "allium" | "azure_bluet" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "blue_orchid" | "sunflower" | "lilac" | "rose_bush" | "peony" | "torchflower" | "wildflowers" | "pink_petals" | "leaf_litter") || short.ends_with("_tulip") || short.ends_with("_sapling")
+}
+
+/// Whether the block is the land's own, not what is built on it.
+fn lies_as_ground(short: &str) -> bool {
+    matches!(
+        short,
+        "grass_block" | "dirt" | "coarse_dirt" | "rooted_dirt" | "podzol" | "mycelium" | "sand" | "red_sand" | "gravel" | "moss_block" | "snow_block" | "snow" | "powder_snow" | "mud" | "clay" | "dirt_path" | "farmland"
+            | "stone" | "andesite" | "diorite" | "granite" | "tuff" | "deepslate" | "calcite" | "dripstone_block" | "packed_ice" | "blue_ice" | "netherrack" | "crimson_nylium" | "warped_nylium" | "soul_sand" | "soul_soil" | "basalt" | "end_stone"
+    )
+}
+
 impl Material {
     fn gpu(&self) -> GpuMaterial {
         let flags = self.class as u32 | (self.axis as u32) << 3 | ((self.light > 0) as u32) << 5;
         let rgb = |c: [u8; 3]| c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16;
-        [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.turns as u32) << 16, self.ghosts]
+        [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.land as u32) << 2 | (self.leaf as u32) << 3 | (self.plant as u32) << 4 | (self.glass as u32) << 5 | (self.turns as u32) << 16, self.ghosts]
     }
 
-    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, reach: 0, ghosts: 0 };
+    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, land: false, leaf: false, plant: false, glass: false, reach: 0, ghosts: 0 };
 
     /// A light without a block to draw yet (a torch, a lantern: their
     /// models come with milestone 3).
@@ -490,6 +510,10 @@ impl Materials {
         if !matches!(m.class, Class::Water | Class::Lava) {
             let short = name.rsplit(':').next().unwrap_or(name);
             (m.roughness, m.metal) = surface(short);
+            m.land = lies_as_ground(short);
+            m.leaf = short.contains("leaves");
+            m.plant = grows_low(short);
+            m.glass = short.contains("glass");
         }
         m
     }
@@ -1034,6 +1058,24 @@ mod tests {
         assert_eq!(list[stone as usize][10] & 2, 0, "planks are not");
     }
     use super::*;
+
+    /// What the drawn looks tell apart (bits 2 to 5): the land, leaves,
+    /// low plants and glass. Plants are nothing without the game's models:
+    /// their names are asked, and their bit where the game is installed.
+    #[test]
+    fn what_a_block_is_to_a_drawn_look() {
+        let kinds = |m: &Materials, names: &[&str]| -> Vec<u32> {
+            let ids: Vec<_> = names.iter().map(|n| m.id(&format!("minecraft:{n}"), &[])).collect();
+            let (_, list, _, _) = m.snapshot();
+            ids.iter().map(|&id| list[id as usize][10] >> 2 & 15).collect()
+        };
+        assert_eq!(kinds(&Materials::new(None, 64), &["grass_block", "oak_leaves", "yellow_stained_glass", "oak_planks"]), [1, 2, 8, 0]);
+        assert!(["short_grass", "wheat", "red_tulip"].into_iter().all(grows_low));
+        assert!(!["grass_block", "oak_leaves", "glass", "oak_planks"].into_iter().any(grows_low));
+        let Some(jar) = massif_assets::find_jars().into_iter().next() else { return };
+        let game = Materials::new(Some(Arc::new(massif_assets::load(&jar.path, &jar.version).unwrap())), 64);
+        assert_eq!(kinds(&game, &["wheat", "red_tulip", "glass_pane"]), [4, 4, 8]);
+    }
 
     #[test]
     fn states_resolve_once_and_air_is_nothing() {

@@ -4011,25 +4011,25 @@ area draws the viewport at a time; a second one says where it is.
   is solid, so that woods seen from afar settle smooth instead of
   flickering in a pattern of pixels.
 - **Style** (first in Render Output): **Natural** (the light as traced),
-  **Dramatic** or **Hand-painted**. Dramatic grades the image: a steeper
-  curve (deeper shadows, brighter lights), warm light and cool deep shade,
-  a little more colour and a light vignette. Hand-painted paints it:
-  patches of flat colour laid along the image's own flow by an anisotropic
-  Kuwahara filter (after Kyprianidis, Kang and Döllner, worked out in the
-  image made some 540 rows high, its edges then taken back to the image's
-  own), the light in a few soft bands, warm where it is lit and cool in
-  the shade, the deepest shadows lifted to a coloured dark; then brush
-  strokes cover it, one to a cell of a grid fixed to the screen, each laid
-  along the flow in the colour of the paint where it starts, with
-  bristles and ragged ends, and kept off what is of another colour, so
-  that the shapes stay sharp; dark outlines are painted here and there, on
-  a canvas's grain. The strokes are fixed to the screen and made from the
-  image alone: a still view never flickers, and an animation's frames keep
-  their strokes where nothing moves. It takes some 25 ms at 1920 × 1080.
-  The view is painted again as its samples come (at most four times a
-  second while they add up); the stills and the animations saved are in
-  the style too, the patches and the strokes as large against the image's
-  height as in the view. An OpenEXR keeps the light as traced.
+  **Comic** or **Neon**. Comic and Neon are not made from the traced
+  image: the graphics card draws them from the map itself, its blocks,
+  their textures and what lies in the shadow, so that their lines follow
+  the real shapes. Comic is a print: each colour of the game in four flat
+  inks, the shade hatched, outlines of ink wider and thinner along the
+  way, contour lines over the hills (one in a few bright yellow), strands
+  and foam where water falls, a sky of wavy bands with a large sun where
+  the sun is and cut-out clouds, more of them with Cloud cover. Low
+  plants take the colours of the ground they grow on, and windows light
+  up when the sun is low. Neon is a cosmic night at any hour: ultramarine
+  ground with patches of magenta, water veined with light, bright edges,
+  a nebula and stars over it, and a wide glow; windows are lit, and the
+  glowing blocks light what is around them, as strong as Render Output's
+  **Glow** says. Both follow the camera and the sun's direction; the
+  exposure, the Color Management and the haze are left aside, and so are
+  the denoiser and the samples past 32, which only smooth the edges. What
+  they draw is fixed to the map and to the sky, and alike at any size.
+  The view, the stills and the animations are in the style; an OpenEXR
+  keeps the light as traced.
 - **Grass** (after Style in Render Output): as the game's **Blocks**, or as
   **Blades** of grass: over every grass block (not snowy), in the place of
   the short grass and the ferns, a meadow of thin blades made up as the

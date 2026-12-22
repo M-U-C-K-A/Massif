@@ -13271,15 +13271,18 @@ mod tests {
     }
 
     /// The Render side in each style: the view shows the renderer's image
-    /// made again in it, and a still is saved in it (MASSIF_SNAPSHOT_DIR
-    /// keeps the window in each style and the stills).
+    /// in it, and a still is saved in it (MASSIF_SNAPSHOT_DIR keeps the
+    /// window in each style and the stills). A style that is gone, as
+    /// Dramatic (1) and Hand-painted (2), is Natural.
     #[test]
     fn the_render_side_shows_and_saves_its_styles() {
         use crate::layout::Side;
         use egui_kittest::kittest::Queryable;
-        use massif_render::style::{NATURAL, PAINTED, STYLES};
+        use massif_render::style::{COMIC, NATURAL, NEON, STYLES};
         let mut h = harness_sized(ThemeChoice::Light, 1.0, 4);
         h.run_steps(4);
+        // (Rendered, not Preview, which draws no samples.)
+        h.state_mut().doc.world.meta.render_traced = true;
         h.get_by_label_contains(&theme::with_icon(Icon::Aperture, "Render")).click();
         h.run_steps(2);
         assert_eq!(h.state().layout.side(), Side::Render);
@@ -13290,13 +13293,22 @@ mod tests {
         settle_render(&mut h);
         let dir = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from);
         let image = h.state().render_side.image().unwrap();
-        for (k, name) in STYLES.iter().enumerate() {
-            h.state_mut().render_side.set_style(k as u32);
+        for (style, name) in STYLES.into_iter().chain([(1, "gone 1"), (2, "gone 2")]) {
+            let look = if massif_render::style::drawn(style) { style } else { 0 };
+            h.state_mut().render_side.set_style(style);
             h.run_steps(3);
-            if k as u32 != NATURAL {
-                let styled = h.state().render_side.styled_image().unwrap();
-                assert_eq!((styled.0, styled.1), (image.0, image.1), "{name}: the view's size");
-                let changed = styled.2.chunks(4).zip(image.2.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8)).count();
+            // (A few samples in; the image before stays up while the passes of
+            // Comic and Neon are made.)
+            let started = std::time::Instant::now();
+            let there = |h: &egui_kittest::Harness<'_, MassifApp>| h.state().render_side.look() == look && h.state().render_side.samples() >= 4;
+            while !there(&h) && started.elapsed().as_secs() < 300 {
+                h.step();
+            }
+            assert!(there(&h), "{name} was not drawn in time");
+            if look != 0 {
+                let shown = h.state().render_side.image().unwrap();
+                assert_eq!((shown.0, shown.1), (image.0, image.1), "{name}: the view's size");
+                let changed = shown.2.chunks(4).zip(image.2.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8)).count();
                 eprintln!("render style {name}: {:.0} % of the view's pixels changed", changed as f64 * 100.0 / (image.0 * image.1) as f64);
                 assert!(changed * 5 > (image.0 * image.1) as usize, "{name} shows the image in its style");
             }
@@ -13307,7 +13319,7 @@ mod tests {
         // A still in the style shown, and one as traced.
         let out = dir.clone().unwrap_or_else(std::env::temp_dir);
         let mut stills = Vec::new();
-        for style in [PAINTED, NATURAL] {
+        for style in [NEON, NATURAL, COMIC] {
             h.state_mut().render_side.set_style(style);
             let path = out.join(format!("render-style-still-{style}.png"));
             let _ = std::fs::remove_file(&path);
@@ -13320,8 +13332,10 @@ mod tests {
             stills.push(image::open(&path).unwrap().to_rgba8());
         }
         assert_eq!(stills[0].dimensions(), (480, 270));
-        let changed = stills[0].pixels().zip(stills[1].pixels()).filter(|(a, b)| a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 8)).count();
-        assert!(changed * 5 > 480 * 270, "the still saved in the style: {changed} pixels changed");
+        for styled in [&stills[0], &stills[2]] {
+            let changed = styled.pixels().zip(stills[1].pixels()).filter(|(a, b)| a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 8)).count();
+            assert!(changed * 5 > 480 * 270, "the still saved in the style: {changed} pixels changed");
+        }
     }
 
     /// A still being drawn fills the view as its samples come, even when the

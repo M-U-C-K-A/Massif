@@ -150,7 +150,7 @@ fn what_a_sample_costs() {
 }
 
 /// Ask for samples as the view does, frame after frame, until `until`.
-fn settle(r: &mut Renderer, camera: &Camera, light: &Light, until: u32) {
+pub(crate) fn settle(r: &mut Renderer, camera: &Camera, light: &Light, until: u32) {
     let started = Instant::now();
     loop {
         r.follow();

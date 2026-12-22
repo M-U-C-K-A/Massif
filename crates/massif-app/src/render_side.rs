@@ -30,9 +30,6 @@ const UPLOAD_BUDGET: Duration = Duration::from_millis(6);
 const STILL_AFTER: f64 = 0.2;
 /// Samples a pixel the image stops at.
 const MOST_SAMPLES: u32 = 2048;
-/// How often the view's image is made again in its style while samples
-/// add up (see `massif_render::style`).
-const STYLE_EVERY: Duration = Duration::from_millis(250);
 
 /// The sizes a still is saved at: the view's, or one of the usual ones.
 const STILL_SIZES: [(&str, Option<[u32; 2]>); 4] = [(tn!("The view's"), None), ("HD", Some([1920, 1080])), ("4K", Some([3840, 2160])), ("8K", Some([7680, 4320]))];
@@ -55,6 +52,23 @@ struct Still {
     style: u32,
     row: u32,
     started: Instant,
+}
+
+impl Still {
+    /// As its style draws it: Comic and Neon are the renderer's own images,
+    /// clean after a few samples; an EXR has the light as traced whatever
+    /// the style.
+    fn ready(mut self) -> Self {
+        if massif_render::style::drawn(self.style) {
+            if self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exr")) {
+                self.style = massif_render::style::NATURAL;
+            } else {
+                self.samples = self.samples.min(massif_render::LOOK_SAMPLES);
+                self.denoise = false;
+            }
+        }
+        self
+    }
 }
 
 /// What a frame of an animation gives its writer: the samples to denoise
@@ -100,7 +114,7 @@ impl Movie {
         apply_tracks(&self.anim, t, &mut light, &mut time);
         light.time = t;
         let camera = Orbit::between(pose.eye, pose.target).camera(pose.fov.clamp(10.0, 100.0));
-        Some(Still { path: PathBuf::new(), size: self.size, samples: self.samples, camera, light, denoise: self.denoise, style: self.style, row: 0, started: Instant::now() })
+        Some(Still { path: PathBuf::new(), size: self.size, samples: self.samples, camera, light, denoise: self.denoise, style: self.style, row: 0, started: Instant::now() }.ready())
     }
 
     /// Frames drawn and written so far, of those to draw this time.
@@ -302,13 +316,6 @@ pub struct RenderSide {
     /// The style the image is given (see `massif_render::style`): the
     /// view's, the stills' and the animations' saved.
     style: u32,
-    /// The style's passes on the graphics card; the view's image in the
-    /// style (its texture and size); the renderer's count of drawings and
-    /// the style it was made from, and when.
-    stylizer: Option<massif_render::style::Stylizer>,
-    styled: Option<(wgpu::Texture, [u32; 2])>,
-    styled_from: Option<(u64, u32)>,
-    styled_at: Option<Instant>,
     /// Open Image Denoise on the view: the image it is working on (the
     /// renderer's round of samples), the round last seen, the samples last
     /// denoised, and whether its image is the one shown.
@@ -332,9 +339,8 @@ pub struct RenderSide {
     movie_saved: Option<Result<String, String>>,
     writing: Option<Receiver<Result<String, String>>>,
     saved: Option<Result<String, String>>,
-    /// The size the image's texture was shown at, and in which style.
+    /// The size the image's texture was shown at.
     texture_size: [u32; 2],
-    texture_style: u32,
     /// The size of the view, in pixels, when it was last drawn.
     view_px: [u32; 2],
     /// The area the view was drawn in, and in which pass: only one area
@@ -397,11 +403,6 @@ impl Default for RenderSide {
             still_exr: false,
             still_folder: None,
             style: massif_render::style::NATURAL,
-            stylizer: None,
-            styled: None,
-            styled_from: None,
-            styled_at: None,
-            texture_style: massif_render::style::NATURAL,
             intel: None,
             round: 0,
             intel_at: 0,
@@ -594,6 +595,12 @@ impl RenderSide {
         self.scene.as_ref().map_or(0, |s| s.renderer.samples)
     }
 
+    /// The drawn look the image is in, once its passes are made (tests).
+    #[cfg(test)]
+    pub fn look(&self) -> u32 {
+        self.scene.as_ref().map_or(0, |s| s.renderer.look())
+    }
+
     /// Forget the scene, the camera kept: it is built afresh (tests).
     #[cfg(test)]
     pub fn rebuild(&mut self) {
@@ -627,18 +634,11 @@ impl RenderSide {
         self.scene.as_ref().and_then(|s| s.renderer.surface(x, z)).unwrap_or(0.0)
     }
 
-    /// The view's image in its style, as shown (tests).
-    #[cfg(test)]
-    pub fn styled_image(&self) -> Option<(u32, u32, Vec<u8>)> {
-        let scene = self.scene.as_ref()?;
-        let (device, queue) = scene.renderer.gpu();
-        massif_render::gpu::read_texture(device, queue, &self.styled.as_ref()?.0)
-    }
-
-    /// Put the style on (tests, as the setting does).
+    /// Put the style on, Natural for one that is gone (tests, as the
+    /// setting does).
     #[cfg(test)]
     pub fn set_style(&mut self, style: u32) {
-        self.style = style;
+        self.style = massif_render::style::known(style);
     }
 
     /// Draw the map's animation now into `target`, without asking where
@@ -678,7 +678,7 @@ impl RenderSide {
     pub fn save_still(&mut self, path: PathBuf, size: [u32; 2], samples: u32) {
         let fov = self.fov;
         if let Some(orbit) = self.shot() {
-            self.still = Some(Still { path, size, samples, camera: orbit.camera(fov), light: self.light, denoise: self.still_denoise, style: self.style, row: 0, started: Instant::now() });
+            self.still = Some(Still { path, size, samples, camera: orbit.camera(fov), light: self.light, denoise: self.still_denoise, style: self.style, row: 0, started: Instant::now() }.ready());
         }
     }
 
@@ -915,7 +915,7 @@ impl RenderSide {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             if massif_render::shaders::changed() {
                 self.stop_drawing(false);
-                (self.scene, self.next_scene, self.stylizer) = (None, None, None);
+                (self.scene, self.next_scene) = (None, None);
             }
         }
         // A new map (or the game's textures read since): a new scene. What
@@ -1216,37 +1216,29 @@ impl RenderSide {
         self.view_px = [(view.width() * ppp).round().max(1.0) as u32, (view.height() * ppp).round().max(1.0) as u32];
         let wanted = self.still.as_ref().map_or(px, |s| s.size);
         scene.renderer.resize(wanted[0], wanted[1]);
-        // Shown in its style, but for a still being drawn (its bands as
-        // they come): the style's image, the size of the renderer's.
-        let style = if self.still.is_some() { massif_render::style::NATURAL } else { self.style };
-        let size = scene.renderer.size().unwrap_or(wanted);
-        if style != massif_render::style::NATURAL && self.styled.as_ref().is_none_or(|s| s.1 != size) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("massif render styled"),
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: massif_render::gpu::IMAGE_FORMAT,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            self.styled = Some((texture, size));
-            self.styled_from = None;
-            self.texture_size = [0; 2];
+        // Comic and Neon are drawn by the renderer itself, stills too; the
+        // light is shown as traced while their passes are made, and a still
+        // waits for them.
+        let look = self.still.as_ref().map_or(self.style, |s| s.style);
+        let ready = scene.renderer.set_look(look);
+        if !ready {
+            ui.ctx().request_repaint_after(Duration::from_millis(30));
         }
-        if size != self.texture_size || self.texture.is_none() || style != self.texture_style {
-            let styled = self.styled.as_ref().filter(|_| style != massif_render::style::NATURAL).map(|s| s.0.create_view(&wgpu::TextureViewDescriptor { usage: Some(wgpu::TextureUsages::TEXTURE_BINDING), ..Default::default() }));
-            let image = styled.as_ref().or(scene.renderer.view()).expect("made by resize");
+        let drawn = ready && massif_render::style::drawn(look);
+        let size = scene.renderer.size().unwrap_or(wanted);
+        if size != self.texture_size || self.texture.is_none() {
+            let image = scene.renderer.view().expect("made by resize");
             let mut egui_renderer = render_state.renderer.write();
             match self.texture {
                 Some(id) => egui_renderer.update_egui_texture_from_wgpu_texture(device, image, wgpu::FilterMode::Linear, id),
                 None => self.texture = Some(egui_renderer.register_native_texture(device, image, wgpu::FilterMode::Linear)),
             }
             self.texture_size = size;
-            self.texture_style = style;
         }
         let most = if theme::reduce_motion(ui.ctx()) { 64.min(self.most_samples) } else { self.most_samples };
+        // (No grain in them, and soon no edge left to smooth.)
+        let most = if drawn { most.min(massif_render::LOOK_SAMPLES) } else { most };
+        let denoise = self.denoise && !drawn;
         if let Some(still) = &mut self.still {
             // A band of rows a frame, every row a sample before the next.
             let [w, h] = still.size;
@@ -1267,7 +1259,7 @@ impl RenderSide {
             // A band once the last is done, so that the graphics card never
             // runs frames behind the interface (a 4K band can take longer
             // than a frame).
-            if !scene.renderer.busy() {
+            if ready && !scene.renderer.busy() {
                 if let Some(cmd) = scene.renderer.render_rows(&still.camera, &still.light, still.row, (still.row + rows).min(h)) {
                     scene.renderer.submit(cmd);
                 }
@@ -1278,7 +1270,7 @@ impl RenderSide {
                 }
             }
             ui.ctx().request_repaint();
-            if scene.renderer.samples >= still.samples {
+            if ready && scene.renderer.samples >= still.samples {
                 // Done: read it back, and write it away from the frames.
                 let still = self.still.take().expect("drawn above");
                 // Denoised as Blender's renders are (Open Image Denoise, on
@@ -1318,7 +1310,6 @@ impl RenderSide {
                 }
                 let (tx, rx) = std::sync::mpsc::channel();
                 let took = still.started.elapsed().as_secs_f64();
-                let stylizer = (still.style != massif_render::style::NATURAL).then(|| self.stylizer.get_or_insert_with(|| massif_render::style::Stylizer::new(device, queue)).clone());
                 std::thread::spawn(move || {
                     let name = still.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     if exr {
@@ -1344,10 +1335,6 @@ impl RenderSide {
                                 Some((s.width, s.height, s.tone.map(&s.color)))
                             }
                         },
-                        None => image,
-                    };
-                    let image = match stylizer {
-                        Some(s) => image.map(|(w, h, rgba)| (w, h, s.apply(&rgba, w, h, still.style))),
                         None => image,
                     };
                     let result = match image {
@@ -1393,7 +1380,7 @@ impl RenderSide {
                 self.intel = None;
                 self.intel_at = 0;
                 self.intel_shown = false;
-                self.soft_hold = std::mem::take(&mut self.soft_restart) && self.denoise;
+                self.soft_hold = std::mem::take(&mut self.soft_restart) && denoise;
                 scene.renderer.set_hold(self.soft_hold);
             }
             self.soft_restart = false;
@@ -1402,10 +1389,10 @@ impl RenderSide {
             // The graphics card's filter at once; Open Image Denoise (as
             // Blender's) as the samples settle, its image shown in place
             // of the filter's once it comes.
-            let toggled = scene.renderer.denoise != self.denoise;
-            scene.renderer.denoise = self.denoise;
+            let toggled = scene.renderer.denoise != denoise;
+            scene.renderer.denoise = denoise;
             let kept = self.intel_shown || self.soft_hold;
-            if (toggled && !self.denoise) || (building && kept) || (self.soft_hold && scene.renderer.samples >= CLEAN_AT) {
+            if (toggled && !denoise) || (building && kept) || (self.soft_hold && scene.renderer.samples >= CLEAN_AT) {
                 // (Denoised before the chunks came: they show from now on.)
                 scene.renderer.set_hold(false);
                 self.intel_shown = false;
@@ -1426,7 +1413,7 @@ impl RenderSide {
             // by while the last runs), and on the last sample; not while the
             // map is built (its image would hold the chunks coming back).
             let due = INTEL_AT.iter().find(|&&k| k > self.intel_at).is_some_and(|&k| n >= k) || n >= most;
-            let reads = self.denoise && !moving && !building && self.intel.is_none() && n != self.intel_at && n > 0 && due && massif_render::oidn::available();
+            let reads = denoise && !moving && !building && self.intel.is_none() && n != self.intel_at && n > 0 && due && massif_render::oidn::available();
             if reads
                 && scene.renderer.pause()
                 && let Some(reading) = scene.renderer.ask_samples()
@@ -1460,7 +1447,7 @@ impl RenderSide {
                 match rx.try_recv() {
                     Ok(result) => {
                         match result {
-                            Ok(rgba) if *round == scene.renderer.round && self.denoise => {
+                            Ok(rgba) if *round == scene.renderer.round && denoise => {
                                 scene.renderer.set_hold(true);
                                 scene.renderer.show(&rgba);
                                 self.intel_shown = true;
@@ -1473,33 +1460,6 @@ impl RenderSide {
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(30)),
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => self.intel = None,
-                }
-            }
-            // The view in its style, made again from the image when the
-            // renderer drew into it: at once when the style changed or the
-            // view moves, at most every STYLE_EVERY while samples add up
-            // (the passes take longer than a sample), once more when they
-            // stop.
-            if style != massif_render::style::NATURAL
-                && let (Some((styled, size)), Some(src)) = (&self.styled, scene.renderer.view())
-            {
-                let from = (scene.renderer.drawn, style);
-                let adding = moving || n < most;
-                let due = self.styled_from.is_none_or(|f| f.1 != style) || moving || !adding || self.styled_at.is_none_or(|t| t.elapsed() >= STYLE_EVERY);
-                if self.styled_from != Some(from) {
-                    if scene.renderer.busy() {
-                        // The last one still being made.
-                        ui.ctx().request_repaint();
-                    } else if due {
-                        let stylizer = self.stylizer.get_or_insert_with(|| massif_render::style::Stylizer::new(device, queue));
-                        let radius = massif_render::style::radius_for(size[1]);
-                        let dst = styled.create_view(&Default::default());
-                        stylizer.run(src, &dst, *size, style, radius, &mut |e| scene.renderer.submit(e.finish()));
-                        self.styled_from = Some(from);
-                        self.styled_at = Some(Instant::now());
-                    } else {
-                        ui.ctx().request_repaint_after(STYLE_EVERY);
-                    }
                 }
             }
         }
@@ -1965,7 +1925,7 @@ impl RenderSide {
                 self.saved = Some(Err(tr!("This size is larger than the graphics card can draw").to_owned()));
             } else if let Some(path) = self.still_path(doc, size) {
                 self.saved = None;
-                self.still = Some(Still { path, size, samples: self.still_samples, camera: orbit.camera(self.fov), light: self.light, denoise: self.still_denoise, style: self.style, row: 0, started: Instant::now() });
+                self.still = Some(Still { path, size, samples: self.still_samples, camera: orbit.camera(self.fov), light: self.light, denoise: self.still_denoise, style: self.style, row: 0, started: Instant::now() }.ready());
                 if let Some(scene) = &mut self.scene {
                     scene.renderer.restart();
                 }
@@ -1977,16 +1937,17 @@ impl RenderSide {
         title(ui, tr!("Style"));
         well(ui, |ui| {
             row(ui, tr!("Style"), |ui| {
-                let names = [tr!("Natural"), tr!("Dramatic"), tr!("Hand-painted")];
+                use massif_render::style::STYLES;
+                let names = [tr!("Natural"), tr!("Comic"), tr!("Neon")];
                 crate::widgets::combo("render style")
-                    .selected_text(names[(self.style as usize).min(names.len() - 1)])
+                    .selected_text(names[STYLES.iter().position(|s| s.0 == self.style).unwrap_or(0)])
                     .show_ui(ui, |ui| {
-                        for (k, name) in names.iter().enumerate() {
-                            ui.selectable_value(&mut self.style, k as u32, *name);
+                        for ((style, _), name) in STYLES.iter().zip(names) {
+                            ui.selectable_value(&mut self.style, *style, name);
                         }
                     })
                     .response
-                    .on_hover_text(tr!("Natural: the light as traced. Dramatic: deeper shadows, warmer light, a vignette. Hand-painted: flat patches of paint, soft bands of light, brush strokes and outlines. Stills and animations are saved in it too, but for EXR images."));
+                    .on_hover_text(tr!("Natural: the light as traced. Comic: a print in flat bold colours, with ink lines and hatching. Neon: a cosmic night, with glowing water, edges and blocks. Stills and animations are saved in it too, but for EXR images."));
             });
         });
         title(ui, tr!("Grass"));
@@ -2222,8 +2183,6 @@ impl RenderSide {
         }
         let (tx, rx) = std::sync::mpsc::sync_channel::<(u32, FrameData)>(2);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let style = self.style;
-        let stylizer = (style != massif_render::style::NATURAL).then(|| self.stylizer.get_or_insert_with(|| scene.renderer.stylizer()).clone());
         let written = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let count = written.clone();
         let started = Instant::now();
@@ -2241,10 +2200,6 @@ impl RenderSide {
                             }
                             (s.width, s.height, s.tone.map(&s.color))
                         }
-                    };
-                    let rgba = match &stylizer {
-                        Some(s) => s.apply(&rgba, w, h, style),
-                        None => rgba,
                     };
                     if failed.is_none()
                         && let Err(e) = sink.push(index, &rgba, w, h)

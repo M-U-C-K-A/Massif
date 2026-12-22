@@ -3,7 +3,8 @@
 //! sample a pixel each time it runs (see `trace.wgsl`).
 
 use crate::camera::{Camera, Light};
-use crate::live::{At, Live, Run, Wants};
+use crate::live::{At, Live, LookRun, Run, Wants};
+use crate::look::{Drawing, Looks};
 use crate::sky::{Sky, SkyState};
 use crate::map_source::Extent;
 use crate::materials::{FINE, LAYER_BYTES, Layer, Materials, SIDE};
@@ -11,6 +12,7 @@ use crate::scene::GpuChunk;
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 /// The image's format: written as sRGB values by the shader, and shown
 /// as those bytes are (egui shows an image's bytes as gamma-encoded
@@ -20,8 +22,6 @@ pub const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const MIPS: u32 = 5;
 /// The levels of a fine layer, 64 pixels down to 1.
 const FINE_MIPS: u32 = 7;
-/// The frame's parameters and the tone mapping, shared by the shaders.
-const PARAMS: &str = concat!(include_str!("params.wgsl"), "\n", include_str!("tone.wgsl"));
 /// Levels the pyramid of heights may have (16: 2^15 chunks across).
 const LEVELS: usize = 16;
 
@@ -479,6 +479,16 @@ pub struct Renderer {
     stale: bool,
     /// New materials wait for the sample being drawn to be whole.
     late: bool,
+    /// The drawn look asked for (see [`Self::set_look`]; 0: the light
+    /// traced), its passes, made once, and what it draws with.
+    look: u32,
+    looks: Option<Arc<Looks>>,
+    making: Option<std::sync::mpsc::Receiver<Looks>>,
+    drawing: Option<Drawing>,
+    /// Counts the scene's changes, for the look's map of the ground, and
+    /// when that was last begun.
+    scene: u64,
+    mapped: Option<std::time::Instant>,
 }
 
 fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -489,18 +499,29 @@ fn storage(device: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.max(16).next_multiple_of(4), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })
 }
 
-/// The path tracer's shaders, one after the other. In tests, MASSIF_TRACE_WGSL
-/// names another trace.wgsl, to try changes to it without building again.
-fn trace_source() -> String {
-    match std::env::var_os("MASSIF_TRACE_WGSL").filter(|_| cfg!(test)).and_then(|p| std::fs::read_to_string(p).ok()) {
-        Some(trace) => format!("{}\n{PARAMS}\n{}\n{trace}", crate::sky::ATMOSPHERE, crate::GROUND_WGSL),
-        None => crate::shaders::source(&[("atmosphere.wgsl", crate::sky::ATMOSPHERE), ("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("ground.wgsl", crate::GROUND_WGSL), ("trace.wgsl", include_str!("trace.wgsl"))]),
+/// The path tracer's shaders, one after the other, then a look's when `look`.
+/// In tests, MASSIF_TRACE_WGSL and MASSIF_LOOK_WGSL name another trace.wgsl
+/// and look.wgsl, to try changes to them without building again.
+fn trace_source(look: bool) -> String {
+    let mut parts = vec![("atmosphere.wgsl", crate::sky::ATMOSPHERE), ("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("ground.wgsl", crate::GROUND_WGSL), ("trace.wgsl", include_str!("trace.wgsl"))];
+    if look {
+        parts.push(("look.wgsl", include_str!("look.wgsl")));
     }
+    let tried = |file: &str| match file {
+        "trace.wgsl" => std::env::var_os("MASSIF_TRACE_WGSL"),
+        "look.wgsl" => std::env::var_os("MASSIF_LOOK_WGSL"),
+        _ => None,
+    };
+    if cfg!(test) && parts.iter().any(|p| tried(p.0).is_some()) {
+        let text = |p: &(&str, &'static str)| tried(p.0).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_else(|| p.1.to_owned());
+        return parts.iter().map(text).collect::<Vec<_>>().join("\n");
+    }
+    crate::shaders::source(&parts)
 }
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, extent: Extent) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render trace"), source: wgpu::ShaderSource::Wgsl(trace_source().into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render trace"), source: wgpu::ShaderSource::Wgsl(trace_source(false).into()) });
         let lut = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -662,6 +683,12 @@ impl Renderer {
             asked: None,
             stale: false,
             late: false,
+            look: 0,
+            looks: None,
+            making: None,
+            drawing: None,
+            scene: 1,
+            mapped: None,
         };
         r.write_layer(0, &[255; LAYER_BYTES]);
         r
@@ -1050,6 +1077,7 @@ impl Renderer {
         let most = self.max_binding;
         let (device, queue) = (&self.device, &self.queue);
         let mut remade = false;
+        self.scene += [&self.grid, &self.records, &self.tree, &self.voxels].iter().any(|m| m.dirty.is_some()) as u64;
         for m in [&mut self.grid, &mut self.records, &mut self.tree, &mut self.voxels, &mut self.lights] {
             match m.flush(device, queue, most) {
                 Ok(r) => remade |= r,
@@ -1124,10 +1152,72 @@ impl Renderer {
         (&self.device, &self.queue)
     }
 
-    /// The style passes (see [`crate::style`]) on the renderer's graphics
-    /// card.
-    pub fn stylizer(&self) -> crate::style::Stylizer {
-        crate::style::Stylizer::new(&self.device, &self.queue)
+    /// Draw the image in a look of its own, [`crate::style::COMIC`] or
+    /// [`crate::style::NEON`], in place of the light traced (any other
+    /// style: the light again): the samples start over. Its passes are made
+    /// on a thread of their own the first time, which takes a while: asked
+    /// again each frame, it says whether the image is in the look yet; until
+    /// then it stays as it was.
+    pub fn set_look(&mut self, style: u32) -> bool {
+        let look = if crate::style::drawn(style) { style } else { 0 };
+        if look == self.look {
+            return true;
+        }
+        if look != 0 && self.looks.is_none() {
+            if self.making.is_none() {
+                let (device, layout) = (self.device.clone(), self.layout.clone());
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let source = trace_source(true);
+                    let _ = tx.send(Looks::new(&device, &layout, source));
+                });
+                self.making = Some(rx);
+            }
+            match self.making.as_ref().map(|rx| rx.try_recv()) {
+                Some(Ok(looks)) => (self.looks, self.making) = (Some(Arc::new(looks)), None),
+                _ => return false,
+            }
+        }
+        self.start_over();
+        self.look = look;
+        if look == 0 {
+            self.drawing = None;
+        } else {
+            (self.hold, self.denoise) = (false, false);
+        }
+        true
+    }
+
+    /// The drawn look the image is in (0: the light traced).
+    pub fn look(&self) -> u32 {
+        self.look
+    }
+
+    /// What the look is drawn with, made again for another size.
+    fn drawing(&mut self) -> Option<&Drawing> {
+        let size = self.image.as_ref()?.size;
+        if self.look == 0 {
+            return None;
+        }
+        if self.drawing.as_ref().is_none_or(|d| d.size != size || d.style != self.look) {
+            let looks = self.looks.clone()?;
+            let blocks = [self.extent.width * 16, self.extent.depth * 16];
+            self.drawing = Some(Drawing::new(&self.device, &self.queue, looks, self.look, size, blocks, self.drawing.as_ref()));
+        }
+        self.drawing.as_ref()
+    }
+
+    /// Whether the look's map of the ground is to be made (again): the scene
+    /// changed, and while it is being built (`cap`), not more than once a
+    /// second.
+    fn unmapped(&mut self) -> bool {
+        let (scene, lately) = (self.scene, self.cap > 0 && self.mapped.is_some_and(|t| t.elapsed().as_secs() < 1));
+        let Some(d) = self.drawing() else { return false };
+        let wanted = !d.knows(scene) && (d.knows(0) || !lately);
+        if wanted {
+            self.mapped = Some(std::time::Instant::now());
+        }
+        wanted
     }
 
     /// The image's size in pixels, once there is one.
@@ -1215,6 +1305,9 @@ impl Renderer {
     ///
     /// Scene changes sent meanwhile come in between two samples.
     pub fn live(&mut self, camera: &Camera, light: &Light, coarse: bool, until: u32, last: u32) {
+        if self.look != 0 {
+            (self.hold, self.denoise) = (false, false);
+        }
         let mut wants = Wants { until, last, denoise: self.denoise, hold: self.hold };
         let lease = crate::live::lease();
         let sent = !self.stale && self.bind_group.is_some();
@@ -1273,6 +1366,9 @@ impl Renderer {
     fn begin(&mut self, camera: &Camera, light: &Light, coarse: bool, wants: Wants, lease: std::time::Instant) {
         let Some((sky, params)) = self.prepare(camera, light, coarse, 0) else { return };
         self.queue.submit(sky.map(|e| e.finish()));
+        let unmapped = self.unmapped();
+        let look = self.drawing().cloned().map(|drawing| LookRun { drawing, scene: self.scene });
+        let at = look.as_ref().filter(|_| unmapped).map_or(At::Row(0), |l| At::Ground(l.drawing.next_job(l.scene)));
         let (Some(image), Some(trace)) = (&self.image, &self.bind_group) else { return };
         self.asked = Some((*camera, *light, self.cap));
         let run = Run {
@@ -1288,7 +1384,8 @@ impl Renderer {
             wants,
             redraw: false,
             lease,
-            at: At::Row(0),
+            at,
+            look,
         };
         self.live.start(run);
     }
@@ -1369,6 +1466,9 @@ impl Renderer {
         let (sky, params) = self.prepare(camera, light, coarse, y0)?;
         let [w, h] = self.image.as_ref()?.size;
         let mut encoder = sky.unwrap_or_else(|| self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render") }));
+        if self.look != 0 {
+            return self.encode_look(encoder, params, y0, y1.min(h));
+        }
         self.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         if params.flags[0] == 0 {
             self.drawn += 1;
@@ -1383,6 +1483,41 @@ impl Renderer {
         }
         self.frame = self.frame.wrapping_add(1);
         Some(encoder.finish())
+    }
+
+    /// [`Self::encode`] in a drawn look: what the rows `y0..y1` see, then,
+    /// once the last are drawn, the lines over the whole image and the image
+    /// shown. Each part has parameters of its own: all but the last are sent
+    /// here.
+    fn encode_look(&mut self, first: wgpu::CommandEncoder, mut params: Params, y0: u32, y1: u32) -> Option<wgpu::CommandBuffer> {
+        let unmapped = self.unmapped();
+        let (scene, d, h) = (self.bind_group.clone()?, self.drawing()?.clone(), params.size[1]);
+        self.queue.submit([first.finish()]);
+        let encoder = |r: &Self, params: &Params| {
+            r.queue.write_buffer(&r.params, 0, bytemuck::bytes_of(params));
+            r.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render look") })
+        };
+        let mut k = d.next_job(self.scene);
+        while unmapped && let Some(y) = d.ground_job(k) {
+            params.lens[3] = y as f32;
+            let mut e = encoder(self, &params);
+            d.encode_ground(&mut e, &scene, k, self.scene);
+            self.queue.submit([e.finish()]);
+            k += 1;
+        }
+        params.lens[3] = y0 as f32;
+        let mut e = encoder(self, &params);
+        d.encode_look(&mut e, &scene, y1.saturating_sub(y0));
+        if y1 >= h {
+            self.queue.submit([e.finish()]);
+            params.lens[3] = 0.0;
+            e = encoder(self, &params);
+            d.encode_ink(&mut e, &scene, h);
+            d.encode_show(&mut e, &scene);
+            self.drawn += 1;
+        }
+        self.frame = self.frame.wrapping_add(1);
+        Some(e.finish())
     }
 
     /// The scene sent to the graphics card and the parameters to draw it
@@ -1461,7 +1596,8 @@ impl Renderer {
         let params = Params {
             eye: [eye[0], eye[1], eye[2], tan],
             right: [basis.right.x, basis.right.y, basis.right.z, w as f32 / h as f32],
-            up: [basis.up.x, basis.up.y, basis.up.z, 2.0 * tan / h as f32],
+            // (A look measures by the pixels of an image 900 rows high, whatever this one's.)
+            up: [basis.up.x, basis.up.y, basis.up.z, 2.0 * tan / if self.look == 0 { h as f32 } else { 900.0 }],
             forward: [basis.forward.x, basis.forward.y, basis.forward.z, light.exposure],
             sun: [sun.x, sun.y, sun.z, light.sun_radius.cos()],
             sun_light: [tint[0], tint[1], tint[2], light.sky_strength],
@@ -1475,10 +1611,10 @@ impl Renderer {
             wet: [light.wetness, light.puddles, 1.0 / light.puddle_size.max(1.0), (self.pbr_layers > 0) as u8 as f32],
             size: [w, h, seed(self.frame), self.samples],
             grid: [e.width as i32, e.depth as i32, e.height(), e.sections as i32],
-            info: [self.stride(), self.pyramid.levels.len() as u32, light.bounces, coarse as u32],
+            info: [self.stride(), self.pyramid.levels.len() as u32, light.bounces, (coarse && self.look == 0) as u32],
             flags: [(self.denoising() || self.hold) as u32, light.grass_blades, light.grass_height.clamp(0.1, 1.0).to_bits(), light.view],
             tone: light.tone().params(),
-            history: [self.cap, self.fine_base, 0, 0],
+            history: [self.cap, self.fine_base, 0, (sun != light.sun_direction()) as u32],
             level_off,
             level_w,
         };
@@ -1689,7 +1825,7 @@ impl Renderer {
             (s.width as u64 * s.height as u64 * 4 * s.depth_or_array_layers as u64) * 4 / 3
         };
         let image = self.image.as_ref().map_or(0, |i| i.size[0] as u64 * i.size[1] as u64 * PIXEL_BYTES);
-        Memory { scene, textures: textures + self.sky.bytes(), image }
+        Memory { scene, textures: textures + self.sky.bytes() + self.drawing.as_ref().map_or(0, Drawing::bytes), image }
     }
 
     /// Words of the scene's trees and voxels, and of them, those of chunks

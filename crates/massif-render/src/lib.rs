@@ -16,6 +16,7 @@ pub mod diorama;
 pub mod exr;
 pub mod gpu;
 mod live;
+mod look;
 pub mod map_source;
 pub mod materials;
 pub mod models;
@@ -31,6 +32,7 @@ pub const GROUND_WGSL: &str = include_str!("ground.wgsl");
 
 pub use camera::{Camera, Light};
 pub use gpu::{Memory, Renderer};
+pub use look::SAMPLES as LOOK_SAMPLES;
 pub use map_source::{Built, Extent, MapBuilder};
 pub use materials::Materials;
 
@@ -50,3 +52,5 @@ pub fn builder_pool() -> &'static rayon::ThreadPool {
 mod tests;
 #[cfg(test)]
 mod smooth_tests;
+#[cfg(test)]
+mod look_tests;

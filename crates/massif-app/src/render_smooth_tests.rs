@@ -70,6 +70,10 @@ fn the_interface_stays_smooth_beside_the_render() {
         let (hour, sky) = massif_render::camera::sky_preset(2, side.light_mut(), sea, sea);
         side.set_look(|l| *l = massif_render::Light { sun_azimuth: l.sun_azimuth, sun_elevation: l.sun_elevation, aperture: 1.31, focus: 100.0, ..sky }, hour, 50.0);
     }
+    // MASSIF_RENDER_STYLE: in this style (3 Comic, 4 Neon).
+    if let Some(style) = std::env::var("MASSIF_RENDER_STYLE").ok().and_then(|s| s.parse().ok()) {
+        h.state_mut().render_side.set_style(style);
+    }
     h.run_steps(2);
     let (device, queue) = h.state().render_side.gpu().unwrap();
     let pose = h.state().render_side.pose_now().unwrap();
