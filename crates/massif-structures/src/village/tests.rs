@@ -776,6 +776,51 @@ fn the_walls_setting_walls_a_village_laid_out_by_its_steps() {
     eprintln!("{} buildings in walls {} blocks long, {} gates", st.buildings.placed.len(), w.line.len(), w.gates.len());
 }
 
+/// A lane drawn across the walls drawn passes through them by a gate of
+/// its own, whole on both sides (it stopped at the first block near them,
+/// what lay beyond lost: drawn from outside, all its part inside).
+#[test]
+fn a_lane_drawn_through_the_walls_drawn_passes_by_a_gate() {
+    use super::plan::Plan;
+    let t = Temp::new("walls-lane");
+    let root = super::testpack::write_example_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let ground = flat();
+    let rect = BlockRect::new(0, 0, 400, 360);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    // Walls round the middle, the main road through them, a lane drawn
+    // from the south, outside them, to the square on the main road.
+    let plan = Plan { main: vec![vec![[20, 160], [380, 160]]], side: vec![vec![[200, 340], [200, 160]]], squares: vec![[200, 160]], walls: vec![[100, 60], [300, 60], [300, 260], [100, 260]], ..Plan::default() };
+    let req = request(th, rect, &inside, Params { density: 0.6, plan: Some(Box::new(plan)), ..Params::default() });
+    let (st, _) = stages(None, &ground, &req).unwrap();
+    let w = st.walls.as_ref().expect("walls drawn");
+    let lane = st.roads.lines.iter().find(|r| r.kind == super::roads::RoadKind::Side && r.points.first() == Some(&[200, 340])).expect("the lane drawn");
+    let within = lane.points.iter().filter(|p| w.contains(p[0], p[1])).count();
+    let out = lane.points.len() - within;
+    eprintln!("the lane: {within} blocks within the walls, {out} outside; gates {:?}", w.gates);
+    assert!(within >= 80 && out >= 60, "{within} blocks of the lane within the walls, {out} outside");
+    assert!(w.gates.iter().any(|g| (g[0] - 200).abs() <= 3 && (g[1] - 260).abs() <= 3), "a gate where it crosses: {:?}", w.gates);
+}
+
+/// Lanes pass by a gate in a village laid out from its pack's steps only:
+/// the walls cut any other's, and those of the graph's released village
+/// nodes, before the first block near them, as they always did.
+#[test]
+fn walls_cut_the_lanes_of_a_village_without_steps_as_before() {
+    let line = (50..150).map(|x| [x, 50]).chain((50..150).map(|z| [150, z])).chain((51..=150).rev().map(|x| [x, 150])).chain((51..=150).rev().map(|z| [50, z])).collect();
+    let w = walls::Walls { line, corners: Vec::new(), gates: vec![[100, 150]] };
+    // A lane out by the gate, one in from outside through the wall: where
+    // each starts and ends once cut.
+    let cut = |joined: bool| {
+        let lane = |x: i32, zs: Vec<i32>| roads::Road { points: zs.into_iter().map(|z| [x, z]).collect(), kind: roads::RoadKind::Side, width: 3 };
+        let mut r = roads::Roads { lines: vec![lane(100, (100..=200).collect()), lane(70, (100..=200).rev().collect())], joined, ..Default::default() };
+        walls::trim(&mut r, &w);
+        r.lines.iter().map(|l| (l.points[0][1], l.points[l.points.len() - 1][1])).collect::<Vec<_>>()
+    };
+    assert_eq!(cut(false), vec![(100, 145), (200, 155)], "before the first block near the walls");
+    assert_eq!(cut(true), vec![(100, 200), (145, 100)], "whole by the gate, its part inside elsewhere");
+}
+
 #[test]
 fn a_village_is_built_from_the_roads_and_zones_drawn_for_its_layout() {
     use super::plan::{Plan, Zone};

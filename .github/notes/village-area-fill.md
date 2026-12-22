@@ -37,3 +37,7 @@ Applying the Building Designer to a house whose village was built again in the m
 **Walls for villages laid out by steps**
 
 A village laid out by its pack's steps is now walled round what it built when its Walls setting asks for it and no walls are drawn for it. Before, the setting did nothing for such a village.
+
+**A lane drawn through the walls passes by a gate**
+
+A secondary road drawn across a village's drawn walls now passes through them by a gate of its own and is kept whole on both sides. Before, it stopped at the first block near the walls, and one drawn from outside lost everything inside them.

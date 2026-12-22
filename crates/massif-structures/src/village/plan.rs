@@ -344,7 +344,7 @@ pub fn organic(ground: &dyn Ground, area: &Area, blocked: &Cells, centre: [i32; 
 
 /// The walls drawn: the line through the points clicked round, closed, a
 /// tower at each, a gate at each gate drawn near the line and wherever a
-/// main road crosses it.
+/// main road or a lane drawn crosses it.
 pub fn walls(area: &Area, roads: &Roads, plan: &Plan) -> Option<Walls> {
     if plan.walls.len() < 3 {
         return None;
@@ -368,8 +368,12 @@ pub fn walls(area: &Area, roads: &Roads, plan: &Plan) -> Option<Walls> {
     }
     let cells = roads.cells(area);
     let main: HashSet<(i32, i32)> = cells.iter().filter(|(_, k)| **k == RoadKind::Main).map(|(c, _)| *c).collect();
+    // (And where a lane drawn crosses them: drawn through the walls, it
+    // passes.)
+    let lanes: HashSet<(i32, i32)> = plan.side.iter().flat_map(|l| blocks(l)).map(|p| (p[0], p[1])).collect();
     for p in &line {
-        if main.contains(&(p[0], p[1])) {
+        let lane = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| lanes.contains(&(p[0] + dx, p[1] + dz)));
+        if main.contains(&(p[0], p[1])) || lane {
             add(*p, &mut gates);
         }
     }

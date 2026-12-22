@@ -89,7 +89,7 @@ tool in hand, or of what is selected.
   are the main and secondary roads drawn (lanes off the main ones when no
   secondary road is drawn), its squares those placed (else one in the
   middle of the first main road), its ramparts the walls drawn, with a
-  gate at each gate placed and wherever a main road goes through. Each
+  gate at each gate placed and wherever a road drawn goes through. Each
   painted zone builds what its step says: the pack's buildings for that
   zone (a rich district's manors and cathedral, a harbour's houses) only
   there, as tight or airy as it asks, and lanes into the parts of it no
