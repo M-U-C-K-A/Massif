@@ -1,0 +1,70 @@
+# Temporary: the second Render engine tried on GitHub (this branch only).
+name: Trial render engine v2
+on:
+  push:
+    branches: ["ci/trial-render-engine-v2"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-render-engine-v2
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux libraries
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pkg-config libvulkan1 mesa-vulkan-drivers
+      - name: Rust
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: trial-render-engine-v2
+          cache-on-failure: true
+      - name: Clippy
+        run: cargo clippy -p massif-render -p massif-trace --all-targets -- -D warnings
+      - name: Tests
+        if: always()
+        run: |
+          mkdir -p shots
+          MASSIF_SNAPSHOT_DIR=$PWD/shots cargo test -p massif-trace -- --nocapture --test-threads 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: |
+            shots
+            Cargo.lock
+          retention-days: 1
+  mac:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust and Zig
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          pip install --break-system-packages ziglang==0.13.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: trial-render-engine-v2-mac
+          cache-on-failure: true
+      - name: Build
+        run: |
+          export CROSS_DIR="$HOME/cross"
+          tools/macos/cross.sh build --release -p massif-trace --example bench
+          mkdir out && cp target/aarch64-apple-darwin/release/examples/bench out/bench
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: out/bench
+          retention-days: 1
