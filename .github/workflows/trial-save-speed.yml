@@ -1,0 +1,85 @@
+# Temporary: the quick saves tried on GitHub (this branch only).
+name: Trial save speed
+on:
+  push:
+    branches: ["ci/trial-save-speed"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-save-speed
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+  MASSIF_SAVE_KEEP: 1
+defaults:
+  run:
+    shell: bash
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev libvulkan1 mesa-vulkan-drivers
+          rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: trial-save-speed-tests, cache-on-failure: true }
+      - run: cargo clippy -p massif-core -p massif-format --all-targets -- -D warnings
+      - if: always()
+        run: cargo test -p massif-format -- --nocapture
+      - if: always()
+        run: cargo test -p massif-core --lib -- thumbnail atomic versions
+      - if: always()
+        run: cargo clippy -p massif-app --all-targets -- -D warnings
+      - if: always()
+        run: 'cargo test -p massif-app -- autosave jobs:: save a_panic lang i18n transl'
+      - if: always()
+        name: XFS, which clones
+        run: |
+          sudo apt-get install -y -q xfsprogs
+          truncate -s 400M x.img && mkfs.xfs -q x.img && mkdir -p x && sudo mount -o loop x.img x && sudo chmod 777 x
+          MASSIF_SAVE_DIR=$PWD/x cargo test -p massif-format --lib on_another_drive -- --ignored --nocapture
+      - if: always()
+        name: Each fix taken out fails its test
+        run: python3 .github/mutate.py spare full
+  drives:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, tiles: 200x180 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env: { MASSIF_SAVE_TILES: "${{ matrix.tiles }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: "trial-save-speed-${{ matrix.os }}", cache-on-failure: true }
+      - name: Programs
+        run: |
+          cargo test --release -p massif-format --lib --test save_perf --no-run
+      - name: The format's tests
+        run: cargo test --release -p massif-format --lib
+      - name: After
+        if: always()
+        run: mkdir -p ../d && export MASSIF_SAVE_DIR=$(cd ../d && pwd -P) && if [ $RUNNER_OS = Windows ]; then MASSIF_SAVE_DIR=$(cygpath -m "$MASSIF_SAVE_DIR"); fi && cargo test --release -p massif-format --test save_perf -- --ignored --nocapture
+      - name: The app, its system calls
+        if: always()
+        run: cargo clippy -p massif-app -- -D warnings
+      - name: Autosave tests
+        if: always()
+        run: 'cargo test -p massif-app -- autosave::'
+      - name: exFAT, then full
+        if: always() && runner.os == 'macOS'
+        run: |
+          sudo hdiutil create -size 200m -fs ExFAT -volname PULLED ../e.dmg -quiet
+          sudo chmod 666 ../e.dmg
+          hdiutil attach ../e.dmg
+          MASSIF_SAVE_DIR=/Volumes/PULLED cargo test --release -p massif-format --lib on_another_drive -- --ignored --nocapture
