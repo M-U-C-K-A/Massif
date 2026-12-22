@@ -359,8 +359,11 @@ struct Standing<'a> {
     reg: &'a Registry,
     seed: i64,
     lava: bool,
-    /// The objects of the layers drawn (the structures always are).
+    /// The objects of the layers drawn.
     objects: bool,
+    /// The structures too: everywhere but in the views that read the shape
+    /// of the ground, where they come and go with the objects, as on the map.
+    structures: bool,
     /// The game's colours, in True Colour: the structures' blocks in them.
     truth: Option<&'a crate::true_color::TrueColors>,
 }
@@ -500,7 +503,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
     let mut out = Stood { runs: vec![Vec::new(); w * d], ..Stood::default() };
     let reg = s.reg;
     let objects = s.objects && reg.object_layers.iter().any(|l| !l.removed && !l.hidden && !l.objects.is_empty());
-    if !objects && dim.structures.is_empty() {
+    if !objects && (dim.structures.is_empty() || !s.structures) {
         return out;
     }
     let bases = object_bases(reg);
@@ -570,7 +573,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
     // blocks (their air, which carves their halls, is not drawn).
     let structure_base = crate::textures::structure_base(reg);
     let plains = reg.biome_by_id("minecraft:plains").map_or(1, |b| b.0);
-    for st in &dim.structures {
+    for st in dim.structures.iter().filter(|_| s.structures) {
         if st.columns().intersect(&area).is_empty() {
             continue;
         }
@@ -1507,7 +1510,7 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
     let ring = (if style.mode == MapMode::Slope { SLOPE_REACH } else { 1 }).max(if style.water { 2 } else { 1 });
     // With the density shown, the objects step aside for the land's tint.
     let truth = (style.mode == MapMode::TrueColour).then(|| crate::true_color::current(reg));
-    let standing = Standing { reg, seed, lava: style.lava, objects: style.objects && !style.density, truth: truth.as_deref() };
+    let standing = Standing { reg, seed, lava: style.lava, objects: style.objects && !style.density, structures: style.objects || !style.mode.is_analysis(), truth: truth.as_deref() };
     let density = if style.density { object_density(dim, reg, seed, style.lava, cx, cz, n) } else { Vec::new() };
     // A column every `every` blocks: those only, without the objects (their
     // columns are meshed, which a coarse build leaves out), but for the
@@ -9589,8 +9592,8 @@ mod tests {
         let at = |i: usize, j: usize| density[j * n + i];
         assert!(at(64, 64) > 1.0, "{} objects per 100 blocks² in the forest", at(64, 64));
         assert!(at(n - 4, n - 4) < 0.01, "none far from it");
-        let shown = object_runs(dim, Standing { reg, seed: w.meta.seed, lava: false, objects: true, truth: None }, x0 + 24, z0 + 24, 80, 80).runs;
-        let hidden = object_runs(dim, Standing { reg, seed: w.meta.seed, lava: false, objects: false, truth: None }, x0 + 24, z0 + 24, 80, 80).runs;
+        let shown = object_runs(dim, Standing { reg, seed: w.meta.seed, lava: false, objects: true, structures: true, truth: None }, x0 + 24, z0 + 24, 80, 80).runs;
+        let hidden = object_runs(dim, Standing { reg, seed: w.meta.seed, lava: false, objects: false, structures: true, truth: None }, x0 + 24, z0 + 24, 80, 80).runs;
         assert!(shown.iter().any(|c| !c.is_empty()), "the forest stands");
         assert!(hidden.iter().all(|c| c.is_empty()), "hidden with the button");
         assert_eq!(density_color(0.0), DENSITY_STOPS[0].1);
@@ -9618,7 +9621,7 @@ mod tests {
         h.begin("flowers", 0);
         ops::paint_objects(&mut h.edit(&mut w, 0), &brush, (x0 + 64) as f32, (z0 + 64) as f32, layer, 1);
         h.commit();
-        let stood = object_runs(&w.dims[0], Standing { reg: &w.registry, seed: w.meta.seed, lava: false, objects: true, truth: None }, x0 + 24, z0 + 24, 80, 80);
+        let stood = object_runs(&w.dims[0], Standing { reg: &w.registry, seed: w.meta.seed, lava: false, objects: true, structures: true, truth: None }, x0 + 24, z0 + 24, 80, 80);
         assert!(stood.fine.iter().filter(|f| f.shape == CROSSED).count() > 30, "the flowers stand crossed");
         assert!(stood.runs.iter().all(|c| c.is_empty()), "no whole block of them");
         // Every plant of the game's drawn crossed: its model's parent is the
@@ -11195,7 +11198,7 @@ mod perf {
         let n = TILE_SIZE as usize;
         let t = Instant::now();
         for _ in 0..10 {
-            let standing = Standing { reg, seed: world.meta.seed, lava: false, objects: true, truth: None };
+            let standing = Standing { reg, seed: world.meta.seed, lava: false, objects: true, structures: true, truth: None };
             std::hint::black_box(compose_area(dim, -1, -1, n + 2, n + 2, style.mode, style.water, style.caves, Some(standing)));
         }
         eprintln!("compose a tile: {:.1} ms", t.elapsed().as_secs_f32() * 100.0);
