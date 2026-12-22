@@ -11714,6 +11714,72 @@
       "title": "Map",
       "type": "object"
     },
+    "input.map@2": {
+      "additionalProperties": false,
+      "description": "The map as it is: its ground, its water, its terrains, biomes and painted layers, read again whenever the map changes. Start from the map you painted or imported: run erosion over it, put rivers in its valleys, colour it from its relief, keep its terrains where a mask says. Water is 1 where water lies over the ground, Level the water's surface. The levels the graph writes itself are left out. Applied to a graph area, it reads the map under the area as it was before the area's first Apply, and Area is the area's own mask: 1 inside, fading to 0 across its border. Layer is the layer named in its setting (a ground cover or an object layer) as a mask. Border is 1 across the area's border, 0 at its outline and where the area is whole: where to carve or roughen the land the area meets. A terrain is a square: past the edges of a map longer than wide, and where the map has no land, Beyond the map says what is read. A column of the map is read for each sample, one a block at most: a preview finer than that shows the map's blocks larger, not more of them.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "beyond": {
+              "default": "edge",
+              "description": "What is read past the map's edges and where it has no land.",
+              "enum": [
+                "edge",
+                "flat"
+              ],
+              "title": "Beyond the map",
+              "x-options": [
+                {
+                  "help": "The land and the water of the map's edge go on: no step where the map ends.",
+                  "label": "Goes on",
+                  "value": "edge"
+                },
+                {
+                  "help": "Flat, dry ground at the sea level, as the first Map node gave it.",
+                  "label": "Flat",
+                  "value": "flat"
+                }
+              ],
+              "x-section": "main"
+            },
+            "layer": {
+              "default": "",
+              "description": "The layer the Layer output reads, by its name: a ground cover or an object layer of the map.",
+              "title": "Layer",
+              "type": "string",
+              "x-section": "main"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "input.map@2"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Map",
+      "type": "object"
+    },
     "land.dunes": {
       "additionalProperties": false,
       "description": "Sand shaped by the wind: transverse crests, linear ridges, crescent barchans or star dunes, with ripples over them. Direction is where the wind blows to (0 east, 90 south); Wavelength how far apart the crests are; Height how tall they stand. Irregularity breaks and bends the crests. Connect a mask to Sand to say where there is sand (the dunes fade where there is less). Ripples add the wind's small waves where the samples are fine enough to hold them.",
@@ -18374,6 +18440,21 @@
           "if": {
             "properties": {
               "type": {
+                "const": "input.map@2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/input.map@2"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "input.heightmap"
               }
             },
@@ -20658,6 +20739,7 @@
             {
               "enum": [
                 "input.map",
+                "input.map@2",
                 "input.heightmap",
                 "input.image",
                 "input.baked",

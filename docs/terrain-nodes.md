@@ -40,9 +40,9 @@ Every type of node a terrain graph of Massif can use, with its inputs, outputs, 
 
 ## Inputs
 
-### Map — `input.map`
+### Map — `input.map@2`
 
-The map as it is: its ground, its water, its terrains, biomes and painted layers, read again whenever the map changes. Start from the map you painted or imported: run erosion over it, put rivers in its valleys, colour it from its relief, keep its terrains where a mask says. Water is 1 where water lies over the ground, Level the water's surface. The levels the graph writes itself are left out. Applied to a graph area, it reads the map under the area as it was before the area's first Apply, and Area is the area's own mask: 1 inside, fading to 0 across its border. Layer is the layer named in its setting (a ground cover or an object layer) as a mask. Border is 1 across the area's border, 0 at its outline and where the area is whole: where to carve or roughen the land the area meets.
+The map as it is: its ground, its water, its terrains, biomes and painted layers, read again whenever the map changes. Start from the map you painted or imported: run erosion over it, put rivers in its valleys, colour it from its relief, keep its terrains where a mask says. Water is 1 where water lies over the ground, Level the water's surface. The levels the graph writes itself are left out. Applied to a graph area, it reads the map under the area as it was before the area's first Apply, and Area is the area's own mask: 1 inside, fading to 0 across its border. Layer is the layer named in its setting (a ground cover or an object layer) as a mask. Border is 1 across the area's border, 0 at its outline and where the area is whole: where to carve or roughen the land the area meets. A terrain is a square: past the edges of a map longer than wide, and where the map has no land, Beyond the map says what is read. A column of the map is read for each sample, one a block at most: a preview finer than that shows the map's blocks larger, not more of them.
 
 It reads the map as it is, and follows it when it changes.
 
@@ -61,11 +61,12 @@ Outputs:
 | Setting | Kind | Default | Range | What it does |
 |---|---|---|---|---|
 | `layer` | text | `` |  | The layer the Layer output reads, by its name: a ground cover or an object layer of the map. |
+| `beyond` | choice | `edge` | `edge`, `flat` | What is read past the map's edges and where it has no land. `edge`: The land and the water of the map's edge go on: no step where the map ends. `flat`: Flat, dry ground at the sea level, as the first Map node gave it. |
 
 ```json
 {
   "nodes": {
-    "map": { "type": "input.map" },
+    "map": { "type": "input.map@2" },
     "out": { "type": "output.map", "inputs": { "height": "map" } }
   }
 }

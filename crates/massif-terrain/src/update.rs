@@ -99,6 +99,11 @@ pub fn node(node: &mut Node) -> bool {
     for (name, old) in kept_defaults(&node.kind, &kind) {
         node.params.entry(name).or_insert(old);
     }
+    // The first Map node gave flat ground past the map: kept, as Apply
+    // writes with it.
+    if node.kind == "input.map" {
+        node.params.entry("beyond".to_owned()).or_insert("flat".into());
+    }
     node.kind = kind;
     true
 }

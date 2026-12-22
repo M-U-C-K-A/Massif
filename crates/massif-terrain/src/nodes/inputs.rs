@@ -1,14 +1,28 @@
 //! Inputs: the map as it is, heightmaps, images (climate maps, painted
 //! masks, colour maps).
 
-use crate::kernel::{Ctx, Image, MapLayer};
+use crate::kernel::{Beyond, Ctx, Image, MapLayer, MapPlanes};
 use crate::params::Params;
 use crate::registry::{Choice, Family, Kernel, NodeSpec, ParamSpec, PortKind, PortSpec, Reads, Section, Unit};
 
 /// The node types of this family, in the library's order.
-pub static NODES: &[&NodeSpec] = &[&MAP, &HEIGHTMAP, &IMAGE, &BAKED];
+pub static NODES: &[&NodeSpec] = &[&MAP, &MAP_2, &HEIGHTMAP, &IMAGE, &BAKED];
 
 // ------------------------------------------------------------------ map --
+
+const MAP_OUTPUTS: &[PortSpec] = &[
+    PortSpec::new("height", "Height", PortKind::Height, "The ground's height."),
+    PortSpec::new("water", "Water", PortKind::Mask, "1 where water lies over the ground."),
+    PortSpec::new("level", "Level", PortKind::Height, "The water's surface where there is water, the ground's elsewhere."),
+    PortSpec::new("terrain", "Terrain", PortKind::Terrain, "The terrain of each column."),
+    PortSpec::new("biome", "Biome", PortKind::Biome, "The biome of each column."),
+    PortSpec::new("color", "Colour", PortKind::Color, "The terrains' colours."),
+    PortSpec::new("area", "Area", PortKind::Mask, "1 inside the graph area applied, fading to 0 across its border; 1 everywhere for the whole map."),
+    PortSpec::new("layer", "Layer", PortKind::Mask, "Where the layer the setting names is painted, 0 to 1."),
+    PortSpec::new("border", "Border", PortKind::Mask, "1 across the graph area's border, fading to 0 at its outline and where the area is whole; 0 for the whole map."),
+];
+
+const MAP_LAYER: ParamSpec = ParamSpec::text("layer", "Layer", "", "The layer the Layer output reads, by its name: a ground cover or an object layer of the map.");
 
 pub static MAP: NodeSpec = NodeSpec {
     id: "input.map",
@@ -18,81 +32,73 @@ pub static MAP: NodeSpec = NodeSpec {
     help: "Start from the map you painted or imported: run erosion over it, put rivers in its valleys, colour it from its relief, keep its terrains where a mask says. Water is 1 where water lies over the ground, Level the water's surface. The levels the graph writes itself are left out. Applied to a graph area, it reads the map under the area as it was before the area's first Apply, and Area is the area's own mask: 1 inside, fading to 0 across its border. Layer is the layer named in its setting (a ground cover or an object layer) as a mask. Border is 1 across the area's border, 0 at its outline and where the area is whole: where to carve or roughen the land the area meets.",
     keywords: &["map", "world", "existing", "current", "ground", "input", "worldpainter"],
     inputs: &[],
-    outputs: &[
-        PortSpec::new("height", "Height", PortKind::Height, "The ground's height."),
-        PortSpec::new("water", "Water", PortKind::Mask, "1 where water lies over the ground."),
-        PortSpec::new("level", "Level", PortKind::Height, "The water's surface where there is water, the ground's elsewhere."),
-        PortSpec::new("terrain", "Terrain", PortKind::Terrain, "The terrain of each column."),
-        PortSpec::new("biome", "Biome", PortKind::Biome, "The biome of each column."),
-        PortSpec::new("color", "Colour", PortKind::Color, "The terrains' colours."),
-        PortSpec::new("area", "Area", PortKind::Mask, "1 inside the graph area applied, fading to 0 across its border; 1 everywhere for the whole map."),
-        PortSpec::new("layer", "Layer", PortKind::Mask, "Where the layer the setting names is painted, 0 to 1."),
-        PortSpec::new("border", "Border", PortKind::Mask, "1 across the graph area's border, fading to 0 at its outline and where the area is whole; 0 for the whole map."),
-    ],
-    params: &[ParamSpec::text("layer", "Layer", "", "The layer the Layer output reads, by its name: a ground cover or an object layer of the map.")],
-    kernel: Kernel::Point { cpu: map_cpu, gpu: None },
+    outputs: MAP_OUTPUTS,
+    params: &[MAP_LAYER],
+    kernel: Kernel::Point { cpu: |ctx, _, out| read_map(ctx, Beyond::Flat, out), gpu: None },
     reads: Reads::Map,
     ..NodeSpec::BASE
 };
 
-fn map_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+const BEYOND: &[Choice] = &[
+    Choice { value: "edge", label: "Goes on", help: "The land and the water of the map's edge go on: no step where the map ends." },
+    Choice { value: "flat", label: "Flat", help: "Flat, dry ground at the sea level, as the first Map node gave it." },
+];
+
+/// Version 2: past the map's edges its land and water go on, where version
+/// 1 gave a flat plain at the sea level, a step all along the edge.
+pub static MAP_2: NodeSpec = NodeSpec {
+    id: "input.map",
+    version: 2,
+    label: "Map",
+    family: Family::Input,
+    summary: "The map as it is: its ground, its water, its terrains, biomes and painted layers, read again whenever the map changes.",
+    help: "Start from the map you painted or imported: run erosion over it, put rivers in its valleys, colour it from its relief, keep its terrains where a mask says. Water is 1 where water lies over the ground, Level the water's surface. The levels the graph writes itself are left out. Applied to a graph area, it reads the map under the area as it was before the area's first Apply, and Area is the area's own mask: 1 inside, fading to 0 across its border. Layer is the layer named in its setting (a ground cover or an object layer) as a mask. Border is 1 across the area's border, 0 at its outline and where the area is whole: where to carve or roughen the land the area meets. A terrain is a square: past the edges of a map longer than wide, and where the map has no land, Beyond the map says what is read. A column of the map is read for each sample, one a block at most: a preview finer than that shows the map's blocks larger, not more of them.",
+    keywords: &["map", "world", "existing", "current", "ground", "input", "worldpainter"],
+    inputs: &[],
+    outputs: MAP_OUTPUTS,
+    params: &[MAP_LAYER, ParamSpec::choice("beyond", "Beyond the map", BEYOND, "edge", "What is read past the map's edges and where it has no land.")],
+    kernel: Kernel::Point { cpu: |ctx, _, out| read_map(ctx, if ctx.params.choice("beyond") == "flat" { Beyond::Flat } else { Beyond::Edge }, out), gpu: None },
+    reads: Reads::Map,
+    ..NodeSpec::BASE
+};
+
+fn read_map(ctx: &Ctx, beyond: Beyond, out: &mut [Vec<f32>]) {
     let (space, lod, rect) = (ctx.space, ctx.lod, ctx.rect);
     let n = rect.area();
-    if !ctx.env.read_map(MapLayer::Height, space, lod, rect, &mut out[0]) {
+    let [height, water, level, terrain, biome, color, area, layer, border] = out else { unreachable!("the Map node has nine outputs") };
+    let name = ctx.params.text("layer").trim();
+    let painted = if name.is_empty() { None } else { ctx.env.painted_id(name) };
+    let named = painted.map(|id| (id, &mut layer[..]));
+    let planes = MapPlanes { height: &mut height[..], water: &mut level[..], terrain: &mut terrain[..], biome: &mut biome[..], painted: named };
+    if !ctx.env.read_map_planes(space, lod, rect, beyond, planes) {
         // No map: a flat ground at the sea level.
-        out[0].fill(space.sea_level);
-        out[1].fill(0.0);
-        out[2].fill(space.sea_level);
-        out[3].fill(0.0);
-        out[4].fill(0.0);
-        out[5].fill(0.5);
-        out[6].fill(1.0);
-        out[7].fill(0.0);
-        out[8].fill(0.0);
+        for (plane, v) in [(height, space.sea_level), (water, 0.0), (level, space.sea_level), (terrain, 0.0), (biome, 0.0), (color, 0.5), (area, 1.0), (layer, 0.0), (border, 0.0)] {
+            plane.fill(v);
+        }
         return;
     }
     // The map's heights are the world's: in the graph's own (see
     // Space::ground).
-    let graph = |v: &mut [f32]| {
-        if space.ground != (0.0, 1.0) {
-            v.iter_mut().for_each(|h| *h = space.graph_y(*h));
-        }
-    };
-    graph(&mut out[0]);
-    if ctx.env.read_map(MapLayer::Water, space, lod, rect, &mut out[2]) {
-        graph(&mut out[2]);
-    } else {
-        let (ground, rest) = out.split_at_mut(1);
-        rest[1].copy_from_slice(&ground[0]);
+    if space.ground != (0.0, 1.0) {
+        height.iter_mut().chain(level.iter_mut()).for_each(|h| *h = space.graph_y(*h));
     }
-    if let [ground, water, level, ..] = out {
-        for ((w, l), g) in water.iter_mut().zip(level.iter()).zip(ground.iter()) {
-            *w = if *l > *g + 0.5 { 1.0 } else { 0.0 };
-        }
-    }
-    if !ctx.env.read_map(MapLayer::Terrain, space, lod, rect, &mut out[3]) {
-        out[3].fill(0.0);
-    }
-    if !ctx.env.read_map(MapLayer::Biome, space, lod, rect, &mut out[4]) {
-        out[4].fill(0.0);
+    for ((w, l), g) in water.iter_mut().zip(level.iter()).zip(height.iter()) {
+        *w = if *l > *g + 0.5 { 1.0 } else { 0.0 };
     }
     for k in 0..n {
-        let c = ctx.env.terrain_color(out[3][k] as u16).unwrap_or([0.4, 0.4, 0.4]);
+        let c = ctx.env.terrain_color(terrain[k] as u16).unwrap_or([0.4, 0.4, 0.4]);
         for q in 0..3 {
-            out[5][q * n + k] = c[q];
+            color[q * n + k] = c[q];
         }
     }
-    if !ctx.env.read_map(MapLayer::Area, space, lod, rect, &mut out[6]) {
-        out[6].fill(1.0);
+    if !ctx.env.read_map(MapLayer::Area, space, lod, rect, area) {
+        area.fill(1.0);
     }
-    let (area, rest) = out.split_at_mut(7);
-    for (b, &w) in rest[1].iter_mut().zip(&area[6]) {
+    for (b, &w) in border.iter_mut().zip(area.iter()) {
         *b = massif_core::areas::border_band(w);
     }
-    let name = ctx.params.text("layer").trim();
-    let read = !name.is_empty() && ctx.env.painted_id(name).is_some_and(|id| ctx.env.read_map(MapLayer::Painted(id), space, lod, rect, &mut out[7]));
-    if !read {
-        out[7].fill(0.0);
+    if painted.is_none() {
+        layer.fill(0.0);
     }
 }
 

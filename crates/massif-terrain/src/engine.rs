@@ -55,12 +55,34 @@ pub struct TileData {
     planes: usize,
     cpu: OnceLock<Arc<[f32]>>,
     gpu: OnceLock<GpuTile>,
+    /// Its samples are all one value, and shared with the other such tiles.
+    flat: bool,
+}
+
+/// The samples of a tile of one value throughout: held once for all the
+/// tiles alike (a mask that is 0 everywhere, a layer nobody painted).
+fn flat(data: &[f32]) -> Option<Arc<[f32]>> {
+    type Kept = Mutex<HashMap<(u32, usize), std::sync::Weak<[f32]>>>;
+    static KEPT: OnceLock<Kept> = OnceLock::new();
+    let v = data.first()?.to_bits();
+    if data.iter().any(|d| d.to_bits() != v) {
+        return None;
+    }
+    let mut kept = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(shared) = kept.get(&(v, data.len())).and_then(std::sync::Weak::upgrade) {
+        return Some(shared);
+    }
+    kept.retain(|_, k| k.strong_count() > 0);
+    let shared: Arc<[f32]> = data.into();
+    kept.insert((v, data.len()), Arc::downgrade(&shared));
+    Some(shared)
 }
 
 impl TileData {
     pub fn cpu(data: Vec<f32>) -> Self {
-        let t = Self { planes: (data.len() / (TILE * TILE) as usize).max(1), ..Default::default() };
-        let _ = t.cpu.set(data.into());
+        let shared = flat(&data);
+        let t = Self { planes: (data.len() / (TILE * TILE) as usize).max(1), flat: shared.is_some(), ..Default::default() };
+        let _ = t.cpu.set(shared.unwrap_or_else(|| data.into()));
         t
     }
 
@@ -212,6 +234,7 @@ enum Entry {
 impl Entry {
     fn bytes(&self) -> usize {
         match self {
+            Entry::Tile(t) if t.flat => 64,
             Entry::Tile(t) => (TILE * TILE * 4) as usize * t.planes.max(1),
             Entry::Whole(g) => g.data.len() * 4,
             Entry::Stats(_) => 64,
@@ -430,13 +453,37 @@ impl Engine {
         self.regions_metered(c, outs, lod, rect, cancel, None)
     }
 
+    /// [`Engine::regions`], saying how far it is on `meter` as a preview
+    /// does: its simulations say it too, unless an evaluation that must
+    /// (Apply's, [`Engine::regions_metered`]) is under way.
+    pub fn regions_watched(&self, c: &Compiled, outs: &[(usize, u8)], lod: i8, rect: Rect, cancel: Cancel, meter: &Arc<Meter>) -> Result<Vec<Grid>, EvalError> {
+        {
+            let mut held = self.meter.lock().expect("lock");
+            if held.is_none() {
+                *held = Some(meter.clone());
+            }
+        }
+        let keys = rect.tiles();
+        let all = self.evaluate_many(c, outs, lod, &keys, cancel, Some(meter));
+        let mut held = self.meter.lock().expect("lock");
+        if held.as_ref().is_some_and(|m| Arc::ptr_eq(m, meter)) {
+            *held = None;
+        }
+        drop(held);
+        Ok(self.grids(c, outs, lod, rect, &keys, all?))
+    }
+
     /// [`Engine::regions`], saying how far it is on `meter`.
     pub fn regions_metered(&self, c: &Compiled, outs: &[(usize, u8)], lod: i8, rect: Rect, cancel: Cancel, meter: Option<&Arc<Meter>>) -> Result<Vec<Grid>, EvalError> {
         let keys = rect.tiles();
         *self.meter.lock().expect("lock") = meter.cloned();
         let all = self.evaluate_many(c, outs, lod, &keys, cancel, meter.map(|m| &**m));
         *self.meter.lock().expect("lock") = None;
-        let all = all?;
+        Ok(self.grids(c, outs, lod, rect, &keys, all?))
+    }
+
+    /// The tiles `keys` of `outs` put together, over `rect`.
+    fn grids(&self, c: &Compiled, outs: &[(usize, u8)], lod: i8, rect: Rect, keys: &[(i32, i32)], all: Vec<Vec<Arc<TileData>>>) -> Vec<Grid> {
         let mut grids = Vec::with_capacity(outs.len());
         for (&out, tiles) in outs.iter().zip(all) {
             self.to_cpu(&tiles.iter().map(|t| &**t).collect::<Vec<_>>());
@@ -446,7 +493,7 @@ impl Engine {
             }
             grids.push(grid);
         }
-        Ok(grids)
+        grids
     }
 
     /// Plans and makes tiles `keys` at `lod` of each of `outs`, wherever

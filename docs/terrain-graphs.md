@@ -1292,6 +1292,14 @@ of an existing island. The arrow beside **Apply to map** opens the
   output is the layer its setting names (a ground cover or an object
   layer) as a mask, and its **Border** output 1 across the area's border,
   0 at the outline and where the area is whole.
+- In any graph, the **Map** node reads one column of the map for each
+  sample, one a block at most. A coarse picture of a large map is made of a
+  column in so many, and the figures at its bottom left say so (**1 block in
+  64 of the map**); one finer than a block draws the map's blocks larger.
+  A terrain is a square: past the edges of a map longer than wide, and where
+  the map has no land, **Beyond the map** says what is read. **Goes on**
+  carries the land and the water of the map's edge on; **Flat** gives a dry
+  plain at the sea level, as graphs made before this setting keep doing.
 - **Protect** makes a protected area of the selection's shape: every Apply,
   the whole map's and the areas', leaves it as it is, fading into it across
   its border. The protected areas are listed in the Map menu, to delete.
