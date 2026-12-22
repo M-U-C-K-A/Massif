@@ -1007,7 +1007,11 @@ impl Renderer {
             let (cx, cz) = ((x - e.x0) as i64, (z - e.z0) as i64);
             (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| (cx + dx, cz + dz))).filter(move |&(x, z)| x >= 0 && z >= 0 && x < w && z < d).map(move |(x, z)| (z * w + x) as usize)
         };
-        for (&(x, z), list) in &self.chunk_lights {
+        // In one order, whatever the map's: the lights are picked by their
+        // place in the lists, and an image is to be the same at each run.
+        let mut chunks: Vec<_> = self.chunk_lights.iter().map(|(&at, list)| (at, list)).collect();
+        chunks.sort_unstable_by_key(|&(at, _)| at);
+        for &((x, z), list) in &chunks {
             for c in near(x, z) {
                 count[c] += list.len() as u32;
             }
@@ -1020,7 +1024,7 @@ impl Renderer {
         }
         let mut entries = vec![0u32; at as usize * 4];
         let mut fill = vec![0u32; cells];
-        for (&(x, z), list) in &self.chunk_lights {
+        for ((x, z), list) in chunks {
             for c in near(x, z) {
                 for l in list {
                     let k = (words[c * 2] + fill[c]) as usize * 4;
