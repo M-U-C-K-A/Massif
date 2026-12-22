@@ -1,8 +1,9 @@
 //! Primitives: what makes relief from nothing.
 
 use super::height_out;
+use super::shapes::rows;
 use crate::kernel::{Ctx, GpuKernel, Uniforms};
-use crate::noise::{Fbm as ShapeFbm, Fractal, MAX_OCTAVES, Octave, Style, fractal, voronoi};
+use crate::noise::{Fbm as ShapeFbm, Fractal, MAX_OCTAVES, Octave, ROW, Style, fractal, fractal_row, voronoi};
 use crate::registry::{Choice, Family, Kernel, NodeSpec, ParamSpec, PortKind, PortSpec, Section, Unit};
 
 /// The node types of this family, in the library's order.
@@ -88,10 +89,16 @@ fn fbm_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let octs = octaves(ctx);
     let style = style(ctx);
     let w = ctx.rect.w as usize;
+    let (base, height) = (ctx.num("base"), ctx.num("height"));
     for (j, row) in out[0].chunks_mut(w).enumerate() {
+        if w <= ROW {
+            fractal_row(&octs, style, j as f32, row);
+        } else {
+            row.iter_mut().enumerate().for_each(|(i, v)| *v = fractal(&octs, style, i as f32, j as f32));
+        }
         for (i, v) in row.iter_mut().enumerate() {
             let k = j * w + i;
-            *v = ctx.num_at("base", k) + ctx.num_at("height", k) * fractal(&octs, style, i as f32, j as f32);
+            *v = base.at(k) + height.at(k) * *v;
         }
     }
 }
@@ -153,9 +160,12 @@ fn eroded_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let finest = (2.0 * ctx.spacing()).max(2.0);
     let f = ShapeFbm::down_to(p.num("scale"), finest, p.num("roughness"), ctx.seed);
     let strength = p.f("erosion");
-    for (k, x, z) in each(ctx) {
-        out[0][k] = ctx.num_at("base", k) + ctx.num_at("height", k) * f.eroded(x, z, strength);
-    }
+    let (base, height) = (ctx.num("base"), ctx.num("height"));
+    rows(ctx, |from, xs, zs| {
+        let out = &mut out[0][from..from + xs.len()];
+        f.eroded_row(xs, zs, strength, out);
+        out.iter_mut().enumerate().for_each(|(i, v)| *v = base.at(from + i) + height.at(from + i) * *v);
+    });
 }
 
 const CELL_MODES: &[Choice] = &[

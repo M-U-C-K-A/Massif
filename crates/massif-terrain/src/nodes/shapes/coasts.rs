@@ -1,7 +1,7 @@
 //! Coasts: islands, archipelagos, coastlines — land and sea around the
 //! world's sea level.
 
-use super::{Relief, bounds, finest, samples, smoothstep};
+use super::{Ahead, Relief, bounds, finest, rows, samples, smoothstep};
 use crate::geom::Curve;
 use crate::kernel::Ctx;
 use crate::nodes::height_out;
@@ -106,13 +106,20 @@ fn island_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let hills = Relief::new(radius * 0.3, 0.5, 0.2, finest(ctx), ctx.seed ^ 0x77);
     let hill = p.f("hills");
     let (shelf, depth, beach) = (p.num("shelf"), p.f("depth"), p.num("beach"));
-    for (k, x, z) in samples(ctx) {
-        let d = inside_isle(x - cx, z - cz, radius, elongation, angle, outline.at(x, z) as f64, wobble);
-        let (h, land) = shore(ctx, d, ctx.num_at("height", k), radius, shelf, depth, beach);
-        let relief = if d > beach { 1.0 + hill * (hills.at(x, z) - 0.5) } else { 1.0 };
-        out[0][k] = sea + if h > 0.0 { h * relief } else { h };
-        out[1][k] = land;
-    }
+    let height = ctx.num("height");
+    let [mut ragged, mut hilly] = [const { Ahead::new() }; 2];
+    rows(ctx, |from, xs, zs| {
+        let len = xs.len();
+        [&mut ragged, &mut hilly].into_iter().for_each(Ahead::next);
+        for i in 0..len {
+            let (k, x, z) = (from + i, xs[i], zs[i]);
+            let d = inside_isle(x - cx, z - cz, radius, elongation, angle, ragged.at(i, len, |o| outline.at_row(xs, zs, o)) as f64, wobble);
+            let (h, land) = shore(ctx, d, height.at(k), radius, shelf, depth, beach);
+            let relief = if d > beach { 1.0 + hill * (hilly.at(i, len, |o| hills.row(xs, zs, o)) - 0.5) } else { 1.0 };
+            out[0][k] = sea + if h > 0.0 { h * relief } else { h };
+            out[1][k] = land;
+        }
+    });
 }
 
 // ----------------------------------------------------------- archipelago --
@@ -328,40 +335,47 @@ fn coastline_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let hill = p.f("hills");
     let (x0, z0, x1, z1) = bounds(ctx);
     let segs = curve.as_ref().map(|c| c.segments_near(x0, z0, x1, z1, inland + shelf * 4.0 + scale));
-    for (k, x, z) in samples(ctx) {
-        let detail = ragged.at(x, z) as f64;
-        let d = match (inputs[0], &curve) {
-            (Some(shape), _) => (shape[k] as f64 - 0.5) * 2.0 * inland + rough * scale * 0.06 * detail,
-            (None, Some(c)) => {
-                let reach = inland + shelf * 4.0 + scale;
-                let dist = c.nearest(segs.as_deref().unwrap_or(&[]), x, z, reach).map_or(reach, |n| n.dist);
-                let signed = if c.inside(x, z) { dist } else { -dist };
-                signed + rough * scale * 0.06 * detail
+    let height = ctx.num("height");
+    let [mut raggeds, mut mass, mut hilly, mut cuts] = [const { Ahead::new() }; 4];
+    rows(ctx, |from, xs, zs| {
+        let len = xs.len();
+        [&mut raggeds, &mut mass, &mut hilly, &mut cuts].into_iter().for_each(Ahead::next);
+        for i in 0..len {
+            let (k, x, z) = (from + i, xs[i], zs[i]);
+            let detail = raggeds.at(i, len, |o| ragged.at_row(xs, zs, o)) as f64;
+            let d = match (inputs[0], &curve) {
+                (Some(shape), _) => (shape[k] as f64 - 0.5) * 2.0 * inland + rough * scale * 0.06 * detail,
+                (None, Some(c)) => {
+                    let reach = inland + shelf * 4.0 + scale;
+                    let dist = c.nearest(segs.as_deref().unwrap_or(&[]), x, z, reach).map_or(reach, |n| n.dist);
+                    let signed = if c.inside(x, z) { dist } else { -dist };
+                    signed + rough * scale * 0.06 * detail
+                }
+                (None, None) => {
+                    let v = mass.at(i, len, |o| masses.at_row(xs, zs, o)) as f64 + rough * 0.35 * detail;
+                    (v - threshold) * scale * 0.9
+                }
+            };
+            let (mut h, mut land) = shore(ctx, d, height.at(k), inland, shelf, depth, beach);
+            if h > 0.0 && d > beach {
+                h *= 1.0 + hill * (hilly.at(i, len, |o| hills.row(xs, zs, o)) - 0.5);
             }
-            (None, None) => {
-                let v = masses.at(x, z) as f64 + rough * 0.35 * detail;
-                (v - threshold) * scale * 0.9
+            if fjords > 0.0 && d > -shelf {
+                // Narrow channels running inland from the coast, deeper seaward.
+                // Thin lines a few times Fjord size apart, reaching inland.
+                let line = (1.0 - cuts.at(i, len, |o| fjord.at_row(xs, zs, o)).abs()).powf(60.0);
+                let reach = (1.0 - (d / (p.num("fjord_size") * 5.0 * fjords as f64)).clamp(0.0, 1.0)) as f32;
+                let cut = fjords.sqrt() * line * reach;
+                if cut > 0.0 {
+                    let floor = -1.0 - depth * 0.8;
+                    h = h + (floor - h) * smoothstep(0.15, 0.6, cut);
+                    land *= 1.0 - smoothstep(0.3, 0.45, cut);
+                }
             }
-        };
-        let (mut h, mut land) = shore(ctx, d, ctx.num_at("height", k), inland, shelf, depth, beach);
-        if h > 0.0 && d > beach {
-            h *= 1.0 + hill * (hills.at(x, z) - 0.5);
+            out[0][k] = sea + h;
+            out[1][k] = land;
         }
-        if fjords > 0.0 && d > -shelf {
-            // Narrow channels running inland from the coast, deeper seaward.
-            // Thin lines a few times Fjord size apart, reaching inland.
-            let line = (1.0 - fjord.at(x, z).abs()).powf(60.0);
-            let reach = (1.0 - (d / (p.num("fjord_size") * 5.0 * fjords as f64)).clamp(0.0, 1.0)) as f32;
-            let cut = fjords.sqrt() * line * reach;
-            if cut > 0.0 {
-                let floor = -1.0 - depth * 0.8;
-                h = h + (floor - h) * smoothstep(0.15, 0.6, cut);
-                land *= 1.0 - smoothstep(0.3, 0.45, cut);
-            }
-        }
-        out[0][k] = sea + h;
-        out[1][k] = land;
-    }
+    });
 }
 
 #[cfg(test)]

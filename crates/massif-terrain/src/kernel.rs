@@ -31,7 +31,7 @@ pub struct Ctx<'a> {
     pub stats: &'a [Option<Stats>],
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
     /// The geometry feeding input `k`, when it is connected.
     pub fn geo(&self, k: usize) -> Option<&Geo> {
         self.geos.get(k).and_then(Option::as_deref)
@@ -41,10 +41,14 @@ impl Ctx<'_> {
     /// there, or its value.
     #[inline]
     pub fn num_at(&self, name: &str, k: usize) -> f32 {
-        match self.params.spec().param(name).and_then(|(i, _)| self.driven.get(i).copied().flatten()) {
-            Some(field) => field[k],
-            None => self.params.f(name),
-        }
+        self.num(name).at(k)
+    }
+
+    /// Number setting `name` over `rect`, looked up once for all its
+    /// samples.
+    #[inline]
+    pub fn num(&self, name: &str) -> Num<'a> {
+        Num { field: self.params.spec().param(name).and_then(|(i, _)| self.driven.get(i).copied().flatten()), value: self.params.f(name) }
     }
 
     /// The field driving setting `name`, when one does.
@@ -61,6 +65,24 @@ impl Ctx<'_> {
     pub fn world(&self, i: i32, j: i32) -> (f64, f64) {
         let s = self.spacing();
         (i as f64 * s, j as f64 * s)
+    }
+}
+
+/// A number setting over a kernel's samples ([`Ctx::num`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Num<'a> {
+    field: Option<&'a [f32]>,
+    value: f32,
+}
+
+impl Num<'_> {
+    /// At sample `k`: the field driving it there, or its value.
+    #[inline(always)]
+    pub fn at(&self, k: usize) -> f32 {
+        match self.field {
+            Some(field) => field[k],
+            None => self.value,
+        }
     }
 }
 

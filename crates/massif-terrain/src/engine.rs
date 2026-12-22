@@ -221,14 +221,33 @@ impl Entry {
     }
 }
 
-/// Least recently used goes first.
+/// Least recently used goes first, the cheapest to make again before the
+/// rest.
 #[derive(Default)]
 struct Cache {
     map: HashMap<Key, (Entry, u64)>,
-    order: BTreeMap<u64, Key>,
+    /// The entries by when they were last used, those of each
+    /// [`Key::worth`] apart, so that letting the oldest cheap one go never
+    /// looks through the others.
+    order: [BTreeMap<u64, Key>; 3],
     tick: u64,
     bytes: usize,
     budget: usize,
+}
+
+impl Key {
+    /// What goes first when the cache is full: tiles and bricks (0), then
+    /// refinement windows (1). A simulation's whole result or a node's
+    /// geometry (2) costs far more to make again than either, and a map
+    /// written window by window needs them for every window (a window is
+    /// needed only by the few map windows over it).
+    fn worth(&self) -> usize {
+        match self {
+            Key::Tile { .. } | Key::Brick { .. } => 0,
+            Key::Window { .. } => 1,
+            Key::Whole { .. } | Key::Stats { .. } | Key::Geo { .. } => 2,
+        }
+    }
 }
 
 impl Cache {
@@ -236,49 +255,34 @@ impl Cache {
         self.tick += 1;
         let tick = self.tick;
         let (entry, last) = self.map.get_mut(key)?;
-        self.order.remove(last);
+        let order = &mut self.order[key.worth()];
+        order.remove(last);
         *last = tick;
-        self.order.insert(tick, *key);
+        order.insert(tick, *key);
         Some(entry.clone())
     }
 
     fn put(&mut self, key: Key, entry: Entry) {
         self.tick += 1;
         self.bytes += entry.bytes();
-        if let Some((old, last)) = self.map.insert(key, (entry, self.tick)) {
+        let tick = self.tick;
+        let order = &mut self.order[key.worth()];
+        if let Some((old, last)) = self.map.insert(key, (entry, tick)) {
             self.bytes -= old.bytes();
-            self.order.remove(&last);
+            order.remove(&last);
         }
-        self.order.insert(self.tick, key);
+        order.insert(tick, key);
         self.trim();
     }
 
     /// Lets entries go until the cache is within its budget.
     fn trim(&mut self) {
-        if self.bytes <= self.budget {
-            return;
-        }
-        // Tiles go first, oldest first, then refinement windows: a
-        // simulation's whole result or a node's geometry costs far more to
-        // make again than either, and a map written window by window needs
-        // them for every window (a window is needed only by the few map
-        // windows over it).
-        for cheap in [true, false] {
-            let victims: Vec<(u64, Key)> = self.order.iter().filter(|(_, k)| if cheap { matches!(k, Key::Tile { .. } | Key::Brick { .. }) } else { matches!(k, Key::Window { .. }) }).map(|(t, k)| (*t, *k)).collect();
-            for (tick, oldest) in victims {
-                if self.bytes <= self.budget {
-                    return;
-                }
-                self.order.remove(&tick);
+        for worth in 0..self.order.len() {
+            while self.bytes > self.budget {
+                let Some((_, oldest)) = self.order[worth].pop_first() else { break };
                 if let Some((e, _)) = self.map.remove(&oldest) {
                     self.bytes -= e.bytes();
                 }
-            }
-        }
-        while self.bytes > self.budget {
-            let Some((_, oldest)) = self.order.pop_first() else { break };
-            if let Some((e, _)) = self.map.remove(&oldest) {
-                self.bytes -= e.bytes();
             }
         }
     }
