@@ -315,15 +315,19 @@ pub fn hold_banks(edit: &mut crate::history::Edit, banks: &[(i32, i32)]) {
     // that rings it is covered by that water, rather than left as a ring
     // of banks at its level that no stroke can take down.
     let mut drowned: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    let mut shore: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
     for &(x, z) in banks {
-        if flooded.contains(&(x, z)) || drowned.contains(&(x, z)) || SIDES.iter().all(|(dx, dz)| wet(edit, x + dx, z + dz).is_none()) {
+        if shore.contains(&(x, z)) || flooded.contains(&(x, z)) || drowned.contains(&(x, z)) || SIDES.iter().all(|(dx, dz)| wet(edit, x + dx, z + dz).is_none()) {
             continue;
         }
-        let Some(level) = island_water(edit, x, z) else { continue };
+        let Some(level) = island_water(edit, x, z, &mut shore) else { continue };
         let under = |edit: &crate::history::Edit, x: i32, z: i32| wet(edit, x, z).is_none() && top_at(edit, x, z).is_some_and(|h| (level as i32) > crate::ops::wet_top(h));
         if !under(edit, x, z) {
             continue;
         }
+        // This island's columns alone: another under the same brush, in
+        // water at another level, keeps its own.
+        let mut filled = vec![(x, z)];
         let mut todo = vec![(x, z)];
         drowned.insert((x, z));
         while let Some((x, z)) = todo.pop() {
@@ -331,11 +335,12 @@ pub fn hold_banks(edit: &mut crate::history::Edit, banks: &[(i32, i32)]) {
                 let n = (x + dx, z + dz);
                 if !drowned.contains(&n) && under(edit, n.0, n.1) {
                     drowned.insert(n);
+                    filled.push(n);
                     todo.push(n);
                 }
             }
         }
-        for &(x, z) in &drowned {
+        for (x, z) in filled {
             if let Some(t) = edit.tile_mut(TilePos::containing(x, z)) {
                 t.fluid.set(local_index(x, z), level);
             }
@@ -364,8 +369,9 @@ const ISLAND_MAX: usize = 1 << 16;
 /// The level of the water round the island of dry land `(x, z)` stands on:
 /// the lowest of the water beside it, when water rings that land within
 /// [`ISLAND_MAX`] columns; `None` for land the walk finds no end to (a
-/// shore), or that reaches the map's edge or a hole in it.
-fn island_water(edit: &crate::history::Edit, x: i32, z: i32) -> Option<i16> {
+/// shore), or that reaches the map's edge or a hole in it. What was walked
+/// of such land goes into `shore`: none of it need be walked again.
+fn island_water(edit: &crate::history::Edit, x: i32, z: i32, shore: &mut std::collections::HashSet<(i32, i32)>) -> Option<i16> {
     use std::collections::{HashMap, HashSet};
     const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
     // Each column: None off the map, Some(None) dry, Some(Some(level)) wet.
@@ -389,10 +395,11 @@ fn island_water(edit: &crate::history::Edit, x: i32, z: i32) -> Option<i16> {
             if seen.contains(&n) {
                 continue;
             }
-            match at(n.0, n.1)? {
-                Some(l) => level = Some(level.map_or(l, |m| m.min(l))),
-                None => {
-                    if seen.len() >= ISLAND_MAX {
+            match at(n.0, n.1) {
+                Some(Some(l)) => level = Some(level.map_or(l, |m| m.min(l))),
+                at_n => {
+                    if at_n.is_none() || seen.len() >= ISLAND_MAX || shore.contains(&n) {
+                        shore.extend(seen);
                         return None;
                     }
                     seen.insert(n);
@@ -1296,6 +1303,58 @@ mod tests {
         dim.ground_mut().insert(TilePos::new(0, 0), tile);
         world.dims = vec![dim];
         world
+    }
+
+    /// Two islands lowered under one dab, each in water at a level of its
+    /// own, a wall of land between: each takes the water round it, whichever
+    /// comes first.
+    #[test]
+    fn two_islands_under_a_brush_keep_their_own_water() {
+        let island = |x: i32, z: i32| ((x - 20).abs() <= 3 || (x - 90).abs() <= 3) && (z - 64).abs() <= 3;
+        for east_first in [false, true] {
+            let mut world = World::new(WorldMeta::default());
+            let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+            let mut tile = Tile::ground(70.0, 1, NO_FLUID);
+            for z in 0..128 {
+                for x in 0..128 {
+                    let i = local_index(x, z);
+                    if (50..60).contains(&x) {
+                        tile.top.set(i, 95.0);
+                    } else if !island(x, z) {
+                        tile.fluid.set(i, if x < 50 { 90 } else { 80 });
+                    }
+                }
+            }
+            dim.ground_mut().insert(TilePos::new(0, 0), tile);
+            world.dims = vec![dim];
+            let mut banks: Vec<(i32, i32)> = (0..128).flat_map(|z| (0..128).map(move |x| (x, z))).filter(|&(x, z)| island(x, z)).collect();
+            banks.sort_by_key(|&(x, z)| (if east_first { -x } else { x }, z));
+            let mut h = History::new(4);
+            h.begin("lower", 0);
+            hold_banks(&mut h.edit(&mut world, 0), &banks);
+            h.commit();
+            let t = world.dims[0].ground().view(TilePos::new(0, 0)).unwrap();
+            for &(x, z) in &banks {
+                let level = if x < 50 { 90 } else { 80 };
+                assert_eq!(t.fluid.get(local_index(x, z)), level, "at {x}, {z} (east first: {east_first})");
+            }
+        }
+    }
+
+    /// Land walked to the map's edge is no island, and is not walked again
+    /// for the next column of the same shore.
+    #[test]
+    fn a_shore_is_walked_once() {
+        let mut world = shelf();
+        let mut h = History::new(4);
+        h.begin("lower", 0);
+        let edit = h.edit(&mut world, 0);
+        let mut shore = std::collections::HashSet::new();
+        assert_eq!(island_water(&edit, 64, 60, &mut shore), None);
+        let walked = shore.len();
+        assert!(shore.contains(&(64, 60)));
+        assert_eq!(island_water(&edit, 64, 61, &mut shore), None);
+        assert!(shore.len() <= walked + 4, "{} columns walked again", shore.len() - walked);
     }
 
     /// A river dug with the River tool across the seams of a hilly map:
