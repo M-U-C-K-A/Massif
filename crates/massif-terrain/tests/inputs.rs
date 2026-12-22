@@ -145,6 +145,10 @@ fn curves_terraces_and_clamps() {
         "ramp": { "type": "pattern.gradient", "params": { "ends": [[0, 0.5], [1, 0.5]], "height": 100, "base": 100 } },
         "curve": { "type": "adjust.curve", "inputs": { "in": "ramp" }, "params": { "curve": [[0, 0], [1, 1]], "in_low": 100, "in_high": 200, "out_low": 0, "out_high": 10 } },
         "steps": { "type": "adjust.terrace", "inputs": { "in": "ramp" }, "params": { "steps": 4, "sharpness": 1, "low": 100, "high": 200 } },
+        "tall": { "type": "adjust.height_scale", "inputs": { "in": "ramp" }, "params": { "scale": 2, "base": 150 } },
+        "peaks": { "type": "adjust.height_scale", "inputs": { "in": "ramp" }, "params": { "scale": 2, "base": 150, "side": "above" } },
+        "floor": { "type": "adjust.height_scale", "inputs": { "in": "ramp" }, "params": { "scale": 0.5, "base": 150, "side": "below" } },
+        "same": { "type": "adjust.height_scale", "inputs": { "in": "ramp" }, "params": { "scale": 1, "base": 62 } },
         "cut": { "type": "adjust.clamp", "inputs": { "in": "ramp" }, "params": { "min": 120, "max": 180 } }
     } }"#,
         Arc::new(massif_terrain::kernel::NoEnv),
@@ -156,6 +160,16 @@ fn curves_terraces_and_clamps() {
     let steps = grid(&c, "steps", None, 2);
     for (x, ledge) in [(20, 100.0), (80, 125.0), (140, 150.0), (200, 175.0)] {
         assert!((steps.at(x, 5) - ledge).abs() < 1e-3, "{x}: {}", steps.at(x, 5));
+    }
+    // Twice as far from 150, on both sides or over it, half as far under it.
+    let (tall, peaks, floor, same) = (grid(&c, "tall", None, 2), grid(&c, "peaks", None, 2), grid(&c, "floor", None, 2), grid(&c, "same", None, 2));
+    for x in 0..256 {
+        let h = ramp.at(x, 5);
+        let (over, under) = (h.max(150.0), h.min(150.0));
+        assert!((tall.at(x, 5) - (2.0 * h - 150.0)).abs() < 1e-3);
+        assert!((peaks.at(x, 5) - (under + 2.0 * (over - 150.0))).abs() < 1e-3);
+        assert!((floor.at(x, 5) - (over + 0.5 * (under - 150.0))).abs() < 1e-3);
+        assert_eq!(same.at(x, 5), h);
     }
     let cut = grid(&c, "cut", None, 2);
     assert_eq!((cut.at(0, 5), cut.at(255, 5)), (120.0, 180.0));

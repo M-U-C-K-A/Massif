@@ -374,6 +374,109 @@
       "title": "Fold",
       "type": "object"
     },
+    "adjust.height_scale": {
+      "additionalProperties": false,
+      "description": "Makes a relief taller or flatter around a height that stays where it is. Every height is moved away from Base, or towards it, by Scale: at 2 a summit 100 blocks over the base stands 200 over it, at 0.5 only 50, and what lies at the base does not move. Base is the sea level to begin with, so the coast stays in its place; Side keeps the sea floor, or the land, as it was. A Scale under 0 turns the relief upside down around the base.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "in": {
+              "$ref": "#/$defs/source",
+              "description": "The relief (or mask) to adjust. (height)",
+              "title": "In"
+            }
+          },
+          "required": [
+            "in"
+          ],
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "default": 62.0,
+              "description": "The height that stays where it is, in blocks (0 for a mask). Usually -64 to 320.",
+              "maximum": 4096.0,
+              "minimum": -4096.0,
+              "title": "Base",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "scale": {
+              "default": 1.5,
+              "description": "How many times as far from the base each height lies: 1 leaves the relief as it is. Usually 0 to 4.",
+              "maximum": 16.0,
+              "minimum": -16.0,
+              "title": "Scale",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                4.0
+              ],
+              "x-unit": "ratio"
+            },
+            "side": {
+              "default": "both",
+              "description": "What is scaled: all of the relief, or only what lies over or under the base.",
+              "enum": [
+                "both",
+                "above",
+                "below"
+              ],
+              "title": "Side",
+              "x-options": [
+                {
+                  "help": "The land over the base and the land under it.",
+                  "label": "Both",
+                  "value": "both"
+                },
+                {
+                  "help": "The land over the base only: the sea floor stays as it is.",
+                  "label": "Above",
+                  "value": "above"
+                },
+                {
+                  "help": "The land under the base only: the land over it stays as it is.",
+                  "label": "Below",
+                  "value": "below"
+                }
+              ],
+              "x-section": "main"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "adjust.height_scale"
+        }
+      },
+      "required": [
+        "type",
+        "inputs"
+      ],
+      "title": "Height scale",
+      "type": "object"
+    },
     "adjust.invert": {
       "additionalProperties": false,
       "description": "Turns a relief upside down within its own range: its highest point where its lowest was. Valleys become ridges and peaks become pits, between the same lowest and highest heights, measured over the whole terrain. For a mask, Invert in Masks is 1 − the mask.",
@@ -19100,6 +19203,21 @@
           "if": {
             "properties": {
               "type": {
+                "const": "adjust.height_scale"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/adjust.height_scale"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "adjust.clamp"
               }
             },
@@ -20783,6 +20901,7 @@
                 "adjust.curve",
                 "adjust.terrace",
                 "adjust.stratify",
+                "adjust.height_scale",
                 "adjust.clamp",
                 "adjust.fold",
                 "adjust.invert",

@@ -1139,6 +1139,34 @@ Outputs:
 }
 ```
 
+### Height scale — `adjust.height_scale`
+
+Makes a relief taller or flatter around a height that stays where it is. Every height is moved away from Base, or towards it, by Scale: at 2 a summit 100 blocks over the base stands 200 over it, at 0.5 only 50, and what lies at the base does not move. Base is the sea level to begin with, so the coast stays in its place; Side keeps the sea floor, or the land, as it was. A Scale under 0 turns the relief upside down around the base.
+
+Inputs:
+
+- `in` (height) — The relief (or mask) to adjust.
+
+Outputs:
+
+- `out` (height) — The relief adjusted.
+
+| Setting | Kind | Default | Range | What it does |
+|---|---|---|---|---|
+| `scale` | number | 1.5 | -16 to 16 | How many times as far from the base each height lies: 1 leaves the relief as it is. Usually 0 to 4. |
+| `base` | number | 62 | -4096 to 4096 blocks | The height that stays where it is, in blocks (0 for a mask). Usually -64 to 320. |
+| `side` | choice | `both` | `both`, `above`, `below` | What is scaled: all of the relief, or only what lies over or under the base. `both`: The land over the base and the land under it. `above`: The land over the base only: the sea floor stays as it is. `below`: The land under the base only: the land over it stays as it is. |
+
+```json
+{
+  "nodes": {
+    "height_scale": { "type": "adjust.height_scale", "inputs": { "in": "relief" } },
+    "out": { "type": "output.map", "inputs": { "height": "height_scale" } },
+    "relief": { "type": "noise.fbm", "params": { "height": 250, "scale": 1500 } }
+  }
+}
+```
+
 ### Clamp — `adjust.clamp`
 
 A relief held between two heights: nothing under Min, nothing over Max. Cuts the tops off at Max (flat plateaus, a mesa's cap) and fills the bottoms up to Min (a sea floor, a valley's flat).

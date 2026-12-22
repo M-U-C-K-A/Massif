@@ -8,7 +8,7 @@ use crate::space::{MAX_LOD, Space};
 use rayon::prelude::*;
 
 /// The node types of this family, in the library's order.
-pub static NODES: &[&NodeSpec] = &[&LEVELS, &CURVE, &TERRACE, &STRATIFY, &CLAMP, &FOLD, &INVERT, &NORMALIZE, &BLUR, &SHARPEN, &WARP, &TRANSFORM_2, &TRANSFORM, &SWIRL];
+pub static NODES: &[&NodeSpec] = &[&LEVELS, &CURVE, &TERRACE, &STRATIFY, &HEIGHT_SCALE, &CLAMP, &FOLD, &INVERT, &NORMALIZE, &BLUR, &SHARPEN, &WARP, &TRANSFORM_2, &TRANSFORM, &SWIRL];
 
 /// Where a reshaping applies: between heights given, or over the input's
 /// own range.
@@ -232,6 +232,41 @@ fn terrace_cpu(ctx: &Ctx, stats: &[Option<Stats>], inputs: &[Option<&[f32]>], ou
         let s = r * r * (3.0 - 2.0 * r);
         let stepped = lo + (hi - lo) * (i + s) / steps;
         *o = v + (stepped - v) * strength;
+    }
+}
+
+/// Which side of the base Height scale works on.
+const SIDES: &[Choice] = &[
+    Choice { value: "both", label: "Both", help: "The land over the base and the land under it." },
+    Choice { value: "above", label: "Above", help: "The land over the base only: the sea floor stays as it is." },
+    Choice { value: "below", label: "Below", help: "The land under the base only: the land over it stays as it is." },
+];
+
+pub static HEIGHT_SCALE: NodeSpec = NodeSpec {
+    id: "adjust.height_scale",
+    label: "Height scale",
+    family: Family::Adjust,
+    summary: "Makes a relief taller or flatter around a height that stays where it is.",
+    help: "Every height is moved away from Base, or towards it, by Scale: at 2 a summit 100 blocks over the base stands 200 over it, at 0.5 only 50, and what lies at the base does not move. Base is the sea level to begin with, so the coast stays in its place; Side keeps the sea floor, or the land, as it was. A Scale under 0 turns the relief upside down around the base.",
+    keywords: &["height", "scale", "multiply", "exaggerate", "vertical", "amplitude", "taller", "flatter", "gain"],
+    inputs: &[IN],
+    outputs: &[OUT],
+    params: &[
+        ParamSpec::float("scale", "Scale", Unit::Ratio, 1.5, -16.0, 16.0, "How many times as far from the base each height lies: 1 leaves the relief as it is.").soft(0.0, 4.0),
+        ParamSpec::float("base", "Base", Unit::Blocks, 62.0, -4096.0, 4096.0, "The height that stays where it is, in blocks (0 for a mask).").soft(-64.0, 320.0),
+        ParamSpec::choice("side", "Side", SIDES, "both", "What is scaled: all of the relief, or only what lies over or under the base."),
+    ],
+    kernel: Kernel::Point { cpu: height_scale_cpu, gpu: None },
+    ..NodeSpec::BASE
+};
+
+fn height_scale_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+    let src = inputs[0].expect("height scale has its input");
+    let (scale, base, side) = (ctx.params.f("scale"), ctx.params.f("base"), ctx.params.choice("side"));
+    let (over, under) = (if side == "below" { 1.0 } else { scale }, if side == "above" { 1.0 } else { scale });
+    for (o, &v) in out[0].iter_mut().zip(src) {
+        let k = if v >= base { over } else { under };
+        *o = if k == 1.0 { v } else { base + (v - base) * k };
     }
 }
 
