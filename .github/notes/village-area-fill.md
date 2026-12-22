@@ -5,3 +5,7 @@ A village whose Area is painted now grows over all of it, its farthest lobes too
 **Gardens off lays no gardens**
 
 A village whose Gardens setting is off is now built without its fenced gardens behind the houses. Before, the setting took away only its flower beds and left the fences.
+
+**Oak and Calcite walls under an upper storey**
+
+A room given Oak or Calcite walls in the Building Designer now has them even with another storey above it. Before, every storey but the top one was built in stone whatever its Wall said.
