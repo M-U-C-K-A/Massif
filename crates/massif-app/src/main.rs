@@ -128,6 +128,7 @@ mod true_color;
 mod update;
 mod versions;
 mod view3d;
+mod view3d_cells;
 mod view3d_models;
 mod screens;
 mod view_image;
