@@ -74,7 +74,7 @@ impl MassifApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         form.games.get_or_insert_with(|| Games::find(ctx));
-        let place = Place { world: form.parent.join(form.name.trim()), region_dir: form.target.region_dir().to_owned(), datapacks: form.datapacks.clone() };
+        let place = Place { world: form.parent.join(massif_anvil::folder_name(&form.name)), region_dir: form.target.region_dir().to_owned(), datapacks: form.datapacks.clone() };
         let facts = form.forecast.facts(ctx, place).cloned();
         let key = format!("{} {} {}", form.target.name, form.ores, form.has_selection && form.selection_only);
         let mut forecast = std::mem::take(&mut form.forecast);
@@ -414,7 +414,7 @@ pub(super) fn before(ui: &mut Ui, form: &mut ExportForm, known: &Known) -> bool 
     if !form.testing {
         summary(ui, form, known);
     }
-    let exists = form.parent.join(form.name.trim()).exists();
+    let exists = form.parent.join(massif_anvil::folder_name(&form.name)).exists();
     if exists {
         ui.add_space(4.0);
         ui.horizontal(|ui| {

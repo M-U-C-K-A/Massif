@@ -559,7 +559,7 @@ pub fn save(path: &Path, parts: &[Part]) -> std::io::Result<()> {
         f.into_inner().map_err(|e| e.into_error())?.sync_all()
     })();
     match result {
-        Ok(()) => std::fs::rename(&tmp, path),
+        Ok(()) => massif_core::atomic::replace(&tmp, path),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)

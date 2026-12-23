@@ -60,13 +60,61 @@ pub fn write(path: &Path, bytes: &[u8], durable: bool) -> io::Result<()> {
     write_with(path, durable, |out| out.write_all(bytes))
 }
 
-/// Rename `from` over `to`, again for a few seconds while another program
-/// holds `to` (Windows only: elsewhere a rename never waits on a reader).
+/// Rename `from` (a file or a folder) over `to`, again for a few seconds
+/// while another program holds one of them (Windows only: elsewhere a
+/// rename never waits on a reader).
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    patiently(|| std::fs::rename(from, to))
+}
+
+/// Remove a file, as patiently as [`replace`]; one that is not there is no
+/// error.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    gone(patiently(|| std::fs::remove_file(path)))
+}
+
+/// Remove a folder and all it holds, as patiently as [`replace`]; one that
+/// is not there is no error. Its read-only files go too, as elsewhere than
+/// on Windows: there, a drive that is not NTFS refuses to delete them.
+pub fn remove_dir_all(dir: &Path) -> io::Result<()> {
+    let result = gone(patiently(|| std::fs::remove_dir_all(dir)));
+    #[cfg(windows)]
+    if result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
+        make_writable(dir);
+        return gone(patiently(|| std::fs::remove_dir_all(dir)));
+    }
+    result
+}
+
+/// The read-only mark off every file of `dir`, as far as it can be.
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)] // Unix's worry: this is Windows' mark
+fn make_writable(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            make_writable(&entry.path());
+        } else if meta.permissions().readonly() {
+            let mut p = meta.permissions();
+            p.set_readonly(false);
+            let _ = std::fs::set_permissions(entry.path(), p);
+        }
+    }
+}
+
+fn gone(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// `f`, again for a few seconds while another program holds its file.
+fn patiently(f: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let mut wait = std::time::Duration::from_millis(50);
     let mut waited = std::time::Duration::ZERO;
     loop {
-        match std::fs::rename(from, to) {
+        match f() {
             Err(e) if held_by_another(&e) && waited < std::time::Duration::from_secs(3) => {
                 std::thread::sleep(wait);
                 waited += wait;
@@ -77,8 +125,8 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Make a rename in `path`'s folder last through a power cut (Unix; on
-/// Windows the rename itself is written through).
+/// Make a rename in `path`'s folder last through a power cut (Unix; NTFS
+/// keeps a journal of its renames, and gives the old file or the new).
 pub fn sync_dir(path: &Path) {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
@@ -92,9 +140,10 @@ pub fn sync_dir(path: &Path) {
 }
 
 /// Whether `e` says another program has the file open (Windows' sharing
-/// and lock violations, and the access denied a pending delete gives).
+/// and lock violations, the access denied a pending delete gives, and the
+/// folder not empty while a file deleted in it is still held).
 fn held_by_another(e: &io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33 | 145))
 }
 
 /// What went wrong, in words a map maker can act on: the disk is full, the
@@ -217,6 +266,51 @@ mod tests {
         assert!(write(&path, b"new", false).is_err());
         assert_eq!(left_over(&d), ["map.massif"]);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A file held for a moment by an antivirus or OneDrive, which share it
+    /// with no one, is replaced once they let go; one held for good stays
+    /// as it was, and the message says why.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_by_another_program_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = dir("held");
+        let path = d.join("Île d'été.massif");
+        write(&path, b"old", true).unwrap();
+        let hold = |path: &Path| std::fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap();
+        let held = hold(&path);
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            drop(held);
+        });
+        write(&path, b"new", true).unwrap();
+        letting_go.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let held = hold(&path);
+        let e = write(&path, b"newer", true).unwrap_err();
+        let said = describe(&e, &path);
+        assert!(said.contains("is open in another program") || said.contains("is locked or read-only"), "{said} ({e:?})");
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(left_over(&d), ["Île d'été.massif"]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A folder holding read-only files goes, on every system.
+    #[test]
+    fn a_folder_with_read_only_files_is_removed() {
+        let d = dir("readonly-files");
+        std::fs::create_dir_all(d.join("in")).unwrap();
+        let file = d.join("in/r.0.0.mca");
+        std::fs::write(&file, b"x").unwrap();
+        let mut p = std::fs::metadata(&file).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&file, p).unwrap();
+        remove_dir_all(&d).unwrap();
+        assert!(!d.exists());
+        remove_dir_all(&d).unwrap();
+        remove_file(&file).unwrap();
     }
 
     #[test]

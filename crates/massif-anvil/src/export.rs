@@ -593,15 +593,33 @@ fn copy_recursively(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// The name of a world made one its folder can have on this system: no
+/// separators, and on Windows none of the characters it refuses (`Where?`),
+/// no space or dot at the end, no name it keeps for a device (`Aux`).
+pub fn folder_name(name: &str) -> String {
+    folder_name_on(name, cfg!(windows))
+}
+
+fn folder_name_on(name: &str, windows: bool) -> String {
+    let refused = |c: char| matches!(c, '/' | '\\' | ':' | '\0') || windows && (c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'));
+    let clean: String = name.chars().map(|c| if refused(c) { '_' } else { c }).collect();
+    let mut clean = clean.trim().trim_matches('.');
+    if windows {
+        clean = clean.trim_matches([' ', '.']);
+    }
+    let device = clean.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL") || device.len() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device.ends_with(|c: char| c.is_ascii_digit());
+    match clean {
+        "" => "World".into(),
+        _ if windows && device => format!("_{clean}"),
+        _ => clean.into(),
+    }
+}
+
 /// A folder name inside `parent` that does not exist yet: `name`, or
 /// `name (2)`, `name (3)`, ...
 pub fn unique_dir(parent: &Path, name: &str) -> PathBuf {
-    let clean: String = name
-        .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':' | '\0') { '_' } else { c })
-        .collect();
-    let clean = clean.trim().trim_matches('.');
-    let base = if clean.is_empty() { "World" } else { clean };
+    let base = &folder_name(name);
     let mut candidate = parent.join(base);
     let mut n = 2;
     while candidate.exists() {
@@ -624,4 +642,38 @@ pub fn default_saves_dir() -> Option<PathBuf> {
         home.join(".minecraft/saves"),
     ];
     candidates.into_iter().find(|p| p.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worlds_names_make_folders() {
+        for (name, unix, windows) in [
+            ("Île d'été 日本", "Île d'été 日本", "Île d'été 日本"),
+            ("a/b\\c:d", "a_b_c_d", "a_b_c_d"),
+            ("Where? <here> \"now\"|*", "Where? <here> \"now\"|*", "Where_ _here_ _now___"),
+            (" The end . ", "The end ", "The end"),
+            ("..", "World", "World"),
+            ("", "World", "World"),
+            ("aux", "aux", "_aux"),
+            ("COM1.old", "COM1.old", "_COM1.old"),
+            ("Auxerre", "Auxerre", "Auxerre"),
+            ("Comté", "Comté", "Comté"),
+        ] {
+            assert_eq!(folder_name_on(name, false), unix, "{name:?}");
+            assert_eq!(folder_name_on(name, true), windows, "{name:?} on Windows");
+        }
+        // The system takes them.
+        let dir = std::env::temp_dir().join(format!("massif-folder-names-{}", std::process::id()));
+        for name in ["Where? <here> \"now\"|*", "The end . ", "aux", "a:b"] {
+            let folder = unique_dir(&dir, name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("level.dat"), b"x").unwrap();
+            assert_ne!(unique_dir(&dir, name), folder, "{name:?} is taken");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

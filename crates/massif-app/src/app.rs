@@ -8770,7 +8770,7 @@ impl MassifApp {
                         crate::file_names::counted();
                     }
                     let mut options = self.export_options(&form);
-                    let mut dir = form.parent.join(form.name.trim());
+                    let mut dir = form.parent.join(massif_anvil::folder_name(&form.name));
                     if test {
                         // The tiles of 128 blocks the part chosen reaches.
                         let rect = form.test_rect();

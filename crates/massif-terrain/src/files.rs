@@ -100,7 +100,7 @@ pub fn write_bake(path: &Path, grid: &crate::kernel::Grid) -> std::io::Result<()
     f.write_all(&packed)?;
     f.sync_all()?;
     drop(f);
-    std::fs::rename(&tmp, path)
+    massif_core::atomic::replace(&tmp, path)
 }
 
 /// A baked result as an image of one channel: its samples as stored (in

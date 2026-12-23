@@ -15,6 +15,12 @@ use std::path::{Path, PathBuf};
 /// The folder, inside the world being replaced.
 const FOLDER: &str = ".massif-export";
 
+/// The file, in that folder, that says the new world is in place: the old
+/// one's files still there are not to be put back. A file made, not a folder
+/// renamed: Windows refuses to rename a folder while any program (an
+/// antivirus, the game, a backup) has a file of it open.
+const DONE: &str = "done";
+
 /// Why the new world did not take the old one's place, and whether the old
 /// one is whole.
 #[derive(Debug)]
@@ -37,8 +43,10 @@ impl Replacement {
     /// stopped by a crash left is cleared, the files it had moved put back.
     pub fn new(world: &Path) -> io::Result<Self> {
         let mut r = Replacement { world: world.to_owned(), folder: world.join(FOLDER), keep: true };
-        put_back(&r.old(), world)?;
-        remove(&r.folder)?;
+        if !r.folder.join(DONE).exists() {
+            put_back(&r.old(), world)?;
+        }
+        r.clear()?;
         std::fs::create_dir_all(r.new_world())?;
         r.keep = false;
         Ok(r)
@@ -52,6 +60,13 @@ impl Replacement {
     /// Where the old world's files wait while the new ones take their place.
     fn old(&self) -> PathBuf {
         self.folder.join("old")
+    }
+
+    /// The folder gone, [`DONE`] after what it speaks of: stopped midway, the
+    /// next export does not put back what is left of the old world.
+    fn clear(&self) -> io::Result<()> {
+        atomic::remove_dir_all(&self.old())?;
+        atomic::remove_dir_all(&self.folder)
     }
 
     /// The new world's files in place of the old one's, `level.dat` last,
@@ -82,15 +97,13 @@ impl Replacement {
                 placed.push(file);
             }
             // From here on a crash leaves the new world in place.
-            if self.old().exists() { std::fs::rename(self.old(), self.folder.join("replaced")) } else { Ok(()) }
+            std::fs::write(self.folder.join(DONE), b"")
         })();
         if let Err(error) = swapped {
-            // A "._" file is gone with the one it goes with.
-            let cleared = placed.iter().try_for_each(|f| match std::fs::remove_file(self.world.join(f)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            });
-            let back = cleared.and_then(|()| put_back(&self.old(), &self.world));
+            // A "._" file is gone with the one it goes with. One that cannot
+            // go does not keep the others from coming back.
+            let cleared = all_of(placed.iter().map(|f| atomic::remove_file(&self.world.join(f))));
+            let back = put_back(&self.old(), &self.world).and(cleared);
             self.keep = back.is_err();
             return Err(Failed { error, kept: back.is_ok() });
         }
@@ -101,26 +114,26 @@ impl Replacement {
 impl Drop for Replacement {
     fn drop(&mut self) {
         if !self.keep
-            && let Err(e) = remove(&self.folder)
+            && let Err(e) = self.clear()
         {
             log::warn!("{} could not be removed: {e}", self.folder.display());
         }
     }
 }
 
-/// The files under `old` back where they were in `world`.
+/// The files under `old` back where they were in `world`: all that can be,
+/// and the first error.
 fn put_back(old: &Path, world: &Path) -> io::Result<()> {
-    for file in files_of(old)? {
-        rename(&old.join(&file), &world.join(&file))?;
-    }
-    Ok(())
+    all_of(files_of(old)?.iter().map(|file| rename(&old.join(file), &world.join(file))))
 }
 
-fn remove(folder: &Path) -> io::Result<()> {
-    match std::fs::remove_dir_all(folder) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+/// Every one of `results` made, and the first error among them.
+fn all_of(results: impl Iterator<Item = io::Result<()>>) -> io::Result<()> {
+    let mut first = Ok(());
+    for one in results {
+        first = first.and(one);
     }
+    first
 }
 
 /// `from` moved to `to`, whose folder is made if need be; copied when a
@@ -135,7 +148,7 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound && from.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"._")) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             atomic::write_with(to, false, |out| io::copy(&mut std::fs::File::open(from)?, out))?;
-            std::fs::remove_file(from)
+            atomic::remove_file(from)
         }
         other => other,
     }
@@ -229,6 +242,97 @@ mod tests {
         assert!(failed.kept, "{failed:?}");
         assert_eq!(all(&dir), before);
         assert!(!dir.join(FOLDER).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A crash once the new world was in place, or a folder that could not be
+    /// removed then: the old files left in it do not come back over the new.
+    #[test]
+    fn what_is_left_of_a_replaced_world_stays_gone() {
+        let dir = old_world("left");
+        let before = all(&dir);
+        write(dir.join(FOLDER).join("old/region/r.0.0.mca"), "older");
+        write(dir.join(FOLDER).join("old/level.dat"), "older level");
+        write(dir.join(FOLDER).join(DONE), "");
+        drop(Replacement::new(&dir).unwrap());
+        assert_eq!(all(&dir), before);
+        assert!(!dir.join(FOLDER).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Read-only files of the old world are replaced as the others, and gone.
+    #[test]
+    fn read_only_files_are_replaced() {
+        let dir = old_world("readonly");
+        for f in ["region/r.0.0.mca", "region/r.9.9.mca", "level.dat"] {
+            let mut p = std::fs::metadata(dir.join(f)).unwrap().permissions();
+            p.set_readonly(true);
+            std::fs::set_permissions(dir.join(f), p).unwrap();
+        }
+        let r = Replacement::new(&dir).unwrap();
+        write(r.new_world().join("region/r.0.0.mca"), "new 0");
+        write(r.new_world().join("level.dat"), "new level");
+        r.finish(&["region".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("region/r.0.0.mca")).unwrap(), "new 0");
+        assert_eq!(std::fs::read_to_string(dir.join("level.dat")).unwrap(), "new level");
+        assert!(!dir.join("region/r.9.9.mca").exists());
+        assert!(!dir.join(FOLDER).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files of the old world open in a program that shares them (the game,
+    /// Explorer, most antivirus) from before the export to after it: the new
+    /// world takes their place all the same, a long path with spaces and
+    /// accents or not.
+    #[test]
+    fn a_world_open_in_another_program_is_replaced() {
+        let long = "Une très longue île, l'été.".repeat(4) + "_";
+        for name in ["shared".to_owned(), format!("shared {long}/{long}/{long}")] {
+            let dir = old_world("open").join(name);
+            for (file, text) in [("region/r.0.0.mca", "old 0"), ("region/r.9.9.mca", "old 9"), ("level.dat", "old level")] {
+                write(dir.join(file), text);
+            }
+            let open: Vec<_> = ["region/r.0.0.mca", "region/r.9.9.mca", "level.dat"].iter().map(|f| std::fs::File::open(dir.join(f)).unwrap()).collect();
+            let r = Replacement::new(&dir).unwrap();
+            write(r.new_world().join("region/r.0.0.mca"), "new 0");
+            write(r.new_world().join("level.dat"), "new level");
+            r.finish(&["region".into()]).unwrap();
+            assert_eq!(std::fs::read_to_string(dir.join("region/r.0.0.mca")).unwrap(), "new 0");
+            assert_eq!(std::fs::read_to_string(dir.join("level.dat")).unwrap(), "new level");
+            drop(open);
+            assert!(!dir.join("region/r.9.9.mca").exists());
+        }
+        let _ = atomic::remove_dir_all(&std::env::temp_dir().join(format!("massif-replace-open-{}", std::process::id())));
+    }
+
+    /// A file held by a program that shares it with no one: waited for when it
+    /// is for a moment; for good, the old world comes back whole.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_is_waited_for_or_the_old_world_kept() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let hold = |path: &Path| std::fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap();
+        let dir = old_world("held");
+        let before = all(&dir);
+        let new = |dir: &Path| {
+            let r = Replacement::new(dir).unwrap();
+            write(r.new_world().join("region/r.0.0.mca"), "new 0");
+            write(r.new_world().join("level.dat"), "new level");
+            r
+        };
+        let held = hold(&dir.join("level.dat"));
+        let failed = new(&dir).finish(&["region".into()]).unwrap_err();
+        assert!(failed.kept, "{failed:?}");
+        assert_eq!(all(&dir), before);
+        assert!(!dir.join(FOLDER).exists());
+        let r = new(&dir);
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            drop(held);
+        });
+        r.finish(&["region".into()]).unwrap();
+        letting_go.join().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("level.dat")).unwrap(), "new level");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
