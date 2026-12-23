@@ -182,6 +182,7 @@ fn main() -> eframe::Result {
     // What WGPU_BACKEND names, or not a graphics API that failed to draw a
     // first frame on this computer.
     setup.instance_descriptor.backends = startup::backends();
+    setup.instance_descriptor.backend_options.dx12.shader_compiler = startup::dx12_compiler();
     // Among the cards and APIs found, one that can draw in the window.
     setup.native_adapter_selector = Some(startup::adapter_selector(setup.power_preference));
     let base = setup.device_descriptor.clone();

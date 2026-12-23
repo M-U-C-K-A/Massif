@@ -2987,6 +2987,7 @@
  "Night": "Ночь",
  "North": "Север",
  "Nothing to render: the map is empty": "Нечего рендерить: карта пуста",
+ "Render is not available on this graphics card: it needs Vulkan, or DirectX 12 with shader model 6": "Рендер недоступен на этой видеокарте: нужен Vulkan или DirectX 12 с Shader Model 6",
  "Rendering needs the wgpu renderer": "Для рендера нужен рендерер wgpu",
  "Samples a pixel": "Сэмплов на пиксель",
  "Samples a second": "Сэмплов в секунду",

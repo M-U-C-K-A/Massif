@@ -4843,6 +4843,11 @@ it run (an antivirus, or a zip not fully extracted).
   how long it took.
 - Massif draws with Vulkan, DirectX 12 or OpenGL on Windows, Metal on macOS,
   and Vulkan or OpenGL on Linux. Updating the graphics driver often helps.
+  With DirectX 12 its shaders are compiled by Microsoft's own compiler
+  (`dxcompiler.dll`, version 1.10.2611, beside `Massif.exe`, its licences
+  with it): leave it there. A card without shader model 6 draws the map and
+  the 3D view with the older compiler Windows comes with; Render is not
+  available on it, unless its driver has Vulkan.
   To choose one, set `WGPU_BACKEND` to `dx12`, `vulkan` or `gl` where
   Massif is started; `WGPU_POWER_PREF=low` picks the integrated graphics
   card of a laptop rather than the dedicated one. On Windows, type `cmd` in

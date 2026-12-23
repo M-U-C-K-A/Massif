@@ -522,7 +522,7 @@ fn trace_source(look: Option<usize>) -> String {
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, extent: Extent) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render trace"), source: wgpu::ShaderSource::Wgsl(trace_source(None).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render trace"), source: wgpu::ShaderSource::Wgsl(massif_core::shader_texts::made("massif render trace", trace_source(None)).into()) });
         let lut = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -701,7 +701,7 @@ impl Renderer {
 
     fn make_denoiser(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
         let source = crate::shaders::source(&[("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("denoise.wgsl", include_str!("denoise.wgsl"))]);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render denoise"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render denoise"), source: wgpu::ShaderSource::Wgsl(massif_core::shader_texts::made("massif render denoise", source).into()) });
         let buffer = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,

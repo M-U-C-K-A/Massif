@@ -86,7 +86,7 @@ impl Looks {
     /// `scene`: the layout of the path tracer's bindings; `source`: its
     /// shaders with look.wgsl and a picture's after them.
     pub fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout, source: String) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render look"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render look"), source: wgpu::ShaderSource::Wgsl(massif_core::shader_texts::made("massif render look", source).into()) });
         let read = |binding: u32, filterable: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,

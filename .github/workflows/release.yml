@@ -68,7 +68,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-              pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev && break
+              pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev desktop-file-utils && break
             sleep 20
           done
 
@@ -139,12 +139,24 @@ jobs:
           # Open Image Denoise, the Render side's denoiser (Apache-2.0).
           bash tools/oidn.sh windows dist/Massif
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Microsoft's shader compiler, for DirectX 12.
+          bash tools/dxc.sh dist/Massif
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           # A fresh Windows has no Visual C++ Redistributable: Massif's own
           # files link the C runtime statically (.cargo/config.toml), and the
           # runtime DLLs Open Image Denoise needs are shipped beside it.
           # Fails if any file still needs one that is not in the folder.
           ./tools/windows-imports.ps1 dist/Massif -Deploy
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Not released if it does not start.
+          dist/Massif/massif-cli.exe new start.massif --size 4x4
+          ./tools/windows-start.ps1 dist/Massif/Massif.exe start.massif
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # And as a card without shader model 6 draws it.
+          $env:WGPU_DX12_COMPILER = 'fxc'
+          ./tools/windows-start.ps1 dist/Massif/Massif.exe start.massif
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item Env:WGPU_DX12_COMPILER
           New-Item -ItemType Directory -Force -Path out | Out-Null
           Compress-Archive -Path dist/Massif -DestinationPath "out/Massif-$env:VERSION-windows-x86_64.zip"
 

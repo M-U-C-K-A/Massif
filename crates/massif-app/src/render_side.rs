@@ -910,6 +910,10 @@ impl RenderSide {
             ui.painter().text(view.center(), Align2::CENTER_CENTER, tr!("Rendering needs the wgpu renderer"), FontId::proportional(13.0), pal.weak);
             return;
         };
+        if crate::startup::no_render() {
+            ui.painter().text(view.center(), Align2::CENTER_CENTER, tr!("Render is not available on this graphics card: it needs Vulkan, or DirectX 12 with shader model 6"), FontId::proportional(13.0), pal.weak);
+            return;
+        }
         let (device, queue) = (&render_state.device, &render_state.queue);
         let cat_key = catalogue.as_ref().map(|c| Arc::as_ptr(c) as usize);
         // Massif Preview: a shader saved in its folder, the scene made again
@@ -2624,8 +2628,11 @@ fn new_scene(doc: &Document, catalogue: Option<&Arc<massif_assets::Catalogue>>, 
     let tiles = wanted(doc, &extent, near);
     let count = tiles.len();
     let builder = MapBuilder::start(doc.world.copy_unfrozen(), doc.dim, target, materials.clone(), tiles);
+    let making = Instant::now();
+    let renderer = Renderer::new(device, queue, extent);
+    crate::startup::note(&format!("the Render side's shaders made in {} ms", making.elapsed().as_millis()));
     Scene {
-        renderer: Renderer::new(device, queue, extent),
+        renderer,
         materials,
         builder: Some(builder),
         built: HashSet::new(),

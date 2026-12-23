@@ -1524,7 +1524,9 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             }
             tint = col;
         } else if (hit.axis >= 0) {
-            n[hit.axis] = -sign(rd[hit.axis]);
+            // Not `n[hit.axis] = …`: DirectX 12's compiler refuses to write
+            // to a part picked by a variable in a loop.
+            n = select(vec3<f32>(0.0), -sign(rd), vec3<i32>(0, 1, 2) == vec3<i32>(hit.axis));
             uvl = face_uv(m, p, hit.axis, rd);
             // The turn the game picks for the block's position (grass,
             // sand, stone…), as the 3D views do.
