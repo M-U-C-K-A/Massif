@@ -133,6 +133,8 @@ mod tree_sheet;
 mod tree_sizes;
 mod true_color;
 mod update;
+mod update_dialog;
+mod update_install;
 mod versions;
 mod view3d;
 mod view3d_cells;
@@ -145,6 +147,10 @@ mod app_icon;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
+    // An update's own errands, and what one left (see `update_install`).
+    if !update_install::begin() {
+        return Ok(());
+    }
     // Every step of the start written down, panics too (see `startup`).
     startup::begin();
     startup::log_warnings();

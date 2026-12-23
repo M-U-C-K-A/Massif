@@ -1,9 +1,9 @@
 //! New versions: once a day at most, off the main thread, Massif asks
 //! GitHub which release of Massif is the latest, and says so when it is
 //! newer than the one running. It sends nothing about the user (the request
-//! carries Massif's version as its user agent, and no more), stays silent
-//! when offline or refused, and never downloads or installs anything: the
-//! release page opens in the browser.
+//! carries Massif's version as its user agent, and no more), and stays
+//! silent when offline or refused. What is done of it then is the user's:
+//! see `update_install`.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,15 @@ pub const REPOSITORY: &str = "M-U-C-K-A/Massif";
 /// GitHub's answer for the latest release (neither a draft nor a
 /// pre-release).
 const LATEST: &str = "https://api.github.com/repos/M-U-C-K-A/Massif/releases/latest";
+/// Its answer for the last ones, betas among them: what a beta asks, whose
+/// next version may be another beta, which is never the latest release.
+const LAST: &str = "https://api.github.com/repos/M-U-C-K-A/Massif/releases?per_page=10";
+/// Asked when GitHub's API gives no answer Massif understands, or a release
+/// without a file for it: nothing is there while all is well. A file put
+/// there (`website/`, published as Massif's site) is the way to the versions
+/// out if GitHub's answers, the names of the files or their place change:
+/// written as GitHub's answer, and `files`, if they are elsewhere.
+pub const ELSEWHERE: &str = "https://m-u-c-k-a.github.io/Massif/update.json";
 /// How long an answer is kept before GitHub is asked again.
 pub const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// The version running: Cargo.toml's, or the tag's a release was built from
@@ -128,6 +137,15 @@ pub struct Release {
     /// A beta, which GitHub's latest release never is.
     #[serde(default)]
     pub prerelease: bool,
+    /// Its files.
+    #[serde(default)]
+    pub assets: Vec<massif_update::Asset>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
+    /// Where its files are, when not on GitHub's releases: an https address,
+    /// which the tag and the file's name follow. Said by [`ELSEWHERE`] alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<String>,
 }
 
 impl Release {
@@ -149,7 +167,7 @@ impl Release {
     /// whatever the answer said.
     pub fn page(&self) -> String {
         let prefix = format!("https://github.com/{REPOSITORY}/releases/");
-        if self.html_url.starts_with(&prefix) { self.html_url.clone() } else { format!("{prefix}latest") }
+        if self.html_url.starts_with(&prefix) || (self.files.is_some() && self.html_url.starts_with("https://")) { self.html_url.clone() } else { format!("{prefix}latest") }
     }
 
     /// What is new since `running`: the notes' sections `## New in X.Y.Z`
@@ -184,6 +202,9 @@ pub struct Cache {
     /// When GitHub was last asked and answered, in seconds since 1970.
     pub checked: u64,
     pub release: Release,
+    /// The version of Massif that asked: another asks for itself.
+    #[serde(default)]
+    pub by: String,
 }
 
 pub fn default_cache() -> Option<PathBuf> {
@@ -214,7 +235,7 @@ impl Cache {
     /// Whether it is recent enough at `now` not to ask again (a clock set
     /// back makes it old).
     pub fn fresh(&self, now: u64) -> bool {
-        now >= self.checked && now - self.checked < EVERY.as_secs()
+        self.by == RUNNING && now >= self.checked && now - self.checked < EVERY.as_secs()
     }
 }
 
@@ -238,6 +259,12 @@ pub fn fetch_github(url: &str) -> Result<String, String> {
             return Err("the network did not answer (a test)".to_owned());
         }
     }
+    // A build of the tests of whole updates asks a server on this computer.
+    let test = crate::update_install::test_port().map(|port| {
+        let (last, elsewhere) = (format!("http://127.0.0.1:{port}/last"), format!("http://127.0.0.1:{port}/elsewhere"));
+        if url == LAST { last } else if url == ELSEWHERE { elsewhere } else { massif_update::Source::loopback(port).latest }
+    });
+    let url = test.as_deref().unwrap_or(url);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .user_agent(format!("Massif/{RUNNING}"))
@@ -247,25 +274,43 @@ pub fn fetch_github(url: &str) -> Result<String, String> {
     answer.body_mut().read_to_string().map_err(|e| e.to_string())
 }
 
-/// Ask for the latest release, and keep the answer in `cache`. `None`
-/// when offline, refused, or the answer is not one.
-pub fn check(fetch: Fetch, cache: &Path, now: u64) -> Option<Release> {
-    let body = match fetch(LATEST) {
-        Ok(body) => body,
-        Err(e) => {
-            log::info!("no answer about new versions: {e}");
-            return None;
-        }
-    };
-    let release: Release = match serde_json::from_str(&body) {
-        Ok(r) => r,
+/// GitHub answers one release, or a list of them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Answer {
+    One(Box<Release>),
+    Many(Vec<Release>),
+}
+
+/// The release `url` has for `running`: the newest of those it may be
+/// offered, else the newest it knows of.
+fn ask(fetch: Fetch, url: &str, running: &str) -> Option<Release> {
+    let body = fetch(url).inspect_err(|e| log::info!("no answer about new versions: {e}")).ok()?;
+    let releases = match serde_json::from_str(&body) {
+        Ok(Answer::One(r)) => vec![*r],
+        Ok(Answer::Many(r)) => r,
         Err(e) => {
             log::info!("an answer about new versions not understood: {e}");
             return None;
         }
     };
-    Cache { checked: now, release: release.clone() }.write(cache);
+    let releases = releases.into_iter().filter(|r| !r.draft && (url == ELSEWHERE || r.files.is_none()));
+    releases.filter_map(|r| Some((r.is_newer_than(running), r.version()?, r))).max_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1))).map(|r| r.2)
+}
+
+/// Ask for the latest release, and keep the answer in `cache`. `None`
+/// when offline, refused, or the answer is not one.
+pub fn check(fetch: Fetch, cache: &Path, now: u64) -> Option<Release> {
+    let beta = Version::parse(RUNNING).is_some_and(|v| v.is_pre_release());
+    let release = ask(fetch, if beta { LAST } else { LATEST }, RUNNING).or_else(|| ask(fetch, ELSEWHERE, RUNNING))?;
+    Cache { checked: now, release: release.clone(), by: RUNNING.into() }.write(cache);
     Some(release)
+}
+
+/// What [`ELSEWHERE`] has that is newer, when GitHub's release has no file
+/// for this build.
+pub fn elsewhere(fetch: Fetch) -> Option<Release> {
+    ask(fetch, ELSEWHERE, RUNNING).filter(|r| r.is_newer_than(RUNNING))
 }
 
 /// The latest release known, and the check under way.
@@ -279,6 +324,8 @@ pub struct Updates {
     /// The user asked (Massif ▸ Check for Updates…): the answer is told
     /// even with the daily check off.
     pub asked: bool,
+    /// What puts it in Massif's place.
+    pub installer: crate::update_install::Installer,
 }
 
 impl Updates {
@@ -359,7 +406,7 @@ impl Updates {
 
     #[cfg(test)]
     pub fn known(release: Release) -> Self {
-        Self { latest: Some(release), pending: None, started: true, asked: false }
+        Self { latest: Some(release), started: true, ..Self::default() }
     }
 }
 
@@ -464,6 +511,58 @@ pub mod tests {
         assert!(fixture().notes_since("9.1.0-beta.1").starts_with("## New in 9.1.0"));
     }
 
+    /// From one version to the next, whatever is published around them: what
+    /// a build asks, and what it is offered. 1.6.0 is on people's computers
+    /// for good: this may gain cases, not lose any.
+    #[test]
+    fn each_version_finds_its_next() {
+        let one = |tag: &str| {
+            let pre = tag.contains('-');
+            format!(r#"{{"tag_name": "v{tag}", "html_url": "https://github.com/M-U-C-K-A/Massif/releases/tag/v{tag}", "prerelease": {pre}, "draft": false}}"#)
+        };
+        fn answer(body: Option<String>, url: &str) -> Result<String, String> {
+            body.ok_or_else(|| url.to_owned())
+        }
+        thread_local!(static SAID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) });
+        let fetch: Fetch = |url| answer(SAID.with(|s| s.borrow().clone()), url);
+        let offered = |running: &str, url: &str, tags: &[&str]| {
+            let list = tags.iter().map(|t| one(t)).collect::<Vec<_>>().join(",");
+            SAID.with(|s| *s.borrow_mut() = Some(if url == LATEST { list } else { format!("[{list}]") }));
+            ask(fetch, url, running).filter(|r| r.is_newer_than(running)).map(|r| r.tag_name)
+        };
+        let some = |tag: &str| Some(tag.to_owned());
+        assert_eq!(offered("1.6.0-beta.1", LAST, &["1.6.0-beta.2", "1.6.0-beta.1", "1.5.2"]), some("v1.6.0-beta.2"));
+        assert_eq!(offered("1.6.0-beta.2", LAST, &["1.6.0-beta.2", "1.6.0-beta.1", "1.5.2"]), None);
+        assert_eq!(offered("1.6.0-beta.2", LAST, &["1.6.0", "1.6.0-beta.2", "1.6.0-beta.1", "1.5.2"]), some("v1.6.0"));
+        assert_eq!(offered("1.6.0-beta.9", LAST, &["1.6.0-beta.10", "1.5.3", "1.6.0-beta.9"]), some("v1.6.0-beta.10"));
+        assert_eq!(offered("1.6.0", LATEST, &["1.6.1"]), some("v1.6.1"));
+        assert_eq!(offered("1.6.1", LATEST, &["1.7.0"]), some("v1.7.0"));
+        assert_eq!(offered("1.7.0", LATEST, &["1.10.0"]), some("v1.10.0"));
+        assert_eq!(offered("1.9.12", LATEST, &["2.0.0"]), some("v2.0.0"));
+        assert_eq!(offered("1.6.0", LATEST, &["1.6.0"]), None);
+        // A stable one, asked anything, is never given a beta.
+        assert_eq!(offered("1.6.0", ELSEWHERE, &["1.7.0-beta.1", "1.6.0"]), None);
+        assert_eq!(offered("1.6.0", ELSEWHERE, &["1.7.0-beta.1", "1.6.1", "1.6.0"]), some("v1.6.1"));
+        // One not finished, or that does not read, hides no other.
+        let odd = one("1.8.0").replace(r#""draft": false"#, r#""draft": true"#);
+        SAID.with(|s| *s.borrow_mut() = Some(format!("[{odd},{},{}]", one("nightly"), one("1.6.0"))));
+        assert_eq!(ask(fetch, LAST, "1.6.0-beta.2").map(|r| r.tag_name), some("v1.6.0"));
+    }
+
+    /// GitHub gone, or its answers changed: what Massif's own site has.
+    #[test]
+    fn the_other_address_is_asked_when_github_has_nothing() {
+        let d = dir("elsewhere");
+        let cache = d.join("update.json");
+        let there: Fetch = |url| if url == ELSEWHERE { Ok(FIXTURE.replace("\"assets\": []", "\"assets\": [], \"files\": \"https://example.org/massif\"").replace("https://github.com/M-U-C-K-A/Massif/releases/tag/", "https://example.org/")) } else { Err("http status: 410".into()) };
+        let r = check(there, &cache, 5).expect("the other's");
+        assert_eq!((r.tag_name.as_str(), r.files.as_deref(), r.page().as_str()), ("v9.1.0", Some("https://example.org/massif"), "https://example.org/v9.1.0"));
+        // GitHub's own answer sends nowhere else.
+        let github: Fetch = |url| if url == ELSEWHERE { Err(String::new()) } else { Ok(FIXTURE.replace("\"assets\": []", "\"assets\": [], \"files\": \"https://example.org/massif\"")) };
+        assert_eq!(check(github, &cache, 5), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_running_version_is_cargos_or_the_tags() {
         let running = Version::parse(RUNNING).expect(RUNNING);
@@ -498,10 +597,11 @@ pub mod tests {
         let got = check(|url| if url == LATEST { Ok(FIXTURE.to_owned()) } else { Err(url.to_owned()) }, &cache, now);
         assert_eq!(got, Some(fixture()));
         let kept = Cache::read(&cache).expect("kept");
-        assert_eq!(kept, Cache { checked: now, release: fixture() });
+        assert_eq!(kept, Cache { checked: now, release: fixture(), by: RUNNING.into() });
         assert!(kept.fresh(now) && kept.fresh(now + EVERY.as_secs() - 1));
         assert!(!kept.fresh(now + EVERY.as_secs()), "asked again after a day");
         assert!(!kept.fresh(now - 10), "a clock set back asks again");
+        assert!(!Cache { by: "1.5.2".into(), ..kept.clone() }.fresh(now), "another version's answer is not this one's");
         // A fresh cache answers alone: GitHub is not asked.
         let ctx = egui::Context::default();
         let mut u = Updates::default();
@@ -539,7 +639,7 @@ pub mod tests {
             assert!(!u.waiting() && u.latest.is_none() && u.offer("0.6.0", None).is_none());
         }
         // Offline with an old answer kept: the old answer stands.
-        Cache { checked: 1, release: fixture() }.write(&cache);
+        Cache { checked: 1, release: fixture(), by: RUNNING.into() }.write(&cache);
         let ctx = egui::Context::default();
         let mut u = Updates::default();
         u.start(&ctx, cache.clone(), |_| Err("offline".to_owned()));

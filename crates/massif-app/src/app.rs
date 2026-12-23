@@ -161,6 +161,9 @@ struct Settings {
     /// Ask GitHub, once a day at most, whether a newer version is out
     /// (see `update`).
     check_updates: bool,
+    /// Download a newer version as soon as it is out, and put it in place at
+    /// the next quit; else only tell of it (see `update_install`).
+    update_by_itself: bool,
     /// The version the user chose not to hear about again.
     skipped_version: Option<String>,
     /// The suggestion of a lighter graphics preset when the 3D views stay
@@ -310,6 +313,9 @@ impl Default for Settings {
             autosave: true,
             autosave_minutes: 5,
             check_updates: true,
+            // Asked first: 100 MB, and a program that changes, are the
+            // user's to decide. The dialog of the first update offers it.
+            update_by_itself: false,
             skipped_version: None,
             no_slow_note: false,
             pack_author: String::new(),
@@ -364,6 +370,8 @@ enum Pending {
     /// A Minecraft world imported as the options say.
     ImportMinecraft(Box<(massif_legacy::minecraft::McWorld, massif_legacy::minecraft::Options)>),
     Quit,
+    /// Quit, the update ready put in place, and Massif opened again.
+    Update,
 }
 
 /// The part of the map a Test Export writes.
@@ -787,6 +795,9 @@ pub struct MassifApp {
     /// Where the map last used looked: a map opened anew (another
     /// workspace's) looks there too, as the 3D view keeps its own.
     map_framing: Option<crate::map_view::Framing>,
+    /// What the views showed before the restart of an update, for the map it
+    /// opens again.
+    place: Option<crate::update_install::Place>,
     /// The map editor keyboard zooming applies to: the last one used.
     active_map: Option<AreaId>,
     jobs: Vec<Job>,
@@ -1046,6 +1057,7 @@ impl MassifApp {
             app.autosave_opening = Some(crate::autosave::Autosave::open_in_background(&cc.egui_ctx, dir));
         }
         // Whether a newer version is out, asked off the main thread.
+        app.updates.installer = crate::update_install::Installer::of_this_start();
         timed("whether a newer version is out (asked in the background)", || app.check_updates(&cc.egui_ctx));
         // The first time Massif opens: the tour, once a map is open.
         app.tour_wanted = !app.settings.tour_done;
@@ -1061,6 +1073,8 @@ impl MassifApp {
             app.has_map = false;
             app.open_home(Page::NewMap);
         } else if let Some(path) = open {
+            // Opened again after an update: where it was left.
+            app.place = crate::update_install::Place::take().filter(|p| p.map == path);
             app.jobs.push(Job::open(&cc.egui_ctx, path));
         } else {
             // No map yet: the home screen, not a map made up for it.
@@ -1279,7 +1293,7 @@ impl MassifApp {
         let animate_unfocused = self.settings.animate_in_background;
         let background = self.settings.backdrop;
         let large_maps = self.settings.large_maps;
-        let update = self.update_offer().map(|r| r.tag_name.trim_start_matches('v').to_owned());
+        let update = self.update_offer().map(|r| crate::update_dialog::state(&self.updates.installer, r.tag_name.trim_start_matches('v')));
         let palettes = self.all_palettes();
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             if let Some(home) = &mut self.home {
@@ -1512,6 +1526,7 @@ impl MassifApp {
             map_center: None,
             active_map: None,
             map_framing: None,
+            place: None,
             jobs: Vec::new(),
             dialog: None,
             wp_import: None,
@@ -2499,15 +2514,24 @@ impl MassifApp {
         Self::prefs_header(
             ui,
             tr!("Updates"),
-            tr!("Once a day at most, Massif asks GitHub which version of Massif is the latest, and tells you when it is newer than yours. It sends nothing about you or your maps, and never downloads or installs anything itself: the release's page opens in your browser."),
+            tr!("Once a day at most, Massif asks GitHub which version of Massif is the latest, and tells you when it is newer than yours. It sends nothing about you or your maps. What it downloads comes from Massif's own releases, and is checked before it takes this version's place."),
         );
         let ctx = ui.ctx().clone();
+        let can = self.updates.installer.can();
         crate::widgets::well(ui, |ui| {
             crate::widgets::row(ui, tr!("Check for new versions"), |ui| {
                 if crate::widgets::switch(ui, &mut self.settings.check_updates).changed() && self.settings.check_updates {
                     self.check_updates(&ctx);
                 }
             });
+            if self.settings.check_updates && matches!(can, Ok(k) if k != massif_update::Kind::Deb) {
+                crate::widgets::row(ui, tr!("When one is out"), |ui| {
+                    let on = self.settings.update_by_itself;
+                    if let Some(k) = crate::widgets::button_group(ui, "when a version is out", &[tr!("Tell me"), tr!("Update by itself")], &[!on, on]) {
+                        self.settings.update_by_itself = k == 1;
+                    }
+                });
+            }
             if let Some(skipped) = self.settings.skipped_version.clone() {
                 crate::widgets::row(ui, &tr!("Skipped {skipped}", skipped), |ui| {
                     if ui.button(tr!("Tell me again")).clicked() {
@@ -2516,7 +2540,15 @@ impl MassifApp {
                 });
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(4.0);
+        let how = match can {
+            Err(why) => crate::update_install::cannot(why),
+            Ok(massif_update::Kind::Deb) => tr!("Massif was installed as a package: it downloads the new one and opens it for the system to install."),
+            Ok(_) if self.settings.update_by_itself => tr!("A new version is downloaded while you work, and put in place when you quit Massif: it never closes by itself, nor restarts unasked."),
+            Ok(_) => tr!("Nothing is downloaded until you press Update now."),
+        };
+        ui.add(egui::Label::new(RichText::new(how).size(11.5).color(pal.weak)).wrap());
+        ui.add_space(6.0);
         let state = match (self.update_offer(), &self.updates.latest) {
             (Some(r), _) => tr!("Massif {trim_start_matches} is out. You have {running}.", trim_start_matches = r.tag_name.trim_start_matches('v'), running = crate::update::RUNNING),
             _ if self.updates.waiting() => tr!("Asking GitHub…").to_owned(),
@@ -2547,6 +2579,42 @@ impl MassifApp {
             return None;
         }
         self.updates.offer(crate::update::RUNNING, self.settings.skipped_version.as_deref())
+    }
+
+    /// The update's own course: the end of its download, the one that starts
+    /// by itself, and what the last one left to tell.
+    fn update_tick(&mut self, ctx: &egui::Context) {
+        if let Some(release) = self.updates.installer.poll() {
+            self.updates.latest = Some(release);
+        }
+        if let Some(failure) = self.updates.installer.failure_to_tell() {
+            self.say(ctx, tr!("Massif {version} did not start on this computer: {running} was put back.", version = failure.version, running = crate::update::RUNNING), true, None);
+        } else if self.updates.installer.new_from.take().is_some() {
+            self.say(ctx, tr!("Massif is now {running}.", running = crate::update::RUNNING), false, None);
+        }
+        let offer = self.update_offer().cloned();
+        if let Some(release) = offer.as_ref().filter(|_| self.settings.update_by_itself) {
+            self.updates.installer.fetch_by_itself(ctx, release);
+        }
+        if let Some(drive) = self.updates.installer.driven(offer.as_ref()) {
+            use crate::update_install::Drive;
+            match (drive, offer) {
+                (Drive::Fetch, Some(release)) => self.updates.installer.fetch(ctx, &release),
+                (Drive::Restart, _) if self.jobs.is_empty() => self.request(ctx, Pending::Update),
+                (Drive::Save, _) if self.jobs.is_empty() && self.after_save.is_none() && !self.allow_close => {
+                    self.doc.world.meta.name = "Saved before the update".into();
+                    self.doc.mark_changed();
+                    self.request(ctx, Pending::Update);
+                    // As the question's Save does.
+                    if let Some(Dialog::Unsaved(pending)) = self.dialog.take() {
+                        self.save_then(ctx, pending);
+                    }
+                }
+                (Drive::Quit, _) if self.jobs.is_empty() => self.request(ctx, Pending::Quit),
+                _ => {}
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 
     fn prefs_graphics(&mut self, ui: &mut Ui) {
@@ -4366,11 +4434,25 @@ impl MassifApp {
                     // At a logout, a restart or a shut-down, the system waits
                     // to end Massif itself: told yes, it does (see `quit`).
                     self.autosave.close();
+                    self.updates.installer.hold = true;
                     crate::quit::reply(true);
                 } else {
                     self.allow_close = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
+            }
+            Pending::Update => {
+                if self.updates.installer.others() {
+                    self.say(ctx, tr!("Another Massif is open: quit it first, then restart this one to update."), true, None);
+                    return;
+                }
+                self.updates.installer.restart();
+                if let Some(map) = self.doc.path.clone().filter(|_| self.has_map) {
+                    let areas = self.maps.iter().map(|(id, v)| (*id, v.center, v.zoom)).collect();
+                    crate::update_install::Place { map, areas, cameras: self.doc.world.meta.cameras.clone() }.write();
+                }
+                self.allow_close = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }
     }
@@ -4823,11 +4905,17 @@ impl MassifApp {
             let other_map = job.map.is_some_and(|g| g != self.doc.generation);
             let meanwhile = if other_map { tr!("another map was opened meanwhile") } else { tr!("the map changed meanwhile") };
             match outcome {
-                Outcome::World { world, path, note } => {
+                Outcome::World { mut world, path, note } => {
                     self.next_generation += 1;
                     let name = world.meta.name.clone();
                     // Before the map's check changes anything of it.
                     let held = path.as_ref().and_then(|p| massif_format::Held::of(p, &world));
+                    if let Some(place) = self.place.take().filter(|p| path.as_ref() == Some(&p.map)) {
+                        world.meta.cameras = place.cameras;
+                        for (area, center, zoom) in place.areas {
+                            self.maps.insert(area, MapView::with_framing(crate::map_view::Framing::at(center, zoom, self.next_generation)));
+                        }
+                    }
                     self.doc = Document::new(world, path.clone(), self.next_generation);
                     self.doc.held = held.map(std::sync::Arc::new);
                     self.rename = None;
@@ -5662,7 +5750,7 @@ impl MassifApp {
                 _ => {}
             }
             if let Some(version) = self.update_offer().map(|r| r.tag_name.trim_start_matches('v').to_owned())
-                && update_pill(ui, &version).clicked()
+                && update_pill(ui, &crate::update_dialog::state(&self.updates.installer, &version)).clicked()
             {
                 self.dialog = Some(Dialog::Update);
             }
@@ -9264,58 +9352,44 @@ impl MassifApp {
                 }
             }
             Dialog::Update => {
+                use crate::update_dialog::Choice;
                 let Some(release) = self.update_offer().cloned() else { return };
-                let version = release.tag_name.trim_start_matches('v').to_owned();
-                let (mut open, mut skip) = (false, false);
                 // Sized to the window: the notes read as a page, not in a
                 // slot (over the home screen as over the map).
                 let window = ctx.content_rect();
                 let width = (window.width() - 160.0).clamp(480.0, 820.0);
+                let height = (window.height() - 380.0).clamp(120.0, 720.0);
+                let busy = !self.jobs.is_empty();
+                let mut choice = None;
                 let response = modal(ctx, "update").show(ctx, |ui| {
                     ui.set_width(width);
-                    let pal = Palette::of(ui);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(theme::glyph(Icon::CircleArrowUp).to_string()).size(17.0).color(pal.accent));
-                        ui.label(RichText::new(tr!("Massif {version} is out", version)).bold().size(15.0));
-                    });
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(tr!("You have {running}. Download the new version from its page, then install it as you did this one; your maps and settings stay.", running = crate::update::RUNNING)).color(pal.weak));
-                    ui.add_space(10.0);
-                    let notes = crate::help::blocks(&release.notes_since(crate::update::RUNNING));
-                    if !notes.is_empty() {
-                        let height = (window.height() - 300.0).clamp(120.0, 720.0);
-                        crate::widgets::well(ui, |ui| {
-                            egui::ScrollArea::vertical().id_salt("update notes").max_height(height).min_scrolled_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                crate::help::blocks_ui(ui, &notes);
-                            });
-                        });
-                        ui.add_space(12.0);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button(tr!("Skip this version")).clicked() {
-                            skip = true;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(theme::primary_button(ui, tr!("{glyph}  Open the release page", glyph = theme::glyph(Icon::ExternalLink)))).clicked() {
-                                open = true;
-                            }
-                            if ui.button(tr!("Later")).clicked() {
-                                keep = false;
-                            }
-                        });
-                    });
+                    choice = crate::update_dialog::ui(ui, &mut self.updates.installer, &release, &mut self.settings.update_by_itself, busy, height);
                 });
-                if open {
-                    ctx.open_url(egui::OpenUrl::new_tab(release.page()));
-                    keep = false;
-                }
-                if skip {
-                    self.settings.skipped_version = Some(version);
-                    keep = false;
-                }
-                if response.should_close() {
-                    keep = false;
+                match choice {
+                    None => keep = !response.should_close(),
+                    Some(Choice::Update) => self.updates.installer.fetch(ctx, &release),
+                    Some(Choice::Stop) => self.updates.installer.stop(),
+                    Some(Choice::Restart) => {
+                        keep = false;
+                        self.request(ctx, Pending::Update);
+                    }
+                    Some(Choice::OpenPage) => {
+                        ctx.open_url(egui::OpenUrl::new_tab(release.page()));
+                        keep = false;
+                    }
+                    Some(what @ (Choice::OpenPackage | Choice::ShowPackage)) => {
+                        if let crate::update_install::Step::Package(file) = &self.updates.installer.step
+                            && (what == Choice::ShowPackage || !crate::update_install::open_package(file))
+                        {
+                            jobs::reveal(file);
+                        }
+                    }
+                    Some(Choice::Skip) => {
+                        self.updates.installer.forget();
+                        self.settings.skipped_version = Some(release.tag_name.trim_start_matches('v').to_owned());
+                        keep = false;
+                    }
+                    Some(Choice::Close) => keep = false,
                 }
                 if keep {
                     self.dialog = Some(Dialog::Update);
@@ -9872,8 +9946,9 @@ impl eframe::App for MassifApp {
         self.dev.begin();
         // Compact mode's square, flush areas, for every side drawn below.
         theme::set_square(ui.ctx(), self.settings.compact);
-        // GitHub's answer about new versions, once it came.
+        // GitHub's answer about new versions, once it came, and the update.
         self.updates.poll();
+        self.update_tick(ui.ctx());
         // The map's species, for every picker of trees.
         crate::species_ui::publish(ui.ctx(), &self.doc.world.registry.species);
         // A panic in the frame is stopped here, the map kept (see
@@ -9921,6 +9996,8 @@ impl eframe::App for MassifApp {
     fn on_exit(&mut self) {
         // Closed cleanly: the map was saved, or its changes let go.
         self.autosave.close();
+        let map = self.doc.path.clone().filter(|_| self.has_map);
+        self.updates.installer.at_exit(map.as_deref());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -10069,9 +10146,9 @@ fn recording_dot(ui: &mut Ui, seconds: f64) -> egui::Response {
 
 /// The top bar's word that a newer version is out: a small pill in the
 /// accent's soft tint.
-fn update_pill(ui: &mut Ui, version: &str) -> egui::Response {
+fn update_pill(ui: &mut Ui, state: &str) -> egui::Response {
     let pal = Palette::of(ui);
-    let text = RichText::new(tr!("{glyph}  {version} is out", glyph = theme::glyph(Icon::CircleArrowUp), version)).size(12.0).color(pal.accent);
+    let text = RichText::new(format!("{}  {state}", theme::glyph(Icon::CircleArrowUp))).size(12.0).color(pal.accent);
     let pill = egui::Button::new(text).fill(pal.accent_soft).stroke(Stroke::NONE).corner_radius(theme::PILL).min_size(vec2(0.0, 22.0));
     let response = ui.add(pill).on_hover_text(tr!("See what is new"));
     if response.hovered() {
@@ -11875,6 +11952,104 @@ mod tests {
         h.get_by_label("See what is new").click();
         h.run_steps(3);
         assert!(matches!(h.state().dialog, Some(Dialog::Update)), "the notes, from Settings");
+    }
+
+    /// Update now, the download's progress, Stop, a failure, and Restart to
+    /// update, which asks about unsaved work first. Renders the dialog and
+    /// the settings, 16:9, with MASSIF_SNAPSHOT_DIR.
+    #[test]
+    fn an_update_goes_from_the_pill_to_the_restart() {
+        use crate::update::{Updates, tests::fixture};
+        use crate::update_install::{Fetching, Installer, Step};
+        use egui_kittest::kittest::Queryable;
+        use massif_update::{Asset, Fail, Install, Kind};
+        let mut h = harness(ThemeChoice::Dark);
+        h.set_size(vec2(1600.0, 900.0));
+        h.run_steps(3);
+        let out = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from);
+        let mut release = fixture();
+        release.assets = vec![Asset { name: "Massif-9.1.0-windows-x86_64.zip".into(), size: 96_719_171, digest: Some(format!("sha256:{}", "a".repeat(64))) }];
+        let install = Install { kind: Kind::WindowsFolder, root: "/nowhere".into(), program: "Massif.exe".into(), work: "/nowhere/.massif-update".into() };
+        h.state_mut().updates = Updates::known(release);
+        let set = |h: &mut egui_kittest::Harness<'static, MassifApp>, step| h.state_mut().updates.installer = Installer::for_tests(Ok(install.clone()), step);
+        set(&mut h, Step::Idle);
+        h.run_steps(3);
+        h.get_by_label_contains("9.1.0 is out").click();
+        h.run_steps(4);
+        assert!(h.query_by_label_contains("(97 MB) is downloaded while you go on working").is_some());
+        assert!(h.query_by_label("Update now").is_some() && h.query_by_label_contains("Open the release page").is_none());
+        // Coming: the pill says how far, the dialog too, and it stops.
+        set(&mut h, Step::Fetching(Fetching::for_tests("9.1.0", 41_600_000, 96_719_171)));
+        h.run_steps(40);
+        assert!(h.query_by_label_contains("Massif 9.1.0: 43%").is_some());
+        assert!(h.query_by_label("Downloading: 42 MB of 97 MB").is_some());
+        if let Some(dir) = &out {
+            h.render().unwrap().save(dir.join("update-downloading.png")).unwrap();
+        }
+        h.get_by_label("Stop").click();
+        h.run_steps(3);
+        assert!(matches!(h.state().updates.installer.step, Step::Idle) && h.query_by_label("Update now").is_some());
+        // It failed: said, with the page as another way.
+        set(&mut h, Step::Failed(Fail::DiskFull));
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("not enough room on the disk").is_some());
+        assert!(h.query_by_label("Try again").is_some() && h.query_by_label_contains("Open the release page").is_some());
+        // Ready: unsaved work is asked about first, and Cancel keeps all.
+        set(&mut h, Step::Ready("9.1.0".into()));
+        h.state_mut().doc.mark_changed();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Massif 9.1.0 is ready").is_some());
+        if let Some(dir) = &out {
+            h.render().unwrap().save(dir.join("update-ready.png")).unwrap();
+        }
+        let restart = |h: &mut egui_kittest::Harness<'static, MassifApp>| {
+            h.get_all_by_label("Restart to update").last().unwrap().click();
+            h.run_steps(3);
+        };
+        restart(&mut h);
+        assert!(matches!(h.state().dialog, Some(Dialog::Unsaved(Pending::Update))) && !h.state().allow_close);
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(h.state().dialog.is_none() && !h.state().allow_close && h.state().doc.is_modified());
+        assert!(matches!(h.state().updates.installer.step, Step::Ready(_)), "still to be put in place at the next quit");
+        h.state_mut().dialog = Some(Dialog::Update);
+        h.run_steps(3);
+        restart(&mut h);
+        h.get_by_label("Don't Save").click();
+        h.run_steps(2);
+        assert!(h.state().allow_close, "it quits");
+        h.state_mut().allow_close = false;
+        // The setting: told only, unless chosen otherwise.
+        assert!(!h.state().settings.update_by_itself);
+        h.state_mut().dialog = Some(Dialog::Preferences(PrefsSection::Updates));
+        h.run_steps(4);
+        h.get_by_label("Update by itself").click();
+        h.run_steps(3);
+        assert!(h.state().settings.update_by_itself && h.query_by_label_contains("never closes by itself").is_some());
+        if let Some(dir) = &out {
+            h.render().unwrap().save(dir.join("update-settings-by-itself.png")).unwrap();
+        }
+    }
+
+    /// Opened again after an update, a map shows what it showed.
+    #[test]
+    fn the_place_is_found_again_after_an_update() {
+        let mut h = harness(ThemeChoice::Dark);
+        h.run_steps(5);
+        let path = PathBuf::from("/nowhere/Here.massif");
+        let (area, _) = h.state().maps.iter().next().map(|(id, v)| (*id, v.zoom)).unwrap();
+        let camera = massif_core::world::SavedCamera { target: [12.0, 70.0, -40.0], yaw: 1.0, pitch: 0.5, distance: 90.0, lens: None };
+        let place = crate::update_install::Place { map: path.clone(), areas: vec![(area, [37.5, -21.25], 3.5)], cameras: [("3d".to_owned(), camera)].into() };
+        assert_eq!(serde_json::from_slice::<crate::update_install::Place>(&serde_json::to_vec(&place).unwrap()).unwrap(), place);
+        h.state_mut().place = Some(place);
+        let world = h.state().doc.world.clone();
+        let ctx = h.ctx.clone();
+        h.state_mut().jobs.push(Job::ready(&ctx, jobs::JobKind::Open, Outcome::World { world, path: Some(path), note: None }));
+        h.run_steps(5);
+        let view = &h.state().maps[&area];
+        assert_eq!((view.center, view.zoom), ([37.5, -21.25], 3.5), "not framed whole again");
+        assert_eq!(h.state().doc.world.meta.cameras.get("3d").map(|c| c.target), Some([12.0, 70.0, -40.0]));
+        assert!(h.state().place.is_none());
     }
 
     /// Flatten's options in Tool Settings: the way it moves the land, picked

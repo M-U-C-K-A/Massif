@@ -96,6 +96,33 @@ published (`tools/windows-start.ps1`).
 - Built with `MASSIF_PREVIEW`, the app keeps everything in folders of its own (`crates/massif-app/src/preview.rs`): code that keeps a file takes its folder from `preview::storage_dir()`, never from `eframe::storage_dir`.
 - Its renderer reads the WGSL of `crates/massif-render/src` in the worktree it was made from, and starts the image over when one is saved. A shader with a mistake is reported on the standard error, and the one built in draws.
 
+## Updates
+
+Massif replaces itself by its next release (`crates/massif-update`, and
+`update.rs`, `update_install.rs` in the app; what the user sees is in the
+[guide](guide.md#new-versions)). The versions people have go on asking as they
+were built to: **what 1.6.0 expects stays true for good**, and tests read
+`release.yml` to hold it.
+
+- The latest release is `/repos/M-U-C-K-A/Massif/releases/latest` on GitHub's
+  API; a beta asks for the last ten releases, betas among them. A repository
+  renamed is followed by GitHub's own redirection.
+- The files keep the names `release.yml` gives them, in one folder each
+  (`Massif.app`, `Massif`, `massif-X.Y.Z`), with the program where it is, and
+  GitHub's SHA-256 beside them.
+- The program answers `Massif X.Y.Z` to `--version`, and removes the
+  update's journal once its window is up.
+- If one of these has to change, `https://m-u-c-k-a.github.io/Massif/update.json`
+  is asked when GitHub gives nothing usable. Nothing is there today. It is
+  written as GitHub's answer for a release, or a list of them, and may say
+  `files`: an https address the tag and the file's name follow.
+- No signature is asked for yet, so none can be lost: a later version can
+  start to ask for one.
+
+`tools/update_check.py` makes whole updates with real builds, and breaks them
+in each way; `update-check.yml` does it from one published release to the next
+(`gh workflow run update-check.yml -f from=1.6.0-beta.1 -f to=1.6.0-beta.2`).
+
 ## Performance
 
 The performance recorder (`crates/massif-app/src/perf.rs`) takes the scopes

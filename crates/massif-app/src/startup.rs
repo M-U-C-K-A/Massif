@@ -1158,6 +1158,7 @@ impl egui_wgpu::CallbackTrait for Probe {
 /// The first frame is shown: the start's mark goes, its API comes back if
 /// the watch had set it aside, and the graphics card says when it is done.
 fn first_frame_shown(frame: &eframe::Frame) {
+    crate::update_install::started();
     if let Some(disk) = DISK.get() {
         disk.send(Out::Mark(None));
     }

@@ -391,6 +391,7 @@ pub fn parts(inputs: &Inputs, recording: Option<&crate::perf::Recording>, map: O
             ("startup.log", tn!("What Massif did as it started, and any error since")),
             ("startup.previous.log", tn!("The same for the start before")),
             ("graphics.txt", tn!("Graphics APIs set aside on this computer")),
+            ("update.log", tn!("What the last updates of Massif did")),
         ] {
             if let Ok(bytes) = std::fs::read(dir.join(file)) {
                 out.push(text(file, about, &String::from_utf8_lossy(&bytes)));

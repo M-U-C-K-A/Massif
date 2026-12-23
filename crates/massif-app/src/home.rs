@@ -1252,11 +1252,10 @@ fn nav(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
 
 /// The sidebar's word that a newer version is out: an entry as the others,
 /// its icon and words in the accent.
-fn update_nav(ui: &mut Ui, version: &str) -> Response {
+fn update_nav(ui: &mut Ui, label: &str) -> Response {
     let pal = Palette::of(ui);
-    let label = tr!("Massif {version} is out", version);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let fill = if response.hovered() { theme::mix(sidebar_fill(&pal), pal.accent, 0.16) } else { theme::mix(sidebar_fill(&pal), pal.accent, 0.10) };
     ui.painter().rect_filled(rect, 8, fill);
     ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, theme::glyph(Icon::CircleArrowUp).to_string(), FontId::proportional(14.0), pal.accent);

@@ -1,0 +1,3 @@
+**Massif updates itself**
+
+1.6.0 is the last version to download by hand. When a new one is out, the pill at the top of the window opens its notes with **Update now**: it downloads while you work, and **Restart to update** puts it in place and opens your map again where you were, or it takes its place when you next quit. Unsaved changes are always asked about first. **Settings ▸ Updates** can also do it all by itself, at the next quit; by default Massif tells you and waits. Each file is checked against what GitHub says of it, the new version is tried before it takes its place, and the one you had is put back if the new one does not open. On macOS, Windows, and Linux as an AppImage or an archive; a .deb is downloaded, then opened for the system to install.

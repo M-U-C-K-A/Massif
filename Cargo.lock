@@ -2212,6 +2212,7 @@ dependencies = [
  "massif-structures",
  "massif-terrain",
  "massif-thumbnails",
+ "massif-update",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -2426,6 +2427,18 @@ dependencies = [
  "massif-format",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "massif-update"
+version = "1.6.0"
+dependencies = [
+ "flate2",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

@@ -25,6 +25,11 @@ pub fn storage_dir() -> Option<PathBuf> {
     eframe::storage_dir(APP_ID)
 }
 
+/// Whether this is Massif Preview.
+pub fn is() -> bool {
+    HOLDS.is_some()
+}
+
 /// The app's name in its window's title.
 pub fn name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();

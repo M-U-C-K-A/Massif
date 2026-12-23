@@ -35,7 +35,7 @@ Builds for Windows, macOS (Apple silicon and Intel) and Linux are on the [releas
 
 Massif reads its blocks, textures and structures from **your own Minecraft Java**: the launcher's install is found by itself. Nothing of Minecraft ships with Massif. Without the game, Massif still works, with flat colours in place of textures; you can point it at a client jar in **File ▸ Game & mods…** (see [Mods and resource packs](#mods-and-resource-packs)).
 
-Massif tells you when a new version is out, once a day at most (see [New versions](#new-versions)); it never downloads or installs anything itself.
+From 1.6.0 on, this is the last time you install Massif by hand: it tells you when a new version is out, once a day at most, and replaces itself once you say so (see [New versions](#new-versions)). Keep it in a folder you can write in (Applications on a Mac, a folder of yours on Windows and Linux).
 
 > 📷 **Screenshot:** the macOS Finder's right-click menu on Massif.app with **Open** highlighted (first launch of an unsigned build).
 
@@ -4436,7 +4436,8 @@ their own:
 - **Autosave**: on or off, and how often: every 1, 2, 5 (the default), 10
   or 15 minutes of changes not saved (see [Autosave](#autosave)).
 - **Updates**: **Check for new versions**, on by default (see
-  [New versions](#new-versions)), and the version skipped, to be told of
+  [New versions](#new-versions)), **When one is out** (tell you, the default,
+  or update by itself at the next quit), and the version skipped, to be told of
   again.
 - **Graphics**: how much the graphics card is asked to do. **Low**,
   **Medium** and **High** set everything at once; a change to any setting
@@ -4704,17 +4705,66 @@ Once a day at most, a moment after it starts and without holding it up,
 Massif asks GitHub which release of Massif is the latest. The request
 carries Massif's version and nothing else: nothing about you, your computer
 or your maps. The answer is kept a day in `update.json`, next to
-`startup.log`; offline, or if GitHub does not answer, Massif says nothing.
+`startup.log`; offline, Massif says nothing. If
+GitHub gives no answer Massif can read, its own site is asked the same
+(`m-u-c-k-a.github.io/Massif`).
 
 When the latest release is newer than the version running, a small pill,
-**0.6.1 is out**, shows at the right of the top bar, and a line, **Massif
+**Massif 0.6.1 is out**, shows at the right of the top bar, and a line, **Massif
 0.6.1 is out**, above **Settings** on the home screen. Either opens the
-release's notes: what is new in every version since yours. **Open the
-release page** opens it in your browser, to download the new version and
-install it as you did this one; Massif never downloads or installs anything
-itself. **Skip this version** stops telling of that one (a newer one is
-told of again), and **Later** keeps the pill. **Settings ▸ Updates** turns
-the check off, or tells of a skipped version again.
+release's notes: what is new in every version since yours.
+
+- **Update now** downloads the new version while you go on working. The pill
+  and the dialog say how far it is, and **Stop** gives it up and deletes what
+  came.
+- **Restart to update** then closes Massif, puts the new version in its place
+  and opens it again on the same map, at the same spot. If the map has
+  changes that are not saved, Massif asks first, as when you quit. **When I
+  quit** closes the dialog: the new version takes its place the next time
+  you quit, and Massif is not opened again.
+- **Later** keeps the pill. **Skip this version** stops telling of that one
+  (a newer one is told of again).
+
+**Settings ▸ Updates ▸ When one is out** chooses between **Tell me**, the
+default, and **Update by itself**: each new version is then downloaded as soon
+as it is out and put in place when you quit. Massif never closes by itself.
+**Tell me** is the default because an update is about 100 MB and changes a
+program you may be in the middle of a map with; the dialog of any update
+offers the other. The same page turns the check off, or tells of a skipped
+version again. Betas are offered to those who run a beta only.
+
+**What is checked.** The file comes over https, from Massif's own releases on
+GitHub, and its size and SHA-256 must be those GitHub gives for it. It is
+unpacked in a folder of its own beside Massif, and the new program is run once
+to say its version before anything is touched. The version you had is kept
+until the new one has opened well: if it does not open, the old one is put
+back, and tells you so. A power cut or a full disk at any moment leaves you
+with one version or the other, whole. Your maps and settings are never
+touched, and neither are files of yours in Massif's folder. The releases are
+not signed by a certificate of Massif's: the update trusts GitHub, as your
+first download did.
+
+**By system:**
+
+- **macOS**: Massif.app is exchanged for the new one, wherever you keep it.
+  As the builds are not signed by an Apple developer, macOS may ask again,
+  after an update, for access to folders such as Documents.
+- **Windows** and the Linux **archive**: the folder's files are replaced; the
+  folder keeps its name, even if it holds a version number.
+- **AppImage**: the file is replaced and keeps its name.
+- **.deb**: Massif downloads the new package to your downloads and opens it
+  for the system to install, which asks for the administrator's password; or
+  run `sudo apt install ./massif_X.Y.Z_amd64.deb` there. Then quit Massif and
+  open it again.
+
+**When Massif cannot replace itself**, the dialog says why and offers the
+release's page instead: it runs from the disk image, or from the temporary
+place where macOS puts an app that was not moved after its download; its
+folder cannot be written in; a package manager installed it; it is Massif
+Preview; or it was built from the source.
+
+What an update did is in `update.log`, next to `startup.log`, and in the file
+**Help ▸ Report a Problem…** makes.
 
 ## In the Finder and Explorer
 

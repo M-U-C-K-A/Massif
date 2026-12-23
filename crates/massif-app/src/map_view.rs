@@ -364,6 +364,14 @@ pub struct Framing {
     fit_view: Option<([f64; 2], f32, Vec2)>,
 }
 
+impl Framing {
+    /// The view's `center` and `zoom` as they were left on the map that is
+    /// now `generation`: not framed whole again.
+    pub fn at(center: [f64; 2], zoom: f32, generation: u64) -> Self {
+        Self { center, zoom, fitted: Some(generation), fit_view: None }
+    }
+}
+
 impl Default for MapView {
     fn default() -> Self {
         Self {
