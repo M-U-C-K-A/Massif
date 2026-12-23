@@ -4,6 +4,8 @@
 
 Every chunk format Massif exports is read: 1.18 to 26.x (including the `dimensions/` layout of 26.1 and the `id`/`properties` keys of 26.3), 1.13 to 1.17, and the numbered blocks of 1.12 and before. Chunks compressed with gzip, zlib, LZ4 or not at all, and chunks too large for their region file (`c.X.Z.mcc`), are read.
 
+To work on the world while you play it, see [Live in Minecraft](minecraft-link.md).
+
 ## The dialog
 
 - **Dimension**: the Overworld, the Nether or the End, those the world has.
