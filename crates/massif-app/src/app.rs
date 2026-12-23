@@ -8673,7 +8673,14 @@ impl MassifApp {
                     // sit beside it behind a hairline as tall as the form
                     // (a separator here would take all the height there is,
                     // and the window would grow forever).
-                    let max_height = (ctx.content_rect().height() - 330.0).max(200.0);
+                    // It leaves the rest of the dialog the height it took last,
+                    // so that the buttons under it never leave the window.
+                    let rest_key = Id::unique("export around the form");
+                    let rest = ctx.data(|d| d.get_temp::<f32>(rest_key)).unwrap_or(262.0);
+                    let max_height = (modal_room(ctx) - rest).max(200.0);
+                    let top = ui.min_rect().top();
+                    let mut form_height = 0.0;
+                    let measure = |ui: &Ui, form_height: f32| ui.data_mut(|d| d.insert_temp(rest_key, ui.min_rect().bottom() - top - form_height));
                     ui.horizontal_top(|ui| {
                         let form_rect = ui
                             .vertical(|ui| {
@@ -8692,6 +8699,7 @@ impl MassifApp {
                             })
                             .response
                             .rect;
+                        form_height = form_rect.height();
                         ui.add_space(6.0);
                         let x = ui.cursor().min.x;
                         ui.painter()
@@ -8722,6 +8730,7 @@ impl MassifApp {
                         if export_test_area(ui, &mut form) {
                             start = Some(true);
                         }
+                        measure(ui, form_height);
                         return;
                     }
                     ui.horizontal(|ui| {
@@ -8744,6 +8753,7 @@ impl MassifApp {
                             }
                         });
                     });
+                    measure(ui, form_height);
                 });
                 if response.should_close() {
                     keep = false;
