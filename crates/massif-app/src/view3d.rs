@@ -6426,6 +6426,9 @@ pub struct View3d {
     pub water: bool,
     /// The annotations show (the tools', set every frame).
     pub annotations: bool,
+    /// The linked game's players, drawn over the land (set every frame, see
+    /// `game_players`).
+    pub players: Option<std::sync::Arc<crate::game_players::Shown>>,
     pub camera: Camera,
     /// What it last saw with the Path tool in hand.
     #[cfg(test)]
@@ -6700,6 +6703,7 @@ impl Default for View3d {
             mode: MapMode::Terrain,
             water: true,
             annotations: true,
+            players: None,
             camera: Camera::default(),
             #[cfg(test)]
             seen: None,
@@ -9134,6 +9138,9 @@ impl View3d {
                 (v.w > 0.1).then(|| pos2(rect.center().x + v.x / v.w * rect.width() * 0.5, rect.center().y - v.y / v.w * rect.height() * 0.5))
             };
             crate::measure::draw_3d(ui, &painter, &to_screen, doc, tools);
+            if let Some(shown) = &self.players {
+                crate::game_players::draw_3d(&painter, shown, eye, response.hover_pos(), |p| to_screen(p.map(|v| v as f32)));
+            }
             // The travel rings on the ground, round the pointer or their pin
             // (a click pins them, see `tools::click`; Esc lets them go).
             if sculpting && tools.tool == Tool::TravelRange {

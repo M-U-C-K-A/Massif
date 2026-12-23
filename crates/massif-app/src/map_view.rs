@@ -329,6 +329,10 @@ pub struct MapView {
     spawn_drag: Option<(i32, i32)>,
     /// Where the map's right-click menu was opened, in blocks.
     menu_at: Option<(i32, i32)>,
+    /// A game is linked: the menu can send its player there (set every
+    /// frame); where it was asked to, taken by the app.
+    pub linked: bool,
+    pub teleport: Option<(i32, i32)>,
     /// The mark of the 3D view is held: the 3D view follows the pointer.
     view3d_grab: bool,
     /// The terrain generator's Live preview, drawn over the map without
@@ -422,6 +426,8 @@ impl Default for MapView {
             measure_from: None,
             spawn_drag: None,
             menu_at: None,
+            linked: false,
+            teleport: None,
             view3d_grab: false,
             live: Vec::new(),
             areas: Default::default(),
@@ -1233,7 +1239,6 @@ impl MapView {
     }
 
     /// Where block coordinates `(x, z)` were on the screen, last frame.
-    #[cfg(test)]
     pub fn screen_of(&self, x: f64, z: f64) -> Pos2 {
         self.to_screen(self.canvas, x, z)
     }
@@ -1253,7 +1258,6 @@ impl MapView {
     }
 
     /// The map's area on screen, under its bar.
-    #[cfg(test)]
     pub fn canvas(&self) -> Rect {
         self.canvas
     }
@@ -2196,6 +2200,10 @@ impl MapView {
                     let overworld = doc.dimension().kind == massif_core::world::DimensionKind::Overworld;
                     if ui.add_enabled(overworld, egui::Button::new(crate::theme::with_icon(Icon::MapPinHouse, tr!("Set spawn here")))).on_disabled_hover_text(tr!("The spawn point is in the Overworld")).clicked() {
                         set = Some((x, z));
+                        ui.close();
+                    }
+                    if self.linked && ui.button(crate::theme::with_icon(Icon::MapPin, tr!("Teleport here in the game"))).clicked() {
+                        self.teleport = Some((x, z));
                         ui.close();
                     }
                     ui.label(egui::RichText::new(format!("x {x}, z {z}")).small().color(Palette::of(ui).weak));

@@ -39,6 +39,14 @@ pub enum Outcome {
         dir: PathBuf,
         stats: ExportStats,
     },
+    /// A change of the map sent to the game linked (see `game_link`), or
+    /// found to be of nothing of its land.
+    Sent(Box<crate::game_link::Sent>),
+    /// The tiles of a Minecraft world changed since the map followed it,
+    /// imported again (see `game_sync`); none when the game was writing.
+    Synced(Box<Result<Option<crate::game_sync::Synced>, String>>),
+    /// The land the linked game receives is all in.
+    Received,
     /// A backup left by a run that closed without saving, read back (see
     /// `autosave`).
     Recovered {
@@ -214,6 +222,11 @@ pub enum JobKind {
     /// A structure being assembled: editing goes on meanwhile.
     Structure,
     TreeSheet,
+    /// A change on its way to the game linked, the land the game receives,
+    /// and what changed in its world: editing goes on meanwhile.
+    Send,
+    Receive,
+    Sync,
 }
 
 impl JobKind {
@@ -428,6 +441,54 @@ impl Job {
             Err(massif_legacy::ImportError::Cancelled) => Outcome::Cancelled,
             Err(e) => Outcome::Failed(tr!("Could not import {file}: {e}", file = world.name.clone(), e)),
         })
+    }
+
+    /// The land around the player in Minecraft, imported for the link with
+    /// the game (see `game_link`).
+    pub fn link_game(ctx: &egui::Context, world: massif_legacy::minecraft::McWorld, request: crate::game_link::Request) -> Job {
+        let opts = request.import_options(&world);
+        let progress = Arc::new(ImportProgress::default());
+        let label = tr!("Importing {file}", file = world.name.clone());
+        let p = progress.clone();
+        Job::spawn(JobKind::Import, label, Some(progress as Arc<dyn JobProgress>), ctx, move || {
+            match massif_legacy::minecraft::import(&world, &opts, Some(&p)) {
+                Ok((imported, report)) => Outcome::Imported { world: imported, report: Box::new(report), source: world.root.clone() },
+                Err(massif_legacy::ImportError::Cancelled) => Outcome::Cancelled,
+                Err(e) => Outcome::Failed(tr!("Could not import {file}: {e}", file = world.name.clone(), e)),
+            }
+        })
+    }
+
+    /// A change of the map, exported for the game linked, and the game told.
+    /// Editing goes on meanwhile.
+    pub fn send_to_game(ctx: &egui::Context, send: crate::game_link::ToSend) -> Job {
+        let progress = Arc::new(Progress::default());
+        let label = tr!("Sending to Minecraft").to_owned();
+        let p = progress.clone();
+        Job::spawn(JobKind::Send, label, Some(progress as Arc<dyn JobProgress>), ctx, move || match send.run(&p) {
+            Ok(sent) => Outcome::Sent(Box::new(sent)),
+            Err(e) => Outcome::Failed(e),
+        })
+    }
+
+    /// The land the linked game receives, followed until
+    /// all is in, with a Cancel that asks the game to stop (see
+    /// `game_link::follow_receiving`); `following` cleared once over.
+    pub fn receive_from_game(ctx: &egui::Context, dir: PathBuf, following: Arc<std::sync::atomic::AtomicBool>) -> Job {
+        let progress = Arc::new(Progress::default());
+        let p = progress.clone();
+        Job::spawn(JobKind::Receive, tr!("Receiving the land from Minecraft").to_owned(), Some(progress as Arc<dyn JobProgress>), ctx, move || {
+            let cancelled = crate::game_link::follow_receiving(&dir, &p);
+            following.store(false, std::sync::atomic::Ordering::Relaxed);
+            if cancelled { Outcome::Cancelled } else { Outcome::Received }
+        })
+    }
+
+    /// The tiles of a Minecraft world the map follows, imported again with
+    /// the map's `registry` (see `game_sync`).
+    pub fn sync_world(ctx: &egui::Context, resync: crate::game_sync::Resync, registry: massif_core::registry::Registry, generation: u64) -> Job {
+        let label = tr!("Syncing with Minecraft").to_owned();
+        Job::spawn(JobKind::Sync, label, None, ctx, move || Outcome::Synced(Box::new(resync.run(registry, generation))))
     }
 
     /// Open a Massif world, or import a WorldPainter one.
