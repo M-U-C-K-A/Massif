@@ -746,7 +746,7 @@ pub fn typeface() -> Typeface {
 }
 
 /// Set the interface in `face`: it comes first, the system's typeface and
-/// egui's after it for what it lacks, Lucide's icons last; numbers and code
+/// egui's after it for what it lacks, Lucide's icons, then Inter; numbers and code
 /// stay in the system's monospaced font. Every typeface also has a family
 /// of its own, for the settings to show each in itself.
 pub fn set_typeface(ctx: &egui::Context, face: Typeface) {
@@ -782,6 +782,11 @@ pub fn set_typeface(ctx: &egui::Context, face: Typeface) {
         }
         names.push("lucide".to_owned());
         names.extend(fallback.iter().cloned());
+        // Inter last, for the signs the others lack: the Enter key's (⏎) was
+        // an empty box on Windows, Segoe UI having none.
+        if !names.iter().any(|n| n == Typeface::Inter.key()) {
+            names.push(Typeface::Inter.key().to_owned());
+        }
         names
     };
     fonts.families.insert(FontFamily::Proportional, family(face));
@@ -917,6 +922,22 @@ pub fn rgb(c: [u8; 3]) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every typeface falls back on Inter, which has the signs the interface
+    /// writes: Segoe UI has no Enter key (⏎), an empty box on Windows then.
+    #[test]
+    fn no_typeface_lacks_the_enter_key() {
+        let ctx = egui::Context::default();
+        for face in Typeface::ALL {
+            set_typeface(&ctx, face);
+            ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+            ctx.fonts(|f| {
+                for (family, names) in &f.definitions().families {
+                    assert!(*family == FontFamily::Monospace || names.iter().any(|n| n == Typeface::Inter.key()), "{family:?}: {names:?}");
+                }
+            });
+        }
+    }
 
     /// High contrast is what it says, in both themes and with every accent:
     /// text past 15 to 1 on the cards, muted text past 7 (WCAG AAA), lines
