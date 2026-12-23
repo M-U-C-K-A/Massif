@@ -798,6 +798,9 @@ pub fn set_typeface(ctx: &egui::Context, face: Typeface) {
         mono.insert(0, "system mono".to_owned());
     }
     mono.insert(1.min(mono.len()), "lucide".to_owned());
+    // Inter last here too: the help writes its keys in this family, and
+    // Hack, the one monospaced font on Linux, has no ⌘ (an empty box).
+    mono.push(Typeface::Inter.key().to_owned());
     ctx.set_fonts(fonts);
     ctx.add_glyph_rasterizer(egui::GlyphRasterizer::new("massif::theme::triangles", |r| triangle_glyph(r.cluster, r.font_size_px)));
 }
@@ -1086,6 +1089,21 @@ mod geometry_tests {
             }
         }
         set_typeface(&egui::Context::default(), Typeface::System);
+    }
+
+    /// Every key and piece of code of the help, written in the monospaced
+    /// family, has a font that draws it: ⌘ had none on Linux.
+    #[test]
+    fn the_helps_keys_have_their_signs() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        // The fonts are read at the start of a pass.
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let keys: String = include_str!("../assets/help.md").lines().flat_map(|l| l.split('`').skip(1).step_by(2)).collect();
+        assert!(keys.contains('⌘'));
+        let font = FontId::monospace(12.0);
+        let missing: std::collections::BTreeSet<char> = keys.chars().filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&font, c))).collect();
+        assert!(missing.is_empty(), "no glyph for {missing:?}");
     }
 
     #[test]
