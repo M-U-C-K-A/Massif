@@ -900,6 +900,84 @@ fn package_palettes_fold_under_their_node() {
     let _ = std::fs::remove_dir_all(site);
 }
 
+/// The cards over the live index (or MASSIF_PACKAGE_INDEX) in every theme
+/// and in a narrow window, how long they took to come, first from the index
+/// and then from what was kept, and a package's page. PNGs in
+/// MASSIF_SNAPSHOT_DIR; runs with MASSIF_WORKSHOP_LIVE=1.
+#[test]
+fn workshop_cards_render() {
+    let (Some(dir), Some(_)) = (std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from), std::env::var_os("MASSIF_WORKSHOP_LIVE")) else {
+        return;
+    };
+    let root = temp("cards");
+    for (name, theme, contrast, size) in [("dark", ThemeChoice::Dark, false, vec2(1600.0, 900.0)), ("light", ThemeChoice::Light, false, vec2(1600.0, 900.0)), ("dark-contrast", ThemeChoice::Dark, true, vec2(1600.0, 900.0)), ("light-contrast", ThemeChoice::Light, true, vec2(1600.0, 900.0)), ("narrow", ThemeChoice::Dark, false, vec2(720.0, 900.0))] {
+        let mut h = harness_sized(size);
+        h.state_mut().settings.theme = theme;
+        h.state_mut().settings.high_contrast = if contrast { crate::access::Follow::On } else { crate::access::Follow::Off };
+        let ctx = h.ctx.clone();
+        {
+            let s = h.state_mut();
+            s.workshop.open_at(Some(root.clone()), "");
+            s.workshop.refresh(&ctx);
+        }
+        wait(&mut h, |s| s.workshop.has_index());
+        h.state_mut().command(&ctx, crate::menu::Command::Workshop);
+        let started = std::time::Instant::now();
+        while !h.state().workshop.covers.asked() {
+            h.step();
+        }
+        let first = started.elapsed();
+        if name != "narrow" {
+            h.render().unwrap().save(dir.join(format!("cards-{name}-at-once.png"))).unwrap();
+        }
+        let mut slowest = std::time::Duration::ZERO;
+        while h.state().workshop.covers.waiting() > 0 && started.elapsed().as_secs() < 60 {
+            let t = std::time::Instant::now();
+            h.step();
+            slowest = slowest.max(t.elapsed());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        eprintln!("{name}: first frame {:.0} ms, every card after {:.0} ms, slowest frame {:.0} ms", first.as_secs_f64() * 1e3, started.elapsed().as_secs_f64() * 1e3, slowest.as_secs_f64() * 1e3);
+        h.run_steps(20);
+        h.render().unwrap().save(dir.join(format!("cards-{name}.png"))).unwrap();
+        if !name.contains("contrast") {
+            // The list to its end, a screen at a time.
+            for k in 1..=4 {
+                h.event(egui::Event::PointerMoved(egui::pos2(size.x * 0.6, 500.0)));
+                h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -560.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE });
+                for _ in 0..60 {
+                    h.step();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                h.event(egui::Event::PointerGone);
+                h.run_steps(20);
+                h.render().unwrap().save(dir.join(format!("cards-{name}-scrolled-{k}.png"))).unwrap();
+            }
+        }
+        for (kind, tag) in [(Kind::GraphTemplate, "graphs"), (Kind::BrushPack, "brushes"), (Kind::Extension, "extensions"), (Kind::Structure, "structures"), (Kind::MaterialPack, "materials"), (Kind::Preset, "presets")] {
+            if name.contains("contrast") || name == "narrow" {
+                break;
+            }
+            h.state_mut().workshop.kind = Some(kind);
+            for _ in 0..80 {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            h.render().unwrap().save(dir.join(format!("cards-{name}-{tag}.png"))).unwrap();
+        }
+        h.state_mut().workshop.kind = None;
+        for id in ["massif.fjords", "massif.northern-woods"] {
+            h.state_mut().workshop.page = Some(Id::parse(id).unwrap());
+            for _ in 0..200 {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            h.render().unwrap().save(dir.join(format!("page-{name}-{}.png", &id[7..]))).unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The Workshop in the light and the dark theme over the live index: the
 /// cards, then Northern Woods' page with its trees' carousel and its
 /// README's table. PNGs in MASSIF_SNAPSHOT_DIR; runs with

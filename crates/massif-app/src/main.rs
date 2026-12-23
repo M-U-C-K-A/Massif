@@ -12,6 +12,7 @@ mod settlements_ui;
 mod layout_ui;
 mod structure_pictures;
 mod workshop_cover;
+mod workshop_nodes;
 mod cover_render;
 mod file_names;
 mod inspect;

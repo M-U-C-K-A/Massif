@@ -99,17 +99,16 @@ cannot agree if none does.
 
 ## The card
 
-The Workshop draws every package's card itself, from the manifest: a dark
-card in the kind's colour, the kind, the name, "by" the first author, up to
-three facts in chips, and on the right a drawing of the kind. Pictures of a
-package's own (`icon`, `previews`) are shown on its page, and its first
-picture in a popover beside its card when it is hovered, about as wide as
-the card, with its `summary` (three lines at most), then its version, date
-and rating; a brush pack's popover shows its first brushes instead, three a
-row. The popover's picture is read as soon as the card shows and kept in
-`covers/`, so it is there at once when the card is hovered: every card has the same structure,
-and none promises more than the package holds. Brushes, maps, trees and
-structures are rendered by Massif from the package itself, once per version. The creator only picks what the drawing shows and the facts:
+Every package has the same card in the Workshop: a picture across its top,
+then the kind, the name, "by" the first author, up to three facts in chips
+and the button. The picture shows what the package does. Massif draws it
+from what the package holds, once per version: nothing to make, and none
+promises more than it holds. The official packages have one made
+for them instead (`cover.card` in the index), and a package's page shows the
+card's picture large. Brushes, trees, materials, structures and presets are
+cut out, on a ground of the card's own that follows the theme; node graphs
+and maps are landscapes. The creator only picks what the drawing
+shows and the facts:
 
 ```json
 "cover": { "show": "brushes/snowflake.png", "facts": ["6 brushes", "Sculpt + paint", "CC0"] }
@@ -117,19 +116,24 @@ structures are rendered by Massif from the package itself, once per version. The
 
 | Kind | Drawing | `show` |
 |---|---|---|
-| map | a diorama of its terrain and water, rendered from its `.massif` | (the map) |
-| brush-pack | the brush as a topographic map, its contour lines more opaque towards its top | one of its `brushes/` images (else the first) |
-| tree-pack | the tree block by block in three-quarter view | the tree's name (else its largest) |
-| material-pack | an isometric block with its texture | a square PNG texture (else a block in shades of the colour) |
-| graph-template | its nodes and wires (as many as its graph has, 3 to 6) | the graph or composite drawn (else the first) |
-| structure | the structure block by block in three-quarter view | a schematic of the package (else its largest) |
-| preset, shader, extension | its sliders; a lit sphere; the first lines of its Luau | the script shown (else `entry`) |
+| map | its terrain and water seen from above its edge, in a map's frame | (the map) |
+| brush-pack | the relief of its first six brushes, by file name, as the Brushes panel shows them | (its brushes) |
+| tree-pack | up to five of its trees, side by side | the tree shown first, by its name (else its largest) |
+| material-pack | up to five of its terrains, each a cube of its blocks | a square texture, for a pack without a terrain |
+| graph-template | your picture, with some of its graph's nodes over it; for a pack of palettes without one, a range in its colours | the picture (else the first of `previews`): a landform seen whole in daylight shows best |
+| structure | the structure alone, seen from its corner | a schematic of the package (else its largest) |
+| preset | its patterns side by side | (its patterns) |
+| shader, extension | a lit sphere; the first lines of its Luau | the script shown (else `entry`) |
+
+Hovered, a card shows its `summary` in a popover, with its version, date and
+rating, over the first of its `previews` (a brush pack: its first brushes,
+three a row).
 
 `facts` are short: up to 3, 1 to 24 characters each. Without them Massif
 writes its own: what the package holds counted (`6 brushes`, `3 composites`)
 or what every package of the kind does, the Minecraft or Massif versions,
 and the licence. Both are optional: a manifest without `cover` gets a card
-all the same, its drawing made from its id (the same each time).
+all the same.
 
 The publish workflow copies `cover` into the index, with the file `show`
 names published beside the icon as `cover.art`, so that a card is drawn

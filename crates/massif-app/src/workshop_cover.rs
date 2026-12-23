@@ -1,49 +1,42 @@
-//! The Workshop's card covers, drawn by Massif from a package's metadata so
-//! that every card shares one structure (see `docs/workshop-design.md`): a
-//! dark card, the kind in small capitals in its colour, the title, "by" its
-//! creator, two or three facts in chips, a giant ghost word along the
-//! bottom, and on the right a drawing of the kind that bleeds off the edge.
-//! The creator's own pictures stay on the package's page.
+//! The Workshop's cards: a picture of what the package does, 16:9, over its
+//! kind, name, author, facts and action, the same on every card (see
+//! `docs/workshop-design.md`).
 //!
-//! A brush, a map, a tree or a structure is rendered by Massif from the
-//! package itself (see `cover_render`): the brush as a topographic map, the
-//! map as a diorama of its terrain, the tree and the structure in
-//! three-quarter view. What a drawing needs (those, a material's texture, a
-//! node graph's size, an extension's first lines) is read on a thread, from
-//! the installed folder, the file the index names beside the icon, or the
-//! package's archive, and kept: in memory for the window, as a PNG in the
-//! packages folder's `covers/` for the next start, one per version. Without
-//! it the drawing is made from the package's id, the same each time.
+//! The picture is the one the index names for the package (`card.picture`,
+//! rendered by Massif's Render side for the official ones), with the two
+//! colours it is on until it is read. A package without one has its own
+//! drawn by Massif from what it holds (see `cover_render`): its brushes on a
+//! piece of land, a grove of its trees, its building on its ground, its map
+//! seen from above, its grounds side by side; a node graph shows its
+//! creator's picture, an extension its first lines. All is read and drawn on
+//! threads and kept: in memory for the window, in the packages folder's
+//! `covers/` for the next start.
 //!
 //! Hovered, a card shows the package's own first picture in a popover beside
 //! it (a brush pack's brushes, three a row), read as soon as the card shows
 //! and kept in `covers/` too, so that it is there when the card is hovered.
 
 use crate::theme::{self, Palette, WGHT};
-use egui::epaint::{Mesh, PathShape, Vertex};
+use egui::epaint::Mesh;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, ColorImage, FontFamily, FontId, Pos2, Rect, Shape, Stroke, TextureHandle, Ui, pos2, vec2};
+use massif_packages::index::CardNode;
 use massif_core::package::Kind;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-/// The design's size: the cover is drawn in these units, scaled to the card.
-pub const DESIGN: egui::Vec2 = vec2(1200.0, 675.0);
-/// The side of the pictures Massif renders (a brush, a map, a tree, a
-/// structure): they are drawn large.
-const RENDER_SIDE: u32 = 512;
-/// The widest a creator's picture is kept for a card.
-const PHOTO_WIDTH: u32 = 720;
+/// The widest a card's picture is kept in memory.
+const CARD_WIDTH: u32 = 720;
 /// The most of a package's archive read for its cover, when it is not
 /// installed.
 const MAX_ARCHIVE: u64 = 64 << 20;
 /// Bumped when what is kept in `covers/` changes.
-const CACHE_FORMAT: u32 = 9;
+const CACHE_FORMAT: u32 = 12;
 
 // ------------------------------------------------------------------ kinds
 
-/// The kind's colour: one per kind, the cover's only colour.
+/// The kind's colour: one per kind, the card's only colour.
 pub fn accent(kind: Kind) -> Color32 {
     match kind {
         Kind::Map => Color32::from_rgb(0x58, 0xB3, 0x9A),
@@ -74,23 +67,6 @@ pub fn label(kind: Kind) -> &'static str {
         Kind::Preset => tn!("Preset"),
         Kind::Shader => tn!("Shader"),
         Kind::Extension => tn!("Extension"),
-    }
-}
-
-/// The ghost word along the bottom edge: a drawing, never translated.
-pub fn ghost(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Map => "MAPS",
-        Kind::BrushPack => "BRUSHES",
-        Kind::TreePack => "TREES",
-        Kind::MaterialPack => "BLOCKS",
-        Kind::GraphTemplate => "GRAPH",
-        Kind::Structure => "BUILDS",
-        Kind::VillagePack => "VILLAGE",
-        Kind::ArchitecturePack => "BUILD",
-        Kind::Preset => "PRESET",
-        Kind::Shader => "SHADER",
-        Kind::Extension => "LUA",
     }
 }
 
@@ -165,6 +141,12 @@ pub struct Source {
     pub show: Option<String>,
     /// The file the index names (`cover.art`), resolved.
     pub url: Option<String>,
+    /// The card's picture the index names, resolved, and the two colours,
+    /// its top's and its foot's, a card has until it is read.
+    pub made: Option<String>,
+    pub tint: Option<[Color32; 2]>,
+    /// The nodes the index names, drawn over a graph's picture.
+    pub nodes: Vec<CardNode>,
     /// The package's icon, resolved: a brush pack's brush when nothing else.
     pub icon: Option<String>,
     /// The package's archive, resolved, its size and its SHA-256 as the
@@ -201,16 +183,14 @@ pub fn facts(spec: &Spec, count: Option<&str>) -> Vec<String> {
 /// What the thread read for a drawing.
 #[derive(Default)]
 pub struct Prepared {
-    /// What Massif rendered (a brush, a map, a tree, a structure) or a
-    /// material's texture.
+    /// The card's picture.
     pub image: Option<ColorImage>,
     /// An extension's first lines.
     pub lines: Vec<String>,
     /// What the package holds, counted: `6 brushes`.
     pub count: Option<String>,
-    /// A node graph's palettes, when it has no node of its own: each one's
-    /// colours.
-    pub palettes: Vec<Vec<Color32>>,
+    /// Some of its graph's nodes, when the index names none.
+    pub nodes: Vec<CardNode>,
 }
 
 enum State {
@@ -223,7 +203,9 @@ pub struct Ready {
     pub texture: Option<TextureHandle>,
     pub lines: Vec<String>,
     pub count: Option<String>,
-    pub palettes: Vec<Vec<Color32>>,
+    nodes: Vec<CardNode>,
+    /// When it was read: the picture comes in over the card's colours.
+    since: f64,
 }
 
 /// The covers' drawings, read once each.
@@ -250,7 +232,12 @@ impl Covers {
 
     /// The drawing's data, and the package's first picture when `hovered`
     /// (read as soon as the card shows, so that it is ready when hovered).
+    /// None for a card with a picture made for it: that one says it all, but
+    /// for a brush pack's brushes.
     pub fn get_hovered(&mut self, ctx: &egui::Context, spec: &Spec, hovered: bool) -> (Option<&Ready>, Option<&TextureHandle>) {
+        if spec.art.made.is_some() && spec.kind != Kind::BrushPack {
+            return (get(&mut self.states, self.dir.clone(), ctx, spec), None);
+        }
         if !self.pictures.contains_key(&spec.key) {
             let (tx, rx) = channel();
             let (one, ctx2, dir) = (spec.clone(), ctx.clone(), self.dir.clone());
@@ -283,6 +270,18 @@ impl Covers {
             Picture::Ready(Some(t)) => Some(t.size()),
             _ => None,
         })
+    }
+
+    /// How many cards wait for their picture.
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        self.states.values().filter(|s| matches!(s, State::Loading(_))).count()
+    }
+
+    /// Whether a card has asked for its picture yet.
+    #[cfg(test)]
+    pub fn asked(&self) -> bool {
+        !self.states.is_empty()
     }
 
     /// Forget the drawings of `id` (installed or removed: read again).
@@ -348,45 +347,33 @@ fn picture(spec: &Spec, cache: Option<&Path>) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
-/// A brush pack's cover: its first brushes (up to four, two a row) as
-/// small shaded reliefs lit from the top left, in the pack's accent, on
-/// a clear ground, so that each pack shows its own shapes.
-fn brush_tiles(brushes: &[image::DynamicImage], colour: Color32) -> Option<image::DynamicImage> {
-    let n = brushes.len().min(4);
-    if n == 0 {
-        return None;
+/// `img` with its black sky made a sky: a relief pictured on black (the
+/// Generator Viewer's) shows as land in daylight. The black joined to the
+/// top edge, as long as nearly all of that edge is black; a picture with a
+/// sky of its own is left as it is.
+fn light_sky(img: image::DynamicImage) -> image::DynamicImage {
+    const BLACK: u8 = 22;
+    let mut rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let black = |p: &image::Rgba<u8>| p[3] == 255 && p[0].max(p[1]).max(p[2]) <= BLACK;
+    if h < 2 || (0..w).filter(|&x| black(rgba.get_pixel(x, 0))).count() * 10 < w as usize * 9 {
+        return image::DynamicImage::ImageRgba8(rgba);
     }
-    let cols = if n == 1 { 1 } else { 2 };
-    let rows = n.div_ceil(cols);
-    let side = RENDER_SIDE as usize;
-    let gap = side / 24;
-    let tile = (side - gap * (cols - 1)) / cols;
-    let top = (side - (tile * rows + gap * (rows - 1))) / 2;
-    let mut out = image::RgbaImage::new(RENDER_SIDE, RENDER_SIDE);
-    let [cr, cg, cb, _] = colour.to_array();
-    for (k, b) in brushes.iter().take(n).enumerate() {
-        let h = crate::cover_render::brush_heights(b, tile as u32);
-        let at = |x: usize, y: usize| h[y.min(tile - 1) * tile + x.min(tile - 1)];
-        let (x0, y0) = ((k % cols) * (tile + gap), top + (k / cols) * (tile + gap));
-        let radius = tile as f32 * 0.12;
-        for y in 0..tile {
-            for x in 0..tile {
-                // The tile's round corners.
-                let (dx, dy) = ((radius - x as f32).max(x as f32 + 1.0 - (tile as f32 - radius)).max(0.0), (radius - y as f32).max(y as f32 + 1.0 - (tile as f32 - radius)).max(0.0));
-                if dx * dx + dy * dy > radius * radius {
-                    continue;
-                }
-                let v = at(x, y);
-                let (gx, gy) = (at(x + 1, y) - at(x.saturating_sub(1), y), at(x, y + 1) - at(x, y.saturating_sub(1)));
-                let light = (0.75 - (gx + gy) * tile as f32 * 0.35).clamp(0.0, 1.0);
-                let lift = 0.25 + 0.75 * v;
-                let mixc = |c: u8| ((c as f32 * lift * (0.55 + 0.45 * light)) + 255.0 * (1.0 - lift) * 0.12).min(255.0) as u8;
-                let alpha = (70.0 + 185.0 * v.sqrt()).min(255.0) as u8;
-                out.put_pixel((x0 + x) as u32, (y0 + y) as u32, image::Rgba([mixc(cr), mixc(cg), mixc(cb), alpha]));
-            }
+    let mut stack: Vec<(u32, u32)> = (0..w).map(|x| (x, 0)).collect();
+    while let Some((x, y)) = stack.pop() {
+        if !black(rgba.get_pixel(x, y)) {
+            continue;
         }
+        let t = (y as f32 / h as f32 * 1.6).min(1.0);
+        let c = |a: f32, b: f32| (a + (b - a) * t) as u8;
+        // (Never black again: a pixel is done once.)
+        rgba.put_pixel(x, y, image::Rgba([c(112.0, 214.0), c(156.0, 220.0), c(204.0, 222.0), 255]));
+        if x > 0 { stack.push((x - 1, y)); }
+        if y > 0 { stack.push((x, y - 1)); }
+        if x + 1 < w { stack.push((x + 1, y)); }
+        if y + 1 < h { stack.push((x, y + 1)); }
     }
-    Some(image::DynamicImage::ImageRgba8(out))
+    image::DynamicImage::ImageRgba8(rgba)
 }
 
 /// `img` with its plain ground made clear: the pixels joined to its edges
@@ -410,32 +397,6 @@ fn clear_ground(img: image::DynamicImage) -> image::DynamicImage {
         }
         seen[i] = true;
         rgba.get_pixel_mut(x, y)[3] = 0;
-        if x > 0 { stack.push((x - 1, y)); }
-        if y > 0 { stack.push((x, y - 1)); }
-        if x + 1 < w { stack.push((x + 1, y)); }
-        if y + 1 < h { stack.push((x, y + 1)); }
-    }
-    image::DynamicImage::ImageRgba8(rgba)
-}
-
-/// `img` with its black sky made clear, for the card's own colour to be the
-/// sky in either theme: a relief drawn on black left a black corner on a
-/// light card. The black joined to the top edge, as long as nearly all of
-/// that edge is black; a picture with a sky of its own is left as it is.
-fn clear_sky(img: image::DynamicImage) -> image::DynamicImage {
-    const BLACK: u8 = 22;
-    let mut rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    let black = |p: &image::Rgba<u8>| p[0].max(p[1]).max(p[2]) <= BLACK && p[3] > 0;
-    if h < 2 || (0..w).filter(|&x| black(rgba.get_pixel(x, 0))).count() * 10 < w as usize * 9 {
-        return image::DynamicImage::ImageRgba8(rgba);
-    }
-    let mut stack: Vec<(u32, u32)> = (0..w).map(|x| (x, 0)).collect();
-    while let Some((x, y)) = stack.pop() {
-        if !black(rgba.get_pixel(x, y)) {
-            continue;
-        }
-        rgba.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
         if x > 0 { stack.push((x - 1, y)); }
         if y > 0 { stack.push((x, y - 1)); }
         if x + 1 < w { stack.push((x + 1, y)); }
@@ -491,9 +452,8 @@ pub fn brush_grid(brushes: &[image::DynamicImage]) -> Option<image::DynamicImage
 }
 
 fn ready(ctx: &egui::Context, spec: &Spec, p: Prepared) -> Ready {
-    let nearest = spec.kind == Kind::MaterialPack;
-    let texture = p.image.map(|img| ctx.load_texture(format!("cover {}", spec.key), img, if nearest { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR }));
-    Ready { texture, lines: p.lines, count: p.count, palettes: p.palettes }
+    let texture = p.image.map(|img| ctx.load_texture(format!("cover {}", spec.key), img, egui::TextureOptions::LINEAR));
+    Ready { texture, lines: p.lines, count: p.count, nodes: p.nodes, since: ctx.input(|i| i.time) }
 }
 
 // ------------------------------------------------------ reading, on a thread
@@ -503,21 +463,45 @@ fn cache_file(dir: &Path, spec: &Spec) -> PathBuf {
     dir.join(format!("{safe}.v{CACHE_FORMAT}.png"))
 }
 
-/// Read what the drawing of `spec` needs (`cache`: where drawings are kept).
+/// The bytes of the picture the index names for the card: kept in `cache`
+/// under its address (another picture has another), else fetched and kept.
+pub fn made(url: &str, cache: Option<&Path>) -> Option<Vec<u8>> {
+    let kept = cache.map(|c| c.join("cards").join(format!("{}.img", &massif_packages::sha256_hex(url.as_bytes())[..24])));
+    if let Some(bytes) = kept.as_ref().and_then(|f| std::fs::read(f).ok()) {
+        return Some(bytes);
+    }
+    let bytes = crate::workshop::fetch_picture(url)?;
+    image::guess_format(&bytes).ok()?;
+    if let Some(f) = &kept {
+        let _ = std::fs::create_dir_all(f.parent().expect("a folder"));
+        let _ = std::fs::write(f, &bytes);
+    }
+    Some(bytes)
+}
+
+/// Read what the card of `spec` shows (`cache`: where pictures are kept).
 pub fn prepare(spec: &Spec, cache: Option<&Path>) -> Prepared {
     let mut p = Prepared::default();
     let dir = spec.art.dir.as_deref();
     if let Some(dir) = dir {
         p.count = count(spec.kind, dir);
-        match spec.kind {
-            Kind::Extension | Kind::ArchitecturePack => p.lines = first_lines(dir, spec.art.show.as_deref()),
-            _ => {}
-        }
     }
-    if spec.kind == Kind::GraphTemplate && spec.art.show.is_none() && spec.art.url.is_none() {
-        p.palettes = palettes(spec);
+    if spec.kind == Kind::GraphTemplate && spec.art.nodes.is_empty() {
+        p.nodes = nodes(spec, cache);
     }
-    if !matches!(spec.kind, Kind::BrushPack | Kind::MaterialPack | Kind::Map | Kind::TreePack | Kind::Structure | Kind::GraphTemplate) {
+    if let Some(img) = spec.art.made.as_deref().and_then(|u| made(u, cache)).and_then(|b| image::load_from_memory(&b).ok()) {
+        place(&mut p, img);
+        return p;
+    }
+    if matches!(spec.kind, Kind::Extension | Kind::ArchitecturePack) {
+        p.lines = match (dir, spec.art.url.as_deref()) {
+            (Some(d), _) => first_lines(d, spec.art.show.as_deref()),
+            (None, Some(url)) => massif_packages::fetch::fetch(url, 256 << 10, &mut |_| {}).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| code_lines(&t)).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        return p;
+    }
+    if !matches!(spec.kind, Kind::BrushPack | Kind::MaterialPack | Kind::Map | Kind::TreePack | Kind::Structure | Kind::GraphTemplate | Kind::Preset) {
         return p;
     }
     // Kept from before?
@@ -526,28 +510,7 @@ pub fn prepare(spec: &Spec, cache: Option<&Path>) -> Prepared {
         place(&mut p, img);
         return p;
     }
-    let made = match spec.kind {
-        Kind::BrushPack => {
-            let mut brushes = popover_brushes(spec);
-            if brushes.is_empty() {
-                brushes.extend(brush_source(spec));
-            }
-            brush_tiles(&brushes, accent(spec.kind))
-        }
-        Kind::MaterialPack => {
-            let read = |rel: &str| dir.and_then(|d| image::open(d.join(rel)).ok());
-            spec.art.show.as_deref().and_then(read).or_else(|| dir.and_then(|d| first_file(&d.join("textures"), &["png"])).and_then(|f| image::open(f).ok())).or_else(|| spec.art.url.as_deref().and_then(fetched)).map(|img| image::DynamicImage::ImageRgba8(img.resize_exact(16, 16, image::imageops::FilterType::Triangle).to_rgba8()))
-        }
-        Kind::GraphTemplate => {
-            // The creator's picture, when there is one: the nodes are drawn
-            // otherwise.
-            let read = |rel: &str| dir.and_then(|d| image::open(d.join(rel)).ok());
-            spec.art.show.as_deref().and_then(read).or_else(|| spec.art.url.as_deref().and_then(fetched)).map(|img| clear_sky(img.resize(PHOTO_WIDTH, PHOTO_WIDTH, image::imageops::FilterType::Triangle)))
-        }
-        Kind::Map => map_world(spec).and_then(|w| crate::cover_render::columns(&w, 112)).map(|c| image::DynamicImage::ImageRgba8(crate::cover_render::diorama(&c, RENDER_SIDE))),
-        Kind::TreePack => tree(spec).map(|o| image::DynamicImage::ImageRgba8(crate::cover_render::object(&o, RENDER_SIDE))),
-        _ => structure(spec).map(|o| image::DynamicImage::ImageRgba8(crate::cover_render::object(&o, RENDER_SIDE))),
-    };
+    let made = drawn(spec);
     if let Some(img) = made {
         if let Some(f) = &kept {
             let _ = std::fs::create_dir_all(f.parent().expect("a folder"));
@@ -558,10 +521,74 @@ pub fn prepare(spec: &Spec, cache: Option<&Path>) -> Prepared {
     p
 }
 
+/// The picture Massif draws of a package from what it holds, one at a time
+/// however many cards want theirs.
+fn drawn(spec: &Spec) -> Option<image::DynamicImage> {
+    use crate::cover_render as draw;
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let turn = || ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = spec.art.dir.as_deref();
+    let img = match spec.kind {
+        Kind::BrushPack => {
+            const SIDE: usize = 512;
+            let mut brushes = popover_brushes(spec);
+            if brushes.is_empty() {
+                brushes.extend(brush_source(spec));
+            }
+            let heights: Vec<Vec<f32>> = brushes.iter().map(|b| draw::brush_heights(b, SIDE as u32)).collect();
+            let _turn = turn();
+            draw::brushes(&heights, SIDE)?
+        }
+        Kind::MaterialPack => {
+            let pack = pack_file(spec)?;
+            let mixes: Vec<Vec<([u8; 3], u16)>> = pack.content.terrains.iter().filter_map(|t| t.strata.first()).map(|s| s.blocks.iter().map(|b| (b.color, b.weight)).collect()).collect();
+            let _turn = turn();
+            match draw::grounds(&mixes) {
+                Some(img) => img,
+                // No ground of its own: the texture its creator picked.
+                None => return dir.zip(spec.art.show.as_deref()).and_then(|(d, s)| image::open(d.join(s)).ok()).or_else(|| spec.art.url.as_deref().and_then(fetched)),
+            }
+        }
+        Kind::GraphTemplate => {
+            // The creator's picture; a pack of palettes without one, a range
+            // in its colours.
+            let read = |rel: &str| dir.and_then(|d| image::open(d.join(rel)).ok());
+            let picture = || dir.and_then(|d| first_file(&d.join("previews"), &["png", "jpg", "jpeg"])).and_then(|f| image::open(f).ok()).or_else(|| spec.art.picture.as_deref().and_then(fetched));
+            let shown = spec.art.show.as_deref().and_then(read).or_else(|| spec.art.url.as_deref().and_then(fetched));
+            if shown.is_none() && let Some(img) = { let all = palettes(spec); let _turn = turn(); draw::palettes(&all, spec.seed()) } {
+                return Some(image::DynamicImage::ImageRgba8(img));
+            }
+            return shown.or_else(picture).map(|img| light_sky(img.resize(CARD_WIDTH, CARD_WIDTH, image::imageops::FilterType::Triangle)));
+        }
+        Kind::Preset => {
+            let reg = massif_core::Registry::vanilla();
+            let all: Vec<Vec<[u8; 3]>> = patterns(spec).iter().map(|p| squares(p).into_iter().map(|k| reg.terrains.iter().find(|t| t.name == p.terrains[k].0).map_or([128; 3], |t| t.color)).collect()).collect();
+            let _turn = turn();
+            draw::patterns(&all)?
+        }
+        Kind::Map => {
+            let c = draw::columns(&map_world(spec)?, 224)?;
+            let _turn = turn();
+            draw::land(&c)
+        }
+        Kind::TreePack => {
+            let trees = grove(spec);
+            let _turn = turn();
+            draw::grove(&trees)?
+        }
+        _ => {
+            let o = structure(spec)?;
+            let _turn = turn();
+            draw::building(&o)
+        }
+    };
+    Some(image::DynamicImage::ImageRgba8(img))
+}
+
 /// The palettes of a node graph that has no node of its own (its folder or
 /// archive holds no composite), each one's colours in the order its file
 /// names them, once each (sixteen at most); four palettes at most.
-fn palettes(spec: &Spec) -> Vec<Vec<Color32>> {
+fn palettes(spec: &Spec) -> Vec<Vec<[u8; 3]>> {
     let files: Vec<Vec<u8>> = match spec.art.dir.as_deref() {
         Some(d) => {
             if files_in(&d.join("composites"), &["json"]) > 0 {
@@ -580,12 +607,12 @@ fn palettes(spec: &Spec) -> Vec<Vec<Color32>> {
             files.into_iter().filter(|(n, _)| n.contains("palettes/")).map(|(_, b)| b).collect()
         }
     };
-    fn colours(v: &serde_json::Value, out: &mut Vec<Color32>) {
+    fn colours(v: &serde_json::Value, out: &mut Vec<[u8; 3]>) {
         match v {
             serde_json::Value::Object(m) => {
                 for (k, v) in m {
                     if k == "color"
-                        && let Some(c) = v.as_str().and_then(|s| Color32::from_hex(s).ok())
+                        && let Some(c) = v.as_str().and_then(|s| Color32::from_hex(s).ok()).map(|c| [c.r(), c.g(), c.b()])
                     {
                         if !out.contains(&c) {
                             out.push(c);
@@ -653,22 +680,61 @@ fn map_world(spec: &Spec) -> Option<massif_core::World> {
     massif_format::read(&bytes).ok()
 }
 
-/// The tree a tree pack's cover shows: the one its creator named, else
-/// its largest.
-fn tree(spec: &Spec) -> Option<massif_core::objects::ObjectDef> {
-    let pack = tree_pack(spec)?;
-    let hint = spec.hint.trim().to_lowercase();
-    let objects = &pack.content.objects;
-    let size = |o: &&massif_core::pack_file::PackObject| o.blocks.iter().filter(|&&b| b != 0).count();
-    let named = objects.iter().filter(|o| !hint.is_empty() && { let n = o.name.to_lowercase(); n.contains(&hint) || hint.contains(&n) }).max_by_key(size);
-    let o = named.or_else(|| objects.iter().max_by_key(size))?;
-    let mut def = massif_core::objects::ObjectDef::new(&o.name, o.size, o.palette.clone(), o.blocks.clone());
-    def.colors = o.colors.clone();
-    Some(def)
+/// A preset package's patterns, as many as a picture shows.
+fn patterns(spec: &Spec) -> Vec<crate::tools::PatternPreset> {
+    let files: Vec<Vec<u8>> = match spec.art.dir.as_deref() {
+        Some(d) => {
+            let mut names: Vec<PathBuf> = std::fs::read_dir(d.join("presets/pattern")).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect()).unwrap_or_default();
+            names.sort();
+            names.iter().filter_map(|f| std::fs::read(f).ok()).collect()
+        }
+        None => archive(spec).map(|a| archive_files(&a, &["json"]).into_iter().filter(|(n, _)| n.contains("presets/pattern/")).map(|(_, b)| b).collect()).unwrap_or_default(),
+    };
+    files.iter().filter_map(|b| serde_json::from_slice::<crate::tools::PatternPreset>(b).ok()).filter(|p| !p.terrains.is_empty()).take(crate::cover_render::PATTERNS).collect()
 }
 
-/// A tree pack's `.massifpack`: the installed one, else the archive's.
-fn tree_pack(spec: &Spec) -> Option<massif_core::pack_file::Pack> {
+/// A square of a pattern: the place of each column's terrain in its list.
+fn squares(p: &crate::tools::PatternPreset) -> Vec<usize> {
+    let side = crate::cover_render::PATTERN_SIDE as i32;
+    let shares: Vec<(massif_core::TerrainId, f32)> = p.terrains.iter().enumerate().map(|(k, t)| (massif_core::TerrainId(k as u16), t.1)).collect();
+    let sampler = p.pattern.sampler(&shares);
+    (0..side * side).map(|k| sampler.terrain(k % side, k / side).map_or(0, |t| t.0 as usize)).collect()
+}
+
+/// The trees a tree pack's card shows, ten at most: the one its creator
+/// named first (else the tallest that is no giant beside the others), then
+/// one of each layer in turn.
+fn grove(spec: &Spec) -> Vec<massif_core::objects::ObjectDef> {
+    let Some(pack) = pack_file(spec) else { return Vec::new() };
+    let hint = spec.hint.trim().to_lowercase();
+    let objects = &pack.content.objects;
+    let mut heights: Vec<u16> = objects.iter().map(|o| o.size[1]).collect();
+    heights.sort_unstable();
+    // Giants would leave the others too small to see.
+    let most = heights.get(heights.len() / 2).map_or(0, |h| h * 2).max(12);
+    let fits = |k: &usize| objects.get(*k).is_some_and(|o| o.size[1] <= most && o.size[1] > 3);
+    let layers: Vec<Vec<usize>> = if pack.content.object_layers.is_empty() { vec![(0..objects.len()).filter(fits).collect()] } else { pack.content.object_layers.iter().map(|l| l.objects.iter().filter(|c| c.weight > 0).map(|c| c.object as usize).filter(fits).collect()).collect() };
+    let named = (0..objects.len()).filter(fits).filter(|&k| !hint.is_empty() && { let n = objects[k].name.to_lowercase(); n.contains(&hint) || hint.contains(&n) }).max_by_key(|&k| objects[k].size[1]);
+    let first = named.or_else(|| (0..objects.len()).filter(fits).max_by_key(|&k| objects[k].size[1]));
+    let mut picked: Vec<usize> = first.into_iter().collect();
+    for turn in 0..10 {
+        for l in &layers {
+            if let Some(&k) = l.get(turn) && !picked.contains(&k) {
+                picked.push(k);
+            }
+        }
+    }
+    picked.truncate(10);
+    picked.into_iter().map(|k| {
+        let o = &objects[k];
+        let mut def = massif_core::objects::ObjectDef::new(&o.name, o.size, o.palette.clone(), o.blocks.clone());
+        def.colors = o.colors.clone();
+        def
+    }).collect()
+}
+
+/// A package's `.massifpack`: the installed one, else the archive's.
+fn pack_file(spec: &Spec) -> Option<massif_core::pack_file::Pack> {
     let bytes = match spec.art.dir.as_deref() {
         Some(d) => std::fs::read(first_file(d, &["massifpack"])?).ok()?,
         None => archive_files(&archive(spec)?, &["massifpack"]).into_iter().next()?.1,
@@ -679,7 +745,7 @@ fn tree_pack(spec: &Spec) -> Option<massif_core::pack_file::Pack> {
 /// Every tree of a tree pack, in its order: its name, the layer it is in
 /// (empty when none), its picture.
 pub fn trees(spec: &Spec) -> Vec<(String, String, egui::ColorImage)> {
-    let Some(pack) = tree_pack(spec) else { return Vec::new() };
+    let Some(pack) = pack_file(spec) else { return Vec::new() };
     let layers = &pack.content.object_layers;
     pack.content.objects.iter().enumerate().map(|(i, o)| {
         let layer = layers.iter().find(|l| l.objects.iter().any(|c| c.object as usize == i)).map(|l| l.name.clone()).unwrap_or_default();
@@ -721,8 +787,51 @@ fn structure(spec: &Spec) -> Option<massif_core::objects::ObjectDef> {
 }
 
 fn place(p: &mut Prepared, img: image::DynamicImage) {
+    let img = if img.width() > CARD_WIDTH { img.resize(CARD_WIDTH, CARD_WIDTH, image::imageops::FilterType::Triangle) } else { img };
     let rgba = img.to_rgba8();
     p.image = Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()));
+}
+
+/// Some of the nodes of a package's first graph; kept once picked.
+fn nodes(spec: &Spec, cache: Option<&Path>) -> Vec<CardNode> {
+    let kept = cache.map(|c| cache_file(c, spec).with_extension("json"));
+    if let Some(n) = kept.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()) {
+        return n;
+    }
+    // The files of its folders, by name.
+    let read = |folder: &str| -> Vec<Vec<u8>> {
+        let Some(d) = spec.art.dir.as_deref() else { return Vec::new() };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(d.join(folder)).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect()).unwrap_or_default();
+        files.sort();
+        files.iter().take(crate::workshop_nodes::MOST).filter_map(|f| std::fs::read(f).ok()).collect()
+    };
+    let (mut graphs, mut composites, mut palettes) = (read("graphs"), read("composites"), read("palettes"));
+    if spec.art.dir.is_none() && let Some(a) = archive(spec) {
+        for (n, b) in archive_files(&a, &["json"]) {
+            match n.rsplit('/').nth(1) {
+                Some("graphs") => graphs.push(b),
+                Some("composites") => composites.push(b),
+                Some("palettes") => palettes.push(b),
+                _ => {}
+            }
+        }
+    }
+    let mut found = graphs.into_iter().next().and_then(|b| String::from_utf8(b).ok()).and_then(|t| massif_terrain::model::Graph::from_json(&t).ok()).map(|g| crate::workshop_nodes::of_graph(&g)).unwrap_or_default();
+    if found.is_empty() {
+        // No graph: the nodes it adds to the library, its composites and
+        // each of its palettes.
+        let named = |b: &Vec<u8>, family: Option<&str>| {
+            let v: serde_json::Value = serde_json::from_slice(b).ok()?;
+            let family = family.map_or_else(|| format!("{:?}", crate::terrain::shape::family_of_category(v["category"].as_str().unwrap_or_default())).to_lowercase(), str::to_owned);
+            Some(CardNode { name: v["label"].as_str()?.to_owned(), family, wire: None })
+        };
+        found = composites.iter().filter_map(|b| named(b, None)).chain(palettes.iter().filter_map(|b| named(b, Some("color")))).take(3).collect();
+    }
+    if let Some(f) = kept {
+        let _ = std::fs::create_dir_all(f.parent().expect("a folder"));
+        let _ = std::fs::write(f, serde_json::to_vec(&found).unwrap_or_default());
+    }
+    found
 }
 
 fn first_file(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
@@ -764,539 +873,363 @@ fn first_lines(dir: &Path, show: Option<&str>) -> Vec<String> {
     let manifest = std::fs::read(dir.join(massif_core::package::MANIFEST)).ok().and_then(|b| massif_core::package::Manifest::parse(&b).ok());
     let file = show.map(str::to_owned).or_else(|| manifest.and_then(|m| m.entry));
     let Some(text) = file.and_then(|f| std::fs::read_to_string(dir.join(f)).ok()) else { return Vec::new() };
-    text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("--")).take(7).map(|l| l.chars().take(40).collect()).collect()
+    code_lines(&text)
 }
 
-/// Heights the drawing makes up from the seed: a summit and its spurs.
-pub fn made_up_heights(seed: u64, side: usize) -> Vec<f32> {
-    let mut rng = Rng(seed | 1);
-    let (cx, cy) = (0.45 + rng.f() * 0.15, 0.45 + rng.f() * 0.15);
-    let lobes: Vec<(f32, f32, f32)> = (0..5).map(|_| (rng.f() * std::f32::consts::TAU, 0.08 + rng.f() * 0.16, 2.0 + (rng.f() * 3.0).floor())).collect();
-    let phase = rng.f() * 10.0;
-    let mut out = vec![0.0; side * side];
-    for y in 0..side {
-        for x in 0..side {
-            let (u, v) = (x as f32 / side as f32 - cx, y as f32 / side as f32 - cy);
-            let (r, a) = ((u * u + v * v).sqrt(), v.atan2(u));
-            let mut wobble = 0.0;
-            for &(p, amp, k) in &lobes {
-                wobble += amp * (a * k + p).cos() / k;
-            }
-            let noise = 0.025 * ((x as f32 * 0.23 + phase).sin() + (y as f32 * 0.19 - phase).cos());
-            out[y * side + x] = (1.0 - r / (0.55 + wobble)).clamp(0.0, 1.0) + noise;
-        }
-    }
-    out
-}
-
-/// The stepped contour lines of `heights` (`side²`), in the unit square:
-/// a list of segments per level, the inner levels last; and the summit.
-pub fn contours(heights: &[f32], side: usize) -> (Vec<Vec<[Pos2; 2]>>, Option<Pos2>) {
-    // A coarser grid: steps a card can show.
-    let n = 48usize;
-    let at = |x: usize, y: usize| {
-        let (sx, sy) = (x * side / n, y * side / n);
-        heights[sy.min(side - 1) * side + sx.min(side - 1)]
-    };
-    let grid: Vec<f32> = (0..n * n).map(|i| at(i % n, i / n)).collect();
-    let (lo, hi) = grid.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-    if hi - lo < 1e-3 {
-        return (Vec::new(), None);
-    }
-    let levels = 6;
-    let cell = 1.0 / n as f32;
-    let mut out = Vec::new();
-    for k in 1..=levels {
-        let level = lo + (hi - lo) * k as f32 / (levels as f32 + 1.0);
-        let up = |x: usize, y: usize| grid[y * n + x] >= level;
-        let mut segs = Vec::new();
-        for y in 0..n {
-            for x in 0..n {
-                if !up(x, y) {
-                    continue;
-                }
-                let (x0, y0) = (x as f32 * cell, y as f32 * cell);
-                if x == 0 || !up(x - 1, y) {
-                    segs.push([pos2(x0, y0), pos2(x0, y0 + cell)]);
-                }
-                if x + 1 == n || !up(x + 1, y) {
-                    segs.push([pos2(x0 + cell, y0), pos2(x0 + cell, y0 + cell)]);
-                }
-                if y == 0 || !up(x, y - 1) {
-                    segs.push([pos2(x0, y0), pos2(x0 + cell, y0)]);
-                }
-                if y + 1 == n || !up(x, y + 1) {
-                    segs.push([pos2(x0, y0 + cell), pos2(x0 + cell, y0 + cell)]);
-                }
-            }
-        }
-        out.push(segs);
-    }
-    let top = (0..n * n).max_by(|&a, &b| grid[a].total_cmp(&grid[b])).map(|i| pos2(((i % n) as f32 + 0.5) * cell, ((i / n) as f32 + 0.5) * cell));
-    (out, top)
-}
-
-/// A small, steady random sequence.
-struct Rng(u64);
-
-impl Rng {
-    fn f(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 40) as f32 / (1u64 << 24) as f32
-    }
+/// The lines of a script a card shows: its first ones that do something.
+fn code_lines(text: &str) -> Vec<String> {
+    text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("--")).take(CODE_LINES).map(|l| l.chars().take(80).collect()).collect()
 }
 
 // ----------------------------------------------------------------- layout
 
-/// Where the cover's text goes in a card of `size`: the design's sizes,
-/// scaled, never smaller than a card can still be read at.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Layout {
-    pub scale: f32,
-    pub pad: f32,
-    pub top: f32,
-    pub kind_size: f32,
-    pub title_size: f32,
-    pub title_width: f32,
-    pub credit_size: f32,
-    pub chip_size: f32,
-    pub chip_height: f32,
-    pub gap: f32,
-    pub ghost_size: f32,
+/// The most lines of code an extension's card shows.
+const CODE_LINES: usize = 9;
+/// Around the text of a card.
+pub const PAD: f32 = 14.0;
+/// A card's bottom row: the facts, and the action.
+pub const ROW: f32 = 28.0;
+const KIND_SIZE: f32 = 10.0;
+const TITLE_SIZE: f32 = 15.5;
+const CREDIT_SIZE: f32 = 12.0;
+const BLURB_SIZE: f32 = 11.5;
+const CHIP_SIZE: f32 = 10.5;
+const CHIP_HEIGHT: f32 = 20.0;
+/// From the picture to the card's foot.
+const TEXT: f32 = 134.0;
+
+/// The height of a card `width` wide: its picture, 16:9, and its text.
+pub fn height(width: f32) -> f32 {
+    (width * 9.0 / 16.0).round() + TEXT
 }
 
-impl Layout {
-    pub fn of(size: egui::Vec2) -> Layout {
-        let s = size.x / DESIGN.x;
-        let pad = (96.0 * s).max(14.0);
-        Layout {
-            scale: s,
-            pad,
-            top: (112.0 * s).max(14.0),
-            kind_size: (22.0 * s).max(8.5),
-            title_size: (68.0 * s).max(15.0),
-            title_width: (600.0 * s).max(size.x * 0.56),
-            credit_size: (30.0 * s).max(10.5),
-            chip_size: (22.0 * s).max(9.5),
-            chip_height: (53.0 * s).max(19.0),
-            gap: (22.0 * s).max(3.0),
-            ghost_size: size.y * 0.42,
-        }
-    }
-
-    /// The height of the text, its title on two lines.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn block_height(&self) -> f32 {
-        self.kind_size * 1.3 + self.gap + self.title_size * 1.2 * 2.0 + self.gap + self.credit_size * 1.3 + self.gap * 1.4 + self.chip_height
-    }
+/// Where the bottom row of a card is.
+pub fn row(card: Rect) -> Rect {
+    Rect::from_min_max(pos2(card.left() + PAD, card.bottom() - PAD + 2.0 - ROW), pos2(card.right() - PAD, card.bottom() - PAD + 2.0))
 }
 
 // ---------------------------------------------------------------- drawing
 
-/// The cover's colours: the design's dark card in the dark theme, a light
-/// one in the light theme (the same drawing and accent, its lines dark),
-/// plainer still with high contrast.
+/// A card's colours, plainer with high contrast.
 struct Ink {
     bg: Color32,
     title: Color32,
     credit: Color32,
     chip: Color32,
+    chip_fill: Color32,
     chip_line: Color32,
-    ghost: Color32,
-    line: Color32,
     accent: Color32,
-    /// The dark card (the code panel's colours follow it).
-    dark: bool,
+}
+
+/// The kind's colour, as the cards write it.
+pub fn accent_on(pal: &Palette, kind: Kind) -> Color32 {
+    ink(pal, kind).accent
 }
 
 fn ink(pal: &Palette, kind: Kind) -> Ink {
-    if !pal.dark {
-        if pal.high {
-            return Ink { bg: Color32::WHITE, title: Color32::BLACK, credit: Color32::BLACK, chip: Color32::BLACK, chip_line: Color32::BLACK, ghost: Color32::from_gray(228), line: Color32::BLACK, accent: accent(kind), dark: false };
-        }
-        return Ink {
-            bg: pal.panel,
-            title: Color32::from_rgb(24, 24, 27),
-            credit: Color32::from_gray(112),
-            chip: Color32::from_gray(64),
-            chip_line: Color32::from_gray(214),
-            ghost: Color32::from_gray(238),
-            line: Color32::from_gray(44),
-            accent: accent(kind),
-            dark: false,
-        };
-    }
-    if pal.high {
-        return Ink { bg: Color32::BLACK, title: Color32::WHITE, credit: Color32::WHITE, chip: Color32::WHITE, chip_line: Color32::WHITE, ghost: Color32::from_gray(34), line: Color32::WHITE, accent: accent(kind), dark: true };
-    }
-    Ink {
-        bg: Color32::from_rgb(18, 18, 19),
-        title: Color32::from_rgb(246, 246, 247),
-        credit: Color32::from_gray(150),
-        chip: Color32::from_gray(214),
-        chip_line: Color32::from_gray(62),
-        ghost: Color32::from_gray(27),
-        line: Color32::from_gray(236),
-        accent: accent(kind),
-        dark: true,
+    let c = accent(kind);
+    match (pal.dark, pal.high) {
+        (true, true) => Ink { bg: Color32::BLACK, title: Color32::WHITE, credit: Color32::WHITE, chip: Color32::WHITE, chip_fill: Color32::BLACK, chip_line: Color32::WHITE, accent: mix(c, Color32::WHITE, 0.25) },
+        (false, true) => Ink { bg: Color32::WHITE, title: Color32::BLACK, credit: Color32::BLACK, chip: Color32::BLACK, chip_fill: Color32::WHITE, chip_line: Color32::BLACK, accent: mix(c, Color32::BLACK, 0.55) },
+        (true, false) => Ink { bg: Color32::from_rgb(24, 24, 26), title: Color32::from_rgb(246, 246, 247), credit: Color32::from_gray(160), chip: Color32::from_gray(206), chip_fill: Color32::from_gray(36), chip_line: Color32::from_gray(52), accent: mix(c, Color32::WHITE, 0.12) },
+        // Darker on the light card, to read as well as on the dark one.
+        (false, false) => Ink { bg: Color32::WHITE, title: Color32::from_rgb(24, 24, 27), credit: Color32::from_gray(98), chip: Color32::from_gray(64), chip_fill: Color32::from_gray(246), chip_line: Color32::from_gray(222), accent: mix(c, Color32::BLACK, 0.34) },
     }
 }
 
-fn text(ui: &Ui, s: &str, size: f32, weight: f32, colour: Color32, spacing: f32, wrap: Option<(f32, usize)>) -> std::sync::Arc<egui::Galley> {
+fn text(ui: &Ui, s: &str, size: f32, weight: f32, colour: Color32, spacing: f32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut format = TextFormat { font_id: FontId::new(size, FontFamily::Proportional), color: colour, extra_letter_spacing: spacing, ..Default::default() };
     format.coords.push(WGHT, weight);
     let mut job = LayoutJob::single_section(s.to_owned(), format);
-    if let Some((width, rows)) = wrap {
-        job.wrap.max_width = width;
-        job.wrap.max_rows = rows;
-        job.wrap.break_anywhere = false;
-    }
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
     ui.painter().layout_job(job)
 }
 
-/// Draw the cover of `spec` in `card`, `outside` the colour around it (its
-/// round corners are cut in it), `data` its drawing's data once read. The
-/// cover's text and drawing take the card but its bottom `footer` points,
-/// left for the card's row of marks and action.
-pub fn paint(ui: &Ui, card: Rect, footer: f32, spec: &Spec, data: Option<&Ready>, outside: Color32, hovered: bool) {
+/// Draw the card of `spec` but its bottom row: `marks` at the end of the
+/// kind's line, `data` what was read of it.
+pub fn paint(ui: &Ui, card: Rect, spec: &Spec, data: Option<&Ready>, marks: &[&str], hovered: bool) {
     let pal = Palette::of(ui);
     let ink = ink(&pal, spec.kind);
-    let rect = Rect::from_min_size(card.min, vec2(card.width(), card.height() - footer));
-    let l = Layout::of(rect.size());
+    let radius = theme::CARD_RADIUS;
     let p = ui.painter().with_clip_rect(card.intersect(ui.clip_rect()));
-    p.rect_filled(card, 0.0, ink.bg);
-    // A node graph's picture, the whole card's backdrop; the ghost word,
-    // cut by the bottom edge, on the others but a pack of palettes.
-    if spec.kind == Kind::GraphTemplate
-        && let Some(t) = data.and_then(|d| d.texture.as_ref())
-    {
-        backdrop(&p, card, t, &ink, pal.high);
-    } else if !data.is_some_and(|d| !d.palettes.is_empty()) {
-        let ghost = text(ui, ghost(spec.kind), l.ghost_size, 860.0, ink.ghost, -l.ghost_size * 0.02, None);
-        p.galley(pos2(rect.left() + l.pad - l.ghost_size * 0.06, card.bottom() - l.ghost_size * 0.82), ghost, ink.ghost);
-    }
-    // The drawing, bleeding off the right edge.
-    art(&p, rect, spec, data, &ink);
-    // The text.
-    let left = rect.left() + l.pad;
-    let mut y = rect.top() + l.top;
+    p.rect_filled(card, radius, ink.bg);
+    picture_ui(ui, &p, Rect::from_min_size(card.min, vec2(card.width(), card.height() - TEXT)), egui::CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }, spec, data);
+    // The kind, after its icon, and the marks at the line's end.
+    let (left, right) = (card.left() + PAD, card.right() - PAD);
+    let top = card.bottom() - TEXT;
+    let line = top + 20.0;
     let kind = crate::i18n::tr_name(label(spec.kind)).to_uppercase();
-    let g = text(ui, &kind, l.kind_size, 620.0, ink.accent, l.kind_size * 0.14, None);
-    let h = g.size().y;
-    p.galley(pos2(left, y), g, ink.accent);
-    y += h + l.gap;
-    let g = text(ui, &spec.title, l.title_size, 720.0, ink.title, -l.title_size * 0.01, Some((l.title_width, 2)));
-    let h = g.size().y;
-    // Behind the title, the card's colour: it stays legible over a drawing.
-    p.galley(pos2(left, y), g, ink.title);
-    y += h + l.gap * 0.8;
-    let by = tr!("by {name}", name = spec.creator);
-    let g = text(ui, &by, l.credit_size, 420.0, ink.credit, 0.0, Some((rect.width() - 2.0 * l.pad, 1)));
-    let h = g.size().y;
-    p.galley(pos2(left, y), g, ink.credit);
-    y += h + l.gap * 1.2;
-    // The chips, on a second row when the first is full: clear of the
-    // brushes and the tree on the right, and never past the card's edge.
-    let edge = rect.right() - l.pad * 0.5;
-    let drawn = data.is_some_and(|d| d.texture.is_some());
-    let clear = match spec.kind {
-        Kind::BrushPack if drawn => rect.left() + rect.width() * 950.0 / DESIGN.x - rect.height() * 0.3 - l.chip_size * 0.4,
-        Kind::TreePack if drawn => rect.left() + rect.width() * 0.74,
-        _ => edge,
-    };
-    let mut x = left;
-    let mut row = 0;
-    for f in facts(spec, data.and_then(|d| d.count.as_deref())) {
-        let g = text(ui, &f, l.chip_size, 500.0, ink.chip, 0.0, None);
-        let w = g.size().x + l.chip_size * 1.1;
-        if x > left && x + w > clear {
-            if row == 1 {
-                break;
-            }
-            row += 1;
-            x = left;
-            y += l.chip_height + l.chip_size * 0.4;
-        }
-        if x + w > edge {
+    p.text(pos2(left + 7.0, line), egui::Align2::CENTER_CENTER, theme::glyph(crate::workshop::kind_icon(spec.kind)), FontId::proportional(13.0), ink.accent);
+    let word = left + 19.0;
+    let g = text(ui, &kind, KIND_SIZE, 640.0, ink.accent, KIND_SIZE * 0.1, right - word);
+    let mut x = right;
+    let kind_ends = word + g.size().x + 8.0;
+    p.galley(pos2(word, line - g.size().y / 2.0), g, ink.accent);
+    for m in marks {
+        let g = text(ui, m, CHIP_SIZE, 480.0, ink.credit, 0.0, right - left);
+        if x - g.size().x < kind_ends {
             break;
         }
-        let chip = Rect::from_min_size(pos2(x, y), vec2(w, l.chip_height));
-        p.rect(chip, theme::PILL, ink.bg, Stroke::new(1.0, ink.chip_line), egui::StrokeKind::Inside);
-        p.galley(pos2(chip.left() + l.chip_size * 0.55, chip.center().y - g.size().y / 2.0), g, ink.chip);
-        x += w + l.chip_size * 0.5;
+        x -= g.size().x;
+        p.galley(pos2(x, line - g.size().y / 2.0), g, ink.credit);
+        x -= 10.0;
     }
-    // The round corners, then the frame.
-    corners(&p, card, theme::CARD_RADIUS as f32, outside);
+    let g = text(ui, &spec.title, TITLE_SIZE, 680.0, ink.title, 0.0, right - left);
+    p.galley(pos2(left, top + 41.0 - g.size().y / 2.0), g, ink.title);
+    let g = text(ui, &tr!("by {author}", author = spec.creator), CREDIT_SIZE, 420.0, ink.credit, 0.0, right - left);
+    p.galley(pos2(left, top + 61.0 - g.size().y / 2.0), g, ink.credit);
+    // What it is, on one line: whole in the popover.
+    let blurb = spec.blurb.trim();
+    if !blurb.is_empty() {
+        let g = text(ui, blurb, BLURB_SIZE, 400.0, ink.credit, 0.0, right - left);
+        p.galley(pos2(left, top + 80.0 - g.size().y / 2.0), g, ink.credit);
+    }
     let frame = if hovered {
-        ink.accent.gamma_multiply(0.8)
+        ink.accent
     } else if pal.high {
-        ink.line
+        ink.title
     } else if pal.dark {
-        Color32::from_gray(44)
+        Color32::from_gray(48)
     } else {
         pal.border
     };
-    p.rect_stroke(card, theme::CARD_RADIUS, Stroke::new(1.0, frame), egui::StrokeKind::Inside);
+    p.rect_stroke(card, radius, Stroke::new(1.0, frame), egui::StrokeKind::Inside);
 }
 
-/// Fill the outside of `rect`'s round corners with `colour`.
-fn corners(p: &egui::Painter, rect: Rect, r: f32, colour: Color32) {
-    for (corner, centre, start) in [
-        (rect.left_top(), rect.left_top() + vec2(r, r), 180.0f32),
-        (rect.right_top(), rect.right_top() + vec2(-r, r), 270.0),
-        (rect.right_bottom(), rect.right_bottom() + vec2(-r, -r), 0.0),
-        (rect.left_bottom(), rect.left_bottom() + vec2(r, -r), 90.0),
-    ] {
-        let mut mesh = Mesh::default();
-        mesh.colored_vertex(corner, colour);
-        for k in 0..=8 {
-            let a = (start + 90.0 * k as f32 / 8.0).to_radians();
-            mesh.colored_vertex(centre + vec2(a.cos(), a.sin()) * r, colour);
+/// The facts that fit whole on the card's bottom row, up to `until`, where
+/// its action starts.
+pub fn facts_ui(ui: &Ui, card: Rect, spec: &Spec, count: Option<&str>, until: f32) {
+    let ink = ink(&Palette::of(ui), spec.kind);
+    let row = row(card);
+    let mut x = row.left();
+    for f in facts(spec, count) {
+        let g = text(ui, &f, CHIP_SIZE, 500.0, ink.chip, 0.0, f32::INFINITY);
+        let w = g.size().x + 14.0;
+        if x + w > until - 8.0 {
+            break;
         }
-        for k in 1..=8u32 {
-            mesh.add_triangle(0, k, k + 1);
-        }
-        p.add(Shape::mesh(mesh));
+        let chip = Rect::from_min_size(pos2(x, row.center().y - CHIP_HEIGHT / 2.0), vec2(w, CHIP_HEIGHT));
+        ui.painter().rect(chip, theme::PILL, ink.chip_fill, Stroke::new(1.0, ink.chip_line), egui::StrokeKind::Inside);
+        ui.painter().galley(pos2(chip.left() + 7.0, chip.center().y - g.size().y / 2.0), g, ink.chip);
+        x += w + 5.0;
     }
 }
 
-/// A creator's picture filling the whole card (cropped to cover it), under a
-/// gradient from the card's colour, opaque behind the text on the left, to
-/// clear on the right, where the picture shows whole. In high contrast the
-/// text keeps a solid ground further across.
-fn backdrop(p: &egui::Painter, card: Rect, t: &egui::TextureHandle, ink: &Ink, high: bool) {
-    let size = t.size_vec2();
-    let (fit, have) = (card.width() / card.height(), size.x / size.y.max(1.0));
-    let uv = if have > fit {
-        let u = fit / have;
-        Rect::from_min_max(pos2(0.5 - u / 2.0, 0.0), pos2(0.5 + u / 2.0, 1.0))
-    } else {
-        let v = have / fit;
-        Rect::from_min_max(pos2(0.0, 0.5 - v / 2.0), pos2(1.0, 0.5 + v / 2.0))
-    };
-    p.image(t.id(), card, uv, Color32::WHITE);
-    let (solid, clear) = if high { (0.58, 0.9) } else { (0.4, 0.86) };
-    let mut stops = vec![(0.0, 1.0), (solid, 1.0)];
-    for k in 1..8 {
-        let f = k as f32 / 8.0;
-        stops.push((solid + (clear - solid) * f, 1.0 - f * f * (3.0 - 2.0 * f)));
+/// The part of a texture that fills `rect`, cropped about its middle.
+pub fn filling(size: egui::Vec2, rect: Rect) -> Rect {
+    let (fit, have) = (rect.width() / rect.height().max(1.0), size.x / size.y.max(1.0));
+    let (u, v) = if have > fit { (fit / have, 1.0) } else { (1.0, have / fit) };
+    Rect::from_center_size(pos2(0.5, 0.5), vec2(u, v))
+}
+
+/// Whether packages of `kind` are shown by things cut out, on the card's own
+/// ground, rather than by a picture that fills it.
+pub fn stands_alone(kind: Kind) -> bool {
+    matches!(kind, Kind::BrushPack | Kind::MaterialPack | Kind::TreePack | Kind::Structure | Kind::Preset)
+}
+
+/// The ground things cut out stand on: near flat, of the theme's grey, with
+/// a faint glow of the kind's colour in its middle.
+pub fn studio(p: &egui::Painter, rect: Rect, radius: egui::CornerRadius, pal: &Palette, kind: Kind) {
+    let ground = if pal.high { pal.panel } else if pal.dark { Color32::from_rgb(30, 31, 34) } else { Color32::from_rgb(236, 237, 239) };
+    p.rect_filled(rect, radius, ground);
+    if pal.high {
+        return;
     }
-    stops.extend([(clear, 0.0), (1.0, 0.0)]);
-    let mut mesh = egui::Mesh::default();
-    for &(x, a) in &stops {
-        let colour = ink.bg.gamma_multiply(a);
-        let x = card.left() + card.width() * x;
-        mesh.colored_vertex(pos2(x, card.top()), colour);
-        mesh.colored_vertex(pos2(x, card.bottom()), colour);
+    // Rings from the middle out, clear where it meets the ground.
+    const AROUND: u32 = 40;
+    const RINGS: u32 = 8;
+    let glow = accent(kind).gamma_multiply(if pal.dark { 0.10 } else { 0.12 });
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.center(), glow);
+    for r in 1..=RINGS {
+        let t = r as f32 / RINGS as f32;
+        let c = glow.gamma_multiply((1.0 - t * t).powi(2));
+        for k in 0..AROUND {
+            let a = k as f32 / AROUND as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(rect.center() + vec2(a.cos() * rect.width(), a.sin() * rect.height()) * 0.5 * t, c);
+        }
     }
-    for k in 0..stops.len() as u32 - 1 {
-        let i = 2 * k;
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i + 1, i + 3, i + 2);
+    for k in 0..AROUND {
+        let next = (k + 1) % AROUND;
+        mesh.add_triangle(0, 1 + k, 1 + next);
+        for r in 0..RINGS - 1 {
+            let (a, b) = (1 + r * AROUND, 1 + (r + 1) * AROUND);
+            mesh.add_triangle(a + k, b + k, b + next);
+            mesh.add_triangle(a + k, b + next, a + next);
+        }
     }
     p.add(Shape::mesh(mesh));
 }
 
-/// The drawing of the kind, on the card's right.
-fn art(p: &egui::Painter, rect: Rect, spec: &Spec, data: Option<&Ready>, ink: &Ink) {
-    let (w, h) = (rect.width(), rect.height());
-    // Design units to the card.
-    let at = |x: f32, y: f32| rect.min + vec2(x / DESIGN.x * w, y / DESIGN.y * h);
-    let s = w / DESIGN.x;
-    let line = |width: f32| (width * s).max(1.0);
-    let mut rng = Rng(spec.seed() | 1);
-    let c = ink.accent;
-    match spec.kind {
-        Kind::Map | Kind::TreePack | Kind::Structure | Kind::BrushPack if data.and_then(|d| d.texture.as_ref()).is_some() => {
-            // What Massif rendered, bleeding off the right edge.
-            let t = data.and_then(|d| d.texture.as_ref()).expect("a render");
-            let (centre, side) = match spec.kind {
-                Kind::Map => (at(1010.0, 330.0), h * 1.5),
-                Kind::BrushPack => (at(950.0, 330.0), h * 0.6),
-                Kind::TreePack => (at(1010.0, 320.0), h * 1.32),
-                _ => (at(1000.0, 360.0), h * 1.08),
-            };
-            p.image(t.id(), Rect::from_center_size(centre, vec2(side, side)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        Kind::GraphTemplate if data.and_then(|d| d.texture.as_ref()).is_some() => {
-            // The picture is the card's backdrop (see `backdrop`).
-        }
-        Kind::GraphTemplate if data.is_some_and(|d| !d.palettes.is_empty()) => {
-            // A pack of palettes: a column for each, side by side and
-            // touching, all as tall, shared evenly between the palette's
-            // colours; one square-cornered block in a hairline frame.
-            let rows = &data.expect("palettes").palettes;
-            let margin = (96.0 * s).max(14.0);
-            let n = rows.len() as f32;
-            let (top, bottom) = (rect.top() + margin, rect.bottom() - margin * 0.5);
-            let right = rect.right() - margin;
-            let wide = (rect.width() * 0.3).min((bottom - top) * 0.42 * n);
-            let col = wide / n;
-            let block = Rect::from_min_max(pos2(right - wide, top), pos2(right, bottom));
-            for (k, colours) in rows.iter().enumerate() {
-                let x = block.left() + k as f32 * col;
-                let x1 = if k + 1 == rows.len() { right } else { x + col + 0.5 };
-                let step = block.height() / colours.len() as f32;
-                let last = colours.len() - 1;
-                for (i, c) in colours.iter().enumerate() {
-                    let y1 = if i == last { bottom } else { top + (i + 1) as f32 * step + 0.5 };
-                    p.rect_filled(Rect::from_min_max(pos2(x, top + i as f32 * step), pos2(x1, y1)), 0.0, *c);
-                }
+/// The two colours of a card without its picture yet: the index's, else the
+/// kind's own, quiet.
+pub fn tint(spec: &Spec, dark: bool) -> [Color32; 2] {
+    spec.art.tint.unwrap_or_else(|| {
+        let c = accent(spec.kind);
+        if dark { [mix(Color32::from_gray(40), c, 0.22), mix(Color32::from_gray(26), c, 0.12)] } else { [mix(Color32::from_gray(244), c, 0.16), mix(Color32::from_gray(228), c, 0.24)] }
+    })
+}
+
+/// A quiet ground from one colour to the other, top to foot.
+pub fn wash(p: &egui::Painter, rect: Rect, radius: egui::CornerRadius, [top, foot]: [Color32; 2]) {
+    // The rounded top in one colour, then the blend under it.
+    let r = radius.nw.max(radius.ne) as f32;
+    p.rect_filled(rect, radius, top);
+    if radius.sw > 0 || radius.se > 0 {
+        return;
+    }
+    let mut mesh = Mesh::default();
+    for (y, c) in [(rect.top() + r, top), (rect.bottom(), foot)] {
+        mesh.colored_vertex(pos2(rect.left(), y), c);
+        mesh.colored_vertex(pos2(rect.right(), y), c);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    p.add(Shape::mesh(mesh));
+}
+
+/// The card's picture in `rect`: the package's, over its colours until it is
+/// read; for the kinds that have none, a drawing of theirs.
+fn picture_ui(ui: &Ui, p: &egui::Painter, rect: Rect, radius: egui::CornerRadius, spec: &Spec, data: Option<&Ready>) {
+    let pal = Palette::of(ui);
+    let dark = pal.dark;
+    let tint = tint(spec, dark);
+    let alone = stands_alone(spec.kind);
+    let shown = data.map(|d| if theme::reduce_motion(ui.ctx()) { 1.0 } else { ((ui.input(|i| i.time) - d.since) / 0.18).clamp(0.0, 1.0) as f32 });
+    if shown.is_some_and(|s| s < 1.0) {
+        ui.ctx().request_repaint();
+    }
+    match data.and_then(|d| d.texture.as_ref()) {
+        Some(t) => {
+            let shown = shown.unwrap_or(1.0);
+            let whole = shown >= 1.0;
+            if alone {
+                studio(p, rect, radius, &pal, spec.kind);
+            } else if shown < 1.0 {
+                wash(p, rect, radius, tint);
             }
-            p.rect_stroke(block, 0.0, Stroke::new(1.0, ink.chip_line), egui::StrokeKind::Inside);
-        }
-        Kind::Map => {
-            let area = Rect::from_min_max(at(500.0, -60.0), at(1260.0, 700.0));
-            let made = contours(&made_up_heights(spec.seed(), 96), 96);
-            let (levels, peak) = (&made.0, made.1);
-            let n = levels.len().max(1) as f32;
-            for (k, segs) in levels.iter().enumerate() {
-                let stroke = Stroke::new(line(2.4), c.gamma_multiply(0.45 + 0.55 * (k as f32 + 1.0) / n));
-                let mut shapes = Vec::with_capacity(segs.len());
-                for [a, b] in segs {
-                    let map = |q: &Pos2| area.min + vec2(q.x * area.width(), q.y * area.height());
-                    shapes.push(Shape::line_segment([map(a), map(b)], stroke));
-                }
-                p.extend(shapes);
-            }
-            // Its highest point, where the map peaks.
-            if let Some(q) = peak {
-                p.circle_filled(area.min + vec2(q.x * area.width(), q.y * area.height()), line(9.0), ink.line);
+            let image = egui::epaint::RectShape::filled(rect, radius, Color32::WHITE.gamma_multiply(shown)).with_texture(t.id(), filling(t.size_vec2(), rect));
+            p.add(image);
+            if whole {
+                sign(ui, p, rect, spec, data);
             }
         }
-        Kind::BrushPack => {
-            // A round brush's contours, more opaque up to its top.
-            let centre = at(1000.0, 330.0);
-            let side = h * 0.7;
-            for k in 0..8 {
-                let t = k as f32 / 7.0;
-                p.circle_stroke(centre, side * 0.4 * (1.0 - t * 0.9), Stroke::new(line(2.5), mix(c, ink.line, t * t).gamma_multiply(0.4 + 0.6 * t)));
-            }
-        }
-        Kind::TreePack => {
-            let hint = spec.hint.to_lowercase();
-            let conifer = ["conifer", "pine", "fir", "spruce", "taiga", "alpine", "larch", "cedar", "snow", "winter"].iter().any(|k| hint.contains(k)) || !["oak", "birch", "maple", "beech", "willow", "palm", "jungle", "broadleaf", "cherry"].iter().any(|k| hint.contains(k));
-            let (fill, edge) = (mix(ink.bg, c, 0.32), mix(c, ink.line, 0.55));
-            let trunk = at(1000.0, 560.0);
-            p.add(Shape::line_segment([trunk, at(1000.0, 700.0)], Stroke::new(line(3.0), edge)));
-            p.add(Shape::line_segment([at(985.0, 560.0), at(985.0, 700.0)], Stroke::new(line(3.0), edge)));
-            if conifer {
-                let tiers = 5 + (rng.f() * 2.0) as usize;
-                for k in 0..tiers {
-                    let t = k as f32 / (tiers - 1) as f32;
-                    let top = 20.0 + t * 330.0;
-                    let half = 70.0 + t * 220.0;
-                    let base = top + 120.0 + t * 90.0;
-                    let pts = vec![at(993.0, top), at(993.0 + half, base), at(993.0 - half, base)];
-                    p.add(Shape::Path(PathShape::convex_polygon(pts, mix(fill, ink.bg, t * 0.35), Stroke::new(line(2.5), edge))));
-                }
-            } else {
-                for k in 0..7 {
-                    let a = k as f32 / 7.0 * std::f32::consts::TAU + rng.f() * 0.5;
-                    let (dx, dy) = (a.cos() * 150.0, a.sin() * 110.0);
-                    p.circle(at(993.0 + dx, 300.0 + dy), (120.0 + rng.f() * 50.0) * s, fill, Stroke::new(line(2.5), edge));
-                }
-                p.circle(at(993.0, 300.0), 150.0 * s, fill, Stroke::new(line(2.5), edge));
-            }
-        }
-        Kind::MaterialPack => {
-            let (cx, top, e) = (1090.0, 180.0, 205.0);
-            let top_face = [at(cx, top), at(cx + e, top + e * 0.58), at(cx, top + e * 1.16), at(cx - e, top + e * 0.58)];
-            let left_face = [at(cx - e, top + e * 0.58), at(cx, top + e * 1.16), at(cx, top + e * 2.36), at(cx - e, top + e * 1.78)];
-            let right_face = [at(cx, top + e * 1.16), at(cx + e, top + e * 0.58), at(cx + e, top + e * 1.78), at(cx, top + e * 2.36)];
-            let texture = data.and_then(|d| d.texture.as_ref()).map(|t| t.id());
-            for (face, shade) in [(top_face, 1.0), (left_face, 0.78), (right_face, 0.58)] {
-                let tint = Color32::from_gray((255.0 * shade) as u8);
-                match texture {
-                    Some(id) => {
-                        let mut m = Mesh::with_texture(id);
-                        for (q, uv) in face.iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
-                            m.vertices.push(Vertex { pos: *q, uv, color: tint });
-                        }
-                        m.add_triangle(0, 1, 2);
-                        m.add_triangle(0, 2, 3);
-                        p.add(Shape::mesh(m));
-                    }
-                    None => pixel_face(p, face, c, shade, &mut Rng(spec.seed() ^ (shade * 100.0) as u64)),
-                }
-                p.add(Shape::closed_line(face.to_vec(), Stroke::new(line(2.5), ink.line)));
-            }
-        }
-        Kind::GraphTemplate => {
-            // Three nodes in a row, two straight wires between them.
-            let size = vec2(140.0 * s, 96.0 * s);
-            let rects: Vec<Rect> = [735.0, 905.0, 1075.0].iter().map(|&x| Rect::from_center_size(at(x, 330.0), size)).collect();
-            let wire = Stroke::new(line(3.0), mix(c, ink.bg, 0.15));
-            for pair in rects.windows(2) {
-                p.add(Shape::line_segment([pair[0].right_center(), pair[1].left_center()], wire));
-            }
-            for r in &rects {
-                p.rect(*r, 10.0 * s, ink.bg, Stroke::new(line(2.5), ink.line), egui::StrokeKind::Inside);
-                p.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 9.0 * s)), egui::CornerRadius { nw: (10.0 * s) as u8, ne: (10.0 * s) as u8, sw: 0, se: 0 }, c);
-                p.rect_filled(Rect::from_min_size(r.min + vec2(20.0 * s, 32.0 * s), vec2(r.width() * 0.5, 7.0 * s)), 4.0 * s, mix(ink.bg, ink.line, 0.4));
-                p.rect_filled(Rect::from_min_size(r.min + vec2(20.0 * s, 56.0 * s), vec2(r.width() * 0.35, 7.0 * s)), 4.0 * s, mix(ink.bg, ink.line, 0.25));
-                for q in [r.left_center(), r.right_center()] {
-                    p.circle(q, 8.0 * s, ink.bg, Stroke::new(line(2.5), c));
-                }
-            }
-        }
-        Kind::Structure | Kind::ArchitecturePack | Kind::VillagePack => building(p, rect, spec, ink, &mut rng),
-        Kind::Preset => {
-            for k in 0..5 {
-                let y = 210.0 + k as f32 * 62.0;
-                let (x0, x1) = (845.0 + if k == 4 { 20.0 } else { 0.0 }, 1220.0);
-                let v = 0.2 + rng.f() * 0.8;
-                let knob = x0 + (x1 - x0) * v;
-                p.add(Shape::line_segment([at(x0, y), at(x1, y)], Stroke::new(line(5.0), Color32::from_gray(64))));
-                p.add(Shape::line_segment([at(x0, y), at(knob, y)], Stroke::new(line(5.0), c)));
-                p.circle_filled(at(knob, y), 19.0 * s, ink.line);
-            }
-        }
-        Kind::Shader => sphere(p, at(1060.0, 330.0), 300.0 * s, c, ink.bg),
-        Kind::Extension => {
-            let panel = Rect::from_min_max(at(870.0, 125.0), at(1260.0, 640.0));
-            // A code panel in the card's theme: dark ink on a light panel
-            // in the light theme.
-            let (fill, edge, plain) = if ink.dark { (mix(ink.bg, Color32::BLACK, 0.3), Color32::from_gray(52), Color32::from_gray(190)) } else { (mix(ink.bg, Color32::BLACK, 0.035), ink.chip_line, Color32::from_gray(58)) };
-            p.rect(panel, 18.0 * s, fill, Stroke::new(line(2.0), edge), egui::StrokeKind::Inside);
-            let default = ["function on_brush(pos)", "  local b = map:block(pos)", "  if b.slab then", "    map:layer(pos, \"cliff\")", "  end", "end"];
-            let lines: Vec<String> = match data.filter(|d| !d.lines.is_empty()) {
-                Some(d) => d.lines.clone(),
-                None => default.iter().map(|s| (*s).to_owned()).collect(),
-            };
-            let size = (24.0 * s).max(7.0);
-            let pp = p.with_clip_rect(panel.shrink(1.0).intersect(p.clip_rect()));
-            for (k, l) in lines.iter().enumerate() {
-                let keyword = ["function", "end", "local", "if", "return", "for"].iter().any(|w| l.trim_start().starts_with(w));
-                let colour = if keyword { c } else { plain };
-                pp.text(at(905.0, 165.0 + k as f32 * 68.0), egui::Align2::LEFT_TOP, l, FontId::monospace(size), colour);
+        None => {
+            if alone { studio(p, rect, radius, &pal, spec.kind) } else { wash(p, rect, radius, tint) }
+            if let Some(d) = data {
+                art(p, rect, spec, &d.lines, dark);
             }
         }
     }
 }
 
-/// A face of a block, a 16 × 16 of pixels in shades of the colour.
-fn pixel_face(p: &egui::Painter, face: [Pos2; 4], c: Color32, shade: f32, rng: &mut Rng) {
-    let n = 8;
-    let lerp = |a: Pos2, b: Pos2, t: f32| a + (b - a) * t;
-    let mut m = Mesh::default();
-    for j in 0..n {
-        for i in 0..n {
-            let (u0, u1, v0, v1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32, j as f32 / n as f32, (j + 1) as f32 / n as f32);
-            let q = |u: f32, v: f32| lerp(lerp(face[0], face[1], u), lerp(face[3], face[2], u), v);
-            let k = 0.45 + rng.f() * 0.4;
-            let base = Color32::from_rgb((c.r() as f32 * k * shade) as u8, (c.g() as f32 * k * shade) as u8, (c.b() as f32 * k * shade) as u8);
-            let at = m.vertices.len() as u32;
-            for pt in [q(u0, v0), q(u1, v0), q(u1, v1), q(u0, v1)] {
-                m.colored_vertex(pt, base);
+/// A drawing of the kind, in the middle of the picture's place.
+/// What tells a picture's kind from a landscape's, before a word is read: a
+/// graph's nodes, joined, and a map's frame.
+pub fn sign(ui: &Ui, p: &egui::Painter, rect: Rect, spec: &Spec, data: Option<&Ready>) {
+    match spec.kind {
+        Kind::GraphTemplate => {
+            let nodes = if spec.art.nodes.is_empty() { data.map_or(&[][..], |d| d.nodes.as_slice()) } else { spec.art.nodes.as_slice() };
+            crate::workshop_nodes::paint(p, rect, nodes, &Palette::of(ui));
+        }
+        Kind::Map => {
+            // The ruled frame of a printed map: black and white by turns.
+            let z = (rect.width() / 268.0).clamp(0.85, 1.7);
+            let (inside, thick) = (rect.shrink(8.0 * z), 3.0 * z);
+            let (nx, ny) = ((inside.width() / (22.0 * z)).round().max(2.0) as i32 | 1, (inside.height() / (22.0 * z)).round().max(2.0) as i32 | 1);
+            p.rect_stroke(inside, 0.0, Stroke::new(thick + 1.5, Color32::from_gray(24)), egui::StrokeKind::Middle);
+            for k in (0..nx).step_by(2) {
+                let (a, b) = (inside.left() + inside.width() * k as f32 / nx as f32, inside.left() + inside.width() * (k + 1) as f32 / nx as f32);
+                for y in [inside.top(), inside.bottom()] {
+                    p.line_segment([pos2(a, y), pos2(b, y)], Stroke::new(thick, Color32::from_gray(246)));
+                }
             }
-            m.add_triangle(at, at + 1, at + 2);
-            m.add_triangle(at, at + 2, at + 3);
+            for k in (0..ny).step_by(2) {
+                let (a, b) = (inside.top() + inside.height() * k as f32 / ny as f32, inside.top() + inside.height() * (k + 1) as f32 / ny as f32);
+                for x in [inside.left(), inside.right()] {
+                    p.line_segment([pos2(x, a), pos2(x, b)], Stroke::new(thick, Color32::from_gray(246)));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn art(p: &egui::Painter, rect: Rect, spec: &Spec, lines: &[String], dark: bool) {
+    let c = accent(spec.kind);
+    let h = rect.height();
+    match spec.kind {
+        Kind::Extension | Kind::ArchitecturePack if !lines.is_empty() => {
+            // Its first lines, on a page that goes on under the edge.
+            let size = (h / 17.5).clamp(8.0, 20.0);
+            let page = Rect::from_min_max(rect.min + vec2(rect.width() * 0.07, h * 0.13), pos2(rect.right() - rect.width() * 0.07, rect.bottom()));
+            let (fill, edge, plain, faint) = if dark { (Color32::from_rgb(19, 20, 23), Color32::from_gray(58), Color32::from_gray(208), Color32::from_gray(92)) } else { (Color32::from_rgb(252, 252, 253), Color32::from_gray(214), Color32::from_gray(52), Color32::from_gray(168)) };
+            p.rect(page, egui::CornerRadius { nw: theme::TILE_RADIUS, ne: theme::TILE_RADIUS, sw: 0, se: 0 }, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+            let pp = p.with_clip_rect(page.shrink2(vec2(size * 0.9, 1.0)).intersect(p.clip_rect()));
+            let c = if dark { c } else { mix(c, Color32::BLACK, 0.25) };
+            // Whole lines only.
+            let room = ((page.height() - size * 1.4) / (size * 1.52)).max(0.0) as usize;
+            for (k, l) in lines.iter().take(room).enumerate() {
+                let y = page.top() + size * 0.95 + k as f32 * size * 1.52;
+                pp.text(pos2(page.left() + size * 2.1, y), egui::Align2::RIGHT_TOP, k + 1, FontId::monospace(size), faint);
+                pp.add(Shape::galley(pos2(page.left() + size * 3.0, y), p.layout_job(coloured(l, size, plain, c, faint)), plain));
+            }
+            // The long ones fade out at the page's side.
+            let side = Rect::from_min_max(pos2(page.right() - size * 6.0, page.top() + 1.0), page.max - vec2(1.0, 0.0));
+            let mut fade = egui::Mesh::default();
+            for (at, c) in [(side.left_top(), Color32::TRANSPARENT), (pos2(side.right() - size, side.top()), fill), (side.right_top(), fill), (side.left_bottom(), Color32::TRANSPARENT), (pos2(side.right() - size, side.bottom()), fill), (side.right_bottom(), fill)] {
+                fade.colored_vertex(at, c);
+            }
+            for t in [[0, 1, 3], [1, 4, 3], [1, 2, 4], [2, 5, 4]] {
+                fade.add_triangle(t[0], t[1], t[2]);
+            }
+            p.add(fade);
+        }
+        Kind::Shader => sphere(p, rect.center(), h * 0.34, c, if dark { Color32::from_gray(20) } else { Color32::from_gray(90) }),
+        Kind::Preset => {
+            // Its settings, as sliders.
+            let mut seed = spec.seed();
+            for k in 0..4 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let v = 0.2 + (seed >> 40) as f32 / (1u64 << 24) as f32 * 0.65;
+                let y = rect.top() + h * (0.26 + 0.16 * k as f32);
+                let (x0, x1) = (rect.left() + rect.width() * 0.24, rect.right() - rect.width() * 0.24);
+                let knob = x0 + (x1 - x0) * v;
+                p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(3.0, c.gamma_multiply(0.3)));
+                p.line_segment([pos2(x0, y), pos2(knob, y)], Stroke::new(3.0, c));
+                p.circle_filled(pos2(knob, y), h * 0.036, if dark { Color32::WHITE } else { Color32::from_gray(30) });
+            }
+        }
+        _ => {
+            // Nothing could be read: the kind's icon, quiet.
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, theme::glyph(crate::workshop::kind_icon(spec.kind)), FontId::proportional(h * 0.26), c.gamma_multiply(0.7));
         }
     }
-    p.add(Shape::mesh(m));
+}
+
+/// A line of code: its keywords and its strings in the accent, its comments
+/// faint.
+fn coloured(line: &str, size: f32, plain: Color32, accent: Color32, faint: Color32) -> LayoutJob {
+    const WORDS: [&str; 16] = ["and", "do", "else", "elseif", "end", "for", "function", "if", "in", "local", "nil", "not", "or", "return", "then", "while"];
+    let mut job = LayoutJob::default();
+    let mut put = |s: &str, colour: Color32| job.append(s, 0.0, TextFormat { font_id: FontId::monospace(size), color: colour, ..Default::default() });
+    let (code, comment) = line.find("--").map_or((line, ""), |k| line.split_at(k));
+    let mut rest = code;
+    while let Some(first) = rest.chars().next() {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let end = if first == '"' { rest[1..].find('"').map_or(rest.len(), |k| k + 2) } else if word(first) { rest.find(|c| !word(c)).unwrap_or(rest.len()) } else { rest.find(|c| word(c) || c == '"').unwrap_or(rest.len()) };
+        let (this, after) = rest.split_at(end);
+        put(this, if first == '"' || WORDS.contains(&this) { accent } else { plain });
+        rest = after;
+    }
+    put(comment, faint);
+    job.wrap.max_width = f32::INFINITY;
+    job
 }
 
 /// A lit sphere in the colour.
@@ -1335,71 +1268,6 @@ fn sphere(p: &egui::Painter, centre: Pos2, r: f32, c: Color32, bg: Color32) {
     p.add(Shape::mesh(m));
 }
 
-/// A building in elevation: a structure's tower, an architecture pack's
-/// timber frame, a village's road and houses.
-fn building(p: &egui::Painter, rect: Rect, spec: &Spec, ink: &Ink, rng: &mut Rng) {
-    let (w, h) = (rect.width(), rect.height());
-    let at = |x: f32, y: f32| rect.min + vec2(x / DESIGN.x * w, y / DESIGN.y * h);
-    let s = w / DESIGN.x;
-    let stroke = Stroke::new((2.5 * s).max(1.0), ink.line);
-    let c = ink.accent;
-    match spec.kind {
-        Kind::VillagePack => {
-            let road = Stroke::new((22.0 * s).max(2.0), c.gamma_multiply(0.8));
-            p.add(egui::epaint::CubicBezierShape::from_points_stroke([at(1060.0, -10.0), at(1040.0, 260.0), at(1010.0, 420.0), at(960.0, 700.0)], false, Color32::TRANSPARENT, road));
-            p.add(egui::epaint::CubicBezierShape::from_points_stroke([at(820.0, 700.0), at(940.0, 560.0), at(1120.0, 430.0), at(1260.0, 380.0)], false, Color32::TRANSPARENT, road));
-            p.circle_stroke(at(1010.0, 430.0), 60.0 * s, Stroke::new((14.0 * s).max(1.5), c.gamma_multiply(0.8)));
-            for _ in 0..9 {
-                let (x, y) = (880.0 + rng.f() * 330.0, 80.0 + rng.f() * 560.0);
-                let r = Rect::from_center_size(at(x, y), vec2(82.0 * s, 52.0 * s));
-                let a = rng.f() - 0.5;
-                let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|q| r.center() + egui::emath::Rot2::from_angle(a) * (q - r.center()));
-                p.add(Shape::convex_polygon(corners.to_vec(), ink.bg, stroke));
-            }
-        }
-        Kind::ArchitecturePack => {
-            let (l, r, eave, ridge, ground) = (850.0, 1260.0, 360.0, 110.0, 720.0);
-            let mid = 1055.0;
-            p.add(Shape::convex_polygon(vec![at(l, eave), at(mid, ridge), at(r, eave), at(r, ground), at(l, ground)], mix(ink.bg, c, 0.12), stroke));
-            let beam = Stroke::new((4.0 * s).max(1.0), c);
-            for (a, b) in [((l, eave), (r, eave)), ((mid, ridge), (mid, eave)), ((l, eave), (mid, 540.0)), ((r, eave), (mid, 540.0)), ((l, 540.0), (r, 540.0)), ((l + 60.0, eave + 40.0), (mid, ridge + 40.0))] {
-                p.add(Shape::line_segment([at(a.0, a.1), at(b.0, b.1)], beam));
-            }
-            p.circle_stroke(at(mid, 250.0), 38.0 * s, stroke);
-            p.rect_stroke(Rect::from_min_max(at(890.0, 580.0), at(960.0, 650.0)), 0.0, stroke, egui::StrokeKind::Middle);
-            p.rect_stroke(Rect::from_min_max(at(1020.0, 600.0), at(1090.0, 720.0)), egui::CornerRadius { nw: (30.0 * s) as u8, ne: (30.0 * s) as u8, sw: 0, se: 0 }, stroke, egui::StrokeKind::Middle);
-        }
-        _ => {
-            // A watchtower in elevation: walls, battlements, a door, slits.
-            let half = 105.0 + rng.f() * 30.0;
-            let (cx, top) = (1010.0, 150.0 + rng.f() * 40.0);
-            let (l, r) = (cx - half, cx + half);
-            let fill = mix(ink.bg, c, 0.18);
-            p.add(Shape::convex_polygon(vec![at(l, top), at(r, top), at(r, 700.0), at(l, 700.0)], fill, stroke));
-            let merlon = half * 2.0 / 5.0;
-            for k in [0, 2, 4] {
-                let x = l + k as f32 * merlon;
-                let tall = if k == 2 { 70.0 } else { 45.0 };
-                p.add(Shape::convex_polygon(vec![at(x, top - tall), at(x + merlon, top - tall), at(x + merlon, top), at(x, top)], fill, stroke));
-            }
-            let course = Stroke::new((1.5 * s).max(0.75), c.gamma_multiply(0.55));
-            let mut y = top + 70.0;
-            while y < 690.0 {
-                p.add(Shape::line_segment([at(l, y), at(r, y)], course));
-                y += 45.0 + rng.f() * 10.0;
-            }
-            p.rect(Rect::from_min_max(at(cx - 20.0, top + 60.0), at(cx + 20.0, top + 130.0)), (20.0 * s) as u8, fill, stroke, egui::StrokeKind::Middle);
-            p.rect(Rect::from_min_max(at(cx - 32.0, 600.0), at(cx + 32.0, 700.0)), egui::CornerRadius { nw: (32.0 * s) as u8, ne: (32.0 * s) as u8, sw: 0, se: 0 }, fill, stroke, egui::StrokeKind::Middle);
-            // Fallen stones at its foot.
-            for (x, y, a) in [(cx + half + 70.0, 650.0, 0.5f32), (cx - half - 60.0, 680.0, -0.3)] {
-                let r = Rect::from_center_size(at(x, y), vec2(34.0 * s, 26.0 * s));
-                let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|q| r.center() + egui::emath::Rot2::from_angle(a) * (q - r.center()));
-                p.add(Shape::convex_polygon(corners.to_vec(), ink.bg, stroke));
-            }
-        }
-    }
-}
-
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
@@ -1412,20 +1280,6 @@ mod tests {
 
     fn spec(kind: Kind) -> Spec {
         Spec { key: "massif.test@1.0.0".into(), kind, title: "Winter Brushes".into(), creator: "Massif".into(), facts: Vec::new(), extra: vec!["Massif 1.4+".into(), "CC0".into()], hint: String::new(), blurb: String::new(), about: Vec::new(), art: Source::default() }
-    }
-
-    #[test]
-    fn the_text_fits_every_card_from_the_smallest() {
-        for width in [230.0, 260.0, 320.0, 480.0, 720.0, 1200.0] {
-            let size = vec2(width, width * 9.0 / 16.0);
-            let l = Layout::of(size);
-            assert!(l.top + l.block_height() <= size.y - 6.0, "{width}: {} of {}", l.top + l.block_height(), size.y);
-            assert!(l.kind_size >= 8.5 && l.title_size >= 15.0 && l.chip_size >= 9.5, "{width}: readable");
-            assert!(l.title_width <= width - l.pad, "{width}: the title stays in the card");
-        }
-        // At the design's size, the design's numbers.
-        let l = Layout::of(DESIGN);
-        assert_eq!((l.pad, l.top, l.title_size, l.chip_height), (96.0, 112.0, 68.0, 53.0));
     }
 
     /// A cover is drawn from the archive the index names, and no other: one
@@ -1443,7 +1297,7 @@ mod tests {
             std::fs::write(&path, &bytes).unwrap();
             let mut s = spec(Kind::GraphTemplate);
             s.art = Source { archive: Some(path.to_string_lossy().into_owned()), archive_size: bytes.len() as u64 + off, archive_sha256: sha256.unwrap_or_else(|| massif_packages::sha256_hex(&bytes)), ..Source::default() };
-            prepare(&s, None).palettes.len()
+            super::palettes(&s).len()
         };
         let red: (&str, &[u8]) = ("palettes/red.json", br##"{"color": "#ff0000"}"##);
         assert_eq!(palettes("good.zip", &[red], None, 0), 1);
@@ -1476,7 +1330,7 @@ mod tests {
         colours.sort_by_key(|c| c.to_array());
         colours.dedup();
         assert_eq!(colours.len(), Kind::ALL.len());
-        assert!(Kind::ALL.iter().all(|&k| !label(k).is_empty() && !ghost(k).is_empty() && ghost(k) == ghost(k).to_uppercase()));
+        assert!(Kind::ALL.iter().all(|&k| !label(k).is_empty()));
         assert_eq!(accent(Kind::Map), Color32::from_rgb(0x58, 0xB3, 0x9A));
     }
 
@@ -1493,24 +1347,6 @@ mod tests {
     }
 
     #[test]
-    fn contours_step_inwards_to_the_summit() {
-        let side = 64;
-        let heights = made_up_heights(7, side);
-        let (levels, peak) = contours(&heights, side);
-        assert_eq!(levels.len(), 6);
-        assert!(levels.iter().all(|l| !l.is_empty()));
-        // Each level encloses less than the one below: fewer segments, and
-        // every segment is a step (horizontal or vertical).
-        assert!(levels.first().unwrap().len() > levels.last().unwrap().len());
-        assert!(levels.iter().flatten().all(|[a, b]| a.x == b.x || a.y == b.y));
-        let p = peak.unwrap();
-        assert!((0.3..0.75).contains(&p.x) && (0.3..0.75).contains(&p.y), "{p:?}");
-        // The same id, the same map; a flat map, none.
-        assert_eq!(made_up_heights(7, side), heights);
-        assert!(contours(&vec![0.5; side * side], side).0.is_empty());
-    }
-
-    #[test]
     fn a_package_folder_gives_its_count_and_drawing() {
         let d = std::env::temp_dir().join(format!("massif-cover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1524,7 +1360,7 @@ mod tests {
         let cache = d.join("covers");
         let p = prepare(&s, Some(&cache));
         assert_eq!(p.count.as_deref(), Some("3 brushes"));
-        assert_eq!(p.image.as_ref().map(|i| i.size), Some([RENDER_SIDE as usize; 2]));
+        assert_eq!(p.image.as_ref().map(|i| i.size), Some(crate::cover_render::SIZE.map(|v| v as usize)));
         // Kept for the next start, read from there.
         assert!(cache_file(&cache, &s).is_file());
         std::fs::remove_dir_all(d.join("brushes")).unwrap();
@@ -1532,86 +1368,84 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// The design's eleven covers, as the Figma file has them: each alone at
-    /// the design's size (`cover-<kind>.png`, 600 × 337.5 points, 1200 × 675
-    /// pixels at 2×) and all at a card's size (`covers-cards.png`). Renders
-    /// with MASSIF_SNAPSHOT_DIR.
+    /// The picture the index names is the card's, read from `covers/` once
+    /// it was fetched; one that is no picture leaves the card its drawing.
     #[test]
-    fn the_covers_render() {
-        let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) else {
-            return;
-        };
-        let brushes = std::env::temp_dir().join(format!("massif-cover-render-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&brushes);
-        std::fs::create_dir_all(brushes.join("brushes")).unwrap();
-        // The real snowflake when the extensions' repository is beside, else a star.
-        let real = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Documents/Massif-extensions/packages/massif/mountains-brushes/brushes/massif.png");
-        if std::fs::copy(&real, brushes.join("brushes/snowflake.png")).is_err() {
-            image::RgbImage::from_fn(128, 128, |x, y| {
-                let (dx, dy) = (x as f32 - 64.0, y as f32 - 64.0);
-                let a = dy.atan2(dx);
-                if (dx * dx + dy * dy).sqrt() < 20.0 + 38.0 * (3.0 * a).cos().abs().powf(8.0) { image::Rgb([255, 255, 255]) } else { image::Rgb([0, 0, 0]) }
-            })
-            .save(brushes.join("brushes/snowflake.png"))
-            .unwrap();
+    fn the_index_picture_is_the_cards_and_is_kept() {
+        let d = std::env::temp_dir().join(format!("massif-cover-made-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("card.png");
+        image::RgbImage::from_pixel(1280, 720, image::Rgb([10, 200, 30])).save(&file).unwrap();
+        let cache = d.join("covers");
+        let mut s = spec(Kind::Extension);
+        s.art.made = Some(file.to_string_lossy().into_owned());
+        assert_eq!(prepare(&s, Some(&cache)).image.map(|i| i.size), Some([720, 405]), "no larger than a card shows");
+        std::fs::remove_file(&file).unwrap();
+        assert!(prepare(&s, Some(&cache)).image.is_some(), "offline, the one kept");
+        std::fs::write(d.join("page.html"), "<html>not found</html>").unwrap();
+        s.art.made = Some(d.join("page.html").to_string_lossy().into_owned());
+        assert!(prepare(&s, Some(&cache)).image.is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Text has its own place under the picture at every width, and a
+    /// picture is cropped, never stretched.
+    #[test]
+    fn a_card_keeps_its_text_clear_of_its_picture() {
+        for width in [230.0, 260.0, 344.0, 520.0] {
+            let card = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, height(width)));
+            assert!(row(card).top() - (card.top() + width * 9.0 / 16.0) > 88.0, "the name, the author and a line fit over the row");
+            assert!(card.bottom() - row(card).bottom() >= 10.0);
         }
-        let specs: Vec<Spec> = [
-            (Kind::Map, "Canyon Country", "Massif", ["4096 × 4096", "Java 1.21", "12 biomes"]),
-            (Kind::BrushPack, "Winter Brushes", "Massif", ["6 brushes", "Sculpt + paint", "CC0"]),
-            (Kind::TreePack, "Alpine Conifers", "Hugo", ["24 trees", "8 shapes", "Snowy taiga"]),
-            (Kind::Extension, "Conquest Reforged Tools", "Hugo", ["Lua", "3 tools", "CR 1.21"]),
-            (Kind::MaterialPack, "Weathered Stone", "Massif", ["8 materials", "Vanilla", "Cliffs"]),
-            (Kind::GraphTemplate, "Winter Colours", "Massif", ["3 composites", "SatMap", "1.4+"]),
-            (Kind::Structure, "Ruined Watchtower", "Hugo", ["3 structures", ".schem", "Loot"]),
-            (Kind::Shader, "Golden Hour Water", "Hugo", ["Render", "WGSL", "Water"]),
-            (Kind::VillagePack, "Medieval Plains Village", "Hugo", ["14 buildings", "Plains", "Massif 1.5"]),
-            (Kind::ArchitecturePack, "Timber Frame Houses", "Hugo", ["Luau", "Conquest", "Massif 1.5"]),
-            (Kind::Preset, "Lush Forest Floor", "Hugo", ["Ground cover", "5 settings", "Forest"]),
-        ]
-        .into_iter()
-        .map(|(kind, title, creator, facts)| Spec {
-            key: format!("example.{}@1.0.0", ghost(kind).to_lowercase()),
-            kind,
-            title: title.into(),
-            creator: creator.into(),
-            facts: facts.map(str::to_owned).to_vec(),
-            extra: Vec::new(),
-            hint: title.into(),
-            blurb: String::new(),
-            about: Vec::new(),
-            art: Source { dir: (kind == Kind::BrushPack).then(|| brushes.clone()), ..Default::default() },
-        })
-        .collect();
-        let shoot = |size: egui::Vec2, cols: usize, specs: Vec<Spec>, name: &str| {
-            let gap = 16.0;
-            let rows = specs.len().div_ceil(cols);
-            let total = vec2(cols as f32 * (size.x + gap) + gap, rows as f32 * (size.y + gap) + gap);
-            let mut h = egui_kittest::Harness::builder().with_size(total).with_pixels_per_point(2.0).with_accessibility_check(false).wgpu().build_ui_state(
-                move |ui, covers: &mut Covers| {
-                    crate::theme::install(ui.ctx());
-                    ui.ctx().set_visuals(egui::Visuals::dark());
-                    let bg = Color32::from_rgb(10, 10, 11);
-                    ui.painter().rect_filled(ui.max_rect().expand(20.0), 0, bg);
-                    for (k, spec) in specs.iter().enumerate() {
-                        let at = pos2(gap + (k % cols) as f32 * (size.x + gap), gap + (k / cols) as f32 * (size.y + gap));
-                        let ctx = ui.ctx().clone();
-                        let data = covers.get(&ctx, spec);
-                        paint(ui, Rect::from_min_size(at, size), 0.0, spec, data, bg, false);
-                    }
-                },
-                Covers::default(),
-            );
-            for _ in 0..40 {
-                h.run_steps(2);
-                std::thread::sleep(std::time::Duration::from_millis(20));
+        let wide = filling(vec2(2000.0, 500.0), Rect::from_min_size(pos2(0.0, 0.0), vec2(160.0, 90.0)));
+        assert!((wide.width() - 16.0 / 9.0 / 4.0).abs() < 1e-4 && wide.height() == 1.0);
+    }
+
+    /// The cards of the packages in MASSIF_WORKSHOP_CONTENT (a folder of
+    /// packages) as Massif draws them itself, without the index's pictures,
+    /// one PNG each, and what each took (MASSIF_SNAPSHOT_DIR).
+    #[test]
+    fn packages_drawn_from_what_they_hold() {
+        let (Some(dir), Some(all)) = (std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from), std::env::var_os("MASSIF_WORKSHOP_CONTENT").map(PathBuf::from)) else { return };
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(all).unwrap().flatten().map(|e| e.path()).filter(|p| p.join(massif_core::package::MANIFEST).is_file()).collect();
+        folders.sort();
+        let mut all_nodes = std::collections::BTreeMap::new();
+        for f in folders {
+            let m = massif_core::package::Manifest::parse(&std::fs::read(f.join(massif_core::package::MANIFEST)).unwrap()).unwrap();
+            let mut s = spec(m.kind);
+            s.key = format!("{}@{}", m.id, m.version);
+            s.art.dir = Some(f.clone());
+            s.hint = m.name.clone();
+            // The terrains of each pattern, for a picture of them made elsewhere.
+            for p in patterns(&s).iter().filter(|_| m.kind == Kind::Preset) {
+                let side = crate::cover_render::PATTERN_SIDE as u32;
+                image::GrayImage::from_raw(side, side, squares(p).into_iter().map(|k| k as u8).collect()).unwrap().save(dir.join(format!("pattern-{}.png", p.name))).unwrap();
             }
-            h.render().unwrap().save(dir.join(name)).unwrap();
-        };
-        for spec in &specs {
-            shoot(vec2(600.0, 337.5), 1, vec![spec.clone()], &format!("cover-{}.png", ghost(spec.kind).to_lowercase()));
+            if m.kind == Kind::GraphTemplate {
+                all_nodes.insert(m.id.to_string(), nodes(&s, None));
+            }
+            let t = std::time::Instant::now();
+            let drawn = drawn(&s);
+            eprintln!("{}: {:.0} ms", m.id, t.elapsed().as_secs_f64() * 1000.0);
+            if let Some(img) = drawn {
+                img.to_rgba8().save(dir.join(format!("drawn-{}.png", f.file_name().unwrap().to_string_lossy()))).unwrap();
+            }
         }
-        shoot(vec2(256.0, 144.0), 4, specs, "covers-cards.png");
-        let _ = std::fs::remove_dir_all(brushes);
+        // The nodes the index gives them.
+        std::fs::write(dir.join("nodes.json"), serde_json::to_vec_pretty(&all_nodes).unwrap()).unwrap();
+    }
+
+    /// A relief on black gets a sky; black in the land stays, and so does a
+    /// picture with a sky of its own.
+    #[test]
+    fn a_black_sky_is_made_a_sky() {
+        let relief = |sky: [u8; 4]| image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(32, 32, |x, y| image::Rgba(if y < 12 { sky } else if (x, y) == (16, 24) { [0, 0, 0, 255] } else { [40, 120, 50, 255] })));
+        let out = light_sky(relief([3, 3, 3, 255])).to_rgba8();
+        assert!(out.get_pixel(5, 5)[2] > 150);
+        assert_eq!((out.get_pixel(16, 24)[1], out.get_pixel(5, 20)[1]), (0, 120));
+        let blue = relief([120, 170, 230, 255]);
+        assert_eq!(light_sky(blue.clone()).to_rgba8(), blue.to_rgba8());
     }
 
     /// A tree sheet's plain ground is made clear, the trees kept.
@@ -1627,30 +1461,4 @@ mod tests {
         assert_eq!(out.get_pixel(0, 0)[3], 0);
         assert_eq!(out.get_pixel(15, 15)[3], 255);
     }
-
-    /// A relief drawn on black loses its black sky; black in the land stays,
-    /// and so does a picture with a sky of its own.
-    #[test]
-    fn a_black_sky_is_made_clear() {
-        let relief = |sky: [u8; 4]| image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(32, 32, |x, y| image::Rgba(if y < 12 { sky } else if (x, y) == (16, 24) { [0, 0, 0, 255] } else { [40, 120, 50, 255] })));
-        let out = clear_sky(relief([3, 3, 3, 255])).to_rgba8();
-        assert_eq!([out.get_pixel(5, 5)[3], out.get_pixel(16, 24)[3], out.get_pixel(5, 20)[3]], [0, 255, 255]);
-        let blue = relief([120, 170, 230, 255]);
-        assert_eq!(clear_sky(blue.clone()).to_rgba8(), blue.to_rgba8());
-    }
-
-    /// A brush pack's cover shows its brushes, two a row, on a clear
-    /// ground.
-    #[test]
-    fn brush_tiles_show_each_brush() {
-        let dome = image::DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 64, |x, y| {
-            let d = ((x as f32 - 32.0).powi(2) + (y as f32 - 32.0).powi(2)).sqrt();
-            image::Luma([(255.0 * (1.0 - d / 30.0).max(0.0)) as u8])
-        }));
-        let img = brush_tiles(&[dome.clone(), dome.clone(), dome.clone(), dome], Color32::from_rgb(240, 138, 60)).expect("tiles").to_rgba8();
-        let side = RENDER_SIDE;
-        assert_eq!(img.get_pixel(side / 2, side / 2)[3], 0, "the gap between the tiles");
-        assert!(img.get_pixel(side / 4, side / 4)[3] > 200, "a brush's top");
-    }
 }
-

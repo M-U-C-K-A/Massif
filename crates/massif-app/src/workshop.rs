@@ -1003,6 +1003,9 @@ impl Workshop {
                 dir: entry.map(|e| e.dir.clone()),
                 show: mine.and_then(|c| c.show.clone()).filter(|_| massif_core::package::Cover::shows_file(p.kind)),
                 url: index.and_then(|c| c.art.as_ref()).map(resolve),
+                made: index.and_then(|c| c.card.as_ref()).map(resolve),
+                tint: index.and_then(|c| c.tint.as_ref()).and_then(|[a, b]| Some([Color32::from_hex(a).ok()?, Color32::from_hex(b).ok()?])),
+                nodes: index.map(|c| c.nodes.clone()).unwrap_or_default(),
                 icon: v.and_then(|v| v.icon.as_ref()).map(resolve),
                 archive: v.map(|v| resolve(&v.url)),
                 archive_size: v.map_or(0, |v| v.size),
@@ -1163,7 +1166,9 @@ pub fn ui(ui: &mut Ui, w: &mut Workshop) -> bool {
     close
 }
 
-fn nav_button(ui: &mut Ui, label: &str, count: Option<usize>, on: bool) -> bool {
+/// A line of the list at the side; a kind of packages has its icon, in the
+/// colour of its cards, on which it is too.
+fn nav_button(ui: &mut Ui, kind: Option<Kind>, label: &str, count: Option<usize>, on: bool) -> bool {
     let pal = Palette::of(ui);
     let text = match count {
         Some(n) if n > 0 => format!("{label}  {n}"),
@@ -1171,7 +1176,13 @@ fn nav_button(ui: &mut Ui, label: &str, count: Option<usize>, on: bool) -> bool 
     };
     let text = RichText::new(text).size(13.0).color(if on { pal.text } else { pal.weak });
     let button = egui::Button::new(if on { text.medium() } else { text }).fill(if on { pal.accent_soft } else { Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).corner_radius(theme::PILL).min_size(vec2(190.0, 28.0));
-    ui.add(button).clicked()
+    let Some(kind) = kind else { return ui.add(button).clicked() };
+    let r = ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x += 22.0;
+        ui.add(button)
+    }).inner;
+    ui.painter().text(egui::pos2(r.rect.left() + 18.0, r.rect.center().y), egui::Align2::CENTER_CENTER, theme::glyph(kind_icon(kind)), egui::FontId::proportional(14.0), crate::workshop_cover::accent_on(&pal, kind));
+    r.clicked()
 }
 
 fn sections_ui(ui: &mut Ui, w: &mut Workshop, body: f32) {
@@ -1186,7 +1197,7 @@ fn sections_ui(ui: &mut Ui, w: &mut Workshop, body: f32) {
             if section == Section::Updates && updates == 0 && w.section != Section::Updates {
                 continue;
             }
-            if nav_button(ui, label, count, w.page.is_none() && w.section == section && (section != Section::Browse || w.kind.is_none())) {
+            if nav_button(ui, None, label, count, w.page.is_none() && w.section == section && (section != Section::Browse || w.kind.is_none())) {
                 w.section = section;
                 w.kind = None;
                 w.page = None;
@@ -1196,7 +1207,7 @@ fn sections_ui(ui: &mut Ui, w: &mut Workshop, body: f32) {
         ui.label(RichText::new(tr!("Categories")).size(11.0).color(pal.weak));
         ui.add_space(2.0);
         for kind in Kind::ALL.into_iter().filter(|k| k.listed()) {
-            if nav_button(ui, crate::i18n::tr_name(kind.plural()), None, w.page.is_none() && w.section == Section::Browse && w.kind == Some(kind)) {
+            if nav_button(ui, Some(kind), crate::i18n::tr_name(kind.plural()), None, w.page.is_none() && w.section == Section::Browse && w.kind == Some(kind)) {
                 w.section = Section::Browse;
                 w.kind = Some(kind);
                 w.page = None;
@@ -1313,7 +1324,7 @@ fn grid(ui: &mut Ui, w: &mut Workshop, shown: &[(IndexPackage, bool)], salt: &st
     let width = ui.available_width() - theme::SCROLL_LANE;
     let cols = (((width + gap) / (240.0 + gap)).floor() as usize).clamp(1, 4);
     let card_w = (width - gap * (cols - 1) as f32) / cols as f32;
-    let card_h = card_w * 9.0 / 16.0 + FOOTER * 0.75;
+    let card_h = crate::workshop_cover::height(card_w);
     egui::ScrollArea::vertical().id_salt(salt).max_height(body).show(ui, |ui| {
         for row in shown.chunks(cols) {
             ui.horizontal(|ui| {
@@ -1327,10 +1338,7 @@ fn grid(ui: &mut Ui, w: &mut Workshop, shown: &[(IndexPackage, bool)], salt: &st
     });
 }
 
-/// The bottom row of a card, inside it: its marks and its action.
-const FOOTER: f32 = 44.0;
-
-/// Small pills before the kind: Official, Certified, Needs mods.
+/// What a card says beside its kind: Official, Certified, Needs mods.
 fn marks(p: &IndexPackage, v: Option<&IndexVersion>) -> Vec<&'static str> {
     let mut out = Vec::new();
     if p.official {
@@ -1354,25 +1362,7 @@ fn pill(ui: &Ui, pos: egui::Pos2, text: &str) -> f32 {
     rect.width()
 }
 
-/// A mark on a card's bottom row, `pos` its left middle: as the cover's
-/// chips, light on the dark card, dark on the light one.
-fn card_pill(ui: &Ui, pos: egui::Pos2, text: &str) -> f32 {
-    let pal = Palette::of(ui);
-    let (fill, ink, edge) = match (pal.dark, pal.high) {
-        (true, true) => (Color32::BLACK, Color32::WHITE, Color32::WHITE),
-        (true, false) => (Color32::from_gray(38), Color32::from_gray(214), Color32::from_gray(62)),
-        (false, true) => (Color32::WHITE, Color32::BLACK, Color32::BLACK),
-        (false, false) => (Color32::from_gray(244), Color32::from_gray(64), Color32::from_gray(214)),
-    };
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(10.5), ink);
-    let rect = Rect::from_min_size(pos - vec2(0.0, (galley.size().y + 4.0) / 2.0), galley.size() + vec2(12.0, 4.0));
-    ui.painter().rect(rect, theme::PILL, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-    ui.painter().galley(rect.min + vec2(6.0, 2.0), galley, ink);
-    rect.width()
-}
-
 fn card_ui(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage, local: bool, size: egui::Vec2) {
-    let pal = Palette::of(ui);
     let running = massif_packages::running();
     let best = p.best_for(&running);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -1380,31 +1370,27 @@ fn card_ui(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage, local: bool, size: e
     if !ui.is_rect_visible(rect) {
         return;
     }
-    // The cover: drawn by Massif from what the package says of itself (the
-    // action's hover counts). Hovered a moment, a popover beside the card
-    // shows the package's own picture, version, date and rating.
+    // The picture and the words under it (the action's hover counts).
+    // Hovered a moment, a popover beside the card says more of the package:
+    // its summary, its version, date and rating.
     let spec = w.cover_spec(p);
     let ctx = ui.ctx().clone();
     let hovered = ui.rect_contains_pointer(rect);
     let shown = popover_due(ui, response.id, hovered);
+    let mut marks = marks(p, best);
+    if local {
+        marks.push(tr!("Local"));
+    }
     let (data, picture) = w.covers.get_hovered(&ctx, &spec, shown);
-    crate::workshop_cover::paint(ui, rect, FOOTER, &spec, data, ui.visuals().window_fill, hovered);
+    crate::workshop_cover::paint(ui, rect, &spec, data, &marks, hovered);
     if shown {
         popover(ui, rect, &p.name, &spec.blurb, &spec.about, picture);
     }
-    // Its bottom row, inside it: the marks, then the action, as far from the
-    // edges as the cover's text.
-    let inset = crate::workshop_cover::Layout::of(vec2(size.x, size.y - FOOTER)).pad;
-    let row = Rect::from_min_max(egui::pos2(rect.left() + inset, rect.bottom() - FOOTER), egui::pos2(rect.right() - inset * 0.6, rect.bottom() - 6.0));
-    let mut x = row.left();
-    for m in marks(p, best) {
-        x += card_pill(ui, egui::pos2(x, row.center().y), m) + 4.0;
-    }
-    if local {
-        card_pill(ui, egui::pos2(x, row.center().y), tr!("Local"));
-    }
-    let clicked_action = if local { false } else { action_ui(ui, w, p, row) };
-    let _ = pal;
+    let count = data.and_then(|d| d.count.clone());
+    // Its bottom row: the action at the right, the facts in what it leaves.
+    let row = crate::workshop_cover::row(rect);
+    let (clicked_action, until) = if local { (false, row.right() + 8.0) } else { action_ui(ui, w, p, row) };
+    crate::workshop_cover::facts_ui(ui, rect, &spec, count.as_deref(), until);
     if response.clicked() && !clicked_action {
         w.page = Some(p.id.clone());
         w.preview = 0;
@@ -1469,7 +1455,7 @@ fn popover(ui: &Ui, card: Rect, name: &str, blurb: &str, about: &[String], pictu
     });
 }
 
-fn kind_icon(kind: Kind) -> Icon {
+pub(crate) fn kind_icon(kind: Kind) -> Icon {
     match kind {
         Kind::VillagePack | Kind::ArchitecturePack => Icon::House,
         Kind::Structure => Icon::Castle,
@@ -1486,8 +1472,8 @@ fn kind_icon(kind: Kind) -> Icon {
 
 /// The package's one action in `rect` (right-aligned): Install, the
 /// progress, Installed, Update, or why it cannot be. Returns whether it was
-/// clicked.
-fn action_ui(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage, rect: Rect) -> bool {
+/// clicked, and where it starts.
+fn action_ui(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage, rect: Rect) -> (bool, f32) {
     let pal = Palette::of(ui);
     let running = massif_packages::running();
     let best = p.best_for(&running);
@@ -1515,7 +1501,7 @@ fn action_ui(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage, rect: Rect) -> boo
         clicked = true;
         w.ask_install(&p.id);
     }
-    clicked
+    (clicked, child.min_rect().left())
 }
 
 fn back(ui: &mut Ui, w: &mut Workshop) {
@@ -1583,19 +1569,35 @@ fn page_ui(ui: &mut Ui, w: &mut Workshop, id: &Id, body: f32) {
             });
         }
         ui.add_space(12.0);
-        // The pictures, one at a time: a tree pack's trees are in their
-        // carousel below instead (its sheet stays its card's cover).
-        if let Some(v) = &shown
-            && !v.previews.is_empty()
-            && p.kind != Kind::TreePack
-        {
-            let n = v.previews.len();
+        // The pictures, one at a time: the card's first, large, then the
+        // creator's (a tree pack's trees are in their carousel below
+        // instead).
+        let made = shown.as_ref().and_then(|v| v.cover.as_ref()).and_then(|c| c.card.clone());
+        let mut pictures: Vec<String> = made.iter().cloned().collect();
+        if let Some(v) = shown.as_ref().filter(|_| p.kind != Kind::TreePack) {
+            pictures.extend(v.previews.iter().cloned());
+        }
+        if pictures.is_empty() {
+            // None at all: the one Massif drew for the card.
+            let spec = w.cover_spec(&p);
+            if let Some(t) = w.covers.get(ui.ctx(), &spec).and_then(|d| d.texture.as_ref()) {
+                let width = ui.available_width();
+                let (rect, _) = ui.allocate_exact_size(vec2(width, (width * 9.0 / 16.0).round()), Sense::hover());
+                if crate::workshop_cover::stands_alone(spec.kind) {
+                    crate::workshop_cover::studio(ui.painter(), rect, theme::CARD_RADIUS.into(), &pal, spec.kind);
+                }
+                egui::Image::new((t.id(), rect.size())).uv(crate::workshop_cover::filling(t.size_vec2(), rect)).corner_radius(theme::CARD_RADIUS).paint_at(ui, rect);
+                crate::workshop_cover::sign(ui, ui.painter(), rect, &spec, w.covers.get(ui.ctx(), &spec));
+                ui.add_space(12.0);
+            }
+        } else {
+            let n = pictures.len();
             w.preview = w.preview.min(n - 1);
             let width = ui.available_width();
-            let tex = w.picture(ui.ctx(), &v.previews[w.preview]);
+            let tex = w.picture(ui.ctx(), &pictures[w.preview]);
             // As tall as the package's first picture is for its width, so
             // that it fills the frame without bands (16:9 until it is read).
-            let first = if w.preview == 0 { tex.clone() } else { w.picture(ui.ctx(), &v.previews[0]) };
+            let first = if w.preview == 0 { tex.clone() } else { w.picture(ui.ctx(), &pictures[0]) };
             let aspect = first.as_ref().map_or(9.0 / 16.0, |t| (t.size_vec2().y / t.size_vec2().x).clamp(0.2, 1.25));
             let (rect, _) = ui.allocate_exact_size(vec2(width, (width - 8.0) * aspect + 8.0), Sense::hover());
             ui.painter().rect_filled(rect, theme::CARD_RADIUS, pal.header);
@@ -1604,7 +1606,13 @@ fn page_ui(ui: &mut Ui, w: &mut Workshop, id: &Id, body: f32) {
                 let inner = rect.shrink(4.0);
                 let scale = (inner.width() / t.x).min(inner.height() / t.y);
                 let r = Rect::from_center_size(inner.center(), t * scale);
+                if w.preview == 0 && made.is_some() && crate::workshop_cover::stands_alone(p.kind) {
+                    crate::workshop_cover::studio(ui.painter(), r, theme::TILE_RADIUS.into(), &pal, p.kind);
+                }
                 egui::Image::new((tex.id(), r.size())).corner_radius(theme::TILE_RADIUS).paint_at(ui, r);
+                if w.preview == 0 && made.is_some() {
+                    crate::workshop_cover::sign(ui, ui.painter(), r, &w.cover_spec(&p), None);
+                }
             }
             if n > 1 {
                 ui.horizontal(|ui| {
@@ -1801,7 +1809,7 @@ fn list_row(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage, version: &str, loca
     }
     ui.painter().text(egui::pos2(x, rect.top() + 29.0), egui::Align2::LEFT_TOP, sub, egui::FontId::proportional(11.5), pal.weak);
     let action = Rect::from_min_max(egui::pos2(rect.right() - 160.0, rect.top() + 10.0), rect.max - vec2(8.0, 10.0));
-    let clicked = if local { false } else { action_ui(ui, w, p, action) };
+    let clicked = if local { false } else { action_ui(ui, w, p, action).0 };
     if response.clicked() && !clicked {
         w.page = Some(p.id.clone());
         w.preview = 0;

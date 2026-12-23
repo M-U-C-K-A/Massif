@@ -51,34 +51,38 @@ the content on the right.
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Cards**: a cover Massif draws from the package's metadata
-  (`workshop_cover`, the design "Workshop cover v2" of the Figma file
-  *Massif · Workshop covers*), then under it the pills (*Official*,
-  *Certified*, *Needs mods*, *Local*) and one action: *Install*, a progress
-  bar, *Installed*, *Update*, *Coming later* or *Needs Massif X*; the
-  summary is the card's tooltip. The cover is 16:9, radius
-  `theme::CARD_RADIUS`, dark in both themes like a poster: the kind in small
-  capitals in its colour (map `#58B39A`, brushes `#F08A3C`, trees `#5FB878`,
-  materials `#B07A55`, node graph `#8B7CF6`, structures `#8FA3B8`, village
-  pack `#D9A441`, architecture `#C9B48A`, preset `#4FB3B0`, shader
-  `#E07AB8`, extension `#5B9BE8`), the title in large bold (two lines at
-  most), "by" the creator, up to three chips, a ghost word along the bottom
-  edge cut by it, and on the right a drawing of the kind that bleeds off the
-  edge (see `docs/packages.md`, *The card*). Sizes are the design's
-  (1200 × 675) scaled to the card, never under 8.5 points for the kind, 15
-  for the title, 9.5 for the chips (`workshop_cover::Layout`). High contrast
-  keeps the colour of the kind only for the kind and the drawing, black and
-  white elsewhere. The package's own pictures stay on its page.
-- **Cover data**: what a drawing needs (a brush's image, a map's heights, a
-  texture, a graph's node count, an extension's first lines, what the
-  package holds counted) is read on a thread, from the installed folder or
-  from `cover.art` in the index (a brush pack falls back on its icon, read
-  against its background), and kept in memory per `id@version` and as a PNG
-  in `<packages>/covers/` for the next start. Structures are drawn in
-  elevation for now: a path-traced studio render of the schematic from the
-  Render side is to come.
+- **Cards** (`workshop_cover`): a picture, 16:9, across the top, and nothing
+  over it; then the kind in small capitals in its colour (map `#58B39A`,
+  brushes `#F08A3C`, trees `#5FB878`, materials `#B07A55`, node graph
+  `#8B7CF6`, structures `#8FA3B8`, village pack `#D9A441`, architecture
+  `#C9B48A`, preset `#4FB3B0`, shader `#E07AB8`, extension `#5B9BE8`) with
+  the marks at the line's end (*Official*, *Certified*, *Needs mods*,
+  *Local*), the name on one line, "by" the creator, the first words of the summary on a
+  line, and a row with up to
+  three facts in chips, those that fit whole, and one action: *Install*, a
+  progress bar, *Installed*, *Update*, *Coming later* or *Needs Massif X*.
+  Every card is as high whatever it shows (`workshop_cover::height`), radius
+  `theme::CARD_RADIUS`, light or dark as the theme; high contrast makes it
+  black and white but for the kind.
+- **The picture** says the kind before a word is read. What a pack holds is
+  cut out (`stands_alone`), on a near flat ground in the theme's grey with a
+  faint glow of the kind's colour (`studio`): brushes as six tiles of their
+  relief, as the Brushes panel shows them, trees on one line, materials as
+  cubes of their mixes, one structure alone, presets as flat squares. A node
+  graph is the land it makes with three or four of its own nodes over it, by
+  their names and links (`workshop_nodes`, or `cover.nodes` in the index), a
+  map its land in a ruled frame; both are drawn live, sharp at any size. An
+  extension is its first lines, whole ones only.
+- It is the one made for the card when the index names it (`cover.card`): a
+  JPEG with its two colours (`cover.tint`) until it is read, or a WebP with
+  a clear ground, the same for both themes. Without one, Massif draws the
+  package from what it holds, on the processor (`cover_render`: rays through
+  a small box of blocks); a node graph shows its creator's picture, its
+  black sky made a sky. Pictures
+  are read and drawn on threads, one drawing at a time, kept in memory and in
+  `<packages>/covers/` for the next start; the card never changes size.
 - **A package's page**: back arrow, name, facts (authors, category, licence,
-  version, size), the previews one at a time, the README rendered by the
+  version, size), the card's picture, large, then the previews, one at a time, the README rendered by the
   help's Markdown, a well of details (works with, Minecraft, needs, mods,
   installed version, tags, source), *Remove…* once installed.
 - **Installed**: the same cards, as Browse. **Updates**: rows (icon, name,

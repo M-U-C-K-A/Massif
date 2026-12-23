@@ -89,6 +89,17 @@ pub struct IndexVersion {
     pub cover: Option<IndexCover>,
 }
 
+/// A node on a graph's card: its title, its family (`shape`, `simulate`…)
+/// and what it hands the next one (`height`, `color`…), if anything.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CardNode {
+    pub name: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<String>,
+}
+
 /// A version's `cover` in the index: the manifest's facts, and the file its
 /// `show` names, copied beside the icon so that a card can be drawn before
 /// the package is installed.
@@ -102,6 +113,19 @@ pub struct IndexCover {
     pub show: Option<String>,
     #[serde(default)]
     pub facts: Vec<String>,
+    /// The card's picture, 16:9, made for it (a URL or a path from the
+    /// index): the official packages', rendered by Massif. Without one
+    /// Massif draws the card's itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// The colours of its top and of its foot, `#rrggbb`: the card's until
+    /// the picture is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<[String; 2]>,
+    /// A few nodes of its graph, drawn over the picture, each feeding the
+    /// next.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<CardNode>,
 }
 
 impl IndexVersion {
