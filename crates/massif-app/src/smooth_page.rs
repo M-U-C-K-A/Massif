@@ -27,6 +27,11 @@ pub struct SmoothForm {
     all: bool,
     /// The shapes the top block of each terrain has, by `TerrainId`.
     has: Vec<ShapeSet>,
+    /// The terrains of the map whose block has no piece at all, and the
+    /// share of the ground they cover.
+    whole: (Vec<TerrainId>, f32),
+    /// The terrains of the map that take another block's pieces, with it.
+    borrowed: Vec<(TerrainId, String)>,
 }
 
 impl SmoothForm {
@@ -56,10 +61,30 @@ impl SmoothForm {
         let mods = crate::blocks::mod_blocks();
         let families = crate::blocks::families();
         let known = massif_core::shapes::Known { vanilla: &crate::blocks::vanilla_exists, mods: &mods, families: &families };
-        let has = (0..reg.terrains.len())
-            .map(|k| massif_core::shapes::top_block(reg, TerrainId(k as u16)).map_or(ShapeSet::NONE, |b| massif_core::shapes::usable(ShapeSet::of(&Shape::ALL), &massif_core::shapes::family(reg.block(b).name(), &known))))
+        let of: Vec<massif_core::shapes::Family> = (0..reg.terrains.len())
+            .map(|k| massif_core::shapes::top_block(reg, TerrainId(k as u16)).map_or_else(Default::default, |b| massif_core::shapes::family(reg.block(b).name(), &known)))
             .collect();
-        Self { settings, used, all: false, has }
+        let has: Vec<ShapeSet> = of.iter().map(|f| massif_core::shapes::usable(ShapeSet::of(&Shape::ALL), f)).collect();
+        let none: Vec<TerrainId> = used.iter().copied().filter(|t| has[t.index()].is_empty()).collect();
+        let share = none.iter().map(|t| counts[t.index()]).sum::<usize>() as f32 / counts.iter().sum::<usize>().max(1) as f32;
+        let borrowed = used.iter().filter_map(|t| of[t.index()].stand_in.clone().map(|b| (*t, b))).collect();
+        Self { settings, used, all: false, has, whole: (none, share), borrowed }
+    }
+
+    /// What Smooth terrain cannot smooth on this map, said where it is
+    /// turned on: the terrains whose block has no piece, and how much of
+    /// the ground they are.
+    pub fn stays_whole(&self, reg: &Registry) -> Option<String> {
+        let (terrains, share) = &self.whole;
+        let percent = (share * 100.0).round() as i32;
+        if percent < 1 {
+            return None;
+        }
+        let mut names: Vec<String> = terrains.iter().take(3).map(|t| crate::i18n::tr_name(&reg.terrain(*t).name).to_string()).collect();
+        if terrains.len() > 3 {
+            names.push("…".into());
+        }
+        Some(tr!("{percent}% of the ground stays in whole blocks: {names}. The game and the mods read have no layers, slabs or stairs of it.", percent, names = names.join(", ")))
     }
 
     pub fn ui(&mut self, ui: &mut Ui, reg: &Registry, blocks: &mut BlockLibrary) -> Choice {
@@ -118,6 +143,13 @@ impl SmoothForm {
         });
         if self.used.is_empty() && !self.all {
             crate::panels::hint(ui, tr!("Nothing painted yet: turn on Every terrain to set them all."));
+        }
+        if let Some(text) = self.stays_whole(reg) {
+            crate::panels::hint(ui, &text);
+        }
+        for (t, block) in &self.borrowed {
+            let from = blocks.catalogue.as_ref().and_then(|c| c.blocks.iter().find(|b| b.id == *block)).map_or_else(|| block.clone(), |b| b.name.clone());
+            crate::panels::hint(ui, &tr!("{terrain} has no pieces of its own: it takes those of {block}.", terrain = crate::i18n::tr_name(&reg.terrain(*t).name), block = from));
         }
         crate::panels::hint(ui, tr!("Bold: set by hand; the others take the defaults of their block, from the game and the mods' profiles. The Smoothing brush turns it on or off in places."));
         ui.add_space(10.0);

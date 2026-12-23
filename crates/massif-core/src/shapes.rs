@@ -179,6 +179,11 @@ pub struct SmoothProfile {
     /// the block's name.
     #[serde(default)]
     pub defaults: Vec<SmoothDefault>,
+    /// The blocks with no partial block of their own, in the game or the
+    /// mod, each with the block whose pieces it takes (the game's moss,
+    /// Conquest's light green sphagnum moss).
+    #[serde(default)]
+    pub stand_ins: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -196,6 +201,7 @@ fn vanilla() -> &'static SmoothProfile {
         let rock = ["stone", "cobblestone", "andesite", "diorite", "granite", "deepslate", "tuff", "blackstone", "sandstone", "bricks", "brick", "basalt", "calcite", "planks", "prismarine", "quartz", "purpur", "terracotta"];
         SmoothProfile {
             suffixes: BTreeMap::from([(Shape::Slab, vec!["_slab".into()]), (Shape::Stairs, vec!["_stairs".into()])]),
+            stand_ins: BTreeMap::new(),
             defaults: vec![
                 SmoothDefault { words: vec!["snow".into()], shapes: vec![Shape::Layers] },
                 SmoothDefault { words: rock.map(String::from).to_vec(), shapes: vec![Shape::Slab, Shape::Stairs] },
@@ -324,6 +330,9 @@ pub struct Family {
     pub stairs: Option<String>,
     pub vertical_slab: Option<String>,
     pub corner: Option<String>,
+    /// The block these are the pieces of, when the block has none of its
+    /// own ([`SmoothProfile::stand_ins`]).
+    pub stand_in: Option<String>,
 }
 
 impl Family {
@@ -375,7 +384,22 @@ pub fn bases(path: &str) -> Vec<String> {
 /// `limestone_slab` over `stone_slab`). A block that is itself a slab (a
 /// slab chosen by hand, or a cover's turned into ground) is its own slab,
 /// and its stairs those of its base; a block of layers is its own layers.
+/// A block with no piece at all takes those of the block a profile names in
+/// its stead, where that one is known.
 pub fn family(name: &str, known: &Known) -> Family {
+    let own = own_family(name, known);
+    if !own.shapes().is_empty() {
+        return own;
+    }
+    let other = profiles().into_iter().filter_map(|(_, p)| p.stand_ins.get(name)).find(|b| known.exists(b));
+    match other.map(|b| (b, own_family(b, known))) {
+        Some((b, f)) if !f.shapes().is_empty() => Family { stand_in: Some(b.clone()), ..f },
+        _ => own,
+    }
+}
+
+/// The pieces that are `name`'s own (see [`family`]).
+fn own_family(name: &str, known: &Known) -> Family {
     let (ns, own_path) = name.split_once(':').unwrap_or(("minecraft", name));
     let own_shape = crate::block_families::shape_of(name).map(|s| s.0);
     // The full block a shape is of, for its other shapes.
@@ -436,6 +460,7 @@ pub fn family(name: &str, known: &Known) -> Family {
         stairs: find(Shape::Stairs),
         vertical_slab: find(Shape::VerticalSlab),
         corner: find(Shape::Corner),
+        stand_in: None,
     }
 }
 
@@ -988,6 +1013,39 @@ mod tests {
         for name in ["minecraft:grass_block", "minecraft:gravel", "minecraft:red_sand", "minecraft:mycelium", "minecraft:dirt", "minecraft:terracotta", "minecraft:orange_terracotta", "minecraft:dripstone_block", "conquest:orange_mudstone"] {
             assert_eq!(default_shapes(name), all, "{name}");
         }
+    }
+
+    /// The user's caldera, its floor of the game's moss: neither the game
+    /// nor Conquest Reforged has a piece of it, so it stayed whole blocks
+    /// in a map smoothed all around. It takes the pieces of the mod's
+    /// nearest moss, rooted dirt those of dirt; without the mod, none.
+    #[test]
+    fn a_block_without_pieces_takes_those_of_its_stand_in() {
+        let mods: HashMap<String, Vec<String>> = [
+            ("conquest:light_green_sphagnum_moss_block", ""),
+            ("conquest:light_green_sphagnum_moss_block_layer", "layers"),
+            ("conquest:light_green_sphagnum_moss_block_stairs", "facing"),
+            ("conquest:loamy_dirt_slab", "layers"),
+            ("conquest:gravel_layer", "layers"),
+        ]
+        .into_iter()
+        .map(|(k, p)| (k.to_owned(), if p.is_empty() { Vec::new() } else { vec![p.to_owned()] }))
+        .collect();
+        let name_of = |id: &str| (id == "minecraft:dirt").then(|| "Loamy Dirt".to_owned());
+        let families = crate::block_families::BlockFamilies::from_recipes([("minecraft:dirt", "conquest:loamy_dirt_slab")], &name_of);
+        let vanilla = |id: &str| ["minecraft:moss_block", "minecraft:dirt", "minecraft:rooted_dirt", "minecraft:gravel"].contains(&id);
+        let known = Known { vanilla: &vanilla, mods: &mods, families: &families };
+        let moss = family("minecraft:moss_block", &known);
+        assert_eq!(moss.layers.as_deref(), Some("conquest:light_green_sphagnum_moss_block_layer"));
+        assert_eq!(moss.stairs.as_deref(), Some("conquest:light_green_sphagnum_moss_block_stairs"));
+        assert_eq!(moss.stand_in.as_deref(), Some("conquest:light_green_sphagnum_moss_block"));
+        let rooted = family("minecraft:rooted_dirt", &known);
+        assert_eq!((rooted.slab.as_deref(), rooted.slab_layers), (Some("conquest:loamy_dirt_slab"), true));
+        // A block with pieces keeps its own.
+        let gravel = family("minecraft:gravel", &known);
+        assert_eq!((gravel.layers.as_deref(), gravel.stand_in), (Some("conquest:gravel_layer"), None));
+        let alone = Known { vanilla: &vanilla, mods: &HashMap::new(), families: crate::block_families::none() };
+        assert_eq!(family("minecraft:moss_block", &alone), Family::default(), "the game alone has nothing for it");
     }
 
     #[test]

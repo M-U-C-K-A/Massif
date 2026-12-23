@@ -7921,6 +7921,10 @@ impl MassifApp {
                             self.doc.history.replace_settings(&mut self.doc.world, meta, reg, tr!("Smooth terrain"));
                             self.doc.mark_changed();
                             let msg = if form.settings.on { tr!("Smooth terrain is on: the export builds the top of the land in partial blocks") } else { tr!("Smooth terrain is off for the map") };
+                            let msg = match form.stays_whole(&self.doc.world.registry).filter(|_| form.settings.on) {
+                                Some(whole) => format!("{msg}. {whole}"),
+                                None => msg.to_string(),
+                            };
                             self.say(ctx, msg, false, None);
                         }
                     }
@@ -11808,6 +11812,31 @@ mod tests {
             let crop = image::imageops::crop_imm(&image, x0, y0, (380.0 * ppp) as u32, (300.0 * ppp) as u32).to_image();
             crop.save(dir.join(format!("tool-settings-smoothing-{tag}.png"))).unwrap();
         }
+    }
+
+    /// Smooth terrain on a map whose floor is moss, which the game has no
+    /// partial block of: it left the floor whole without a word. The page
+    /// and the message after Apply now say how much of the ground stays so.
+    #[test]
+    fn smooth_terrain_says_what_stays_whole() {
+        let mut h = harness(ThemeChoice::Dark);
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        {
+            let app = h.state_mut();
+            let of = |name: &str| app.doc.world.registry.terrain_by_name(name).unwrap().0;
+            let (moss, stone) = (of("Moss"), of("Stone"));
+            let ground = app.doc.world.dims[0].ground_mut();
+            let tiles: Vec<_> = ground.positions().collect();
+            for (k, pos) in tiles.into_iter().enumerate() {
+                ground.tile_mut(pos).unwrap().terrain = massif_core::plane::Plane::Uniform(if k % 4 == 0 { moss } else { stone });
+            }
+        }
+        h.state_mut().command(&ctx, Command::SmoothTerrain);
+        h.run_steps(4);
+        let Some(Dialog::Smooth(form)) = &h.state().dialog else { panic!("the page is open") };
+        let said = form.stays_whole(&h.state().doc.world.registry).expect("moss stays whole in the game alone");
+        assert!(said.contains("25%") && said.contains("Moss") && !said.contains("Stone"), "{said}");
     }
 
     /// With the Biome tool in hand, Tool Settings lists the biomes, as the

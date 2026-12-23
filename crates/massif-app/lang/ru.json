@@ -581,6 +581,8 @@
  "Not selected": "Не выделено",
  "Nothing a filter can be on here": "Здесь нет ничего, на что мог бы действовать фильтр",
  "Nothing by that name": "Ничего с таким названием",
+ "{percent}% of the ground stays in whole blocks: {names}. The game and the mods read have no layers, slabs or stairs of it.": "{percent} % земли остаётся целыми блоками: {names}. В игре и прочитанных модах для них нет ни слоёв, ни плит, ни ступеней.",
+ "{terrain} has no pieces of its own: it takes those of {block}.": "У «{terrain}» нет своих частей: берутся части «{block}».",
  "Nothing painted yet: turn on Every terrain to set them all.": "Пока ничего не нарисовано: включите «Каждая местность», чтобы задать все.",
  "Nothing to pick there: off the map": "Здесь нечего выбрать: за пределами карты",
  "On a patch": "Пятном",

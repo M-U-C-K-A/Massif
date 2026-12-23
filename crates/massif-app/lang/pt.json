@@ -576,6 +576,8 @@
  "Not selected": "Não selecionado",
  "Nothing a filter can be on here": "Aqui não há nada em que um filtro possa agir",
  "Nothing by that name": "Nada com esse nome",
+ "{percent}% of the ground stays in whole blocks: {names}. The game and the mods read have no layers, slabs or stairs of it.": "{percent} % do solo fica em blocos inteiros: {names}. O jogo e os mods lidos não têm camadas, lajes nem escadas deles.",
+ "{terrain} has no pieces of its own: it takes those of {block}.": "{terrain} não tem peças próprias: usa as de {block}.",
  "Nothing painted yet: turn on Every terrain to set them all.": "Nada pintado ainda: ligue Todos os terrenos para ajustar todos.",
  "Nothing to pick there: off the map": "Nada para escolher aí: fora do mapa",
  "On a patch": "Sobre uma mancha",

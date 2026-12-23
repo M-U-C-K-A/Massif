@@ -2149,7 +2149,11 @@ fn fill_chunk(
             if let Some(&[full, _]) = pieces.states.get(&massif_core::shapes::Kind::Layers(8))
                 && full != UNSET
             {
-                for y in massif_core::shapes::sheath(c, may).into_iter().flatten() {
+                // Pieces of another block (a stand-in's): a top left whole
+                // takes a whole block of them too, or the ground would show
+                // its own block in bands between the layers.
+                let whole = (pieces.family.stand_in.is_some() && may.has(Shape::Layers) && c.eighths == 8).then_some(c.y1 - 1);
+                for y in massif_core::shapes::sheath(c, may).into_iter().chain([whole]).flatten() {
                     // Of the ground only, never what stands in it.
                     if y > min_y && (y == c.y1 - 1 && blocks[at(y)] == top_block || y < c.y1 - 1 && blocks[at(y)] != 0 && blocks[at(y)] != ctx.water && blocks[at(y)] < ctx.first_extra) {
                         blocks[at(y)] = full;

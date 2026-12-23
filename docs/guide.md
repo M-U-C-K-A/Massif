@@ -1384,8 +1384,14 @@ into `limestone_slab`, its black terracotta is Black Hardened Clay with a
 `black_hardened_clay_slab`. A slab by eighths from them wins over the game's
 half slab (stone is smoothed by eighths of limestone slab when Conquest is
 read). Only a block's own shapes count: a recipe that cuts sand into grass and
-sand layers makes another block, not sand's layers. A block without a piece
-stays whole. A piece only goes in the air or in still water over the top block
+sand layers makes another block, not sand's layers. The few blocks of the ground
+that neither the game nor Conquest has pieces of take another block's, which the
+mod's profile names (`stand_ins`): moss takes those of Light Green Sphagnum Moss,
+its nearest in colour, with whole blocks of it where the land is level with a
+block, so that the ground stays one colour; rooted dirt takes those of dirt. The
+page says so. Any other block without a piece stays whole, as moss, grass and
+dirt do in the game alone: the page, and the message after **Apply**, name the
+terrains of the map that stay so and how much of the ground they cover. A piece only goes in the air or in still water over the top block
 (in water it is waterlogged), never under an object, but for a trunk whose
 foot reaches down into the block under it (a mod's `down=true`, as Conquest
 Reforged's trees): it stands on the layers, its foot meeting them, as in

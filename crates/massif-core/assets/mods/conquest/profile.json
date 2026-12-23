@@ -3,6 +3,10 @@
  "namespace": "conquest",
  "minecraft": "1.20.1",
  "smooth": {
+  "stand_ins": {
+   "minecraft:moss_block": "conquest:light_green_sphagnum_moss_block",
+   "minecraft:rooted_dirt": "minecraft:dirt"
+  },
   "suffixes": {
    "layers": [
     "_layer"

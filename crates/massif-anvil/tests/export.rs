@@ -2860,6 +2860,54 @@ fn smooth_terrain_uses_the_mods_block_families() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A caldera's floor of the game's moss, smoothed with Conquest Reforged
+/// read: the mod has no piece of that block, and the floor stood in whole
+/// steps in the middle of a smoothed map. A bowl whose floor rises an
+/// eighth of a block every four blocks: its layers now follow it to the
+/// eighth, and where it is level with a block, a whole block of the same.
+#[test]
+fn a_floor_of_moss_is_smoothed_with_conquest() {
+    use massif_core::registry::{Mix, Stratum, TerrainDef, TerrainId};
+    let mut world = generate(&GenParams { tiles_x: 1, tiles_z: 1, landform: Landform::Hills, seed: 3, ..GenParams::default() });
+    world.meta.ores.on = false;
+    world.meta.smooth.on = true;
+    let moss = {
+        let reg = &mut world.registry;
+        let b = reg.intern_block("minecraft:moss_block", [84, 95, 49]);
+        reg.terrains.push(TerrainDef { name: "Floor".into(), group: "Test".into(), color: [84, 95, 49], strata: vec![Stratum { blocks: vec![(b, 1)], depth: (3, 5), mix: Mix::Grain }], submerged_top: None, biome_hint: None });
+        TerrainId((reg.terrains.len() - 1) as u16)
+    };
+    let pos = world.dims[0].ground().positions().next().unwrap();
+    let (ox, oz) = pos.origin();
+    let tile = world.dims[0].ground_mut().tile_mut(pos).unwrap();
+    for i in 0..massif_core::TILE_AREA {
+        tile.top.set(i, 64.0 + (i % 128 / 4) as f32 / 8.0);
+        tile.fluid.set(i, massif_core::NO_FLUID);
+        tile.terrain.set(i, moss.0);
+        tile.cover.set(i, 0);
+        tile.objects.set(i, 0);
+    }
+    let base = "conquest:light_green_sphagnum_moss_block";
+    let mods: std::collections::HashMap<String, Vec<String>> = [(base.to_owned(), Vec::new()), (format!("{base}_layer"), vec!["layers".to_owned()])].into_iter().collect();
+    let options = ExportOptions { target: Target::release("1.20.1").unwrap(), mod_blocks: std::sync::Arc::new(mods), ..ExportOptions::default() };
+    let dir = temp_dir("moss-floor");
+    export(&world.snapshot(), &dir, &options, &Progress::default()).unwrap();
+    let mut r = Reader::new(&dir);
+    // The surface of each column, in eighths, from what was written.
+    let mut surface = |x: i32| {
+        let y = (60..72).rev().find(|&y| r.block(ox + x, y, oz + 64) != "minecraft:air").unwrap();
+        let s = r.state(ox + x, y, oz + 64);
+        let n = s.split("layers=").nth(1).map_or(8, |n| n[..1].parse::<i32>().unwrap());
+        assert!(!s.contains("moss_block") || s.contains("light_green"), "one moss all along: {s} at {x}");
+        y * 8 + n
+    };
+    let line: Vec<i32> = (4..124).map(&mut surface).collect();
+    let steepest = line.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
+    assert!(steepest <= 1, "steps of an eighth at most, not whole blocks: {line:?}");
+    assert!(line[119] - line[0] >= 27, "the slope itself is kept: {line:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Jack: Flood on layered terrain. A lake filled to y 63 over ground
 /// smoothed by eighths (Conquest's limestone slabs): the water reaches the
 /// shallowest step, the piece in place of the top block under the

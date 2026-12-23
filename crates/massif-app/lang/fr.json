@@ -594,6 +594,8 @@
  "Not selected": "Non sélectionné",
  "Nothing a filter can be on here": "Rien ici sur quoi un filtre puisse porter",
  "Nothing by that name": "Rien de ce nom",
+ "{percent}% of the ground stays in whole blocks: {names}. The game and the mods read have no layers, slabs or stairs of it.": "{percent} % du sol reste en blocs entiers : {names}. Le jeu et les mods lus n'en ont ni couches, ni dalles, ni escaliers.",
+ "{terrain} has no pieces of its own: it takes those of {block}.": "{terrain} n'a pas de pièces à lui : il prend celles de {block}.",
  "Nothing painted yet: turn on Every terrain to set them all.": "Rien de peint pour l'instant : activez Tous les terrains pour tous les régler.",
  "Nothing to pick there: off the map": "Rien à prendre ici : hors de la carte",
  "On a patch": "Sur une tache",
