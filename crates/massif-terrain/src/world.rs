@@ -10,7 +10,7 @@ use crate::kernel::{Beyond, Env, Grid, Image, MapLayer, MapPlanes};
 use crate::migrate;
 use crate::model::Graph;
 use crate::space::{Rect, Space};
-use massif_core::graph::{self as v1, BiomeOut, BlockPalette, ColorField, Extent, Field, LayerOut, NO_WATER, Outputs};
+use massif_core::graph::{self as v1, BiomeOut, BlockPalette, ColorField, Extent, Field, LayerOut, Mask, NO_WATER, Outputs};
 use massif_core::world::Dimension;
 use massif_core::{BlockRect, Registry, Span, TILE_SIZE, TerrainId, TileStack, TilePos, World};
 use rayon::prelude::*;
@@ -670,8 +670,11 @@ impl Env for MapEnv {
     }
 }
 
-fn field(g: &Grid) -> Field {
-    Field { n: g.rect.w as usize, data: g.data[..g.rect.area()].to_vec() }
+/// The first plane of `g`, its samples taken rather than copied.
+fn field(mut g: Grid) -> Field {
+    g.data.truncate(g.rect.area());
+    g.data.shrink_to_fit();
+    Field { n: g.rect.w as usize, data: g.data }
 }
 
 fn colors(g: &Grid) -> ColorField {
@@ -850,22 +853,22 @@ pub fn outputs_in_metered(engine: &Engine, c: &Compiled, lod: i8, window: Rect, 
         made.get_mut("height").expect("read above").data = ground;
         held
     });
-    let grid = |name: &str| -> Result<Option<Grid>, EvalError> { Ok(made.get(name).cloned()) };
+    // Each taken once, not copied: at a sample a block, one is 100 MB of a
+    // map of 5,120 blocks.
+    let mut grid = |name: &str| made.remove(name);
     let mut out = Outputs::default();
-    let heights = grid("height")?;
-    if let Some(water) = grid("water")? {
+    if let Some(water) = grid("water") {
         // On the map's own ground when the graph makes none.
         out.water = Some(Arc::new(Field { n, data: held.unwrap_or(water.data) }));
     }
-    out.heights = heights.as_ref().map(|h| Arc::new(field(h)));
-    if let Some(t) = grid("terrain")? {
-        let mut ids: Vec<u16> = t.data.iter().map(|v| *v as u16).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        out.terrains = ids.into_iter().map(|id| (TerrainId(id), Arc::new(Field { n, data: t.data.iter().map(|v| (*v as u16 == id) as u8 as f32).collect() }))).collect();
+    out.heights = grid("height").map(|h| Arc::new(field(h)));
+    if let Some(t) = grid("terrain") {
+        let mut there = vec![false; 1 << 16];
+        t.data.iter().for_each(|v| there[*v as u16 as usize] = true);
+        out.terrains = (0..=u16::MAX).filter(|id| there[*id as usize]).map(|id| (TerrainId(id), Mask::of_id(&t.data[..n * n], n, id))).collect();
     }
     let palette = palette_of(c);
-    if let Some(a) = grid("albedo")? {
+    if let Some(a) = grid("albedo") {
         let cf = Arc::new(colors(&a));
         out.shown = Some(cf.clone());
         // The palette's blocks rather than the nearest to its colours.
@@ -874,17 +877,17 @@ pub fn outputs_in_metered(engine: &Engine, c: &Compiled, lod: i8, window: Rect, 
         }
     }
     for k in 1..=4u32 {
-        let (top, bottom) = (grid(&format!("level.{k}.top"))?, grid(&format!("level.{k}.bottom"))?);
+        let (top, bottom) = (grid(&format!("level.{k}.top")), grid(&format!("level.{k}.bottom")));
         if let (Some(top), Some(bottom)) = (top, bottom) {
-            let color = grid(&format!("level.{k}.color"))?.map(|g| (Arc::new(smoothed(&g)), palette));
-            out.layers.push(LayerOut { slot: k, name: LayerOut::level_name("Terrain graph", k), top: Arc::new(field(&top)), bottom: Arc::new(field(&bottom)), colors: color });
+            let color = grid(&format!("level.{k}.color")).map(|g| (Arc::new(smoothed(&g)), palette));
+            out.layers.push(LayerOut { slot: k, name: LayerOut::level_name("Terrain graph", k), top: Arc::new(field(top)), bottom: Arc::new(field(bottom)), colors: color });
         }
     }
-    if let (Some(h), Some(t), Some(m)) = (&out.heights, grid("temperature")?, grid("humidity")?) {
+    if let (Some(h), Some(t), Some(m)) = (&out.heights, grid("temperature"), grid("humidity")) {
         let paint = c.map_output().and_then(|o| c.nodes.get(o.node)).is_some_and(|n| n.params.flag("paint_biomes"));
         // In the world, as the heights beside it.
         let sea = if c.space.as_before || !c.space.has_sea() { c.space.sea_level } else { c.space.world_y(c.space.sea_level) };
-        out.biomes = Some(BiomeOut { height: h.clone(), temperature: Arc::new(field(&t)), humidity: Arc::new(field(&m)), sea, paint });
+        out.biomes = Some(BiomeOut { height: h.clone(), temperature: Arc::new(field(t)), humidity: Arc::new(field(m)), sea, paint });
     }
     Ok((extent, out))
 }

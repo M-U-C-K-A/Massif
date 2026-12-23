@@ -84,6 +84,30 @@ fn a_region_is_the_same_however_it_is_asked_for() {
     assert_eq!(first, again);
 }
 
+/// What a node made is let go once the last to read it is made: a graph of
+/// many nodes holds no more of the terrain at once than one of a few, and
+/// gives the same.
+#[test]
+fn a_long_graph_holds_a_few_nodes_tiles_at_once() {
+    let whole = |steps: usize, mb: usize| {
+        let mut g = hills();
+        let mut last = "mixed".to_owned();
+        for k in 0..steps {
+            let id = format!("step{k}");
+            g.nodes.insert(id.clone(), Node::new("adjust.levels").input("in", &last).with("in_low", 0).with("in_high", 300).with("out_high", 290 + k));
+            last = id;
+        }
+        g.nodes.insert("out".into(), Node::new("output.map").input("height", &last));
+        let c = compiled(&g, 1024, 512);
+        let e = Engine::new(Settings { cache_mb: mb });
+        let grid = e.whole(&c, c.output("height").unwrap(), 0, &never).unwrap();
+        (grid, e.counters.held.load(Ordering::Relaxed))
+    };
+    let ((_, short), (small, long), (large, _)) = (whole(0, 1), whole(12, 1), whole(12, 512));
+    assert_eq!(small.data, large.data, "whatever the cache keeps");
+    assert_eq!(long, short, "tiles held at once, twelve nodes more");
+}
+
 #[test]
 fn tiled_blur_matches_a_blur_of_the_whole() {
     let c = compiled(&hills(), 2048, 512);

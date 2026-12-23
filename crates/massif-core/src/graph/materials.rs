@@ -5,10 +5,9 @@
 //! turns into a terrain of the world made of that block
 //! ([`resolve_pending`]).
 
-use super::{Field, Outputs};
+use super::{Mask, Outputs};
 use crate::TerrainId;
 use crate::registry::{BiomeDef, Registry, Stratum, TerrainDef};
-use std::sync::Arc;
 
 /// Terrain ids from here up stand for the block of [`MATERIALS`] at
 /// `id - PENDING`, not yet a terrain of the world.
@@ -95,17 +94,14 @@ pub fn resolve_pending(outputs: &mut Outputs, mut make: impl FnMut(&'static Mate
     if !has_pending(outputs) {
         return;
     }
-    let mut merged: Vec<(TerrainId, Arc<Field>)> = Vec::with_capacity(outputs.terrains.len());
+    let mut merged: Vec<(TerrainId, Mask)> = Vec::with_capacity(outputs.terrains.len());
     for (t, mask) in std::mem::take(&mut outputs.terrains) {
         let id = match material(t.0) {
             Some(m) => make(m),
             None => t,
         };
         match merged.iter_mut().find(|(o, _)| *o == id) {
-            Some((_, have)) => {
-                let both: Vec<f32> = have.data.iter().zip(&mask.data).map(|(a, b)| a.max(*b)).collect();
-                *have = Arc::new(Field { n: have.n, data: both });
-            }
+            Some((_, have)) => *have = have.or(&mask),
             None => merged.push((id, mask)),
         }
     }
@@ -171,13 +167,13 @@ mod tests {
     #[test]
     fn pending_terrains_become_the_worlds_merged() {
         let (a, b) = (pending("minecraft:sand").unwrap(), pending("minecraft:red_sand").unwrap());
-        let mask = |v: &[f32]| Arc::new(Field { n: 2, data: v.to_vec() });
+        let mask = |v: &[f32]| Mask::of_id(v, 2, 1);
         let mut out = Outputs { terrains: vec![(TerrainId(4), mask(&[1.0, 0.0, 0.0, 0.0])), (TerrainId(a), mask(&[0.0, 1.0, 0.0, 0.0])), (TerrainId(b), mask(&[0.0, 0.0, 1.0, 1.0]))], ..Default::default() };
         // Sand is terrain 4 already; red sand a new one.
         resolve_pending(&mut out, |m| if m.block == "minecraft:sand" { TerrainId(4) } else { TerrainId(9) });
         assert_eq!(out.terrains.len(), 2);
         assert_eq!(out.terrains[0].0, TerrainId(4));
-        assert_eq!(out.terrains[0].1.data, vec![1.0, 1.0, 0.0, 0.0]);
+        assert_eq!([0, 1, 2, 3].map(|c| out.terrains[0].1.get(c)), [1.0, 1.0, 0.0, 0.0]);
         assert_eq!(out.terrains[1].0, TerrainId(9));
     }
 

@@ -120,11 +120,7 @@ pub fn cmd(mut args: Args) -> Res<()> {
             if report(&diags) > 0 {
                 return Err("the graph has errors".into());
             }
-            let gpu = if cpu { None } else { massif_terrain::gpu::Gpu::headless() };
-            let engine = match gpu {
-                Some(gpu) => Engine::with_gpu(gpu, Settings::default()),
-                None => Engine::new(Settings::default()),
-            };
+            let engine = engine(cpu, Settings::default()).for_one_run(ONCE);
             if let Some(node) = node {
                 return render_node(&engine, &c, &g, &node, pixels, &out);
             }
@@ -132,8 +128,10 @@ pub fn cmd(mut args: Args) -> Res<()> {
             let lod = c.space.lod_for(pixels.max(1));
             let started = Instant::now();
             let whole = c.space.whole(lod);
-            let grid = engine.region(&c, height, lod, whole, &never).map_err(|e| e.to_string())?;
-            let albedo = c.output("albedo").map(|src| engine.region(&c, src, lod, whole, &never)).transpose().map_err(|e| e.to_string())?;
+            // Together: what both are made from is made once.
+            let outputs: Vec<(usize, u8)> = [Some(height), c.output("albedo")].into_iter().flatten().collect();
+            let mut made = engine.regions(&c, &outputs, lod, whole, &never).map_err(|e| e.to_string())?.into_iter();
+            let (grid, albedo) = (made.next().expect("the height"), made.next());
             let (lo, hi) = grid.range();
             eprintln!("{}² samples at level {lod} on {} in {:.0} ms; heights {lo:.0} to {hi:.0}", grid.rect.w, engine.gpu_name().unwrap_or("the CPU"), started.elapsed().as_secs_f64() * 1000.0);
             let rgb = massif_terrain::preview::shade_with(&grid, c.space.sea_level, albedo.as_ref());
@@ -157,11 +155,7 @@ pub fn cmd(mut args: Args) -> Res<()> {
             if report(&diags) > 0 {
                 return Err("the graph has errors".into());
             }
-            let gpu = if cpu { None } else { massif_terrain::gpu::Gpu::headless() };
-            let engine = match gpu {
-                Some(gpu) => Engine::with_gpu(gpu, Settings { cache_mb }),
-                None => Engine::new(Settings { cache_mb }),
-            };
+            let engine = engine(cpu, Settings { cache_mb });
             let started = Instant::now();
             let n = c.space.samples(0);
             let windows = n.div_ceil(window);
@@ -196,6 +190,19 @@ pub fn cmd(mut args: Args) -> Res<()> {
         }
         "build" => build(args),
         other => Err(format!("unknown terrain command \"{other}\": schema, catalog, validate, patch, render, migrate or build")),
+    }
+}
+
+/// The tiles an engine that makes one thing once keeps, in bytes. With as
+/// many as an engine a person works with (2 GB), a map of 5,120 blocks kept
+/// every step of its graph in memory to the end.
+const ONCE: usize = 512 << 20;
+
+/// The engine of one command, on the graphics card unless `cpu`.
+fn engine(cpu: bool, settings: Settings) -> Engine {
+    match if cpu { None } else { massif_terrain::gpu::Gpu::headless() } {
+        Some(gpu) => Engine::with_gpu(gpu, settings),
+        None => Engine::new(settings),
     }
 }
 
@@ -288,14 +295,19 @@ fn build(mut args: Args) -> Res<()> {
     if report(&diags) > 0 {
         return Err("the graph has errors".into());
     }
-    let gpu = if cpu { None } else { massif_terrain::gpu::Gpu::headless() };
-    let engine = match gpu {
-        Some(gpu) => Engine::with_gpu(gpu, Settings::default()),
-        None => Engine::new(Settings::default()),
-    };
+    // What goes under the ground is made after the ground, tile by tile, from
+    // what the cache kept.
+    let under = ["caves", "cave_biomes", "volume.carve", "volume.add"].iter().any(|o| c.output(o).is_some());
+    let mut engine = engine(cpu, Settings::default());
+    if !under {
+        engine = engine.for_one_run(ONCE);
+    }
     let lod = c.space.lod_for(samples.max(1));
     let started = Instant::now();
     let (extent, mut outputs) = massif_terrain::world::outputs(&engine, &c, lod, &never).map_err(|e| e.to_string())?;
+    if !under {
+        engine.clear();
+    }
     // The palettes' blocks, terrains of the world.
     massif_core::graph::materials::resolve_pending(&mut outputs, |m| massif_core::graph::materials::material_terrain(&mut world.registry, m));
     eprintln!("{}² samples over {} blocks on {} in {:.1} s", extent.n, c.space.size, engine.gpu_name().unwrap_or("the CPU"), started.elapsed().as_secs_f64());
@@ -333,6 +345,8 @@ fn build(mut args: Args) -> Res<()> {
     if !outputs.layers.is_empty() {
         eprintln!("{} layers of rock are not written by the command line yet: Convert in the app writes them", outputs.layers.len());
     }
+    // Let go before the file is made.
+    drop((engine, outputs));
     world.meta.terrain_graph = Some(serde_json::to_value(&g).expect("graphs serialise"));
     massif_format::save(&world.snapshot(), &out).map_err(|e| e.to_string())?;
     Ok(())

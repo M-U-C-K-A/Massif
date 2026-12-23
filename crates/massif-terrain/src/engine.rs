@@ -131,6 +131,8 @@ pub struct Counters {
     pub gpu_tiles: AtomicU64,
     /// Tiles found in the cache.
     pub hits: AtomicU64,
+    /// The most tiles an evaluation held at once, beside the cache.
+    pub held: AtomicU64,
     /// Simulations run over the whole terrain (on the graphics card: `gpu_globals`).
     pub globals: AtomicU64,
     pub gpu_globals: AtomicU64,
@@ -252,6 +254,9 @@ struct Cache {
     tick: u64,
     bytes: usize,
     budget: usize,
+    /// What tiles alone take, and may take (as much as the rest: `None`).
+    tile_bytes: usize,
+    tile_budget: Option<usize>,
 }
 
 impl Cache {
@@ -268,16 +273,42 @@ impl Cache {
     fn put(&mut self, key: Key, entry: Entry) {
         self.tick += 1;
         self.bytes += entry.bytes();
+        if matches!(key, Key::Tile { .. }) {
+            self.tile_bytes += entry.bytes();
+        }
         if let Some((old, last)) = self.map.insert(key, (entry, self.tick)) {
-            self.bytes -= old.bytes();
+            self.freed(&key, &old);
             self.order.remove(&last);
         }
         self.order.insert(self.tick, key);
         self.trim();
     }
 
+    /// Counts `entry`, let go, out.
+    fn freed(&mut self, key: &Key, entry: &Entry) {
+        self.bytes -= entry.bytes();
+        if matches!(key, Key::Tile { .. }) {
+            self.tile_bytes -= entry.bytes();
+        }
+    }
+
     /// Lets entries go until the cache is within its budget.
     fn trim(&mut self) {
+        if let Some(most) = self.tile_budget
+            && self.tile_bytes > most
+        {
+            // An eighth more, not to look for the oldest at every tile.
+            let victims: Vec<(u64, Key)> = self.order.iter().filter(|(_, k)| matches!(k, Key::Tile { .. })).map(|(t, k)| (*t, *k)).collect();
+            for (tick, oldest) in victims {
+                if self.tile_bytes <= most - most / 8 {
+                    break;
+                }
+                self.order.remove(&tick);
+                if let Some((e, _)) = self.map.remove(&oldest) {
+                    self.freed(&oldest, &e);
+                }
+            }
+        }
         if self.bytes <= self.budget {
             return;
         }
@@ -294,14 +325,14 @@ impl Cache {
                 }
                 self.order.remove(&tick);
                 if let Some((e, _)) = self.map.remove(&oldest) {
-                    self.bytes -= e.bytes();
+                    self.freed(&oldest, &e);
                 }
             }
         }
         while self.bytes > self.budget {
             let Some((_, oldest)) = self.order.pop_first() else { break };
             if let Some((e, _)) = self.map.remove(&oldest) {
-                self.bytes -= e.bytes();
+                self.freed(&oldest, &e);
             }
         }
     }
@@ -362,8 +393,8 @@ impl Engine {
     /// Forgets everything computed.
     pub fn clear(&self) {
         let mut c = self.cache.lock().expect("lock");
-        let budget = c.budget;
-        *c = Cache { budget, ..Default::default() };
+        let (budget, tile_budget) = (c.budget, c.tile_budget);
+        *c = Cache { budget, tile_budget, ..Default::default() };
     }
 
     /// Sets the memory the cache may hold, in bytes, letting entries go at
@@ -374,6 +405,15 @@ impl Engine {
         c.budget = bytes;
         c.trim();
         was
+    }
+
+    /// An engine that makes one thing once: its cache keeps `bytes` of tiles
+    /// at most. What each node reads is held while it is made, and nobody
+    /// comes back for the rest; simulations and their windows, which its
+    /// tiles share, have the whole of the budget as before.
+    pub fn for_one_run(self, bytes: usize) -> Self {
+        self.cache.lock().expect("lock").tile_budget = Some(bytes);
+        self
     }
 
     /// The memory the cache may hold, in bytes.
@@ -488,7 +528,8 @@ impl Engine {
         for (&out, tiles) in outs.iter().zip(all) {
             self.to_cpu(&tiles.iter().map(|t| &**t).collect::<Vec<_>>());
             let mut grid = Grid::new(lod, rect, vec![0.0; rect.area() * c.kind(resolve(c, out)).planes()]);
-            for ((tx, tz), t) in keys.iter().zip(&tiles) {
+            // Each tile let go once copied.
+            for ((tx, tz), t) in keys.iter().zip(tiles) {
                 copy_into(&mut grid, Rect::tile(*tx, *tz), t.values().expect("tiles given back are on the CPU"));
             }
             grids.push(grid);
@@ -520,6 +561,10 @@ impl Engine {
         let mut need: Vec<BTreeSet<(i8, i32, i32)>> = vec![BTreeSet::new(); root + 1];
         let mut todo: Vec<Vec<(i8, i32, i32)>> = vec![Vec::new(); root + 1];
         let mut have: HashMap<At, Arc<TileData>> = HashMap::new();
+        // The last node to read each node's tiles: they are let go once it is
+        // made (the cache keeps what its budget lets it). Kept to the end, a
+        // map of 5,120 blocks made whole held every node's samples at once.
+        let mut last_read: Vec<usize> = vec![0; root + 1];
         for &(r, _) in &roots {
             need[r].extend(keys.iter().map(|&(x, z)| (lod, x, z)));
         }
@@ -541,6 +586,7 @@ impl Engine {
                 }
                 todo[n].push((l, x, z));
                 for f in feeds(c, n, l, x, z).into_iter().flatten() {
+                    last_read[f.src.0] = last_read[f.src.0].max(n);
                     for (tx, tz) in f.rect.tiles() {
                         need[f.src.0].insert((f.lod, tx, tz));
                     }
@@ -583,6 +629,17 @@ impl Engine {
             None => Vec::new(),
         };
 
+        // What is given back stays, whoever reads it.
+        for &(r, _) in &roots {
+            last_read[r] = usize::MAX;
+        }
+        let mut read_last: Vec<Vec<usize>> = vec![Vec::new(); root + 1];
+        for (n, &by) in last_read.iter().enumerate() {
+            if let Some(list) = read_last.get_mut(by) {
+                list.push(n);
+            }
+        }
+
         // Make: node after node.
         for (n, todo) in todo.iter().enumerate() {
             if todo.is_empty() {
@@ -622,6 +679,10 @@ impl Engine {
                     self.put(Key::Tile { hash, port: p as u8, lod: l, x, z }, Entry::Tile(t.clone()));
                     have.insert((n, p as u8, l, x, z), t);
                 }
+            }
+            self.counters.held.fetch_max(have.len() as u64, Ordering::Relaxed);
+            if !read_last[n].is_empty() {
+                have.retain(|at, _| !read_last[n].contains(&at.0));
             }
         }
         Ok(roots.iter().map(|&(r, port)| keys.iter().map(|&(x, z)| have[&(r, port, lod, x, z)].clone()).collect()).collect())
@@ -1399,6 +1460,23 @@ mod cache_tests {
         assert!(c.get(&Key::Whole { hash: 1, port: 0, lod: 2 }).is_some(), "the simulation stays");
         assert!(c.get(&Key::Window { hash: 2, port: 0, lod: 0, x: 0, z: 0 }).is_none(), "the oldest window went");
         assert!(c.get(&Key::Window { hash: 2, port: 0, lod: 0, x: 2, z: 0 }).is_some());
+    }
+
+    /// The tiles of an engine made for one run keep to their share, and
+    /// never push a simulation's windows out.
+    #[test]
+    fn tiles_of_one_run_keep_to_their_share() {
+        let e = Engine::new(Settings { cache_mb: 64 }).for_one_run(4 << 20);
+        let window = Key::Window { hash: 2, port: 0, lod: 0, x: 0, z: 0 };
+        e.put(window, Entry::Whole(Arc::new(Grid::filled(0, Rect::new(0, 0, 1024, 1024), 1.0))));
+        for x in 0..100 {
+            let made = (0..TILE * TILE).map(|k| (k + x) as f32).collect();
+            e.put(Key::Tile { hash: 1, port: 0, lod: 0, x: x as i32, z: 0 }, Entry::Tile(Arc::new(TileData::cpu(made))));
+        }
+        assert!(e.cache_bytes() <= (4 << 20) + (4 << 20), "{}", e.cache_bytes());
+        assert!(e.get(&window).is_some());
+        assert!(e.get(&Key::Tile { hash: 1, port: 0, lod: 0, x: 99, z: 0 }).is_some(), "the last one stays");
+        assert!(e.get(&Key::Tile { hash: 1, port: 0, lod: 0, x: 0, z: 0 }).is_none());
     }
 
     /// A budget set lower lets entries go at once; set back, it keeps what

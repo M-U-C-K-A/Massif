@@ -1581,3 +1581,23 @@ fn noise_paint_lays_its_blocks_in_order_under_later_outputs() {
     assert_eq!(masks.len(), 3);
     assert!((0..64 * 64).all(|c| masks.iter().map(|m| m.1.data[c]).sum::<f32>() == 1.0));
 }
+
+/// A mask of a bit a sample gives what one of floats gave, everywhere
+/// between its samples and merged with another.
+#[test]
+fn a_mask_of_bits_is_the_mask_of_floats() {
+    let n = 21;
+    let ids: Vec<f32> = (0..n * n).map(|c| ((c * 7 + c / n * 3) % 5) as f32).collect();
+    let floats = |id: u16| Field::new(n, ids.iter().map(|v| (*v as u16 == id) as u8 as f32).collect());
+    let (soft, hard) = (floats(2), Mask::of_id(&ids, n, 2));
+    assert!(matches!(&hard, Mask::Hard { bits, .. } if bits.len() * 8 <= n * n / 8 + 8));
+    let both = hard.or(&Mask::of_id(&ids, n, 4));
+    for c in 0..n * n {
+        assert_eq!(hard.get(c), soft.data[c]);
+        assert_eq!(both.get(c), soft.data[c].max(floats(4).data[c]));
+    }
+    for k in 0..4000 {
+        let (u, v) = ((k % 67) as f32 * 0.37 - 1.5, (k / 67) as f32 * 0.41 - 1.0);
+        assert_eq!(hard.sample(u, v).to_bits(), soft.sample(u, v).to_bits(), "{u} {v}");
+    }
+}

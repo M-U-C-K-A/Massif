@@ -1765,13 +1765,7 @@ impl Field {
     /// Bilinear sample at fractional grid coordinates.
     #[inline]
     pub fn sample(&self, u: f32, v: f32) -> f32 {
-        let max = (self.n - 1) as f32;
-        let (u, v) = (u.clamp(0.0, max), v.clamp(0.0, max));
-        let (i, j) = (u.floor() as usize, v.floor() as usize);
-        let (fu, fv) = (u - i as f32, v - j as f32);
-        let a = self.at(i, j) + (self.at(i + 1, j) - self.at(i, j)) * fu;
-        let b = self.at(i, j + 1) + (self.at(i + 1, j + 1) - self.at(i, j + 1)) * fu;
-        a + (b - a) * fv
+        bilinear(self.n, u, v, |i, j| self.at(i, j))
     }
 
     pub fn range(&self) -> (f32, f32) {
@@ -1779,6 +1773,77 @@ impl Field {
             .iter()
             .fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)))
     }
+}
+
+/// Where a terrain lies, from 0 to 1 over the map.
+#[derive(Debug, Clone)]
+pub enum Mask {
+    /// In shades: its edges are dithered.
+    Soft(Arc<Field>),
+    /// There or not, a bit a sample: a terrain output gives one mask a
+    /// block, and a map of 5,120 blocks a side would take 100 MB of floats
+    /// for each.
+    Hard { n: usize, bits: Arc<Vec<u64>> },
+}
+
+impl From<Arc<Field>> for Mask {
+    fn from(f: Arc<Field>) -> Self {
+        Mask::Soft(f)
+    }
+}
+
+impl Mask {
+    /// Where `ids`, `n` samples a side, are `id`.
+    pub fn of_id(ids: &[f32], n: usize, id: u16) -> Self {
+        debug_assert_eq!(ids.len(), n * n);
+        Mask::Hard { n, bits: Arc::new(ids.par_chunks(64).map(|c| c.iter().enumerate().fold(0, |bits, (k, v)| bits | ((*v as u16 == id) as u64) << k)).collect()) }
+    }
+
+    /// Samples per side.
+    pub fn n(&self) -> usize {
+        match self {
+            Mask::Soft(f) => f.n,
+            Mask::Hard { n, .. } => *n,
+        }
+    }
+
+    /// The sample `c`, row by row.
+    #[inline]
+    pub fn get(&self, c: usize) -> f32 {
+        match self {
+            Mask::Soft(f) => f.data[c],
+            Mask::Hard { bits, .. } => (bits[c / 64] >> (c % 64) & 1) as f32,
+        }
+    }
+
+    /// Bilinear sample at fractional grid coordinates.
+    #[inline]
+    pub fn sample(&self, u: f32, v: f32) -> f32 {
+        match self {
+            Mask::Soft(f) => f.sample(u, v),
+            Mask::Hard { n, .. } => bilinear(*n, u, v, |i, j| self.get(j.min(n - 1) * n + i.min(n - 1))),
+        }
+    }
+
+    /// The higher of both at each sample.
+    pub fn or(&self, other: &Mask) -> Mask {
+        match (self, other) {
+            (Mask::Hard { n, bits: a }, Mask::Hard { n: m, bits: b }) if n == m => Mask::Hard { n: *n, bits: Arc::new(a.iter().zip(&**b).map(|(a, b)| a | b).collect()) },
+            _ => Mask::Soft(Arc::new(Field { n: self.n(), data: (0..self.n().pow(2)).map(|c| self.get(c).max(other.get(c))).collect() })),
+        }
+    }
+}
+
+/// Between the four samples of `at` around `(u, v)`, on a grid `n` a side.
+#[inline]
+fn bilinear(n: usize, u: f32, v: f32, at: impl Fn(usize, usize) -> f32) -> f32 {
+    let max = (n - 1) as f32;
+    let (u, v) = (u.clamp(0.0, max), v.clamp(0.0, max));
+    let (i, j) = (u.floor() as usize, v.floor() as usize);
+    let (fu, fv) = (u - i as f32, v - j as f32);
+    let a = at(i, j) + (at(i + 1, j) - at(i, j)) * fu;
+    let b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fu;
+    a + (b - a) * fv
 }
 
 /// A square grid of colours over the map, kept as sRGB bytes — what colour
@@ -1996,7 +2061,7 @@ pub fn run_node(kind: &NodeKind, extent: &Extent, inputs: &[Option<Value>], canc
 pub struct Outputs {
     pub heights: Option<Arc<Field>>,
     /// Masks of the terrain outputs, in the graph's order (later ones win).
-    pub terrains: Vec<(TerrainId, Arc<Field>)>,
+    pub terrains: Vec<(TerrainId, Mask)>,
     /// The colour of the ground, to turn into blocks of a palette.
     pub colors: Option<(Arc<ColorField>, BlockPalette)>,
     /// Rock over the ground, each a level of the map.
@@ -2090,13 +2155,13 @@ impl BiomeOut {
 /// colour output's (`base`; without one, clay lighter with height), with
 /// each terrain output's colour (`colors`, by terrain) laid over it where
 /// its mask is high, later ones over earlier ones.
-pub fn painted_colors(heights: &Field, base: Option<&ColorField>, terrains: &[(TerrainId, Arc<Field>)], colors: &[[u8; 3]]) -> Option<ColorField> {
+pub fn painted_colors(heights: &Field, base: Option<&ColorField>, terrains: &[(TerrainId, Mask)], colors: &[[u8; 3]]) -> Option<ColorField> {
     let n = heights.n;
     let base = base.filter(|b| b.n == n);
-    let masks: Vec<(&Field, [f32; 3])> = terrains
+    let masks: Vec<(&Mask, [f32; 3])> = terrains
         .iter()
-        .filter(|(_, m)| m.n == n)
-        .map(|(t, m)| (&**m, colors.get(t.0 as usize).copied().unwrap_or([128; 3]).map(color::decode)))
+        .filter(|(_, m)| m.n() == n)
+        .map(|(t, m)| (m, colors.get(t.0 as usize).copied().unwrap_or([128; 3]).map(color::decode)))
         .collect();
     if base.is_none() && masks.is_empty() {
         return None;
@@ -2111,7 +2176,7 @@ pub fn painted_colors(heights: &Field, base: Option<&ColorField>, terrains: &[(T
             None => lerp(clay_lo, clay_hi, ((heights.data[c] - lo) / span).clamp(0.0, 1.0)),
         };
         for (mask, tc) in &masks {
-            col = lerp(col, *tc, mask.data[c].clamp(0.0, 1.0));
+            col = lerp(col, *tc, mask.get(c).clamp(0.0, 1.0));
         }
         col
     }))
@@ -2345,7 +2410,7 @@ impl Graph {
             let needed = |k: usize| value(k).ok_or(GraphError::Cancelled);
             match n.kind {
                 NodeKind::HeightOutput => result.heights = Some(needed(0)?.as_field()),
-                NodeKind::TerrainOutput { terrain } => result.terrains.push((TerrainId(terrain), needed(0)?.as_field())),
+                NodeKind::TerrainOutput { terrain } => result.terrains.push((TerrainId(terrain), needed(0)?.as_field().into())),
                 NodeKind::NoisePaint { ref pattern, ref terrains } => {
                     if let Some(paint) = NoisePaintOut::new(pattern, terrains, result.terrains.len(), value(0).map(|m| m.as_field())) {
                         result.noise_paints.push(paint);
