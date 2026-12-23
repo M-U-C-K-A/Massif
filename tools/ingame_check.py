@@ -65,6 +65,13 @@ def class_names(minecraft: Path, version: str) -> list[str]:
     return [names["net/minecraft/" + n] for n in INTERMEDIARY]
 
 
+def unpack_server(jar: Path, into: Path) -> list[str]:
+    """The jars Mojang's server.jar holds: its libraries and the game."""
+    with zipfile.ZipFile(jar) as z:
+        names = [n for n in z.namelist() if n.endswith(".jar") and n.startswith(("META-INF/libraries/", "META-INF/versions/"))]
+        return [z.extract(n, into) for n in names]
+
+
 def main() -> int:
     sys.stdout.reconfigure(line_buffering=True)
     # (Told to stop, the server is stopped too.)
@@ -73,6 +80,7 @@ def main() -> int:
     ap.add_argument("--export", required=True, type=Path, help="the exported world; it is not written to")
     ap.add_argument("--version", required=True)
     ap.add_argument("--minecraft", type=Path, default=Path.home() / "Library/Application Support/minecraft")
+    ap.add_argument("--server", type=Path, help="Mojang's server.jar of the version, for one that is not installed")
     ap.add_argument("--java")
     ap.add_argument("--javac", default="javac")
     ap.add_argument("--memory", default="1536M", help="the server's heap")
@@ -99,7 +107,7 @@ def main() -> int:
         "enable-rcon=false\nenable-query=false\nview-distance=4\nsimulation-distance=4\nmax-tick-time=-1\npause-when-empty-seconds=-1\n"
     )
     java = args.java or find_java(args.minecraft, args.version)
-    cp = os.pathsep.join([str(classes), *classpath(args.minecraft, args.version)])
+    cp = os.pathsep.join([str(classes), *(unpack_server(args.server, work / "server") if args.server else classpath(args.minecraft, args.version))])
     cmd = [java, f"-Xmx{args.memory}", "-XX:+UseSerialGC", "--add-opens", "java.base/java.lang=ALL-UNNAMED", "-cp", cp, "massif.check.StateCheck", ",".join(class_names(args.minecraft, args.version)), str(region.resolve()), str(control), "--", "--nogui", "--universe", str(work), "--world", "world"]
     server = subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     print(args.version, "started, process", server.pid)

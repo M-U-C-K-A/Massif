@@ -33,9 +33,31 @@ fn as_fastanvil_reads(data: &[u8]) -> Vec<u8> {
     if !matches!(chunk.get("DataVersion"), Some(Value::Int(v)) if *v >= 5006) {
         return data.to_vec();
     }
+    if let Some(status) = chunk.remove("status") {
+        chunk.insert("Status".into(), status);
+    }
     if let Some(Value::List(sections)) = chunk.get_mut("sections") {
         for section in sections {
             let Value::Compound(section) = section else { continue };
+            // 26.4's biome of each block, by cells as before.
+            if let Some(Value::Compound(biomes)) = section.get_mut("biomes") {
+                let n = match biomes.get("palette") {
+                    Some(Value::List(p)) => p.len(),
+                    _ => 0,
+                };
+                if let Some(Value::LongArray(data)) = biomes.get_mut("data")
+                    && data.len() >= 64
+                {
+                    let bits = (usize::BITS - (n - 1).leading_zeros()) as usize;
+                    let (per, mask) = (64 / bits, (1u64 << bits) - 1);
+                    let mut cells = vec![0i64; 64usize.div_ceil(per)];
+                    for c in 0..64 {
+                        let i = ((c >> 4) * 4 * 16 + (c >> 2 & 3) * 4) * 16 + (c & 3) * 4;
+                        cells[c / per] |= ((data[i / per] as u64 >> (i % per * bits) & mask) << (c % per * bits)) as i64;
+                    }
+                    *data = fastnbt::LongArray::new(cells);
+                }
+            }
             let Some(Value::Compound(states)) = section.get_mut("block_states") else { continue };
             let Some(Value::List(palette)) = states.get_mut("palette") else { continue };
             for entry in palette {

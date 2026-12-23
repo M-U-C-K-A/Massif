@@ -139,7 +139,7 @@ static TOOLS: &[Tool] = &[
         &[
             WORLD,
             pos("folder", Str, "The Minecraft world folder to write."),
-            opt("version", Str, "--version", "Minecraft version, 1.7.10 to 26.3 (default 1.18.2, which later versions open)."),
+            opt("version", Str, "--version", "Minecraft version, 1.7.10 to 26.4 (default 1.18.2, which later versions open)."),
             opt("void", Bool, "--void", "Nothing generates around the map (default: vanilla terrain)."),
             opt("survival", Bool, "--survival", "Survival mode."),
             opt("no_ores", Bool, "--no-ores", "Lay no ores."),

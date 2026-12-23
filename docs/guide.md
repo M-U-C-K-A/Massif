@@ -3666,7 +3666,7 @@ Over a world that exists, a line says what is replaced: how many region files, t
 #### General
 
 - **Where to save it**: the **Saves folder** (the folder of your last export, else your Minecraft saves, found by itself; **Instances** lists those of your launchers and sets the version too; **Choose the folder** for another) and the **Name** of the world in Minecraft, made from **Settings ▸ Export ▸ World names** (the map's name by default) and free in that folder (`-2`, `-3` after it otherwise). Over a world that exists, **Replace its region files** writes the new one whole beside it first (the disk needs room for both), so that an export cancelled or failed leaves the old world as it was.
-- **Minecraft**: the version to write for, from 1.7.10 to 26.3 and every newer game installed (the installed ones are marked). It opens on the version of your last export. When the folder chosen is in an instance (Prism Launcher, MultiMC, CurseForge, the Modrinth app or Minecraft's own launcher), the version that instance plays is proposed, else that of the world last saved there, with a line saying why (a 1.12 instance: 1.12.2); you can still pick another. A line says what that version's chunks hold (Y −64 to 320 for today's chunks, 0 to 255 before 1.18). With mods on the map, a note says when the version does not suit them, with a button to export for theirs.
+- **Minecraft**: the version to write for, from 1.7.10 to 26.4 and every newer game installed (the installed ones are marked). It opens on the version of your last export. When the folder chosen is in an instance (Prism Launcher, MultiMC, CurseForge, the Modrinth app or Minecraft's own launcher), the version that instance plays is proposed, else that of the world last saved there, with a line saying why (a 1.12 instance: 1.12.2); you can still pick another. A line says what that version's chunks hold (Y −64 to 320 for today's chunks, 0 to 255 before 1.18). With mods on the map, a note says when the version does not suit them, with a button to export for theirs.
 - **Game**: **Allow cheats**, **Structures beyond the map** (Minecraft generates villages, strongholds and the like in the land it makes around the map), and **Only the selection** when there is one (only the tiles of 128 × 128 blocks it reaches are written).
 - **World border**: its **Centre** and **Size**, and **Fit the map** to centre it on the map, just large enough.
 - **Data packs**: zips or folders copied into the world and enabled (**Add data packs**, **Add a data pack folder**, **Remove**).
@@ -3720,9 +3720,9 @@ they reach, as merging maps region by region wants them. Either way the
 dialog lists the region files it will write (`r.0.-1.mca`…), and the test
 world has those files and no others.
 
-The versions offered go from 1.7.10 to 26.3, and every newer game
+The versions offered go from 1.7.10 to 26.4, and every newer game
 installed on the computer. From 1.18.2 on (1.19, 1.20, 1.21 up to 1.21.11,
-26.1, 26.2, 26.3), the chunks are written as that version writes them
+26.1, 26.2, 26.3, 26.4), the chunks are written as that version writes them
 itself, with its own data version: the game opens them as they are,
 without converting them first, so the first load is quicker and nothing is
 lost in a conversion. A block or a biome the version does not have yet

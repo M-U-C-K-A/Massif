@@ -55,7 +55,7 @@ a resource pack.
 
 > [!TIP]
 > Use **Test export…** to try a single valley in Minecraft before exporting the whole map.
-> Massif offers [Java Edition export targets from 1.7.10 to 26.3](docs/guide.md#versions-of-the-game).
+> Massif offers [Java Edition export targets from 1.7.10 to 26.4](docs/guide.md#versions-of-the-game).
 > For versions before 1.18, the export keeps only blocks between Y 0 and 255.
 
 ### Start from existing work

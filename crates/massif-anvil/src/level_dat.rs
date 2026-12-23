@@ -743,7 +743,7 @@ mod digests {
     /// version writes itself, as its data fixers make them of 1.18.2's.
     #[test]
     fn each_version_gets_its_own_level_dat() {
-        for name in ["1.19.2", "1.19.4", "1.20", "1.20.1", "1.20.4", "1.21.5", "1.21.8", "1.21.9", "1.21.10", "1.21.11", "26.1", "26.1.2", "26.2", "26.3"] {
+        for name in ["1.19.2", "1.19.4", "1.20", "1.20.1", "1.20.4", "1.21.5", "1.21.8", "1.21.9", "1.21.10", "1.21.11", "26.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1"] {
             let target = crate::Target::release(name).unwrap();
             let dv = target.data_version;
             let files = files(name, Surroundings::Vanilla);

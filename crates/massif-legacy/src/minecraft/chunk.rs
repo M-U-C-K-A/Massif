@@ -34,6 +34,8 @@ impl Blocks {
 pub enum Biomes {
     None,
     /// 4×4×4 cells per section (by section y): `(y * 4 + z) * 4 + x`.
+    /// From 26.4 the game keeps one a block; each cell then has that of
+    /// its middle.
     Cells(Vec<(i32, [u16; 64])>),
     /// One per column, before 1.15: `z * 16 + x`.
     Columns(Box<[u16; 256]>),
@@ -86,8 +88,6 @@ enum StateEntry {
         props: Option<BTreeMap<String, Value>>,
     },
     Short(String),
-}
-
     /// A block without properties in a palette that holds some with: since
     /// 1.21.5 a list of mixed tags wraps each one that is not a compound in
     /// a compound, under an empty name.
@@ -95,6 +95,8 @@ enum StateEntry {
         #[serde(rename = "")]
         name: String,
     },
+}
+
 impl StateEntry {
     fn state(&self) -> String {
         match self {
@@ -180,7 +182,8 @@ struct Root {
     x: Option<i32>,
     #[serde(rename = "zPos", default)]
     z: Option<i32>,
-    #[serde(rename = "Status", default)]
+    // (`status` from 26.4.)
+    #[serde(rename = "Status", alias = "status", default)]
     status: Option<String>,
     #[serde(default)]
     sections: Option<Vec<ModernSection>>,
@@ -190,9 +193,11 @@ struct Root {
 
 /// Whether a chunk of this status holds its land, its surface and what
 /// grows on it (from `features` on); an unknown status counts as done.
+/// (26.3 made `noise`, `surface` and `carvers` one, `terrain`; 26.4 has
+/// `noise_biomes` before `biomes`.)
 pub fn finished(status: &str) -> bool {
     let s = status.strip_prefix("minecraft:").unwrap_or(status);
-    !matches!(s, "empty" | "structure_starts" | "structure_references" | "biomes" | "noise" | "surface" | "carvers" | "liquid_carvers" | "carved" | "base")
+    !matches!(s, "empty" | "structure_starts" | "structure_references" | "noise_biomes" | "biomes" | "terrain" | "noise" | "surface" | "carvers" | "liquid_carvers" | "carved" | "base")
 }
 
 /// What went wrong reading a chunk.
@@ -413,8 +418,15 @@ pub fn decode(nbt: &[u8], legacy: &dyn Fn(u16, u8) -> Option<String>, biome_name
             if p.len() > 1
                 && let Some(data) = &b.data
             {
+                let bits = bits_for(p.len(), 1);
                 let mut raw = [0u16; 64];
-                unpack(data, bits_for(p.len(), 1), 64, &mut raw);
+                if data.len() >= 4096usize.div_ceil(64 / bits) {
+                    let mut fine = Box::new([0u16; 4096]);
+                    unpack(data, bits, 4096, &mut fine[..]);
+                    raw = std::array::from_fn(|i| fine[(((i / 16 * 4 + 2) * 16) + i / 4 % 4 * 4 + 2) * 16 + i % 4 * 4 + 2]);
+                } else {
+                    unpack(data, bits, 64, &mut raw);
+                }
                 for (v, r) in c.iter_mut().zip(raw) {
                     *v = p.get(r as usize).copied().unwrap_or(p[0]);
                 }
@@ -431,6 +443,18 @@ pub fn decode(nbt: &[u8], legacy: &dyn Fn(u16, u8) -> Option<String>, biome_name
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chunks at the edge of a world of 26.3 or 26.4, their land not
+    /// done: left out, whichever name the status goes by.
+    #[test]
+    fn unfinished_chunks_of_every_version_are_left_out() {
+        use fastnbt::Value;
+        for (key, status, done) in [("Status", "carvers", false), ("Status", "terrain", false), ("status", "noise_biomes", false), ("status", "terrain", false), ("status", "features", true), ("status", "full", true)] {
+            let root = Value::Compound([("DataVersion", Value::Int(5136)), ("xPos", Value::Int(0)), ("zPos", Value::Int(0)), (key, Value::String(format!("minecraft:{status}")))].map(|(k, v)| (k.to_string(), v)).into());
+            let got = decode(&fastnbt::to_bytes(&root).unwrap(), &|_, _| None, &|n| n.to_string());
+            assert_eq!(!matches!(got, Err(ChunkError::Unfinished)), done, "{key} {status}");
+        }
+    }
 
     /// A chunk whose tags nest without end is a damaged chunk.
     #[test]
@@ -467,7 +491,6 @@ mod tests {
         unpack(&longs, 5, 4096, &mut out);
         assert_eq!(&out[..], &values[..]);
     }
-}
 
     /// A palette of 26.3 with blocks with and without properties: those
     /// without come wrapped, `{"": "minecraft:stone"}`, and were read as
@@ -489,3 +512,4 @@ mod tests {
         let blocks = d.section(0).unwrap();
         assert_eq!((blocks.get(0), blocks.get(1)), (1, 0));
     }
+}

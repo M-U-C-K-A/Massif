@@ -5,7 +5,7 @@
 //!
 //! - 1.18 and later: 16³ sections holding a block-state palette with
 //!   bit-packed indices (Y, Z, X order, entries never straddle a `long`)
-//!   and a 4³ biome palette;
+//!   and a biome palette, of 4³ cells (of blocks from 26.4);
 //! - 1.14 to 1.17: the same palettes under a `Level` compound, biomes as
 //!   numbers, the world 256 blocks high;
 //! - up to 1.12: numbered blocks, with the light of the sky worked out.
@@ -2406,7 +2406,7 @@ fn fill_chunk(
     w.int("xPos", bx0 >> 4);
     w.int("yPos", min_y >> 4);
     w.int("zPos", bz0 >> 4);
-    w.string("Status", ctx.target.full_status());
+    w.string(ctx.target.status_key(), ctx.target.full_status());
     w.long("LastUpdate", 0);
     w.long("InhabitedTime", 0);
     w.bool("isLightOn", false);
@@ -2486,7 +2486,13 @@ fn fill_chunk(
         }
         if biome_palette.len() > 1 {
             let bits = bits_for(biome_palette.len());
-            pack(&biome_ids, |i| i as u64, bits, packed);
+            if ctx.target.biome_per_block() {
+                // Each block with the biome of its cell.
+                let fine: [u16; SECTION_VOLUME] = std::array::from_fn(|i| biome_ids[(i >> 10 << 4) | (i >> 6 & 3) << 2 | (i >> 2 & 3)]);
+                pack(&fine, |i| i as u64, bits, packed);
+            } else {
+                pack(&biome_ids, |i| i as u64, bits, packed);
+            }
             w.long_array("data", packed);
         }
         w.end();

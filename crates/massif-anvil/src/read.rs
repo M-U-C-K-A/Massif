@@ -32,7 +32,7 @@ struct Chunk {
     x: i32,
     #[serde(rename = "zPos")]
     z: i32,
-    #[serde(rename = "Status")]
+    #[serde(rename = "Status", alias = "status")]
     status: String,
     #[serde(rename = "yPos", default)]
     y_pos: Option<i32>,
@@ -68,13 +68,13 @@ fn heightmap(longs: &[i64], bits: usize) -> [i16; 256] {
     std::array::from_fn(|i| longs.get(i / per).map_or(0, |l| ((*l as u64 >> ((i % per) * bits)) & mask) as i16))
 }
 
-/// The biome of a section at quarter `(qx, qy, qz)`, as an index into its
-/// palette.
-fn section_biome(b: &Biomes, qx: usize, qy: usize, qz: usize) -> usize {
+/// The biome of the block `(x, y, z)` of a section, as an index into its
+/// palette: one for each cell of 4 × 4 × 4, for each block from 26.4.
+fn section_biome(b: &Biomes, x: usize, y: usize, z: usize) -> usize {
     let Some(data) = &b.data else { return 0 };
     let bits = (usize::BITS - (b.palette.len() - 1).leading_zeros()).max(1) as usize;
     let per = 64 / bits;
-    let i = (qy * 4 + qz) * 4 + qx;
+    let i = if data.len() >= 4096usize.div_ceil(per) { (y * 16 + z) * 16 + x } else { (y / 4 * 4 + z / 4) * 4 + x / 4 };
     data.get(i / per).map_or(0, |l| ((*l as u64 >> ((i % per) * bits)) & ((1u64 << bits) - 1)) as usize)
 }
 
@@ -98,7 +98,7 @@ pub fn chunk_surface(nbt: &[u8], min_y: i32) -> Option<ChunkSurface> {
         let y = ground[i] as i32;
         let Some(section) = sections.get(&(y.div_euclid(16) as i8)).or_else(|| sections.get(&((y - 1).div_euclid(16) as i8))) else { return 0 };
         let Some(b) = &section.biomes else { return 0 };
-        let k = section_biome(b, x / 4, (y.rem_euclid(16) / 4) as usize, z / 4);
+        let k = section_biome(b, x, y.rem_euclid(16) as usize, z);
         *index.entry((section.y, k)).or_insert_with(|| {
             let name = b.palette.get(k).map_or("plains", |n| n.strip_prefix("minecraft:").unwrap_or(n)).to_owned();
             names.iter().position(|n| *n == name).unwrap_or_else(|| {
@@ -142,6 +142,21 @@ pub fn world_surfaces(world: &Path) -> io::Result<Vec<ChunkSurface>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A section's biomes by cells of four blocks, and by blocks as 26.4
+    /// keeps them.
+    #[test]
+    fn biomes_read_by_cells_and_by_blocks() {
+        let b = |longs: usize, at: usize| {
+            let mut data = vec![0i64; longs];
+            data[at / 64] |= 1 << (at % 64);
+            Biomes { palette: vec!["minecraft:plains".into(), "minecraft:ice_caves".into()], data: Some(fastnbt::LongArray::new(data)) }
+        };
+        let cells = b(1, (4 + 2) * 4 + 3);
+        assert_eq!([section_biome(&cells, 12, 4, 8), section_biome(&cells, 15, 7, 11), section_biome(&cells, 11, 4, 8)], [1, 1, 0]);
+        let blocks = b(64, (5 * 16 + 9) * 16 + 14);
+        assert_eq!([section_biome(&blocks, 14, 5, 9), section_biome(&blocks, 13, 5, 9), section_biome(&blocks, 14, 4, 9)], [1, 0, 0]);
+    }
 
     /// The rough land `massif_core::vanilla` works out against the land a
     /// server made for that seed: `MASSIF_VANILLA_WORLD` (a world folder),

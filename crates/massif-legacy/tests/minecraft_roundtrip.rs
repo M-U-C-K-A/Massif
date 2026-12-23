@@ -129,7 +129,7 @@ fn round_trip_keeps_everything_on_1_21() {
 
 #[test]
 fn round_trip_of_every_era() {
-    for target in ["26.3", "1.18.2", "1.16.5", "1.14.4"] {
+    for target in ["26.4", "26.3", "1.18.2", "1.16.5", "1.14.4"] {
         assert_eq!(round_trip(target, Above::Keep).2, 0, "{target}: what stands on the ground the same");
     }
     // Before 1.13 the export writes blocks by number without their states:

@@ -106,8 +106,8 @@ fn region_dir(dir: &Path) -> PathBuf {
 }
 
 /// A chunk as fastanvil reads it: the block states of 26.3 (`id` and
-/// `properties`) under the names they had before (`Name` and `Properties`),
-/// which fastanvil knows.
+/// `properties`) and the status of 26.4 (`status`) under the names they had
+/// before (`Name`, `Properties` and `Status`), which fastanvil knows.
 fn as_fastanvil_reads(data: &[u8]) -> Vec<u8> {
     use fastnbt::Value;
     let mut root: Value = fastnbt::from_bytes(data).unwrap();
@@ -115,9 +115,31 @@ fn as_fastanvil_reads(data: &[u8]) -> Vec<u8> {
     if !matches!(chunk.get("DataVersion"), Some(Value::Int(v)) if *v >= 5006) {
         return data.to_vec();
     }
+    if let Some(status) = chunk.remove("status") {
+        chunk.insert("Status".into(), status);
+    }
     if let Some(Value::List(sections)) = chunk.get_mut("sections") {
         for section in sections {
             let Value::Compound(section) = section else { continue };
+            // 26.4's biome of each block, by cells as before.
+            if let Some(Value::Compound(biomes)) = section.get_mut("biomes") {
+                let n = match biomes.get("palette") {
+                    Some(Value::List(p)) => p.len(),
+                    _ => 0,
+                };
+                if let Some(Value::LongArray(data)) = biomes.get_mut("data")
+                    && data.len() >= 64
+                {
+                    let bits = (usize::BITS - (n - 1).leading_zeros()) as usize;
+                    let (per, mask) = (64 / bits, (1u64 << bits) - 1);
+                    let mut cells = vec![0i64; 64usize.div_ceil(per)];
+                    for c in 0..64 {
+                        let i = ((c >> 4) * 4 * 16 + (c >> 2 & 3) * 4) * 16 + (c & 3) * 4;
+                        cells[c / per] |= ((data[i / per] as u64 >> (i % per * bits) & mask) << (c % per * bits)) as i64;
+                    }
+                    *data = fastnbt::LongArray::new(cells);
+                }
+            }
             let Some(Value::Compound(states)) = section.get_mut("block_states") else { continue };
             let Some(Value::List(palette)) = states.get_mut("palette") else { continue };
             for entry in palette {
@@ -556,7 +578,7 @@ fn ores_keep_to_their_biomes() {
 fn every_era_gets_its_own_chunks() {
     let mut world = build_world();
     let snapshot = world.snapshot();
-    for name in ["26.3", "1.21.4", "1.19.2", "1.17.1", "1.16.5", "1.15.2", "1.14.4", "1.12.2", "1.8.9"] {
+    for name in ["26.4", "26.3", "1.21.4", "1.19.2", "1.17.1", "1.16.5", "1.15.2", "1.14.4", "1.12.2", "1.8.9"] {
         let target = Target::release(name).unwrap();
         let dir = temp_dir(&format!("era-{name}"));
         let options = ExportOptions {
@@ -1593,7 +1615,8 @@ fn the_height_pack_has_each_versions_overworld() {
         ("1.21.11", &["attributes", "timelines"][..], &["has_ender_dragon_fight", "effects", "ultrawarm"][..]),
         ("26.1", &["attributes", "has_ender_dragon_fight", "default_clock"][..], &["effects"][..]),
         ("26.2", &["has_ender_dragon_fight"][..], &[][..]),
-        ("26.3", &["has_ender_dragon_fight", "minecraft:gameplay/straw_bed_rule"][..], &[][..]),
+        ("26.3", &["has_ender_dragon_fight", "minecraft:gameplay/straw_bed_rule"][..], &["minecraft:visual/has_sky_occluder"][..]),
+        ("26.4", &["minecraft:gameplay/straw_bed_rule", "minecraft:visual/has_sky_occluder"][..], &[][..]),
     ] {
         let json = overworld_type(&Target::release(name).unwrap(), -128, 1152);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{name}: {e}\n{json}"));
@@ -2145,11 +2168,23 @@ fn save_points_leave_the_export_unchanged() {
     std::fs::remove_dir_all(&plain).unwrap();
 }
 
+/// The blocks 26.4 brought, but for icicles and ice crystals, which need
+/// something to hang from.
+#[rustfmt::skip]
+const NEW_IN_26_4: [&str; 23] = [
+    "brittle_ice[age=0]", "calcite_pillar[axis=x]", "calcite_slab[type=top,waterlogged=false]", "calcite_stairs[facing=east,half=top,shape=straight,waterlogged=false]", "calcite_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]",
+    "chiseled_packed_ice", "chiseled_soulshale", "packed_ice_bricks", "packed_ice_brick_slab[type=top,waterlogged=false]", "packed_ice_brick_stairs[facing=east,half=top,shape=straight,waterlogged=false]", "packed_ice_brick_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]",
+    "polished_calcite", "polished_calcite_slab[type=top,waterlogged=false]", "polished_calcite_stairs[facing=east,half=top,shape=straight,waterlogged=false]", "polished_calcite_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]",
+    "polished_calcite_bricks", "polished_calcite_brick_slab[type=top,waterlogged=false]", "polished_calcite_brick_stairs[facing=east,half=top,shape=straight,waterlogged=false]", "polished_calcite_brick_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]",
+    "snow_bricks", "snow_brick_slab[type=top,waterlogged=false]", "snow_brick_stairs[facing=east,half=top,shape=straight,waterlogged=false]", "snow_brick_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]",
+];
+
 /// A map of things later versions added or renamed: ground of mud (1.19),
 /// tuff bricks (1.21), pale moss (1.21.4) and sulfur (26.2); plants under
 /// grass's old name, pink petals (1.20), leaf litter (1.21.5) and golden
 /// dandelions (26.1); posts of chain (renamed iron chain in 1.21.9), cherry
-/// planks and poplar logs (26.3); cherry groves and pale gardens.
+/// planks and poplar logs (26.3); every block of 26.4 under the ground;
+/// cherry groves, pale gardens and ice caves.
 fn newer_world() -> World {
     let mut w = generate(&GenParams {
         tiles_x: 2,
@@ -2163,7 +2198,8 @@ fn newer_world() -> World {
     let ground: Vec<_> = ["minecraft:mud", "minecraft:tuff_bricks", "minecraft:pale_moss_block", "minecraft:sulfur"].iter().map(|b| (reg.intern_block(b, [90; 3]), 1)).collect();
     let mut terrain = reg.terrains[reg.terrain_by_name("Grass").unwrap().index()].clone();
     terrain.name = "Newer ground".into();
-    terrain.strata = vec![massif_core::registry::Stratum { blocks: ground, depth: (3, 3), mix: Default::default() }];
+    let under: Vec<_> = NEW_IN_26_4.iter().map(|b| (reg.intern_block(&format!("minecraft:{b}"), [90; 3]), 1)).collect();
+    terrain.strata = [ground, under].map(|blocks| massif_core::registry::Stratum { blocks, depth: (3, 3), mix: Default::default() }).to_vec();
     terrain.submerged_top = None;
     reg.terrains.push(terrain);
     let terrain = TerrainId((reg.terrains.len() - 1) as _);
@@ -2183,6 +2219,7 @@ fn newer_world() -> World {
     layer.density = 1.0;
     layer.soil_only = false;
     let posts = reg.add_object_layer(layer);
+    let ice = reg.intern_biome(massif_core::registry::BiomeDef { id: "minecraft:ice_caves".into(), name: "Ice Caves".into(), color: [168, 200, 240], foliage: None, grass: None, group: Default::default() });
     let (cherry, pale) = (reg.biome_by_id("minecraft:cherry_grove").unwrap(), reg.biome_by_id("minecraft:pale_garden").unwrap());
     let mut h = History::default();
     h.begin("newer", 0);
@@ -2194,6 +2231,7 @@ fn newer_world() -> World {
         ops::paint_objects(&mut e, &hard(40.0), 0.0, 0.0, posts, 3);
         ops::paint_biome(&mut e, &hard(40.0), -64.0, -64.0, cherry, 4);
         ops::paint_biome(&mut e, &hard(40.0), 64.0, 64.0, pale, 5);
+        ops::paint_biome(&mut e, &hard(40.0), -64.0, 64.0, ice, 6);
     }
     h.commit();
     w
@@ -2215,7 +2253,7 @@ fn chunk_values(dir: &Path) -> Vec<HashMap<String, fastnbt::Value>> {
     chunks
 }
 
-/// From 1.18.2 to 26.3, each version gets chunks as it writes them itself:
+/// From 1.18.2 to 26.4.1, each version gets chunks as it writes them itself:
 /// its own data version and status, the keys it reads, and only blocks and
 /// biomes it has, under the names it gives them, so the game loads them
 /// without upgrading anything.
@@ -2223,7 +2261,7 @@ fn chunk_values(dir: &Path) -> Vec<HashMap<String, fastnbt::Value>> {
 fn chunks_are_each_versions_own() {
     let mut world = newer_world();
     let snapshot = world.snapshot();
-    let versions = ["1.18.2", "1.19.2", "1.19.4", "1.20.1", "1.20.4", "1.20.6", "1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3"];
+    let versions = ["1.18.2", "1.19.2", "1.19.4", "1.20.1", "1.20.4", "1.20.6", "1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3", "26.4", "26.4.1"];
     for name in versions {
         let target = Target::release(name).unwrap();
         let dir = temp_dir(&format!("native-{name}"));
@@ -2231,18 +2269,22 @@ fn chunks_are_each_versions_own() {
         export(&snapshot, &dir, &options, &Progress::default()).unwrap();
         let chunks = chunk_values(&dir);
         assert_eq!(chunks.len(), 256, "{name}");
+        let at_least = |since: &str| target.data_version >= Target::release(since).unwrap().data_version;
         let mut blocks: HashMap<String, String> = HashMap::new();
         let mut biomes = std::collections::BTreeSet::new();
+        let mut mixed = 0;
         for chunk in &chunks {
-            let mut keys: Vec<&str> = chunk.keys().map(String::as_str).collect();
+            // 26.4 skips a chunk whose status goes by its old name.
+            let status = if at_least("26.4") { "status" } else { "Status" };
+            assert_eq!(chunk.get(status), Some(&fastnbt::Value::String(target.full_status().into())), "{name}");
+            let mut keys: Vec<&str> = chunk.keys().map(String::as_str).filter(|k| *k != status).collect();
             keys.sort();
             assert_eq!(
                 keys,
-                ["DataVersion", "Heightmaps", "InhabitedTime", "LastUpdate", "Status", "block_entities", "block_ticks", "fluid_ticks", "isLightOn", "sections", "structures", "xPos", "yPos", "zPos"],
+                ["DataVersion", "Heightmaps", "InhabitedTime", "LastUpdate", "block_entities", "block_ticks", "fluid_ticks", "isLightOn", "sections", "structures", "xPos", "yPos", "zPos"],
                 "{name}"
             );
             assert_eq!(chunk["DataVersion"], fastnbt::Value::Int(target.data_version), "{name}");
-            assert_eq!(chunk["Status"], fastnbt::Value::String(target.full_status().into()), "{name}");
             let fastnbt::Value::List(sections) = &chunk["sections"] else { panic!("{name}: sections") };
             for section in sections {
                 let fastnbt::Value::Compound(section) = section else { panic!() };
@@ -2264,12 +2306,25 @@ fn chunks_are_each_versions_own() {
                     blocks.insert(id.clone(), props);
                 }
                 let fastnbt::Value::List(palette) = &biome["palette"] else { panic!() };
+                // As many biomes as the version counts: any other number and
+                // the game drops the chunk.
+                let entries = if at_least("26.4") { 4096usize } else { 64 };
+                match (palette.len(), biome.get("data")) {
+                    (1, data) => assert!(data.is_none(), "{name}"),
+                    (n, Some(fastnbt::Value::LongArray(data))) => {
+                        let bits = usize::BITS - (n - 1).leading_zeros();
+                        assert_eq!(data.len(), entries.div_ceil(64 / bits as usize), "{name}: {n} biomes");
+                        mixed += 1;
+                    }
+                    (n, data) => panic!("{name}: {n} biomes, {data:?}"),
+                }
                 for id in palette {
                     let fastnbt::Value::String(id) = id else { panic!() };
                     biomes.insert(id.clone());
                 }
             }
         }
+        assert!(mixed > 0, "{name}: no section of several biomes to look at");
         // Nothing the version lacks.
         for id in blocks.keys() {
             let short = id.strip_prefix("minecraft:").unwrap_or_else(|| panic!("{name}: {id}"));
@@ -2280,7 +2335,6 @@ fn chunks_are_each_versions_own() {
         }
         // Each thing as the version knows it.
         let has = |id: &str| blocks.contains_key(&format!("minecraft:{id}"));
-        let at_least = |since: &str| target.data_version >= Target::release(since).unwrap().data_version;
         assert_eq!(has("mud"), at_least("1.19"), "{name}");
         assert_eq!(has("coarse_dirt"), !at_least("1.19"), "{name}: mud before 1.19");
         assert_eq!(has("tuff_bricks"), at_least("1.21"), "{name}");
@@ -2302,10 +2356,22 @@ fn chunks_are_each_versions_own() {
         if !at_least("26.3") {
             assert_eq!(blocks.get("minecraft:birch_log").map(String::as_str), Some("axis=y"), "{name}: poplar before 26.3");
         }
+        for block in NEW_IN_26_4 {
+            let (id, props) = block.trim_end_matches(']').split_once('[').unwrap_or((block, ""));
+            assert_eq!(blocks.get(&format!("minecraft:{id}")).map(String::as_str), at_least("26.4").then_some(props), "{name}: {id}");
+        }
+        assert!(has("packed_ice") != at_least("26.4"), "{name}: packed ice in the place of its bricks");
+        assert_eq!(biomes.contains("minecraft:ice_caves"), at_least("26.4"), "{name}");
         assert_eq!(biomes.contains("minecraft:cherry_grove"), at_least("1.20"), "{name}");
         assert_eq!(biomes.contains("minecraft:meadow"), !at_least("1.20"), "{name}");
         assert_eq!(biomes.contains("minecraft:pale_garden"), at_least("1.21.4"), "{name}");
         assert_eq!(biomes.contains("minecraft:dark_forest"), !at_least("1.21.4"), "{name}");
+        // To open in the game itself (tools/ingame_check.py).
+        if let Some(maps) = std::env::var_os("MASSIF_INGAME_MAPS").filter(|_| at_least("26.4")) {
+            let kept = std::path::PathBuf::from(maps).join(format!("newer-{name}"));
+            std::fs::remove_dir_all(&kept).ok();
+            export(&snapshot, &kept, &options, &Progress::default()).unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

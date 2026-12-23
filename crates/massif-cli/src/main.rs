@@ -64,7 +64,7 @@ USAGE
 
   --size      map size in tiles of 128 blocks (default 8x8 = 1024x1024 blocks)
   --landform  flat | plains | hills | mountains | islands (default hills)
-  --version   the Minecraft version to export for, 1.7.10 to 26.3 (default 1.18.2,
+  --version   the Minecraft version to export for, 1.7.10 to 26.4 (default 1.18.2,
               which every later version opens)
   --void      nothing generates around the exported map (default: vanilla terrain)
   --no-ores   lay no ores in the rock (default: the map's own, see Edit ▸ Ores)

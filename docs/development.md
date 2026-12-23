@@ -178,7 +178,7 @@ tools/minecraft_check.py --world my.massif --version 1.21.11 --minecraft "<game 
 From 1.18.2 on, every chunk carries the data version of the version
 exported for, and holds only blocks and biomes that version has, under its
 names (`massif_anvil::version`: `blocks.txt` dates every block from 1.18.2
-to 26.3, read from the client jars' `assets/minecraft/blockstates` and the
+to 26.4, read from the client jars' `assets/minecraft/blockstates` and the
 wiki's version pages; renames come from the game's data fixers). The game
 then loads the chunks without upgrading them. To list the blocks or biomes
 of an installed version:
@@ -189,7 +189,7 @@ unzip -Z1 "<versions folder>/1.21.11/1.21.11.jar" 'assets/minecraft/blockstates/
 
 `chunks_are_each_versions_own` (in `crates/massif-anvil/tests/export.rs`)
 exports a map of blocks and biomes added or renamed since 1.18.2 for every
-release from 1.18.2 to 26.3, reads each chunk back with `fastnbt` and
+release from 1.18.2 to 26.4, reads each chunk back with `fastnbt` and
 `fastanvil`, and checks its data version, status, keys, and that each block
 and biome is one the version has, as it names it.
 
