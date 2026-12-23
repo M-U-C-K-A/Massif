@@ -40,6 +40,7 @@ mod zones_ui;
 mod graphics;
 mod finder;
 mod graph_kit;
+mod header_fit;
 mod help;
 mod home;
 mod icons;

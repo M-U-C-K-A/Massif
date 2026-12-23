@@ -6595,7 +6595,13 @@ impl MassifApp {
         hui.set_clip_rect(left.expand2(vec2(0.0, theme::HEADER_INSET)).intersect(ui.clip_rect()));
         header_style(&mut hui);
         // What the area shows: every editor on one page, in columns.
-        hui.menu_button(format!("{} {}", theme::glyph(editor.icon()), theme::glyph(Icon::ChevronDown)), |ui| {
+        // The narrowest views go without its chevron, their title and the
+        // space after it, for the name of their mode to be whole.
+        let kind = format!("{} {}", theme::glyph(editor.icon()), theme::glyph(Icon::ChevronDown));
+        let (least, gap) = (crate::header_fit::least(&hui, editor), hui.spacing().item_spacing.x);
+        let tight = least > 0.0 && hui.available_width() - crate::header_fit::button(&hui, &kind) - gap - least < crate::header_fit::TITLE_LEAST;
+        let after_title = if tight { 0.0 } else { crate::header_fit::AFTER_TITLE };
+        hui.menu_button(if tight { theme::glyph(editor.icon()).to_string() } else { kind }, |ui| {
             let columns = crate::picker::columns_for(ui.ctx().content_rect().width() - 32.0);
             if let Some(kind) = crate::picker::page(ui, Some(editor), shown, self.settings.developer, columns) {
                 self.layout.set_editor(id, kind);
@@ -6604,11 +6610,12 @@ impl MassifApp {
         })
         .response
         .on_hover_text(tr!("What this area shows"));
-        // The title, cut with an ellipsis in a narrow area.
-        let room = hui.available_width();
+        // The title, cut with an ellipsis in a narrow area, where the modes
+        // and the commands of a view go first.
+        let room = if tight { 0.0 } else { (hui.available_width() - least).max(0.0) };
         let title = hui
             .allocate_ui(vec2(room, hui.spacing().interact_size.y), |ui| {
-                ui.add(egui::Label::new(RichText::new(crate::i18n::tr_name(editor.label())).medium()).sense(Sense::drag()).selectable(false).truncate())
+                ui.add(egui::Label::new(RichText::new(if tight { "" } else { crate::i18n::tr_name(editor.label()) }).medium()).sense(Sense::drag()).selectable(false).truncate())
             })
             .inner
             .on_hover_cursor(CursorIcon::Grab);
@@ -6632,14 +6639,29 @@ impl MassifApp {
         }
         match editor {
             EditorKind::Map => {
-                hui.add_space(8.0);
-                Self::map_view(&mut self.maps, self.map_framing, id).header(&mut hui, &mut self.settings.overlays, &mut self.tools);
-                if crate::map_view::solo_chip(&mut hui, &self.doc.world.registry) {
-                    self.doc.world.registry.unsolo();
-                    self.doc.mark_changed();
+                hui.add_space(after_title);
+                let (mut unsolo, mut changed, mut add) = (false, false, false);
+                {
+                    let world = &mut self.doc.world;
+                    let chip = crate::map_view::solo_chip_width(&hui, &world.registry);
+                    let mut solo = |ui: &mut Ui| {
+                        ui.scope(|ui| {
+                            ui.set_max_width(chip.unwrap_or_default());
+                            unsolo |= crate::map_view::solo_chip(ui, &world.registry);
+                        });
+                    };
+                    let mut references = |ui: &mut Ui| changed |= self.references.header(ui, &mut world.meta.references, &mut add);
+                    let mut more: Vec<crate::header_fit::Extra> = Vec::new();
+                    if let Some(w) = chip {
+                        more.push((w, &mut solo));
+                    }
+                    more.push((crate::header_fit::icon(&hui, Icon::ImagePlus), &mut references));
+                    Self::map_view(&mut self.maps, self.map_framing, id).header(&mut hui, &mut self.settings.overlays, &mut self.tools, &mut more);
                 }
-                let mut add = false;
-                if self.references.header(&mut hui, &mut self.doc.world.meta.references, &mut add) {
+                if unsolo {
+                    self.doc.world.registry.unsolo();
+                }
+                if unsolo || changed {
                     self.doc.mark_changed();
                 }
                 if add {
@@ -6647,27 +6669,21 @@ impl MassifApp {
                 }
             }
             EditorKind::View3d => {
-                hui.add_space(8.0);
-                self.slot3d(id).header(&mut hui);
-                hui.separator();
-                // Its name too, when there is room for it.
-                let text = if hui.available_width() >= 80.0 { theme::with_icon(Icon::Pickaxe, tr!("Sculpt")) } else { theme::glyph(Icon::Pickaxe).to_string() };
-                if hui
-                    .button(text)
-                    .on_hover_text(tr!("Build and dig in 3D: the 3D Sculpt workspace"))
-                    .clicked()
-                    && let Some(k) = self.layout.workspaces.iter().position(|w| w.root.shows(EditorKind::Sculpt3d))
-                {
+                hui.add_space(after_title);
+                let mut spawn = self.tools.show_spawn;
+                let sculpt = self.slot3d(id).header(&mut hui, &mut spawn, true);
+                self.tools.show_spawn = spawn;
+                if sculpt && let Some(k) = self.layout.workspaces.iter().position(|w| w.root.shows(EditorKind::Sculpt3d)) {
                     self.layout.activate(k);
                 }
             }
             EditorKind::Sculpt3d => {
-                hui.add_space(8.0);
-                self.sculpt3d.header(&mut hui);
+                hui.add_space(after_title);
+                self.sculpt3d.header(&mut hui, &mut self.tools.show_spawn, false);
             }
             EditorKind::RenderView => {
                 hui.label(RichText::new(tr!("Beta")).size(10.5).strong().color(pal.accent));
-                hui.add_space(8.0);
+                hui.add_space(after_title);
                 self.render_side.header(&mut hui, &mut self.doc);
             }
             // The generator's chip on its wide panels (the library and the
@@ -27345,6 +27361,146 @@ mod tests {
         // High over the map: the grid alone.
         h.state_mut().view3d.camera.distance = 20_000.0;
         assert!(settle(&mut h, &|a| !a.view3d.near_shown()), "the grid alone");
+    }
+
+    /// The headers of the views from 260 to 1,600 points wide, in every
+    /// language: nothing runs past a header's end, the modes are all there
+    /// or in one select, which says its choice whole, and what the row has
+    /// no room for is in its menu (MASSIF_SNAPSHOT_DIR: `headers-*.png`).
+    #[test]
+    fn the_views_headers_fit_at_every_width() {
+        use crate::i18n::{Language, set_language};
+        use crate::map_render::MapMode;
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable, by};
+        let dir = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from);
+        let mut h = harness(ThemeChoice::Dark);
+        h.set_size(vec2(1880.0, 420.0));
+        h.run_steps(3);
+        let ids = [9001, 9002];
+        let show = |h: &mut egui_kittest::Harness<'static, MassifApp>, editors: [EditorKind; 2], ratio: f32| {
+            let area = |k: usize| Box::new(Node::Area { id: ids[k], editor: editors[k] });
+            let app = h.state_mut();
+            app.layout.workspaces.truncate(1);
+            app.layout.workspaces.push(crate::layout::Workspace { name: "Headers".into(), root: Node::Split { dir: Dir::Row, ratio, a: area(0), b: area(1) }, maximized: None, terrain: false, render: false, floating: Vec::new() });
+            app.layout.activate(1);
+            h.run_steps(2);
+        };
+        let mut faults = Vec::new();
+        let mut folded = [0usize; 2];
+        for language in Language::ALL {
+            set_language(language);
+            for editors in [[EditorKind::Map, EditorKind::View3d], [EditorKind::Sculpt3d, EditorKind::RenderView]] {
+                let mut commands: HashMap<AreaId, usize> = HashMap::new();
+                // Widest first for the one, narrowest first for the other.
+                for step in 0..=20 {
+                    let left = 1600.0 - 67.0 * step as f32;
+                    show(&mut h, editors, left / 1870.0);
+                    for id in ids {
+                        h.state_mut().maps.values_mut().for_each(|m| m.mode = MapMode::TrueColour);
+                        h.state_mut().sculpt3d.mode = MapMode::TrueColour;
+                        if editors[1] == EditorKind::View3d {
+                            h.state_mut().slot3d(ids[1]).mode = MapMode::TrueColour;
+                        }
+                        h.run_steps(1);
+                        let areas: Vec<(AreaId, Rect)> = h.ctx.data(|d| d.get_temp(Id::unique("massif areas"))).unwrap();
+                        let (_, card) = areas.into_iter().find(|a| a.0 == id).unwrap();
+                        let editor = editors[(id == ids[1]) as usize];
+                        let end: f32 = h.ctx.data(|d| d.get_temp(Id::unique("area header end").with(id))).unwrap();
+                        let header = Rect::from_min_size(card.min, vec2(card.width(), HEADER));
+                        let nodes: Vec<(Role, String, Rect)> = h
+                            .query_all(by().predicate(|n| matches!(n.role(), Role::Button | Role::ComboBox)))
+                            .map(|n| (n.accesskit_node().role(), n.accesskit_node().label().or(n.accesskit_node().value()).unwrap_or_default(), n.rect()))
+                            .filter(|n| header.contains(n.2.center()) && n.2.left() < end)
+                            .collect();
+                        let what = format!("{language:?} {} {:.0} wide", editor.label(), card.width());
+                        for (_, label, r) in &nodes {
+                            if r.right() > end + 0.1 || r.left() < card.left() {
+                                faults.push(format!("{what}: {label:?} ends at {:.1}, the header at {end:.1}", r.right()));
+                            }
+                        }
+                        if editor == EditorKind::RenderView {
+                            continue;
+                        }
+                        let name = crate::i18n::tr_name(MapMode::TrueColour.label());
+                        let tabs = MapMode::ALL.iter().filter(|m| nodes.iter().any(|n| n.0 == Role::Button && n.1 == crate::i18n::tr_name(m.label()))).count();
+                        let select = nodes.iter().find(|n| n.0 == Role::ComboBox);
+                        match (tabs, select) {
+                            (6, None) => {}
+                            (0, Some((_, _, r))) => {
+                                folded[0] += 1;
+                                let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+                                let text = h.ctx.fonts_mut(|f| f.layout_no_wrap(name.to_owned(), font, Color32::WHITE).size().x);
+                                if r.width() < text + 2.0 * crate::widgets::SELECT_PAD_X + 14.0 {
+                                    faults.push(format!("{what}: {name:?} cut in a select {:.0} wide", r.width()));
+                                }
+                            }
+                            _ => faults.push(format!("{what}: {tabs} tabs, select {}", select.is_some())),
+                        }
+                        // As many commands as when the header is whole, or a menu.
+                        let menu = nodes.iter().any(|n| n.1 == theme::glyph(Icon::SlidersHorizontal).to_string());
+                        folded[1] += menu as usize;
+                        let count = nodes.len() - tabs - select.is_some() as usize;
+                        let whole = *commands.entry(id).or_insert(if menu { 0 } else { count });
+                        if !menu && whole != 0 && count != whole {
+                            faults.push(format!("{what}: {count} commands, {whole} at first, and no menu"));
+                        } else if !menu {
+                            commands.insert(id, count);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+        assert!(folded[0] > 20 && folded[1] > 20, "the narrow headers were looked at: {folded:?}");
+        set_language(Language::English);
+        if let Some(dir) = dir {
+            h.set_size(vec2(1600.0, 900.0));
+            let area = |id, editor| Box::new(Node::Area { id, editor });
+            let row = |ratio, a, b| Box::new(Node::Split { dir: Dir::Row, ratio, a, b });
+            let app = h.state_mut();
+            app.layout.workspaces.truncate(1);
+            let root = Node::Split { dir: Dir::Column, ratio: 0.5, a: row(0.56, area(9001, EditorKind::Map), area(9002, EditorKind::View3d)), b: row(0.3, area(9003, EditorKind::Map), row(0.6, area(9004, EditorKind::View3d), row(0.55, area(9005, EditorKind::View3d), area(9006, EditorKind::RenderView)))) };
+            app.layout.workspaces.push(crate::layout::Workspace { name: "Headers".into(), root, maximized: None, terrain: false, render: false, floating: Vec::new() });
+            app.layout.activate(1);
+            for language in [Language::English, Language::French] {
+                set_language(language);
+                for _ in 0..200 {
+                    h.step();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let more = theme::glyph(Icon::SlidersHorizontal).to_string();
+                if let Some(n) = h.query_all(by().predicate(|n| n.label().is_some_and(|l| l == more))).last() {
+                    n.click();
+                }
+                h.run_steps(6);
+                h.render().unwrap().save(dir.join(format!("headers-{}.png", language.code()))).unwrap();
+                h.key_press(Key::Escape);
+                h.run_steps(2);
+            }
+            set_language(Language::English);
+        }
+    }
+
+    /// The 3D View's header has the map's button for the spawn point: a
+    /// click hides the pin on the map and in 3D, another shows it again.
+    #[test]
+    fn the_spawn_point_is_hidden_from_the_3d_view() {
+        use egui_kittest::kittest::{Queryable, by};
+        let mut h = harness(ThemeChoice::Dark);
+        h.run_steps(3);
+        {
+            let app = h.state_mut();
+            app.layout.workspaces.push(crate::layout::Workspace { name: "3D".into(), root: Node::Area { id: 9001, editor: EditorKind::View3d }, maximized: None, terrain: false, render: false, floating: Vec::new() });
+            app.layout.activate(app.layout.workspaces.len() - 1);
+        }
+        h.run_steps(3);
+        let pin = theme::glyph(Icon::MapPinHouse).to_string();
+        for shown in [false, true] {
+            h.query_all(by().predicate(|n| n.label().is_some_and(|l| l == pin))).next().expect("the button in the 3D View's header").click();
+            h.run_steps(3);
+            assert_eq!(h.state().tools.show_spawn, shown);
+        }
     }
 
     /// The spacing of every workspace's areas, measured: in each area's

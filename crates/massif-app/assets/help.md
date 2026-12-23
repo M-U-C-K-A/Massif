@@ -357,7 +357,9 @@ Levels lay rock over the ground or dig into it, each in its own layer that can b
 - Double-click looks at the point under the cursor.
 - A turn or a move let go while moving goes on a little and dies away; flying with the keys starts and stops softly; a double-click glides to the point.
 - While the view moves it is drawn at a lower resolution, sharp again the moment it stops.
-- Each 3D View area has its own mode (Terrain, Height, Slope, Biome, Relief, True Colour), water and camera: split one to see the map in two modes at once. Each area is remembered with the layout; a new one opens in Terrain.
+- Each 3D View area has its own mode (Terrain, Height, Slope, Biome, Relief, True Colour), water and camera: split one to see the map in two modes at once. Each area is remembered with the layout; a new one opens in Terrain. The layers and slabs of Smooth terrain take the mode's colours too.
+- In a narrow area, the modes in the header of the map and of the 3D views fold into one menu, then the last buttons into the menu of the sliders at the end of the row.
+- The house's pin in the header shows or hides the **spawn point**, on the map and in 3D.
 - **X-ray** (the scanning eye in the header) draws the floors and ceilings of the caves under the ground through it, warm near the surface and cold deep down; walking or flying in the land shows every cave as it is.
 - Near the eyes, blocks that are not cubes are drawn as their models: a mod's leaves, branches, slabs and plants. Further off they are cubes.
 - **Shaders** (the sun in the header) gives the 3D View the look of a shader pack: the sun's shadows cast by the hills and the trees, shade where blocks close in, warmer sunlight and the Render side's AgX colours. It stays on from one session to the next.

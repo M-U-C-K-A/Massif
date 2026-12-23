@@ -1587,6 +1587,11 @@ pub fn button_group(ui: &mut Ui, id: &str, labels: &[&str], on: &[bool]) -> Opti
     button_group_named(ui, id, labels, labels, on)
 }
 
+/// How wide a [`button_group`] of `labels` is in one row.
+pub fn button_group_width(ui: &Ui, labels: &[&str]) -> f32 {
+    labels.iter().map(|t| ui.painter().layout_no_wrap((*t).to_owned(), FontId::proportional(12.5), Color32::WHITE).size().x + 26.0).sum::<f32>() + 6.0
+}
+
 /// A [`button_group`] of many choices: in one row where it fits, else in
 /// rows of as many as fit (the same number in each but the last), rather
 /// than all stacked. The choice clicked, by its index in `labels`.

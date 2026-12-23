@@ -1,0 +1,3 @@
+**Narrow views keep all their buttons, and Slope is no longer speckled**
+
+When the map, the 3D View or 3D Sculpt is too narrow for its header, Terrain, Height, Slope, Biome, Relief and True Colour now fold into one menu before any button is cut, in every language; narrower still, the last buttons go into a menu at the end of the row. With Smooth terrain on, the layers, slabs and stairs take the colours of Height, Slope, Biome and Relief in 3D, like the ground they lie on, instead of staying in their block's colour. The 3D View and 3D Sculpt also get the map's button that shows or hides the spawn point.

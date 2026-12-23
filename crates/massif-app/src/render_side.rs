@@ -860,7 +860,7 @@ impl RenderSide {
     /// or Rendered (the path tracer's), kept with the project.
     pub fn header(&mut self, ui: &mut Ui, doc: &mut Document) {
         let traced = doc.world.meta.render_traced;
-        if let Some(k) = crate::widgets::button_group(ui, "render viewport shading", &[tr!("Preview"), tr!("Rendered")], &[!traced, traced]) {
+        if let Some(k) = crate::header_fit::choice(ui, "render viewport shading", &[tr!("Preview"), tr!("Rendered")], traced as usize) {
             let want = k == 1;
             if want != traced {
                 doc.world.meta.render_traced = want;

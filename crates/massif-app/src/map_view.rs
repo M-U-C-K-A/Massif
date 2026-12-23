@@ -124,26 +124,6 @@ const EXACT_ZOOM: f32 = 3.0;
 /// Largest brush (half its footprint, in blocks) outlined block by block.
 const EXACT_REACH: f32 = 320.0;
 
-/// Tabs for the display modes, or a drop-down when space is short.
-pub fn mode_selector(ui: &mut Ui, mode: &mut MapMode, narrow: bool, id: &str) {
-    if narrow {
-        crate::widgets::combo(id)
-            .width(84.0)
-            .selected_text(crate::i18n::tr_name(mode.label()))
-            .show_ui(ui, |ui| {
-                for m in MapMode::ALL {
-                    ui.selectable_value(mode, m, crate::i18n::tr_name(m.label()));
-                }
-            });
-    } else {
-        for m in MapMode::ALL {
-            if ui.selectable_label(*mode == m, crate::i18n::tr_name(m.label())).clicked() {
-                *mode = m;
-            }
-        }
-    }
-}
-
 /// Per-area state of a map editor.
 /// How near a handle of a river the pointer takes hold of it, in points:
 /// on the handle drawn, or just by it.
@@ -530,12 +510,23 @@ impl Overlays {
 /// layer's or a palette's Alt-click on its eye): a pill in the accent;
 /// returns whether it was clicked, to show every layer as before.
 pub fn solo_chip(ui: &mut Ui, reg: &massif_core::registry::Registry) -> bool {
-    let Some(solo) = &reg.solo else { return false };
+    let Some(text) = solo_text(reg) else { return false };
     let pal = Palette::of(ui);
-    let text = egui::RichText::new(format!("{}  {}  {}", theme::glyph(Icon::ScanEye), tr!("Solo: {name}", name = crate::i18n::tr_name(&solo.name)), theme::glyph(Icon::X))).size(11.5).color(pal.accent);
+    let text = egui::RichText::new(text).size(11.5).color(pal.accent);
     ui.add(egui::Button::new(text).stroke(Line::new(1.0, pal.accent)).fill(pal.accent_soft).corner_radius(theme::PILL).truncate())
         .on_hover_text(tr!("Layers shown alone. Click to show every layer as before"))
         .clicked()
+}
+
+fn solo_text(reg: &massif_core::registry::Registry) -> Option<String> {
+    let solo = reg.solo.as_ref()?;
+    Some(format!("{}  {}  {}", theme::glyph(Icon::ScanEye), tr!("Solo: {name}", name = crate::i18n::tr_name(&solo.name)), theme::glyph(Icon::X)))
+}
+
+/// How wide [`solo_chip`] is at the most, a long name being cut; `None`
+/// where there is none.
+pub fn solo_chip_width(ui: &Ui, reg: &massif_core::registry::Registry) -> Option<f32> {
+    solo_text(reg).map(|t| (crate::header_fit::button(ui, &t) + 2.0).min(220.0))
 }
 
 impl MapView {
@@ -597,51 +588,11 @@ impl MapView {
         }
     }
 
-    /// Display-mode tabs and toggles, shown in the area header.
-    pub fn header(&mut self, ui: &mut Ui, overlays: &mut Overlays, tools: &mut ToolState) {
-        let narrow = ui.available_width() < 420.0;
-        mode_selector(ui, &mut self.mode, narrow, "map mode");
-        ui.separator();
-        ui.toggle_value(&mut self.contours, theme::glyph(Icon::Spline).to_string())
-            .on_hover_text(tr!("Contour lines"))
-            .context_menu(|ui| overlays.contour_settings(ui));
-        crate::widgets::form_menu_button(ui, theme::glyph(Icon::ChevronDown).to_string(), |ui| overlays.contour_settings(ui))
-            .response
-            .on_hover_text(tr!("Contour lines: interval, strength, colour"));
-        let mut steps = !self.smooth;
-        if ui
-            .toggle_value(&mut steps, theme::glyph(Icon::Blocks).to_string())
-            .on_hover_text(tr!("Block steps: each block shaded at its own height, as in the game. Off: a smooth shading of the ground's shape"))
-            .changed()
-        {
-            self.smooth = !steps;
-        }
-        // The objects as they are drawn now; a click shows or hides them
-        // whatever the tool, until the right-click's Automatic.
-        let mut objects = self.objects_shown(tools.tool);
-        let r = ui
-            .add_enabled(!self.mode.is_analysis(), egui::Button::selectable(objects, theme::glyph(Icon::TreePine).to_string()))
-            .on_hover_text(tr!("Objects: the trees, bushes and rocks of the layers, shown or hidden whatever the tool. Right-click ▸ Automatic: shown with the Decor tools and in True Colour, hidden in the Biome view and with the Sculpt and Paint tools. Never in the Height, Slope and Relief views"))
-            .on_disabled_hover_text(tr!("Objects: never drawn in the Height, Slope and Relief views, which read the shape of the ground"));
-        if r.clicked() {
-            objects = !objects;
-            self.objects = Some(objects);
-        }
-        r.context_menu(|ui| {
-            let mut auto = self.objects.is_none();
-            if crate::widgets::checkbox(ui, &mut auto, tr!("Automatic")).on_hover_text(tr!("Shown with the Decor tools and in True Colour, hidden in the Biome view and with the Sculpt and Paint tools")).changed() {
-                self.objects = if auto { None } else { Some(objects) };
-            }
-        });
-        ui.toggle_value(&mut self.show_water, theme::glyph(Icon::Waves).to_string())
-            .on_hover_text(tr!("Show water: off, the ground under the water and lava shows, to paint it. Only the view changes, never the map"));
-        ui.toggle_value(&mut self.grid, theme::glyph(Icon::Grid3x3).to_string())
-            .on_hover_text(tr!("Grid of chunks, tiles and region files (r.x.z.mca, 512 blocks)"));
-        ui.toggle_value(&mut tools.show_annotations, theme::glyph(Icon::PenLine).to_string())
-            .on_hover_text(tr!("Annotations, on the map and in 3D: the marks painted with the Annotations tool. They are never exported"));
-        ui.toggle_value(&mut tools.show_spawn, theme::glyph(Icon::MapPinHouse).to_string()).on_hover_text(tr!("The spawn point's pin, on the map and in 3D"));
-        ui.toggle_value(&mut tools.show_player, theme::glyph(Icon::PersonStanding).to_string()).on_hover_text(tr!("The 3D view's mark: where its camera or player stands, and the way it looks"));
-        ui.separator();
+    /// The modes and what is shown, in the area's header, fitted to its room
+    /// (see `header_fit`). `more`: what the app adds last, each with its
+    /// width.
+    pub fn header(&mut self, ui: &mut Ui, overlays: &mut Overlays, tools: &mut ToolState, more: &mut [crate::header_fit::Extra]) {
+        use crate::header_fit as fit;
         // The Layer tool edits the layer the map is cut at: in hand, the
         // map is cut.
         if tools.tool == Tool::Layer {
@@ -656,22 +607,106 @@ impl MapView {
                 self.layer_synced = *y;
             }
         }
-        let mut under = self.cut.is_some();
-        if ui
-            .toggle_value(&mut under, theme::glyph(Icon::SquareSplitVertical).to_string())
-            .on_hover_text(tr!("Underground: the map cut through at a height, its caves, water and lava as a plan"))
-            .changed()
-        {
-            self.cut = under.then_some(self.cut_y);
+        let icons = [Icon::Spline, Icon::Blocks, Icon::TreePine, Icon::Waves, Icon::Grid3x3, Icon::PenLine, Icon::MapPinHouse, Icon::PersonStanding, Icon::SquareSplitVertical];
+        const CUT: usize = 9;
+        let mut widths = icons.map(|i| fit::icon(ui, i)).to_vec();
+        widths[0] += fit::separator(ui) + ui.spacing().item_spacing.x + fit::icon(ui, Icon::ChevronDown);
+        widths[8] += fit::separator(ui);
+        // The height of the cut beside its button; shorter in a short header.
+        let cut = self.cut.is_some();
+        let mut field = 150.0;
+        if cut {
+            widths.push(field);
         }
-        if let Some(y) = &mut self.cut {
-            // One control for the height of the cut: slid over the game's
-            // usual heights, or typed (any height of the map).
-            let width = if ui.available_width() > 190.0 { 150.0 } else { 84.0 };
-            ui.add(crate::widgets::Field::new(y, -64..=319).clamping(egui::SliderClamping::Never).width(width).suffix(" y"))
-                .on_hover_text(tr!("The height the map is cut at, in blocks: slide or type it. PageUp and PageDown move it a layer, Shift 8"));
-            *y = (*y).clamp(-2032, 2031);
-            self.cut_y = *y;
+        widths.extend(more.iter().map(|m| m.0));
+        if cut && !fit::whole(ui, &widths) {
+            field = 84.0;
+            widths[CUT] = field;
+        }
+        let mut mode = self.mode;
+        fit::header(ui, &mut mode, "map mode", &widths, |ui, k, menu| {
+            if (k == 0 || k == 8) && !menu {
+                ui.separator();
+            }
+            let glyph = icons.get(k).map(|&i| theme::glyph(i).to_string()).unwrap_or_default();
+            match k {
+                0 => {
+                    ui.toggle_value(&mut self.contours, glyph).on_hover_text(tr!("Contour lines")).context_menu(|ui| overlays.contour_settings(ui));
+                    fit::settings(ui, menu, |ui| overlays.contour_settings(ui)).on_hover_text(tr!("Contour lines: interval, strength, colour"));
+                }
+                1 => {
+                    let mut steps = !self.smooth;
+                    if ui.toggle_value(&mut steps, glyph).on_hover_text(tr!("Block steps: each block shaded at its own height, as in the game. Off: a smooth shading of the ground's shape")).changed() {
+                        self.smooth = !steps;
+                    }
+                }
+                2 => self.objects_button(ui, tools.tool, glyph, menu),
+                3 => {
+                    ui.toggle_value(&mut self.show_water, glyph)
+                        .on_hover_text(tr!("Show water: off, the ground under the water and lava shows, to paint it. Only the view changes, never the map"));
+                }
+                4 => {
+                    ui.toggle_value(&mut self.grid, glyph).on_hover_text(tr!("Grid of chunks, tiles and region files (r.x.z.mca, 512 blocks)"));
+                }
+                5 => {
+                    ui.toggle_value(&mut tools.show_annotations, glyph)
+                        .on_hover_text(tr!("Annotations, on the map and in 3D: the marks painted with the Annotations tool. They are never exported"));
+                }
+                6 => {
+                    ui.toggle_value(&mut tools.show_spawn, glyph).on_hover_text(tr!("The spawn point's pin, on the map and in 3D"));
+                }
+                7 => {
+                    ui.toggle_value(&mut tools.show_player, glyph).on_hover_text(tr!("The 3D view's mark: where its camera or player stands, and the way it looks"));
+                }
+                8 => {
+                    let mut under = self.cut.is_some();
+                    if ui.toggle_value(&mut under, glyph).on_hover_text(tr!("Underground: the map cut through at a height, its caves, water and lava as a plan")).changed() {
+                        self.cut = under.then_some(self.cut_y);
+                    }
+                }
+                CUT if cut => {
+                    if let Some(y) = &mut self.cut {
+                        // One control for the height of the cut: slid over the
+                        // game's usual heights, or typed (any height of the map).
+                        ui.add(crate::widgets::Field::new(y, -64..=319).clamping(egui::SliderClamping::Never).width(field).suffix(" y"))
+                            .on_hover_text(tr!("The height the map is cut at, in blocks: slide or type it. PageUp and PageDown move it a layer, Shift 8"));
+                        *y = (*y).clamp(-2032, 2031);
+                        self.cut_y = *y;
+                    }
+                }
+                _ => {
+                    if let Some(m) = more.get_mut(k - CUT - cut as usize) {
+                        (m.1)(ui);
+                    }
+                }
+            }
+        });
+        self.mode = mode;
+    }
+
+    /// The objects as they are drawn now; a click shows or hides them
+    /// whatever the tool, until Automatic, in its right-click's menu (in the
+    /// header's menu, beside it).
+    fn objects_button(&mut self, ui: &mut Ui, tool: Tool, glyph: String, menu: bool) {
+        let mut objects = self.objects_shown(tool);
+        let r = ui
+            .add_enabled(!self.mode.is_analysis(), egui::Button::selectable(objects, glyph))
+            .on_hover_text(tr!("Objects: the trees, bushes and rocks of the layers, shown or hidden whatever the tool. Right-click ▸ Automatic: shown with the Decor tools and in True Colour, hidden in the Biome view and with the Sculpt and Paint tools. Never in the Height, Slope and Relief views"))
+            .on_disabled_hover_text(tr!("Objects: never drawn in the Height, Slope and Relief views, which read the shape of the ground"));
+        if r.clicked() {
+            objects = !objects;
+            self.objects = Some(objects);
+        }
+        let mut automatic = |ui: &mut Ui| {
+            let mut auto = self.objects.is_none();
+            if crate::widgets::checkbox(ui, &mut auto, tr!("Automatic")).on_hover_text(tr!("Shown with the Decor tools and in True Colour, hidden in the Biome view and with the Sculpt and Paint tools")).changed() {
+                self.objects = if auto { None } else { Some(objects) };
+            }
+        };
+        if menu {
+            crate::header_fit::settings(ui, menu, automatic);
+        } else {
+            r.context_menu(|ui| automatic(ui));
         }
     }
 

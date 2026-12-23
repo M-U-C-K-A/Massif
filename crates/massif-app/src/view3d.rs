@@ -1800,14 +1800,20 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
     let solid_at = |x: i32, z: i32, y: i32| grid.spans(x, z).iter().any(|s| s.y0 <= y && y < s.y1);
     for &(i, j, y, eighths, color, mat) in &smoothed {
         let (x, z) = (cx + i as i32, cz + j as i32);
-        let c = rgba(color, 255);
-        out.solid.push(face(i as u8, j as u8, part(UP, eighths), 1, clamp16(y), 1, c, mat));
+        // Where the ground it lies on shows what the view colours it by (its
+        // slope, its height, a density, an annotation) rather than its block,
+        // the piece shows the same.
+        let ground = grid.spans(x, z).iter().position(|s| s.y1 == y && s.color.is_none()).map(|k| tops[j * n + i][k]);
+        let (top, top_mat) = ground.filter(|g| g.top_mat == 0).map_or((color, mat), |g| (g.top, 0));
+        let (side, side_mat) = ground.filter(|g| g.soil_mat == 0).map_or((color, mat), |g| (g.soil, 0));
+        let c = rgba(side, 255);
+        out.solid.push(face(i as u8, j as u8, part(UP, eighths), 1, clamp16(y), 1, rgba(top, 255), top_mat));
         for (dir, (dx, dz)) in [(EAST, (1, 0)), (WEST, (-1, 0)), (SOUTH, (0, 1)), (NORTH, (0, -1))] {
             if solid_at(x + dx, z + dz, y) {
                 continue;
             }
             let (fx, fz) = (i as i32 + dx.max(0), j as i32 + dz.max(0));
-            out.solid.push(face(fx as u8, fz as u8, part(dir, eighths), 1, clamp16(y), 1, c, mat));
+            out.solid.push(face(fx as u8, fz as u8, part(dir, eighths), 1, clamp16(y), 1, c, side_mat));
         }
     }
 
@@ -6746,58 +6752,91 @@ impl View3d {
         if self.walk.is_some() || self.xray { massif_core::compose::Caves::All } else { massif_core::compose::Caves::Openings }
     }
 
-    pub fn header(&mut self, ui: &mut Ui) {
-        let narrow = ui.available_width() < 480.0;
-        crate::map_view::mode_selector(ui, &mut self.mode, narrow, "3d mode");
-        ui.separator();
-        ui.toggle_value(&mut self.water, theme::glyph(Icon::Waves).to_string())
-            .on_hover_text(tr!("Show water"));
-        ui.toggle_value(&mut self.xray, theme::glyph(Icon::ScanEye).to_string())
-            .on_hover_text(tr!("X-ray: the caves under the ground drawn through it, warm near the surface, cold deep down"));
-        ui.toggle_value(self.objects_mut(), theme::glyph(Icon::TreePine).to_string())
-            .on_hover_text(tr!("Objects: the trees, bushes and rocks of the layers, shown or hidden"));
-        ui.toggle_value(&mut self.density, theme::glyph(Icon::Grid3x3).to_string())
-            .on_hover_text(tr!("Density: the land coloured by how many objects its layers will place, from few (blue) to many (red); the objects step aside meanwhile"));
-        let id = egui::Id::unique("3d view shaders");
+    /// The modes and what is shown, in the area's header, fitted to its room
+    /// (see `header_fit`): `spawn`, the spawn point's pin, on the map too;
+    /// with `sculpt`, the way to 3D Sculpt last. Whether that was clicked.
+    pub fn header(&mut self, ui: &mut Ui, spawn: &mut bool, sculpt: bool) -> bool {
+        use crate::header_fit as fit;
+        let ctx = ui.ctx().clone();
+        let (shaders, studio) = (egui::Id::unique("3d view shaders"), egui::Id::unique("3d view studio"));
         if !self.shaders_read {
-            self.shaders = ui.ctx().data_mut(|d| d.get_persisted::<bool>(id)).unwrap_or(false);
+            self.shaders = ctx.data_mut(|d| d.get_persisted::<bool>(shaders)).unwrap_or(false);
             self.shaders_read = true;
         }
-        if ui
-            .toggle_value(&mut self.shaders, theme::glyph(Icon::SunMedium).to_string())
-            .on_hover_text(tr!("Shaders: the look of a shader pack, with the sun's shadows, shade in the corners and softer colours"))
-            .changed()
-        {
-            ui.ctx().data_mut(|d| d.insert_persisted(id, self.shaders));
-            self.needs_render = true;
-        }
-        let id = egui::Id::unique("3d view studio");
         if !self.studio_read {
-            self.studio = ui.ctx().data_mut(|d| d.get_persisted::<bool>(id)).unwrap_or(false);
+            self.studio = ctx.data_mut(|d| d.get_persisted::<bool>(studio)).unwrap_or(false);
             self.studio_read = true;
         }
-        if ui
-            .toggle_value(&mut self.studio, theme::glyph(Icon::Aperture).to_string())
-            .on_hover_text(tr!("Studio: a plain dark sky, without fog, clouds or shaders, and the land's surface alone, without the map's sides"))
-            .changed()
-        {
-            ui.ctx().data_mut(|d| d.insert_persisted(id, self.studio));
-            self.needs_render = true;
+        let icons = [Icon::Waves, Icon::ScanEye, Icon::TreePine, Icon::Grid3x3, Icon::MapPinHouse, Icon::SunMedium, Icon::Aperture, Icon::Crosshair, Icon::Rotate3d];
+        let mut widths = icons.map(|i| fit::icon(ui, i)).to_vec();
+        widths[0] += fit::separator(ui);
+        // Sculpt by its name too, when there is room for it.
+        let named = theme::with_icon(Icon::Pickaxe, tr!("Sculpt"));
+        let mut long = widths.clone();
+        long.push(fit::separator(ui) + fit::button(ui, &named));
+        let long = sculpt && fit::whole(ui, &long);
+        let sculpt_text = if long { named } else { theme::glyph(Icon::Pickaxe).to_string() };
+        if sculpt {
+            widths.push(fit::separator(ui) + fit::button(ui, &sculpt_text));
         }
-        if ui
-            .small_button(theme::glyph(Icon::Crosshair).to_string())
-            .on_hover_text(tr!("Look at the middle of the map view"))
-            .clicked()
-        {
-            self.goto_map = true;
-        }
-        if ui
-            .small_button(theme::glyph(Icon::Rotate3d).to_string())
-            .on_hover_text(tr!("Show the whole map"))
-            .clicked()
-        {
-            self.frame_map = true;
-        }
+        let mut mode = self.mode;
+        let mut clicked = false;
+        fit::header(ui, &mut mode, "3d mode", &widths, |ui, k, menu| {
+            if (k == 0 || k == icons.len()) && !menu {
+                ui.separator();
+            }
+            let glyph = icons.get(k).map(|&i| theme::glyph(i).to_string()).unwrap_or_default();
+            match k {
+                0 => {
+                    ui.toggle_value(&mut self.water, glyph).on_hover_text(tr!("Show water"));
+                }
+                1 => {
+                    ui.toggle_value(&mut self.xray, glyph).on_hover_text(tr!("X-ray: the caves under the ground drawn through it, warm near the surface, cold deep down"));
+                }
+                2 => {
+                    ui.toggle_value(self.objects_mut(), glyph).on_hover_text(tr!("Objects: the trees, bushes and rocks of the layers, shown or hidden"));
+                }
+                3 => {
+                    ui.toggle_value(&mut self.density, glyph)
+                        .on_hover_text(tr!("Density: the land coloured by how many objects its layers will place, from few (blue) to many (red); the objects step aside meanwhile"));
+                }
+                4 => {
+                    ui.toggle_value(spawn, glyph).on_hover_text(tr!("The spawn point's pin, on the map and in 3D"));
+                }
+                5 => {
+                    if ui.toggle_value(&mut self.shaders, glyph).on_hover_text(tr!("Shaders: the look of a shader pack, with the sun's shadows, shade in the corners and softer colours")).changed() {
+                        ctx.data_mut(|d| d.insert_persisted(shaders, self.shaders));
+                        self.needs_render = true;
+                    }
+                }
+                6 => {
+                    if ui.toggle_value(&mut self.studio, glyph).on_hover_text(tr!("Studio: a plain dark sky, without fog, clouds or shaders, and the land's surface alone, without the map's sides")).changed() {
+                        ctx.data_mut(|d| d.insert_persisted(studio, self.studio));
+                        self.needs_render = true;
+                    }
+                }
+                7 => {
+                    if ui.small_button(glyph).on_hover_text(tr!("Look at the middle of the map view")).clicked() {
+                        self.goto_map = true;
+                    }
+                }
+                8 => {
+                    if ui.small_button(glyph).on_hover_text(tr!("Show the whole map")).clicked() {
+                        self.frame_map = true;
+                    }
+                }
+                _ => {
+                    if ui.button(sculpt_text.as_str()).on_hover_text(tr!("Build and dig in 3D: the 3D Sculpt workspace")).clicked() {
+                        clicked = true;
+                        if menu {
+                            ui.close();
+                        }
+                    }
+                }
+            }
+        });
+        self.mode = mode;
+        clicked
     }
 
     /// No pages of every block around the eyes: their faces gone, the grid
@@ -10273,6 +10312,57 @@ mod tests {
         shot(&w, Style { water: false, ..STYLE }, "3d-water-hidden.png");
         w.registry.covers[low as usize - 1].hidden = true;
         shot(&w, STYLE, "3d-cover-hidden.png");
+    }
+
+    /// With Smooth terrain on, the layers and slabs over the ground show
+    /// what the view colours the ground by, not their block: in Height,
+    /// Slope, Biome and Relief every face of the land is of the view's
+    /// colours, and an annotation goes over them (MASSIF_SNAPSHOT_DIR: hills
+    /// in Slope, `3d-smooth-slope.png`; needs a GPU).
+    #[test]
+    fn smooth_pieces_take_the_colours_of_the_view() {
+        let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Hills, seed: 21, ..GenParams::default() });
+        let stone = w.registry.terrain_by_name("Stone").unwrap();
+        for pos in w.dims[0].ground().positions().collect::<Vec<_>>() {
+            let t = w.dims[0].ground_mut().tile_mut(pos).unwrap();
+            for i in 0..massif_core::TILE_AREA {
+                t.terrain.set(i, stone.0);
+            }
+        }
+        SMOOTH_HERE.with(|s| *s.borrow_mut() = Some(std::sync::Arc::new(massif_core::shapes::SmoothSettings { on: true, ..Default::default() })));
+        let tile = TilePos::new(0, 0);
+        let is_piece = |f: &Face| (1..8).any(|e| [UP, EAST, WEST, SOUTH, NORTH].iter().any(|&d| f.dir == part(d, e)));
+        let ramp: Vec<[u8; 3]> = (0..=900).map(|d| slope_color(d as f32 / 10.0)).collect();
+        let near = |c: [u8; 4], to: &[[u8; 3]]| to.iter().any(|t| (0..3).all(|k| c[k].abs_diff(t[k]) <= 2));
+        for mode in [MapMode::Height, MapMode::Slope, MapMode::Biome, MapMode::Relief] {
+            let b = build_tile(&w.dims[0], &w.registry, 63.0, w.meta.seed, tile, Style { mode, water: false, objects: false, ..STYLE });
+            let pieces: Vec<&Face> = b.faces.solid.iter().filter(|f| is_piece(f)).collect();
+            assert!(pieces.len() > 1000, "{mode:?}: {} faces of pieces", pieces.len());
+            assert!(pieces.iter().all(|f| f.mat == 0), "{mode:?}: a piece shows its block");
+            let colors: Vec<[u8; 3]> = match mode {
+                MapMode::Slope => ramp.clone(),
+                MapMode::Height => (-64..320).map(|y| height_color(y as f32, 63.0)).collect(),
+                MapMode::Biome => w.registry.biomes.iter().map(|b| b.color).collect(),
+                _ => vec![[206, 206, 210], [190, 190, 194]],
+            };
+            let odd: Vec<_> = pieces.iter().filter(|f| !near(f.color, &colors)).map(|f| f.color).take(5).collect();
+            assert!(odd.is_empty(), "{mode:?}: colours out of the view's: {odd:?}");
+        }
+        // In Terrain, the blocks' own.
+        let b = build_tile(&w.dims[0], &w.registry, 63.0, w.meta.seed, tile, STYLE);
+        assert!(b.faces.solid.iter().filter(|f| is_piece(f)).all(|f| f.mat != 0), "in Terrain, a piece shows its block");
+        if let (Some(dir), Some((device, queue))) = (std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from), gpu()) {
+            let mut renderer = Renderer3d::new(&device, &queue);
+            renderer.ensure_target([1600, 900]);
+            let h = massif_core::ops::height_at(&w.dims[0], 0, 0, 0, massif_core::ops::Surface::Top).unwrap_or(70.0) as f64;
+            let camera = Camera { target: [0.0, h, 0.0], yaw: 0.75, pitch: 0.4, distance: 90.0 };
+            let tiles = load(&mut renderer, &w, Style { mode: MapMode::Slope, ..STYLE });
+            let globals = camera.globals((0, 0), 16.0 / 9.0, 512.0, Sky::flat([120, 160, 205]), 900);
+            renderer.render(&globals, (0, 0), &tiles, w.dims[0].min_y, Substrate { whole: true, ..substrate(&w) }, [8192, 8192]);
+            let (width, height, rgba) = renderer.read_image().unwrap();
+            image::save_buffer(dir.join("3d-smooth-slope.png"), &rgba, width, height, image::ColorType::Rgba8).unwrap();
+        }
+        SMOOTH_HERE.with(|s| *s.borrow_mut() = None);
     }
 
     /// Lily pads painted over a pond and the land beside it float as thin
