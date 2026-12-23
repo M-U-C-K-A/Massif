@@ -760,7 +760,12 @@ mod tests {
 
     /// A map of 8 × 6 tiles, with a level more and two save points.
     fn map() -> World {
-        let mut w = generate(&GenParams { tiles_x: 8, tiles_z: 6, landform: Landform::Hills, ..GenParams::default() });
+        map_of(8)
+    }
+
+    /// [`map`], `tiles_x` tiles wide.
+    fn map_of(tiles_x: i32) -> World {
+        let mut w = generate(&GenParams { tiles_x, tiles_z: 6, landform: Landform::Hills, ..GenParams::default() });
         w.dims[0].add_level("Island", LevelKind::Solid);
         for name in ["one", "two"] {
             let p = SavePoint::new(&mut w, name, 7);
@@ -1026,7 +1031,10 @@ mod tests {
         for (known, in_place) in [(true, false), (false, false), (true, true), (false, true)] {
             rig::IN_PLACE.set(in_place);
             let _ = std::fs::remove_file(&path);
-            let mut w = map();
+            // Narrower than the other tests' maps: the picture kept from the
+            // last save (see [`picture`]), which knows a tile by its
+            // checksum, would give them this one's damaged tile.
+            let mut w = map_of(7);
             w.points.clear();
             // The first save makes the room, on a disk that does not clone.
             for k in 0..2 {
