@@ -129,8 +129,9 @@ jobs:
   shaders:
     name: check shaders
     needs: tests
-    # Even with a test that fails: the shaders say what they say.
-    if: ${{ !cancelled() }}
+    # Even with a test that fails: the shaders say what they say. Without the
+    # tests (a push of main, checked before it landed) there are none to read.
+    if: ${{ !cancelled() && needs.tests.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
