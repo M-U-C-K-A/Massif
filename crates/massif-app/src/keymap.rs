@@ -973,6 +973,9 @@ fn resolve(ctx: &egui::Context) -> Vec<(Action, bool)> {
     let typing = ctx.egui_wants_keyboard_input();
     let map = get();
     ctx.input(|i| {
+        // (Whatever has the keyboard: a key may go down before the view that
+        // reads it held is there.)
+        learn(i);
         let mut out = Vec::new();
         for e in &i.events {
             if let egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } = e {
@@ -983,6 +986,46 @@ fn resolve(ctx: &egui::Context) -> Vec<(Action, bool)> {
     })
 }
 
+thread_local! {
+    /// The letter the keyboard's layout types at each place pressed so far.
+    static LAYOUT: RefCell<Vec<(Key, Key)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether a held action is read by the keys' places (W A S D are Z Q S D on
+/// an AZERTY keyboard): while its keys are the preset's. Keys the user chose
+/// are the letters they pressed.
+fn by_place(action: Action) -> bool {
+    let map = get();
+    matches!(action.kind(), Kind::Hold) && map.keys(action) == action.defaults(map.preset).as_slice()
+}
+
+/// Learn from this frame's keys the letter each place types: `keys_down`
+/// holds letters only.
+fn learn(i: &egui::InputState) {
+    LAYOUT.with(|l| {
+        let mut l = l.borrow_mut();
+        for e in &i.events {
+            if let egui::Event::Key { key, physical_key: Some(p), .. } = e {
+                l.retain(|(at, letter)| at != p && letter != key);
+                l.push((*p, *key));
+            }
+        }
+    });
+}
+
+/// Whether the key at `place` is down.
+fn place_down(i: &egui::InputState, place: Key) -> bool {
+    learn(i);
+    LAYOUT.with(|l| {
+        let l = l.borrow();
+        match l.iter().find(|(at, _)| *at == place) {
+            Some((_, letter)) => i.key_down(*letter),
+            // Not pressed yet: its own letter, unless another place types it.
+            None => !l.iter().any(|(_, letter)| *letter == place) && i.key_down(place),
+        }
+    })
+}
+
 /// Whether `action`'s keys are held down now: a key (with at least its
 /// modifiers), or its modifiers alone.
 pub fn held(i: &egui::InputState, action: Action) -> bool {
@@ -990,9 +1033,11 @@ pub fn held(i: &egui::InputState, action: Action) -> bool {
         return false;
     }
     let mods = Mods::of(i.modifiers);
+    let placed = by_place(action);
     get().keys(action).iter().any(|c| {
         c.mods.within(mods)
             && match c.key {
+                Some(k) if placed => place_down(i, k),
                 Some(k) => i.key_down(k),
                 None => !c.mods.is_none(),
             }
@@ -1006,8 +1051,8 @@ pub fn first_press(i: &egui::InputState, action: Action) -> bool {
         return false;
     }
     let map = get();
-    let keys = map.keys(action);
-    i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if keys.iter().any(|c| c.key == Some(*key))))
+    let (keys, placed) = (map.keys(action), by_place(action));
+    i.events.iter().any(|e| matches!(e, egui::Event::Key { key, physical_key, pressed: true, repeat: false, .. } if keys.iter().any(|c| c.key == Some(if placed { physical_key.unwrap_or(*key) } else { *key }))))
 }
 
 /// Whether the modifiers held, `m`, hold one of `action`'s.
@@ -1022,6 +1067,29 @@ mod tests {
 
     fn press(map: &Keymap, mods: Mods, key: Key, typing: bool) -> Vec<(Action, bool)> {
         map.matches(key, None, mods, typing)
+    }
+
+    #[test]
+    fn movement_by_place_on_azerty() {
+        let ctx = egui::Context::default();
+        let down = |key, place| {
+            let event = egui::Event::Key { key, physical_key: Some(place), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            let mut out = (false, false, false);
+            ctx.run_ui(egui::RawInput { events: vec![event], ..Default::default() }, |ui| {
+                out = ui.input(|i| (held(i, Action::FlyLeft), held(i, Action::FlyDown), first_press(i, Action::WalkLeft)));
+            }).textures_delta.clear();
+            let up = egui::Event::Key { key, physical_key: Some(place), pressed: false, repeat: false, modifiers: Modifiers::NONE };
+            ctx.run_ui(egui::RawInput { events: vec![up], ..Default::default() }, |_| {}).textures_delta.clear();
+            out
+        };
+        // The key marked Q goes left, the one marked A goes down.
+        assert_eq!(down(Key::Q, Key::A), (true, false, true));
+        assert_eq!(down(Key::A, Key::Q), (false, true, false));
+        // An unknown keyboard, and events that name no place: the letters.
+        LAYOUT.with(|l| l.borrow_mut().clear());
+        ctx.run_ui(egui::RawInput { events: vec![egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], ..Default::default() }, |ui| {
+            assert!(ui.input(|i| held(i, Action::FlyLeft) && !held(i, Action::FlyDown) && first_press(i, Action::WalkLeft)));
+        }).textures_delta.clear();
     }
 
     /// The keys are the ones Massif always had (docs/guide.md, Controls).
