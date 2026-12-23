@@ -616,7 +616,25 @@ impl Materials {
     /// A block drawn by its model, if its model has faces (an entity's
     /// block, a chest or a sign, has none).
     fn shaped(&self, inner: &mut Inner, name: &str, properties: &[(&str, &str)], light: u8) -> Option<Material> {
-        let quads = self.library.as_ref()?.quads(name, properties);
+        // (For the bench: `~` names which of the models the game picks among by place.)
+        let library = self.library.as_ref()?;
+        let quads = match properties.iter().find(|(k, _)| *k == "~") {
+            Some((_, v)) => {
+                let rest: Vec<(&str, &str)> = properties.iter().copied().filter(|(k, _)| *k != "~").collect();
+                let models = library.variants(name, &rest, 64);
+                let (v, own) = (v.parse::<usize>().ok()?, models.len().max(1));
+                let mut quads = models.into_iter().nth(v % own)?;
+                // (A texture picked among several tiles by place: its tile `v / own`.)
+                for q in &mut quads {
+                    let n = self.tiles(&q.texture).map_or(1, |t| t.len());
+                    if n > 1 {
+                        q.texture = Arc::from(format!("{}#{}", q.texture, (v / own) % n));
+                    }
+                }
+                quads
+            }
+            None => library.quads(name, properties),
+        };
         if quads.is_empty() || inner.quads.len() + quads.len() > u32::MAX as usize {
             return None;
         }
@@ -698,8 +716,20 @@ impl Materials {
         Material { top: layer, side: layer, bottom: layer, class, axis: 0, light, glow, top_tint: color, side_tint: color, ..Material::AIR }
     }
 
+    /// The tiles a texture is picked among by place, or by the blocks over and under it.
+    fn tiles(&self, key: &str) -> Option<Vec<Arc<Texture>>> {
+        match &self.cat.as_ref()?.connected.get(key)?.kind {
+            massif_assets::connected::Kind::Random(t) if !t.is_empty() => Some(t.iter().map(|t| t.0.clone()).collect()),
+            massif_assets::connected::Kind::Vertical(t) => Some(t.to_vec()),
+            _ => None,
+        }
+    }
+
     /// The texture `key`: the catalogue's, or one it does not hold.
     fn texture(&self, key: &str) -> Option<Texture> {
+        if let Some((k, tile)) = key.split_once('#') {
+            return self.tiles(k)?.get(tile.parse::<usize>().ok()?).map(|t| (**t).clone());
+        }
         match self.cat.as_ref().and_then(|c| c.texture(key)) {
             Some(t) => Some((**t).clone()),
             None => self.library.as_ref().and_then(|l| l.texture(key)),
@@ -743,7 +773,7 @@ impl Materials {
         let tex = match self.cat.as_ref().and_then(|c| c.texture(key)) {
             Some(t) => Some(&**t),
             None => {
-                owned = self.library.as_ref().and_then(|l| l.texture(key));
+                owned = self.texture(key);
                 owned.as_ref()
             }
         };

@@ -1,0 +1,46 @@
+# Temporary: the bench that draws the trees, built here for the Mac (this branch only).
+name: Trial bench
+on:
+  push:
+    branches: ["ci/trial-cr-bench"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-cr-bench
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  mac:
+    if: github.repository == 'M-U-C-K-A/Massif'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust and Zig
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          pip install --break-system-packages ziglang==0.13.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: trial-cr-bench
+          cache-on-failure: true
+      - name: Build
+        run: |
+          export CROSS_DIR="$HOME/cross"
+          mkdir out
+          tools/macos/cross.sh build --release --locked -p massif-render --example voxels
+          cp target/aarch64-apple-darwin/release/examples/voxels out/
+          echo "$GITHUB_SHA" > out/commit
+          (cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: out
+          retention-days: 1
+          if-no-files-found: error
