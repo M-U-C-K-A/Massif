@@ -1,6 +1,9 @@
 //! How long the brushes take on a large map. Run by hand:
 //! `cargo test -p massif-core --release --test perf -- --ignored --nocapture`.
 
+// The processor time is asked the Unix way.
+#![cfg(unix)]
+
 use massif_core::auto::{AutoRules, Classes, Reader};
 use massif_core::generate::{GenParams, Landform, generate};
 use massif_core::history::History;

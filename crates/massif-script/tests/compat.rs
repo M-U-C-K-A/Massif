@@ -209,7 +209,7 @@ fn files_outside_the_script_folder_are_refused() {
     let dir = temp("outside");
     let other = temp("outside-other");
     std::fs::copy(wp_dir().join("heightmap.png"), other.join("hm.png")).unwrap();
-    let src = format!("var h = wp.getHeightMap().fromFile('{}').go();\nprint(h.getWidth());\n", other.join("hm.png").display());
+    let src = format!("var h = wp.getHeightMap().fromFile('{}').go();\nprint(h.getWidth());\n", other.join("hm.png").display().to_string().replace('\\', "/"));
     let (ending, _, _) = run_in(&dir, "o.js", Some(&src), &[], &[], Default::default());
     assert!(failed(ending).message.contains("may only use files in the script's folder"));
     let (ending, lines, _) = run_in(&dir, "o.js", Some(&src), &[], &[&other.join("hm.png")], Default::default());

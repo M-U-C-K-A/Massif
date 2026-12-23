@@ -1,0 +1,5 @@
+# The same bytes in every checkout: Git for Windows writes CRLF line ends
+# otherwise, GitHub's Windows machine included, into the texts, shaders and
+# scripts built into Massif.
+* text=auto eol=lf
+crates/massif-app/assets/fonts/*.txt -text

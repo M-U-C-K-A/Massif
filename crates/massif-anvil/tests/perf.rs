@@ -7,6 +7,9 @@
 //! for the time they were written), to check that a change to the export
 //! writes the same bytes.
 
+// The processor time is asked the Unix way.
+#![cfg(unix)]
+
 use massif_anvil::{ExportOptions, Progress, Target, export};
 use massif_core::generate::{GenParams, Landform, generate};
 use std::hash::{DefaultHasher, Hasher};

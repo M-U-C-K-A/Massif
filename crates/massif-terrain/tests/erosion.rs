@@ -743,7 +743,7 @@ fn a_baked_result_reads_back_the_same() {
     let lod = e.bake(&c, c.source("e", None).unwrap(), 512, &path, &never).unwrap();
     assert_eq!(lod, 1);
     let made = e.whole(&c, c.source("e", None).unwrap(), lod, &never).unwrap();
-    let b = graph(&format!(r#"{{ "terrain": {{ "size": 1024 }}, "nodes": {{ "b": {{ "type": "input.baked", "params": {{ "file": "{}" }} }} }} }}"#, path.display()));
+    let b = graph(&format!(r#"{{ "terrain": {{ "size": 1024 }}, "nodes": {{ "b": {{ "type": "input.baked", "params": {{ "file": "{}" }} }} }} }}"#, path.display().to_string().replace('\\', "/")));
     let (cb, d) = massif_terrain::compile::compile_in(&b, massif_terrain::space::Space::new(1024), 512, std::sync::Arc::new(massif_terrain::files::DiskEnv::new(&dir)));
     assert!(d.is_empty(), "{d:?}");
     let read = engine(false).whole(&cb, cb.source("b", None).unwrap(), lod, &never).unwrap();

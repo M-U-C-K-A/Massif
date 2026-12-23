@@ -2264,27 +2264,7 @@ fn the_viewer_settings_are_in_one_place() {
 
 /// The CPU time this process has used, user and system, in seconds.
 fn cpu() -> f64 {
-    #[repr(C)]
-    struct Timeval {
-        sec: i64,
-        usec: i64,
-    }
-    #[repr(C)]
-    struct Rusage {
-        user: Timeval,
-        system: Timeval,
-        rest: [i64; 14],
-    }
-    unsafe extern "C" {
-        fn getrusage(who: i32, usage: *mut Rusage) -> i32;
-    }
-    let mut u = Rusage { user: Timeval { sec: 0, usec: 0 }, system: Timeval { sec: 0, usec: 0 }, rest: [0; 14] };
-    // SAFETY: getrusage fills the struct it is given.
-    if unsafe { getrusage(0, &mut u) } != 0 {
-        return 0.0;
-    }
-    let t = |t: &Timeval| t.sec as f64 + (t.usec & 0xffff_ffff) as f64 / 1e6;
-    t(&u.user) + t(&u.system)
+    crate::devtools::cpu_time().map_or(0.0, |t| t.as_secs_f64())
 }
 
 /// How long Apply takes, the archipelago example written over new maps of
@@ -4437,14 +4417,7 @@ fn app_limits() -> egui_wgpu::WgpuSetup {
 
 /// CPU time of this process so far, in seconds.
 fn cpu_seconds() -> f64 {
-    let mut u = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // SAFETY: getrusage fills the struct it is given.
-    unsafe {
-        libc::getrusage(libc::RUSAGE_SELF, u.as_mut_ptr());
-        let u = u.assume_init();
-        let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
-        t(u.ru_utime) + t(u.ru_stime)
-    }
+    crate::devtools::cpu_time().map_or(0.0, |t| t.as_secs_f64())
 }
 
 /// The panel as the app makes it, its engine on the app's graphics card:

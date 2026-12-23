@@ -349,11 +349,7 @@ fn a_village_up_close_in_true_colour() {
 
 /// The CPU time of this process, in seconds.
 fn cpu_time() -> f64 {
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: getrusage only fills the struct it is given.
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-    let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
-    t(usage.ru_utime) + t(usage.ru_stime)
+    crate::devtools::cpu_time().map_or(0.0, |t| t.as_secs_f64())
 }
 
 /// Builds `tiles` of `world` in True Colour five times: the best wall
