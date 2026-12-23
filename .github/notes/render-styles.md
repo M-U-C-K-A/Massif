@@ -1,3 +1,0 @@
-**Render styles: Comic and Neon**
-
-Render Output has a new Style setting. Natural is the image as traced, as before. Comic draws the map as a print: flat bold colours, ink outlines, hatching in the shade, contour lines over the hills, and a sky of wavy bands with a big sun and cut-out clouds; windows light up when the sun is low. Neon turns it into a cosmic night: deep blue ground with patches of magenta, water veined with light, bright edges, a nebula full of stars, lit windows and glowing blocks that shine. The view shows the style as it renders, and the images and animations you save come out in it too. OpenEXR images keep the light as traced.

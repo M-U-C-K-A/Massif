@@ -1,3 +1,0 @@
-**A whole village moves, grows and turns**
-
-A village can now be moved, resized and turned as a whole. Click its name over its outline and drag it, drag a corner of its box to grow or shrink its area, or turn it with the round handle. Its outline, rallying point and roads follow the pointer, and on release it is built again where it now is, as one step to undo. Before, a corner spread its houses apart and kept each of them as if moved by hand: built again, the village had no streets between them, and the houses stood on three bare courses of foundation. A house moved by hand now keeps its foundation in the ground, and a village grown or turned builds its houses again with it, apart from those you locked.

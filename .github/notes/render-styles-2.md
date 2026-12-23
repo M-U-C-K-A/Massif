@@ -1,3 +1,0 @@
-**Render styles: Old Map, Paper Cut and Ukiyo-e**
-
-Three more styles in Render Output. Old Map draws your world as an engraved map on parchment, tinted by hand, with hatched roofs and slopes, and an engraved moon by night. Paper Cut builds it from sheets of coloured paper laid one before the other. Ukiyo-e makes it a Japanese woodblock print, in soft colours that fade into each other; switch Monochrome on to print it in a single ink, Prussian blue, sumi black, dark indigo, vermilion or moss green, with only the sun and the lit windows in another colour. The style is now saved with the map, and the view, the images and the animations all come out in it.

@@ -1,3 +1,0 @@
-**A node editor that keeps itself tidy**
-
-In the Terrain Generator, applying a script lays its graph out left to right with no node on another, and its links, like those of Arrange, bend twice at most in ordinary graphs instead of four to six times. A script can call a composite installed from the Workshop by its name, as Caldera(size: 0.8), and Copy for AI lists them. The node search forgives typing faults ("erro" finds Erosion) and suggests close nodes when it finds fewer than three. Mix colours and Blend show A as the base, then B with its mask, before anything is wired. In a narrow Node Properties panel a setting's control goes under its name instead of running over it or past the edge.

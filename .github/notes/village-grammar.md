@@ -1,3 +1,0 @@
-**Better-looking houses, chapels and towers**
-
-The houses of cells, which villages build and the Building tool places, are rebuilt by new rules: one beam between two storeys where they had a double band of logs, no post splitting their fronts, windows two wide with shutters on their outer sides, plaster of calcite or white terracotta between dark oak posts, real flower boxes of trapdoors with flowers in them, the door in the middle of the front with a bench and a lantern on a barrel beside it, and furnished rooms (a chest by the bed, a table with its chair, a rug). A Chapel or a Tower is now built as one: of stone, with no chimney, under a slate steeple, the chapel's door on its gable end, benches and an altar in its nave and a bell in its tower.

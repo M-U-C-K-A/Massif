@@ -1,3 +1,0 @@
-**Shape the terrain by hand with meshes**
-
-Three new Geometry nodes, marked Experimental, let you sculpt the relief directly in the Generator Viewer's 3D view. Mesh from Height turns a relief into a mesh; select a Mesh Sculpt and use Grab to pull the surface where you drag it (drag a cliff's top sideways and it leans out into an overhang), or Smooth to even it out, with `[` and `]` to change the brush. Mesh to Height brings it back as the ground plus the rock held over the void, ready for the Map Output's levels. Your strokes are kept in the node and replayed whenever the graph runs, so changing the nodes before it keeps your edits in place.

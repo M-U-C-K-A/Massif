@@ -1,3 +1,0 @@
-**Populate grows the forest up to a village**
-
-Populate whole map on a map with a built village no longer leaves a wide empty clearing round it. The village's roads, square and fences make one structure spanning its whole site, and Populate kept every tree and plant out of that whole box. It now keeps them off the blocks of roads, buildings and fences, a couple of blocks round them, and Keep away from blocks (Any structure, 5 blocks at first) still keeps trees off the buildings; gardens, the backs of houses and the land between the lanes get their trees, and the forest comes up to the village.

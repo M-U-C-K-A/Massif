@@ -1,3 +1,0 @@
-**Villages grow along streets, with a garden behind each house**
-
-A village grown from its rallying point alone now lays out its streets first: a main street straight through the square along the way the land climbs least, bending a little where it climbs, and streets across it every 28 to 40 blocks, where lanes used to wind out of the square. Its houses fill every street outward in rows facing it, on the street line or a block back, and each house has a fenced garden behind it: a yard, rows of wheat, carrots, potatoes or beetroots, a composter or a barrel, a gate at the back, set as a terrace on sloping land. Villages laid along roads you drew keep their roads as drawn.

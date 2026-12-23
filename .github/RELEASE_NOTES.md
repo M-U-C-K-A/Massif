@@ -16,9 +16,632 @@ Massif is a map editor for Minecraft Java worlds in the spirit of WorldPainter, 
 
 **Saving and export.** Saving a large map writes a few megabytes instead of the whole file. Export profiles, the instances of your launchers, the size and time of an export before it starts, and an old world left whole until the new one is complete.
 
+**Minecraft 26.4.** Maps can be exported for 26.4 and 26.4.1, and the worlds of 26.3 and 26.4 come in whole.
+
 **WorldPainter maps.** Layers, rivers, streams and forests come out much closer to WorldPainter's own export. Import a map again to get all of it.
 
 **Windows and Linux.** Render works with DirectX 12. Linux has an AppImage and a .deb, and Massif goes by the memory that is free.
+
+**A new app icon that follows the theme**
+
+Massif has a new icon, a menhir in two finishes, anthracite and crème. Settings ▸ Appearance ▸ App icon picks the one shown while Massif runs: Match theme, the default, shows the anthracite menhir in the dark theme and the crème one in the light, and changes as soon as the theme does; Anthracite and Crème keep one. On a Mac it is the Dock icon, on Windows and Linux the icon of the window and the taskbar. While Massif is closed, its icon is the anthracite menhir.
+
+
+**The scroll bar of Settings stays clear of its content**
+
+In Settings, the scroll bar of a long page lay over the right edge of what it scrolled: on the Keyboard page in a smaller window, over the Reset all button and the columns of shortcuts. It now keeps to a margin of its own on the right.
+
+
+**Menu arrows on Linux**
+
+On Linux the small ▸ and ▾ arrows the interface writes ("Help ▸ Record Performance…", a ▾ menu) showed as empty boxes, as the typefaces Massif brings have neither. Massif now draws them itself as small triangles wherever no font has them; on macOS and Windows the system's own still draw them.
+
+
+**Water under overhangs in the 3D views**
+
+The 3D View and 3D Sculpt drew water only where it lay under the open sky: the water of a sea cave, under an overhang or a slab, and the lakes of caves were missing, though the export writes them. They are drawn now, their surface where air is over them and their sides where they meet air, so a sea cave shows its water running in from the sea.
+
+
+**3D Sculpt under overhangs, and with big brushes**
+
+In 3D Sculpt, the tools now work on the surface the cursor is aimed at when it is under an overhang or a mountain: on a sea cave's floor, an arch's underside or top, a slab or a shape sculpted in 3D, Smooth smooths that matter in 3D instead of the ground of the columns beneath, and Raise / Lower sculpts it. On open land, Raise / Lower with a brush wider than 64 blocks no longer shrinks to 64: it raises the land at the brush's full size, as on the map, and its outline in the view shows that size.
+
+
+**SatMap previews the blocks it lays**
+
+A SatMap with a Custom palette kept the blocks of the palette it started from (a Workshop palette such as Volcanic Haze lays basalt and tuff), so a ground repainted green still came out grey after Apply. Changing a Custom palette's colours by hand now makes its blocks the nearest to those colours: green ground is laid as grass. The Map Output gains a Preview choice, Realistic (the satellite look, as before) or Minecraft, which shows the colours of the blocks Apply will lay; SatMap follows it, or can be set on its own.
+
+
+**Node thumbnails show their water**
+
+A node whose Water output is connected, like a Caldera's crater lake, now draws that water in its thumbnail, and the Map Output's thumbnail shows the water it receives. Before, the lake showed in the Generator Viewer, the 3D view and the export, but the thumbnails showed only the dry ground.
+
+
+**The Render view is clean from its first second**
+
+Opened on a map still being built, the Render view showed a single sample a pixel, all grain, until the whole map was built: every new piece of the map started the image over. It now keeps adding samples while the map comes in, the new pieces fading in, so it stays denoised; once the map is built it starts over once, keeping the image shown until the new one is as clean. On a map of 3,072 blocks a side, the grain of the view in its first four seconds is half what it was, or less.
+
+
+**Render styles: Comic and Neon**
+
+Render Output has a new Style setting. Natural is the image as traced, as before. Comic draws the map as a print: flat bold colours, ink outlines, hatching in the shade, contour lines over the hills, and a sky of wavy bands with a big sun and cut-out clouds; windows light up when the sun is low. Neon turns it into a cosmic night: deep blue ground with patches of magenta, water veined with light, bright edges, a nebula full of stars, lit windows and glowing blocks that shine. The view shows the style as it renders, and the images and animations you save come out in it too. OpenEXR images keep the light as traced.
+
+
+**An MCP server for AI assistants**
+
+`massif-cli mcp` is Massif's MCP server. Add it to Claude Desktop, Claude Code or any other MCP client, and an AI assistant can make a world, build a terrain graph, look at the result, set the spawn and export it to Minecraft. Every command of the command line is one of its tools: worlds, terrain graphs, rivers, lakes, caves, villages, structures, game rules, MassifScript, probe, analyse and export. The assistant reads the node catalogue a node at a time (`terrain_catalog`), with a short index first and the schema in pages that are each valid JSON. It sees the map as pictures: the whole world or a close-up at a block a pixel, in seven views (relief, height, biome, terrain, water, trees, slope), and any single node's output in a graph. `massif_spawn` sets the spawn on safe, dry ground. `massif_stats` gives land and water, each landmass, a height histogram, and the share of each biome and terrain. The same commands are on the command line: `render`, `spawn`, `stats`, `terrain catalog --index` and `--node`. docs/ai-tools.md says how to add the server.
+
+
+**Villages built from their pack with the Village tool**
+
+The Village tool's **Build the village** now lays a whole village inside the outline you drew, a rectangle or a lasso: its squares, roads that follow the land, the pack's buildings facing the roads on levelled ground, and props along the way, from the game's own villages (Plains, Desert, Savanna, Taiga, Snowy) or a Village Pack from the Workshop. Build it again to replace it, move the village and it is built again where it now is, delete it and the land it levelled comes back. A built village keeps its whole area when you apply a terrain.
+
+
+**A built village's buildings, one by one**
+
+The buildings of a village built from its pack are now buildings of the map: each is outlined on the 2D map, and a click with Selection picks it to move, turn, lock or delete, like a building placed by hand. Building the village again replaces the buildings it laid but keeps those you locked; deleting the village takes its buildings with it, but for the locked ones. On the 2D map its streets are drawn as clean ribbons of one pale colour with a darker edge, bridges included, instead of a brown patchwork, and its tool's help no longer calls its buildings placeholders.
+
+
+**A lifelike tree in Grow trees**
+
+The Procedural view of Grow trees now draws the tree on the graphics card. The trunk flares into buttresses where it meets the ground, and its limbs taper and join it smoothly. Each species has its own bark along the wood: an oak's ridges and fissures, a pine's plates turning orange up the trunk, a beech's smooth grey, and a birch's white with dark marks and a black foot. A willow's crown hangs in curtains, and the sun shines through the leaves. The tree stands in a meadow whose grass sways in the wind, or stays still when Reduce motion is on. A sky and soft shadows light the tree and the ground. The trees laid in blocks, in the preview and in the map, are unchanged.
+
+
+**Massif starts on Intel graphics whose Vulkan driver crashes**
+
+On Windows, when a graphics card's driver crashes as Massif starts (as Intel's Vulkan driver did on some laptops, before the window even appeared), Massif now says so and sets that graphics API aside on this computer: the message reads "Massif will start with DirectX 12 next time", and the next start draws with it without having to set WGPU_BACKEND. The 3D view, the terrain view and the tree preview also clear their images as they make them, so that no image is shown before its first frame is drawn.
+
+
+**Districts with a pack of their own, walls, moved buildings kept**
+
+A village's Walls setting runs a fence, a hedge, a low wall or ramparts round what it builds. A district given a Pack of its own, and a Density, is built with that pack when its village is built, in the same step, apart from the rest of the village. A building of a built village that you move or turn by hand now stays where you put it when the village is built again, like a locked one, and nothing is built on it.
+
+
+**An island lowered into a river goes under its water**
+
+Lowering an island in a river or a lake with Raise / Lower, Flatten or another sculpting tool, under the level of the water around it, now puts the whole island under that water, its shore included. It used to leave a ring of ground at the water's level along the old shoreline, which no stroke could take down, even with the Water brush laid over it. The banks of a river or a lake on the mainland still stop at the water's level when lowered, and a pit dug inland still stays dry.
+
+
+**A still shows as it is drawn**
+
+Rendering a still (Render ▸ Still) no longer leaves the viewport black until it is done when the view's own denoised image was showing: the image fills in sample by sample, and the status tells how long is left once a few percent are drawn. Large stills, 4K at many samples a pixel, no longer queue work on the graphics card faster than it draws, so the interface stays responsive while they render.
+
+
+**Village Packs can declare the steps of their layout**
+
+A Village Pack's `village.json` can now list the steps its village is laid out by, in layout format v1: roads (main, secondary), painted zones (a rich district, a harbour, farmland), enclosures (walls) and points (a square, gates). Each step is required, made by Massif when left empty, or optional, with ideal values the pack checks (how many, how far apart, how long, what share of the village). A building's schematics can be kept to some zones: the rich district's cathedral, the harbour's houses. Packs without a layout work as before. The example pack Hautbourg declares every kind of step; the guide for pack makers describes the format.
+
+
+**Connect two nodes in one go**
+
+In the Terrain Generator, select two nodes (Shift-click) and press Shift F, or pick **Connect matching** in a node's menu: every output of the node upstream is wired to the input of the other of the same name and type, in one step to undo. An Erosion node's Height, Flow, Wear and Deposition go into a SatMap at once, and a Rock slide's Scree and Rock too. Inputs already wired keep their wire, and when nothing matches the graph says so.
+
+
+**A village's layout as a checklist**
+
+A village of a Village Pack that declares the steps of its layout now lists them under Layout in the Village tool, as a checklist: red for a required step not drawn yet (Build the village waits for it), yellow for one off the pack's ideal values (main roads too close, a district too large, a road across water), green for one done or left to Massif, and blue for an optional one you may add. What is drawn for each step shows on the map in its colour. The Structures tool lists the Village Packs on top, a click on one taking the Village tool with it; the game's villages are among the structures, placed as one.
+
+
+**Conquest Reforged's plants keep the layers under them**
+
+On a map imported from WorldPainter with Conquest Reforged, the grasses and flowers of a ground cover no longer delete the layers they grow on. Where a cover of layers lies under a cover of Conquest's plants, the export keeps the layers and stands one plant on them, as high as they are, as in WorldPainter: before, the plant took the place of the layer and stood on a flat full block. A cover of these plants two blocks high, as WorldPainter needs it over layers, now grows one plant rather than two stacked, and importing a WorldPainter map makes such a cover a block thinner. The game's own plants are exported as before.
+
+
+**Noise mixes keep their panel's width**
+
+In Paint terrain ▸ Noise, the side panel no longer grows a little wider on every frame until the bins to take a block out of the mix go off the screen. The Preset row and the pictures of the pattern were a few points wider than the panel, and the panel widened to hold them, frame after frame; they now fit, and each block's share takes the width its row has left beside the bin.
+
+
+**Villages laid out with the Structures tool**
+
+Pick a Village Pack at the top of the Structures tool and lay its village out right on the map, with no outline to draw first: click the points of its roads (a lane started near a main road joins it), click round its walls, paint its districts with a brush in the pack's colours, click to place a square or a gate, while the checklist in Tool Settings follows what is drawn. The village spreads over its roads and zones. The Village and Building tools are gone: Selection now selects anything, one house, a road or a structure with a click, the whole village with a double-click, and turns, swaps, moves or deletes it.
+
+
+**Clouds and skies worth a picture**
+
+The Render side's clouds are cumulus now: domes with flat grey bases and billowing crowns, gathered in fields with clear sky between them, some towering, thinning into the haze far off instead of piling up along the horizon, and lit the way the cloud-lab renderer lights its clouds (a bright rim toward the sun, the glow of light scattered inside them, the sky's blue on their tops). They draw in two-thirds of the time they took. The Looks are remade: Clear noon is a deep blue sky, Fair weather has real cumulus, Golden hour has a warm sun glowing through a light haze with clouds lit gold, Foggy morning a warmer sun.
+
+
+**Villages built from the steps you draw**
+
+Build the village now lays a Village Pack's village from what you drew for its steps rather than from roads of its own: the main and secondary roads drawn are its roads, the squares placed its squares, and walls drawn become ramparts with gates where you placed them and where a main road goes through. A painted zone builds what the pack says of it: a rich district gets the pack's manors and cathedral, a harbour its harbour houses, only there, as tight or airy as the zone asks, with lanes routed into any part of it no road comes near. Along roads drawn at an angle, buildings stand back a few blocks instead of being left out.
+
+
+**Villages grown round a rallying point**
+
+A Village Pack can ask for a single rallying point and grow the whole village round it: one click places the square, the village reaching as far round it as the pack says. Build sets the pack's centre first, for example a church facing the square and a town hall beside it, then winds six to eight lanes out of the square between them, following the land with branches off them, and lines them with houses; a main road drawn as well is joined to the square. The example pack Bourg shows how.
+
+
+**Village roads show in the 3D view**
+
+The roads and lanes of a built village now show in the 3D view, as they are in the exported world: their path blocks are laid in the top of the ground, and the view used to keep the ground's own top there, so a village looked scattered on bare grass. The lanes that wind out of a rallying point are as wide as the pack's main roads, their branches a block narrower, and they go round the ground kept for the church and the town hall, which now stand side by side along the square rather than across its corner.
+
+
+**An example Village Pack comes with Massif**
+
+The Structures tool now lists **Bourg (example)** first under Village Packs, so villages can be tried without installing anything: pick it, click the map where the village's square goes, and Build the village grows it round that point, its church facing the square and its town hall beside it, lanes winding out between the houses; a main road can be drawn too. Its buildings are plain boxes for now, until the real ones are in.
+
+
+**Houses of cells get framed walls and pitched roofs**
+
+A building made of cells, as the Building Designer edits it, is now laid as a timber-framed house rather than a box under a flat roof: a stone plinth, dark log posts at its corners and wherever two cells meet, beams round each storey, plank or plaster walls with a window in each cell's face, and a pitched roof of stairs with its ridge along the longer side, a block of overhang and closed gables. L and T shapes take two roofs that meet in valleys, and a wing under a higher storey its own. Wealth 4 and up builds a stone plinth under deepslate tiles. Oak stairs and slabs, which the 3D view drew grey, are drawn in their wood's colour.
+
+
+**Linux: an AppImage and a Debian package**
+
+Besides the archive, each release now has `Massif-X.Y.Z-x86_64.AppImage`, one file to make executable and run, and `massif_X.Y.Z_amd64.deb` for Debian and Ubuntu, which installs Massif in `/opt/massif` with a `massif` command and an entry in the applications menu. Updates follow how Massif was installed: the AppImage file or the archive's folder is replaced in place, while a `.deb` install, which only the administrator can change, gets the new `.deb` downloaded and opened for the system to install.
+
+
+**A Villages panel**
+
+The villages of Village Packs have a panel of their own, Villages, which opens by itself the first time a pack is picked. It lists each village with its pack and where it stands (steps missing, ready, or built with its number of buildings) and frames the active one: the steps drawn on the map go to it, and its checklist counts only its own, so a road drawn for one village never counts for another. A click on a row makes a village active and takes the map to it; the active one shows its steps, Build the village and a menu to rename or delete it, and New village starts another. The Structures tool's settings keep only the packs to pick and the schematics.
+
+
+**The Villages panel made plain, and the Building tool back**
+
+The Villages panel is now one list: each village a row with its pack and where it stands, the active one highlighted with its steps as rows right under it, the hint of the step in hand on one line, then Build and its menu. New village lists the Village Packs, Bourg (example) among them, and Add a pack…, so packs are picked there; the Structures tool keeps only the schematics. The Building tool is back beside Structures: Selection for buildings alone, with the same settings, Shift R and Delete.
+
+
+**Villages and plants look as in the game in 3D**
+
+In the 3D views, structures (village houses, roads, schematics) now show with the game's textures in Terrain and True Colour, where they were flat colours: planks, logs, cobblestone, gravel and path blocks look like themselves. Stairs, slabs, fences, gates, walls, glass panes, doors, trapdoors, carpets, paths, torches, lanterns, ladders and signs keep their real shapes, so a roof of stairs reads as a pitched roof with its eaves rather than a stack of steps, and windows are dark panes. The plants of your covers (grass, tall grass, ferns, flowers) now stand on the ground as Minecraft draws them, crossed and cut out, grass tinted by the biome, within about 220 blocks of the camera, where only coloured spots showed before.
+
+
+**Lanterns in the 3D view**
+A lantern in a village or a schematic is drawn in the 3D view as the game draws it, its golden body under its dark cap, where it was a dark box.
+
+
+**New village lists its packs in the panel**
+
+In the Villages panel, New village unfolds the list of Village Packs (and Add a pack…) right under it, and the ⋯ of the active village unfolds Rename and Delete on its line, rather than opening menus over the panel: the panel stays one flat list, and both open again each time.
+
+
+**Village Packs say how many of each building a village has**
+
+A Village Pack can now give a type of building rules of how many a village has: one church per village, a chapel one time in two in villages of 30 buildings or more, one tavern more for every 40 buildings, or any mix of them, with at most so many per village. A type's schematics can be built once each per village, so that a pool of several churches never gives the same one twice. See How many of a type in the Village packs guide.
+
+
+**The Medieval village pack**
+
+Massif comes with its first official Village Pack, Medieval, listed first under New village in the Villages panel. Place its rallying point and build: the village grows round its square with a church facing it (one of two models, the single tower or the twin towers), the town hall beside the church, a chapel one time in two in villages of 40 buildings or more, and market stalls round the square in seven colours, with a smithy. Market stalls also find their place further out when the square's edges are taken.
+
+
+**Texture packs**
+Settings ▸ Graphics ▸ Texture pack draws the blocks of the 3D views and the Render with a resource pack's textures instead of the game's: choose its .zip or its folder (Faithful 64x, a pack of your own…), and the blocks show its textures at their own size, 32, 64 or 128 pixels a side, sharper up close. A texture the pack lacks keeps the game's. The row names the pack and the size of its textures, with its description under it, and Reset brings the game's own textures back. A pack whose textures would take too much of the graphics card is drawn at a smaller size, and the row says so.
+
+
+**Houses with real gables and barge boards**
+
+Houses made of cells follow the Medieval pack's roof rules: one spruce eave row, then deepslate tiles up to a slab at the apex, the roof running over the gables with a spruce barge board a block out from each, and timber gables of white plaster round a spruce post. Cells now share the wall between them, so a house of two cells is 9 blocks wide rather than 10: widths are always odd, and doors, windows and ridges sit on a middle column. A wing meets the house with its ridge away from it.
+
+
+**Medieval houses**
+
+The Medieval pack's houses are no longer boxes: thirty-six houses of nine shapes, from a cottage of two cells to L and T plans and houses with an upper storey, built on the same cells as the Building Designer. Each stands on a stone ground floor, rough cobblestone with moss and andesite in a poor house, stone bricks and polished andesite with chiseled corners and door frame in a richer one, under an upper floor of oak planks (now and then calcite) between spruce posts. A spruce awning shades each window, a brick chimney with a campfire rises at the back, and the roof of deepslate tiles runs over timber gables.
+
+
+**Fields without a grid, and stairs right in the Render**
+
+Grass, dirt, sand, stone, deepslate and the other blocks Minecraft turns or mirrors at random by position are now turned the same way in the 3D views and the Render, following their blockstate files and a texture pack's own, so that a wide field no longer shows its texture repeating in a grid, with the game's textures or a pack's. In the Render, stairs whose state leaves out their shape, as the Medieval pack's church writes them, are now straight stairs as in the game rather than corners, so its roofs and eaves look as they do in the 3D view.
+
+
+**Paved squares and gardens in Medieval villages**
+
+The Medieval village's square and the streets near it are paved with cobblestone, stone bricks and andesite, a few mossy stones, gravel and tufts of moss among them, and the paving fades into the dirt lanes further out. The lanes have ragged edges, the main road a little wider, and a paved street climbs by slabs. Each market stall stands on a low stone-brick plinth edged with slabs, and flower beds and bushes line the houses' walls. A Village Pack chooses its own paving and gardens in its village.json (`roads.square`, `gardens`).
+
+
+**Render: a quick Preview, and fields that vary**
+
+The Render Viewport's header has **Preview** and **Rendered**, as Blender's viewport shading. Preview, the default, draws the view as the 3D View does, from the same camera, under the same sun and with the same textures, at the screen's frame rate, so that shots and camera keys are set up quickly; Rendered shows the path tracer's image. Save image… and Render animation… always trace, and the choice is kept with the project. The tops of grass, dirt, sand and other natural ground are now a little lighter or darker, greener or yellower, in wide patches, the same in the 3D views and the Render, so that a wide field no longer looks like one texture repeated, with the game's textures or a pack's.
+
+
+**A larger Medieval square, finer houses**
+
+The Medieval village's square is half as large again, thirteen blocks across, and its market stalls stand on it evenly, one on each side first, all facing its middle and none behind the church. Its houses have shutters beside their windows and flower boxes under some, the richer ones a porch on posts with stone feet and a lantern beside it. Their roofs step out every third row under a thicker ridge, and where the two parts of an L meet, the wing's roof runs on into the other's in a valley. A Village Pack sets its square's size with `roads.square.width`.
+
+
+**A whole village moves, grows and turns**
+
+A village can now be moved, resized and turned as a whole. Click its name over its outline and drag it, drag a corner of its box to grow or shrink its area, or turn it with the round handle. Its outline, rallying point and roads follow the pointer, and on release it is built again where it now is, as one step to undo. Before, a corner spread its houses apart and kept each of them as if moved by hand: built again, the village had no streets between them, and the houses stood on three bare courses of foundation. A house moved by hand now keeps its foundation in the ground, and a village grown or turned builds its houses again with it, apart from those you locked.
+
+
+**Two-block plants in two halves, and paving that varies**
+
+Tall grass, large ferns, sunflowers, lilacs, rose bushes and peonies are drawn in the 3D views as their two halves, each with its own texture, rather than one picture stretched over two blocks. An export no longer leaves half a plant where a village's building, a path or a tree took the place of its other half. The slow change of shade over the ground is stronger (up to 15 %, in patches of 8 to 32 blocks) and now covers stone, andesite, cobblestone, stone bricks, smooth stone and gravel paving as well as grass, dirt and sand, the same in the 3D views and the Render.
+
+
+**A deliberate Medieval square**
+
+The Medieval square is laid level at its middle's height, even on hillsides, paved all over and edged with a ring of stone bricks. Its free sides keep room for the market stalls, so that the lanes leave by its corners and the stalls stand along its edges, never on a lane or in its middle. The twin-towered church is the user's corrected build: its second tower no longer has roof stairs facing out, its spruce ledge runs all round and its balcony has its slab.
+
+
+**One way to move in the 3D View and the Render, at a speed you set, and never into walls**
+
+The Render Viewport now moves exactly as the 3D View: a left drag turns, a right drag moves, the wheel comes toward the land under the pointer, and W A S D, E and Q fly. Flying goes at the speed of a small slider in the view's bottom right corner (blocks a second), the same beside a wall as high over the map, Shift three times faster and Alt three times slower, and the wheel while you fly sets it; the 3D views and the Render each keep theirs in the project. The camera no longer goes into solid blocks: it stops at the ground, a house's wall or a floor and slides along it, and a block close by is no longer cut through; the ghost beside the speed (Spectator) lets it fly through as before.
+
+
+**Flowers drawn as flowers, and ground plants that fill the grass**
+
+Flowers, saplings, mushrooms and the other plants laid by Populate or a pack as part of an object (a patch of poppies, oxeye daisies, alliums, lilies of the valley) are drawn in the 3D views as two crossed faces, as the game draws them, rather than as whole cubes with the flower's picture on each side; so is every block, a mod's too, whose model is the game's cross. Ground plants past 100 % in Populate now grow their plants denser too: at 200 % nearly every grass block of a grassy column has its tuft, where before the setting barely changed anything past the game's amount.
+
+
+**Medieval houses of three wealths, cleaner roofs and windows**
+
+The Medieval pack's houses come in three wealths: poor ones on a cobblestone plinth and middle ones on stone bricks under oak roofs, rich ones of stone under deepslate tiles with at most one timber storey (a second only on the largest plans). Every roof tile is the right way up: the stepped courses and the ridge beside its apex are whole blocks rather than slabs laid on stairs, and the spruce barge boards end at the eave. A window's awning is a trapdoor shut level with its head rather than floating a block above it, its shutters lie open on the wall either side, and the well's roof follows the same rules.
+
+
+**A Medieval market laid out in rows**
+
+The Medieval square is wider, 21 blocks, and its market stalls stand in neat rows along one or two of its free sides: on one line, evenly spaced with two blocks between their plinths, all turned towards the middle, never within four blocks of a door, on a lane or in the middle of the square. A stall that does not fit is left out rather than crowded in.
+
+
+**Bushes keep their leaves**
+
+The smallest bushes of the tree pack, which Populate and the Bushes layer lay under the trees, were their trunk alone: a bush three blocks across, made two fifths of its size, kept a single log and lost every leaf. A tree made smaller now stays at least three blocks across, so every bush and small tree keeps its leaves.
+
+
+**Select placed structures, move the rallying point, Medieval alone built in**
+
+The Selection tool takes a structure placed with the Structures tool, one of the game's or one of your schematics, even outside any village: drag it to move it, R turns it, ⌘C and ⌘V copy and paste it, Delete takes it away, each a step to undo. A village's rallying point can be dragged with the Selection tool, or picked again and placed elsewhere with a click; a built village is built again there. Massif now comes with the Medieval pack alone: the Bourg example is gone from the list, and a village made with it keeps what it built and is built with Medieval when built again. The Selection tool's text in Tool Settings is shorter and says what to do first.
+
+
+**Villages fit hilly land**
+
+A village laid out from its rallying point or its main road now follows the land as a real one would. Its paths run at the height of the ground, smoothed, a block at most from one to the next, with no strip raised over the rest, and they turn in curves rather than at right angles. Lanes that would run side by side end where they meet. Every door has a path to it, at its level, and each house stands with its door at the height of the path in front of it instead of a block above. The church and the town hall always stand on the square, facing it, even on steep ground or across a lane, which then goes round them. The square has rounded corners and a ragged rim, lies at the height of the land instead of on a raised platform with a slab rim, and its market stalls stand on it at its level, without plinths.
+
+
+**A Japanese village pack, and more buildings in the Medieval one**
+
+Massif now comes with a second village pack, Japanese: a village of cherry trees grown round a temple's forecourt, its rallying point, with the sandō as its main road. The hondō faces the forecourt with a pagoda beside it, a bell tower, a torii and a gate stand near the temple, minka and machiya line the lanes, and a tea house, a chōzuya, a well, yatai on the forecourt and stone lanterns along the roads complete it. The Medieval pack gains a forge, a bakery, a mill on high ground and a stable on the outskirts; larger villages add a tavern by the town hall, a manor at the edge, one or two watchtowers, and a fountain in the middle of the square instead of the well. Four new market stalls join the market, and three hand-built houses (timber, lime and half-timbered) mix with the generated ones, three in ten. The buildings a pack's rules ask for no longer crowd the houses out: one for each house at most, and a plot one does not fit goes to a house instead.
+
+
+**Grass no longer repeats block after block from close by**
+
+Seen from a few blocks up, the tops of grass, dirt, sand, stone and the other natural ground blocks the game turns by position no longer show the same pattern in a grid, even with a pack whose grass has clumps you can pick out, such as Faithful 64x. Each block's texture also starts a few pixels further along and is a little lighter or darker than its neighbours, in the 3D views and the Render. The export is unchanged.
+
+
+**The camera no longer goes through the ground or a cliff**
+
+With Spectator off, the 3D view and the Render camera stop at the ground, a cliff or a house's wall however fast you fly, also when zooming with the wheel, panning, gliding to a double-clicked point or turning round a point beside a cliff. Before, a fast move could carry the eyes past a wall or under the land, where the view showed the world from underneath. A camera found inside blocks now moves to the nearest free spot.
+
+
+**The speed of flight sets the mouse's moves too**
+
+The speed slider at the bottom right of the 3D View and the Render now sets how far the mouse moves the camera, not only the keys: a right drag over the land, a turn of the wheel and the glide to a double-clicked point are slower at a low speed and faster at a high one. At the default 20 blocks a second they move as before.
+
+
+**A simpler Camera panel in the Render**
+
+The Render's Camera panel shows what you tune: the field of view, the depth of field (how blurred, and the distance that is sharp, which you can pick by clicking a point), **Copy from 3D View** and **Reset view**. The exact position and direction are folded under **Exact position**. **Lock Camera to View** is gone: moving the Render Viewport always moves the camera that stills, keyframes and videos use. The orbit distance is no longer shown.
+
+
+**Ground plants on mossy ground**
+
+Populate's ground plants now grow on a terrain that is mostly rock with some moss or grass in it, such as a mossy stone: they stand on its moss and grass blocks in the game, as they do on a moss or grass terrain. Before, such a terrain was taken for bare rock and got no grass, ferns or flowers at all. Tests check that moss grows as many plants as grass, and that the export puts them on the moss.
+
+
+**Finer light in the Render**
+
+The Render's lights of blocks, water, leaves and grass are more exact. Lanterns, torches and glowstone keep their colour where they are brightest instead of turning white, and they light what is right beside them from the right way. The water's waves no longer bend the light through the surface in impossible ways. Leaves and blades of grass let a share of the sun through without adding light that was not there, so backlit grass is less washed out. The relief of a resource pack's normal maps follows its texture when the game turns it. The Render's own denoiser keeps edges sharper and settles sooner: the noise of 64 samples is reached after 29 instead of 33. It renders no slower.
+
+
+**A fuller grand spruce**
+
+A grand spruce grown by Forest, Populate or Grow trees in blocks now has its first branches near the ground, many short ones and a wider base, its needles in uneven sprays, like a real spruce, instead of a narrow cone with a bare foot. Spruces already on a map keep their blocks until their variants are grown again; other species and game-sized trees are unchanged.
+
+
+**Medieval villages: editable houses in every village, gravel streets lined with lanterns**
+
+A Medieval village made with the Settlements tool lays its houses of cells again, so Reroll and the Building Designer work on them: Massif kept an older copy of the pack whose houses it no longer recognised, and laid them as models. Its streets are of the pack's gravel and earth, no longer plain dirt paths, with lanterns and benches every 10 to 24 blocks, and tufts of grass, ferns, flowers and a bush here and there along the main streets. The church and the town hall are joined by a path.
+
+
+**A truer daylight in the Render**
+
+The Render's lanterns, torches and windows no longer glow orange in broad daylight: their light is now as much fainter than the sun's as a real lantern's, so that at 2 pm they hardly show and from dusk on they light the walls and paths around them, rather than washing a whole village in orange light at the blue hour. Clear noon and Fair weather are exposed a little brighter, so that the shade under trees is no longer near black; the Fair weather clouds are thinner and less white; Golden hour is exposed brighter; AgX's Punchy look is less saturated, so that wood and grass no longer turn orange.
+
+
+**Populate grows the forest up to a village**
+
+Populate whole map on a map with a built village no longer leaves a wide empty clearing round it. The village's roads, square and fences make one structure spanning its whole site, and Populate kept every tree and plant out of that whole box. It now keeps them off the blocks of roads, buildings and fences, a couple of blocks round them, and Keep away from blocks (Any structure, 5 blocks at first) still keeps trees off the buildings; gardens, the backs of houses and the land between the lanes get their trees, and the forest comes up to the village.
+
+
+**A softer change of shade over the ground**
+
+The slow change of shade across fields and paving is gentler: at most 4.5 % lighter or darker, in soft patches of 40 to 90 blocks with no edges, fading away with distance. A whole map seen from high no longer looks blotchy, and a field seen up close still does not show one texture repeated. The 3D views and the Render draw it the same.
+
+
+**Villages twice as built up, along both sides of their streets**
+
+A village now fills its streets: its houses take every stretch of street they fit, along each side on its own, 1 to 3 blocks from their neighbours in a dense village and wider out on its edge, each with a straight way from its door to the street, and the streets grow until the number of buildings asked for has room. A Medieval village on the hills went from 36 to 40 buildings, and on the test scenes from about 20 to between 42 and 55, with every door on a street and none in the water. The church and town hall round the square are tried at the square's four turns, the one that fits best kept; doors sit on the street's smoothed slope; the same house is not built twice side by side; the market keeps its stalls however tight the houses; gardens fill up to three rows behind the houses. In the Villages panel, New village stands above the list, a rallying point placed can be moved (Move point, then a click on the map) and is refused under water; while a village is laid out, the Structures tool shows the step in hand and Place a structure to go back. Tool Settings folds each tool's help under Help, and the Render's navigation keys under Navigation controls. The graph's village nodes give the same results as before.
+
+
+**Panels that put first what one uses**
+
+The Render's **Image** settings now come first in their panel, with a **Format** (PNG or OpenEXR) and a **Save to** folder where each image is saved without a dialog; the day, latitude and north of **Sun and sky** fold under **Place and season**, and the navigation keys under **Navigation controls**. The corner of the 3D View and the Render says how the camera moves (Orbit or Fly) and has a **Recentre** button that puts the whole map in view. Tool Settings shows a tool's options straight away, its help behind the (i) beside its name.
+
+
+**The Building Designer grows a house room by room**
+
+The Building Designer now edits a house as one would build it: a + beside a room (or over one below) adds a room there, a click selects it and the right button takes it away, and the kinds of cell (room, covered area, arch, garden, terrace) turn the selected one into another. Each room has its own wall (oak, calcite or stone), windows (none, short or tall), roof (a ridge either way or a half hip) and use (kitchen or bedroom); the house has its cell width, from 5 × 5 to 8 × 8, a jetty for its top storey and a dormer. The preview turns with the arrows and shows slabs, stairs, shutters and lanterns as they are, with the house's size on the ground and with its roof. A terrace over a room replaces its roof there and gets a door from the room; a room added on the left or at the back no longer moves the others on the map; every storey under the top one is of stone, and a window a roof runs against is walled up.
+
+
+**Shape the terrain by hand with meshes**
+
+Three new Geometry nodes, marked Experimental, let you sculpt the relief directly in the Generator Viewer's 3D view. Mesh from Height turns a relief into a mesh; select a Mesh Sculpt and use Grab to pull the surface where you drag it (drag a cliff's top sideways and it leans out into an overhang), or Smooth to even it out, with `[` and `]` to change the brush. Mesh to Height brings it back as the ground plus the rock held over the void, ready for the Map Output's levels. Your strokes are kept in the node and replayed whenever the graph runs, so changing the nodes before it keeps your edits in place.
+
+
+**Palettes rename as one types**
+
+The name of a palette of one's own in Edit palettes can be erased and typed anew: what is typed stays in the field and is taken on Enter or a click elsewhere. Before, emptying the name or passing through another palette's name snapped it back, so a palette seemed to refuse a new name. A short note under the field says when the name is empty or another palette's, and the name typed is kept until it is changed.
+
+
+**The camera stops at a village's roofs and fences**
+
+With Spectator off, the camera of the 3D views and the Render no longer flies through a village's roofs, fences, panes and doors: it stops at them and slides along them as it does along walls. Before, only whole blocks stopped it, so it went through the stairs and slabs of a roof and the fences around a garden. Plants, torches, lanterns and carpets still let it through.
+
+
+**Tree sheets and size classes**
+
+File ▸ Export Tree Sheet… draws the species of up to three tree packs (the grown species, the tree pack, or schematics and Workshop packs in the map's layers) side by side in one picture, as a field guide's plate: each species in its sizes on a ground line, its name and scientific name under it, sorted into conifers, broadleaf, palms and other trees, every tree drawn three-quarters in its blocks' models and textures, lit by the sun, to the same scale, on a light or dark background, with a ten-metre scale bar. Under each tree stands its size class, the same for every pack: M is as large as the game's oaks and spruces, then XS, S, L, XL, XXL, XXXL and on, each about 1.6 times the one below. A mod's autumn leaves, coloured by the mod itself (Conquest Reforged's maple, oak, beech and aspen), keep their reds and yellows on the sheet and in the Grow trees window rather than turning almost black under the foliage's green.
+
+
+**Every door of a village reaches its streets**
+
+A village built on a slope, or grown and built again with no main road, no longer leaves houses cut off from its streets. A lane cut short where buildings stand, and a doorstep's path, are now led to the rest of the streets. Paths that went corner to corner now run side by side, so they read as one path in the game and on the map. A door's path that could not reach the nearest road now tries the next ones. Fields now slope down to the land around them over a few blocks, where they used to end in a sharp edge.
+
+
+**Villages grow along streets, with a garden behind each house**
+
+A village grown from its rallying point alone now lays out its streets first: a main street straight through the square along the way the land climbs least, bending a little where it climbs, and streets across it every 28 to 40 blocks, where lanes used to wind out of the square. Its houses fill every street outward in rows facing it, on the street line or a block back, and each house has a fenced garden behind it: a yard, rows of wheat, carrots, potatoes or beetroots, a composter or a barrel, a gate at the back, set as a terrace on sloping land. Villages laid along roads you drew keep their roads as drawn.
+
+
+**Medieval houses you can edit**
+
+A Medieval village's houses are now buildings of 5×5 cells by default, so Reroll and the Building Designer work on them: select a house and press Building Designer… to change its rooms, storeys and roof, or Reroll for another draw of the same plan. They keep the look they had. A new Houses setting in the village's settings picks Editable (the default), Hand-built (the pack's 27 hand-built houses, which cannot be edited) or Mixed (both, as before). A house you rerolled or designed is kept when the village is built again. The church, the town hall, the tavern, the forge and the other special buildings stay as they were.
+
+
+**Medieval villages: roads by their traffic, clearings in the forest**
+
+A village's main road is now wide, solid gravel with lanterns in pairs along both sides; the streets off it are narrower, their gravel worn, and the lanes are of earth, grass in their middle here and there. The church and the town hall are joined to the square by a street three blocks wide. A village built in a forest stands in a clearing: no tree among its houses, the trees thinning at its edge, and nothing erased from your map, so the forest comes back where you move or delete the village.
+
+
+**Villages grow as their people walk them**
+
+A village grown from its rallying point with the Settlements tool no longer lays a main street with streets across it and rows of houses: it grows as a real one would. Its two or three roads out come first, where the land climbs least; then its houses, one at a time, each on a free lot by a road, the busier the road and the nearer the square the likelier, some turned with their gable to the road, some farther out where a new lane leads, each with its own path from its door to the nearest road, going round the houses and gardens already there, and its garden behind. Every road takes its rank from the trips that use it: the busiest becomes the main road, wide, of gravel and lanterns, the others streets, lanes and one-block footpaths to the houses only one family uses, so the village is dense along its busy roads and thins out at its edges, and every road leads somewhere. Junctions keep clean corners. Villages drawn with roads by hand, and the graph's village nodes, are unchanged.
+
+
+**Plants over the whole map in the 3D views**
+
+Grass, ferns and flowers are drawn over the whole map in the 3D views, not only within 224 blocks of the eyes, so a meadow no longer ends at a hard line with bare ground beyond. Every plant shows close by; further off they thin out little by little, each sinking into the ground at its own distance, so that no line shows and the view stays as fast.
+
+
+**The Alpine range sample has its mountains back**
+
+The Alpine range sample on the home screen is three nodes now: Massif's Alpine Range (its spine and spurs cut by rivers and glacial troughs, scree under its cliffs, snow on its summits), a SatMap of the Alps for its colours and blocks, and the Map Output. Its slopes on the map are those of the viewer, its range made taller on a small map, where the eleven nodes converted from the old graph had come out almost flat once updated.
+
+
+**Nothing grows inside a village's buildings, and they stay out of each other**
+
+A village's buildings are empty inside in the export and the 3D view: the land under them, its grass and flowers, and the trees Populate laid there before the village was built no longer stand in their rooms, between their floors or under their roofs, and no tree grows through them. A building whose type, cells or turn you change so that it would run into its neighbour, by its walls or its roof's eaves, stays as it was, and the panel tells you which building it would run into.
+
+
+**Smoother village lanes, and Density and Buildings that show**
+
+A village grown from its rallying point lays its lanes and footpaths in straight runs and diagonals two blocks wide, with no jog of a single block and no blocks meeting corner to corner; a house by a road has a short straight path from its door to it, never round a corner nor along the road, whether it faces the road or stands gable to it; and the roads of the Settlements tool keep their edges whole, no earth spilt round them. Its Density now sets the room between its houses, side by side at 100 %, 5 blocks apart at 20 %, and with Buildings left as it comes how many houses it holds: a Japanese village of 23 buildings at 25 % holds 59 at 100 %. Buildings gives as many as the village's area has room for: 18, 42 and 60 for 15, 40 and 80 asked.
+
+
+**Paint where a village grows**
+
+Every Village Pack's checklist ends with a new optional step, **Area**: paint it with the Brush, and the village grows in the patch you painted alone, its outline following its shape, an L, a valley, a band along a river, rather than the square box it always had. Rubbed out, the village grows again in a square round what is drawn, as before. Its districts are painted apart from it and lie in it.
+
+
+**A Building Designer you build on directly**
+
+The Building Designer now shows the house in 3D, in the game's textures, and you build on the house itself instead of filling in floors: a click on a wall adds a room beside it, a click on a roof adds a storey that takes after the room under it, the right button takes one away, and dragging a roof up adds several storeys at once. Walls and roofs follow by themselves. Select picks a single room to change only its walls, windows, use or roof; with nothing picked you get the whole house: six sizes to start from, a style, and buttons that draw a new roof, facade or interior. Every change can be undone and redone, with ⌘Z and ⇧⌘Z too.
+
+
+**Populate grows Conquest Reforged's trees on a Conquest map**
+
+On a map with Conquest Reforged loaded, Populate laid the game's trees, grown in the game's blocks: tall bare trunks with dark leaves on top. It now grows every species in the mod's blocks, as Grow trees does: beech, horse chestnut, Norway spruce, aspen, olive and willow for the game's oak, dark oak, spruce, birch, acacia and mangrove, and the tree pack's kinds grown from the nearest of the generator's species.
+
+
+**Better-looking houses, chapels and towers**
+
+The houses of cells, which villages build and the Building tool places, are rebuilt by new rules: one beam between two storeys where they had a double band of logs, no post splitting their fronts, windows two wide with shutters on their outer sides, plaster of calcite or white terracotta between dark oak posts, real flower boxes of trapdoors with flowers in them, the door in the middle of the front with a bench and a lantern on a barrel beside it, and furnished rooms (a chest by the bed, a table with its chair, a rug). A Chapel or a Tower is now built as one: of stone, with no chimney, under a slate steeple, the chapel's door on its gable end, benches and an altar in its nave and a bell in its tower.
+
+
+**Work that could be lost no longer is, and packages are read more safely**
+
+A round of checks of the whole app, and what it found fixed. **Saving:** choosing Save as you quit or open another map waits until every change is in the file, those made while an earlier save was still being written included, and a Save As asked for during a save is no longer ignored. **Exporting over a world:** the old world stays as it was until the new one is complete, so that cancelling, a full disk or an extension's error no longer leaves you with neither; the disk needs room for both meanwhile. **Contributions:** accepting one that adds a level (the Bridges of a road, for instance) no longer removes the map's caves, structures, villages, graph areas and forests. **Villages:** deleting a village takes its editable houses with it, and spreading one keeps its painted zones and its Area whole instead of filling them with holes. **Render:** an image or an animation being drawn stops, and says so, when you open another map or show another dimension, instead of going on with the wrong one under the name you chose. **3D view:** with a resource pack, the view no longer freezes each time a building or a plant brings a new block into sight. **Workshop and packs:** a cover is made only from the very file the Workshop lists, files made to swell without end when they are opened are refused, and an extension or a script in Lua must be text that can be read, never compiled code.
+
+
+**The Render Viewport no longer holds the window up.** In Rendered mode, every sample of the image kept the graphics card to itself: on a large view of trees at sunset, the whole window waited for it, some ten frames a second. Samples are now drawn in short bands of rows, a few thousandths of a second each, with the window's own frames in between: the panels, the menus and the camera answer at once while the image goes on settling, nearly as fast as before. The image never shows a sample half drawn, and is the same as before, as are saved images and animations. Denoising the view and turning the camera are drawn the same way, and reading the image back for Open Image Denoise no longer freezes the window for a moment.
+
+
+**Layers and plants as WorldPainter exports them**
+
+A WorldPainter map made for Conquest Reforged now exports its layers and the plants on them as WorldPainter does, checked block by block against WorldPainter's own export of a real map. Conquest's slabs laid as smooth covers follow the land's height by eighths as its layers do, where they were all full blocks; covers that mix plants with leaves, branches and bare ground (undergrowths, forest edges) stand on the layers under them, where they were missing; a mix of blobs lays each block where WorldPainter lays it; muddy and sandy layers are laid under water too; and fallen leaves and water of an object no longer take the place of a layer or a plant. Import the map again to get them. To have everything at the very heights WorldPainter gives it, untick **Make covers of layers the ground's own** as you import: ticked, the same layers stand a block lower, in the land itself.
+
+
+**The Path tool.** The Road tool becomes Path. Click where a path starts and where it goes, on the map or in a 3D view, and it shows at once in the blocks it will be made of; nothing is placed until you build it. Pull it anywhere to curve it, drag its points, turn the wheel over one to bend it rounder or sharper. Ten styles, each with its picture: Country, Town, Royal, Boardwalk, Forest, Flower, Desert, Snow, Garden stones and Stone. In Tool Settings: its width, right angles, straight lines or curves, clean to natural edges, how much stands beside it, lamps, bridges, whether it goes round trees, and Shuffle to draw it anew. It climbs by slabs and stairs, joins the paths it crosses, and is one step to undo. Roads painted with a terrain are still there, as the style Painted ground, and the roads of your maps stay as they are.
+
+
+**A mod's trees and plants look like the mod's in the 3D View**
+
+With Conquest Reforged loaded, the 3D View drew every block of a tree as a whole cube: its beeches and spruces were heaps of dark cubes, easily taken for the game's own trees. Near the eyes, leaves, branches, roots, slabs, needles, grass and flowers are now drawn as the models the mod gives them, with their own textures, turned as in the game; further off they stay cubes, in the mean colour of what the models show, so that no line shows between the two. As many of the nearest are drawn so as the graphics card keeps up with, and a dense forest now draws faster than before. The mod's needles, leaves and flowers keep their own colours: they were multiplied by the biome's green on top, which left Norway spruces almost black in the 3D View and in the Render. The 3D View also lights them as the game does, alike whichever way they look where the mod asks for it, and picks among all their textures; the mod's needles stay dark, as its textures are. A map whose trees are still made of the game's blocks can take the mod's: open the layer's settings and press **Use Conquest Reforged's blocks**. Each tree is grown again where it stands, and Undo gives the old ones back. Populate, run again on such a map, does it for the layers it lays, where it used to keep the game's trees; pressed while the mod is still being read, it waits for it.
+
+
+**A real place's preview is always whole.** Offline, the elevation already in memory could be pushed out by the tiles that could not be had, asked for again and again, and the preview of New World from a Real Place stayed empty or in pieces. What is in view now stays in memory.
+
+
+**Forests as thick as WorldPainter's on Conquest maps**
+
+On a WorldPainter map with layers of Conquest Reforged, Massif stood up to five times as many trees as WorldPainter: WorldPainter stands no tree where one of its blocks would take the place of a layer or a plant, and Massif did not look. Trees and objects imported from WorldPainter now keep to the same rule, in the 3D view and in the export, and one with no room is tried again nearby as WorldPainter does. Import the map again to get it: a map imported before, and Massif's own object layers, keep the trees they have.
+
+
+**Rendered shows azalea leaves, bookshelves and every other whole block.** A few whole blocks were missing from the Rendered view, from images and from animations, as if they were air: azalea leaves, plain and flowering, bookshelves, bamboo planks and mosaic, crimson and warped stems, stripped or not, and muddy mangrove roots. A tree with azalea leaves came out bare. They are all drawn now, as in the other views and in the game.
+
+
+**Render styles: Old Map, Paper Cut and Ukiyo-e**
+
+Three more styles in Render Output. Old Map draws your world as an engraved map on parchment, tinted by hand, with hatched roofs and slopes, and an engraved moon by night. Paper Cut builds it from sheets of coloured paper laid one before the other. Ukiyo-e makes it a Japanese woodblock print, in soft colours that fade into each other; switch Monochrome on to print it in a single ink, Prussian blue, sumi black, dark indigo, vermilion or moss green, with only the sun and the lit windows in another colour. The style is now saved with the map, and the view, the images and the animations all come out in it.
+
+
+**Rivers, streams and mixed grounds of WorldPainter maps, closer to its own export**
+
+On a map imported from WorldPainter, a river painted with a ground cover of water is now shallower towards its banks where WorldPainter makes it so, rather than as deep right up to them; a stream painted down a hillside keeps its water, which was left out; a custom terrain mixed in blobs has each block where WorldPainter puts it, and so do the covers of layers made the ground's own; and the ground's layers go on under the fallen leaves of an undergrowth. Import the map again to get the rivers, the streams and the blobs.
+
+
+**A village fills its painted Area**
+
+A village whose Area is painted now grows over all of it, its farthest lobes too, along the roads drawn there, denser near its square and looser further out, with as many houses as the Area holds. Before, it stayed within some 50 blocks of its square and stopped at a straight line, however large the Area. And a village whose steps are drawn otherwise once built (its Area painted further, a road drawn) now says it has changed since it was built, so that you know to build it again.
+
+**Gardens off lays no gardens**
+
+A village whose Gardens setting is off is now built without its fenced gardens behind the houses. Before, the setting took away only its flower beds and left the fences.
+
+**Oak and Calcite walls under an upper storey**
+
+A room given Oak or Calcite walls in the Building Designer now has them even with another storey above it. Before, every storey but the top one was built in stone whatever its Wall said.
+
+**A pasted copy stays**
+
+A building copied and pasted into a village now stays where it was pasted when the village is built again. Before, a copy of one of the village's own houses was taken away with them.
+
+**Houses changed by hand stay**
+
+A house of a village whose type, wealth or seed is changed in its settings now stays as it is when the village is built again, as a rerolled or designed one does. Before, it was built again like the others and the change was lost.
+
+**Villages moved together are all built again**
+
+Built villages selected and moved, grown or turned together are now all built again where they stand, one after the other, and Undo takes the move and their building back in one step. Before, only the last one was built again.
+
+**R, Turn, Spread and Gather move a village whole**
+
+A village selected and turned with R, or with Turn, Spread or Gather among several, now turns or grows as with the handles of its box: its outline, rallying point, roads and zones with its houses, built again where it now is. Before, only its houses turned or moved apart, its outline left as it was.
+
+**A step moved takes the village's outline with it**
+
+A village's rallying point or road moved with the Selection tool now takes the village's outline with it, and a built village is built again round it there. Before, the outline stayed where it was and the village was built in the old place. The steps of a locked village no longer move.
+
+**The Building Designer's work is kept when its village is rebuilt meanwhile**
+
+Applying the Building Designer to a house whose village was built again in the meantime now lays the design where the house stood, in place of what the village built there, and says so; if something laid by hand stands there, the Designer stays open with your work. Before, the window closed and the work was lost without a word.
+
+**Walls for villages laid out by steps**
+
+A village laid out by its pack's steps is now walled round what it built when its Walls setting asks for it and no walls are drawn for it. Before, the setting did nothing for such a village.
+
+**A lane drawn through the walls passes by a gate**
+
+A secondary road drawn across a village's drawn walls now passes through them by a gate of its own and is kept whole on both sides. Before, it stopped at the first block near the walls, and one drawn from outside lost everything inside them.
+
+**Curved roads in villages**
+
+The corners of the roads drawn for a village are now rounded, its houses and lanes following the bend, and the map shows the roads as they will be built. A new setting of the village, Curves, says how much: 50 % in a new village, 100 % for the widest bends, 0 % to keep the corners as drawn. A village made before keeps its corners until its Curves are changed.
+
+**Villages with gardens, fields and a ground that is lived in**
+
+The land round a village's houses is no longer bare grass with a square plot behind each one. Every house has a garden of the shape its free land has, behind a fence, a hedge or a low wall: vegetables, flowers, an orchard, a pond, a yard. Fields stretch past the last houses, strips of wheat, vegetables and meadow round the Medieval villages, terraces of rice between their banks round the Japanese ones, each reached by a track. In between, the ground is worn by the doors and grown over along the walls, with trees, flowers and small copses. A new setting, Fields, says how much of the open land is worked. Packs can say what their land is like. A village built before keeps its land until it is built again.
+
+**The forest comes up to a village's gardens and fields**
+
+The ground a village leaves wild, between and round its houses, its gardens and its fields, now takes the map's trees: a forest goes on over it, and Populate whole map, the brushes and the Path tool work there as on any other land. Before, no tree of the map stood anywhere in the rectangle round a village. A village built before keeps its clearing until it is built again.
+
+**A village keeps the paths that cross it**
+
+A village built over a path of the Path tool, or built again with one across it, leaves the path as it lies, with its lamps, its hedges and its flowers. The houses, the gardens, the fields and the trees go round it, and the village's lanes join it where they meet.
+
+**Crops at their age in the 3D view**
+
+The 3D view shows a structure's crops as they stand, ripe wheat gold, instead of all freshly sown, its wet farmland dark, and lily pads, petals and fallen leaves flat rather than as whole blocks.
+
+
+**A node editor that keeps itself tidy**
+
+In the Terrain Generator, applying a script lays its graph out left to right with no node on another, and its links, like those of Arrange, bend twice at most in ordinary graphs instead of four to six times. A script can call a composite installed from the Workshop by its name, as Caldera(size: 0.8), and Copy for AI lists them. The node search forgives typing faults ("erro" finds Erosion) and suggests close nodes when it finds fewer than three. Mix colours and Blend show A as the base, then B with its mask, before anything is wired. In a narrow Node Properties panel a setting's control goes under its name instead of running over it or past the edge.
+
+
+**A tidier interface**
+
+Scroll bars keep to a lane of their own: in every dialog, list and picker, nothing scrolled ends under the bar any more, and in the panels, Node Properties and the Node Library it stands in the panel's margin, which leaves their settings more room. Icons are centred: the magnifier of a search, the title bar's buttons and every other icon stood one point too low. In an object layer, the **Own rules** of a tree or an object fold into three sections (How it stands, Where it may stand, What it gives way to), each with a word on what it holds while it is folded. In the Workshop, the pictures of node graphs no longer bring a black sky onto a light card, and a card's tags stay clear of its brushes and trees. In a narrow panel, choices folded one under the other no longer lie over the settings below them, a setting's name keeps room beside its slider, the eye of Annotations no longer covers its Curve button, and a tool's name is not broken inside a word. In a small window, Caves and Automatic Biomes show their buttons whole, and the hint beside the workspaces leaves when their tabs need its place. On Windows and Linux, shortcuts in tooltips and hints read Ctrl+S and Ctrl+Shift+Z, no longer the signs of a Mac.
+
+
+**Slopes as fine as you want, and what the brush's options let through seen on the map**
+
+The brush's Slope option has a **Slope detail**, 1 to 8 blocks: at 1, the new first value, it follows every edge and step of the land; higher, it follows the hillside and leaves its steps out. The options you set before keep the measure they had (4). **Show on the map** shades the 2D map by all of the brush's options: dark where the brush does nothing, tinted where it acts. **Select by ▸ Slope** has the same detail. In the selection tools' settings, **Sculpted blocks** takes away what was built in 3D or came with a Minecraft world, in the selection or on the whole map: only what stands above the ground, or the caves too. On the Terrain side, a new node, **Height scale**, makes a relief taller or flatter around a height that stays in place, such as the sea level. The 3D view hides the structures in Height, Slope and Relief, as the map does, until its Objects button shows them. The count of blocks selected no longer includes those of a shape drawn past the map's edge.
+
+
+**The Map node shows the whole of a large map**
+
+In the Terrain Generator, the **Map** node could show a large map cut along straight edges and squares, with a flat plain at the sea level in their place. Squares made before the map had been read were kept, and are now made again; another map or dimension opened no longer shows the one before. Past the edges of a map longer than wide, a new Map node carries its land and water on; the plain of before is one choice of its new setting, **Beyond the map**, and graphs already made keep it. A map is also read once, by all the processor's cores, and never held whole in memory. The viewer says how far the picture being made is, and how much of the map the one shown reads: **1 block in 64 of the map**.
+
+
+**Saving a large map takes a moment, however long you have worked on it**
+
+Saving over a map writes only what changed since, instead of the whole file each time: a few megabytes where a large map took over a gigabyte. Autosave does the same, and gives way when you save while it is at work. The map can be saved in the middle of anything without the window stopping. Whatever interrupts a save, a crash, a full disk or a drive pulled out, the file is still your map, as it was before the save or as it is after, and Massif 1.5 opens it as before. On Windows, the first save after opening a map may still write it whole, with a little room to spare for the next ones; on a USB drive (exFAT, NTFS), every save does, as before, so that pulling it out never costs the map. If a backup cannot be written, Massif now says so.
+
+
+**Smooth terrain works on moss, and says what it cannot smooth.** With Conquest Reforged read, **Edit ▸ Smooth terrain…** left the ground painted in moss in whole blocks, such as the floor of a caldera, in the middle of a map smoothed all around it: the mod has no layers, slabs or stairs of the game's moss. Moss now takes those of Light Green Sphagnum Moss, the nearest in colour, and rooted dirt those of dirt; the page says which terrains borrow another block's pieces. In the game without a mod, moss, grass, dirt and other soils have no partial block at all: the page, and the message after **Apply**, now name the terrains that stay in whole blocks and how much of the ground they cover. A map with Smooth terrain on, moss on its ground and Conquest read is exported with these pieces from now on; other exports are the same as before.
+
+
+**Export profiles, and what an export takes before you start it**
+
+The export dialog keeps your ways of exporting as profiles: the folder and its instance, the version, the rules, the border and the data packs, back in one click for any map. Update, rename or delete them, with Undo. **Instances** lists those of your launchers (Prism Launcher, MultiMC, CurseForge, Modrinth, Minecraft's own), and picking one sets its saves folder and its version. Before you export, the dialog says the size of the world, how long it should take, measured on a few tiles of your map, the room left on the disk and, over a world that exists, what is replaced. A folder that is gone, a drive that is not connected or an instance you deleted is said plainly, instead of the export going somewhere else. In **Rules**, **Use for new maps** keeps your game mode, difficulty and rules for the maps you have not exported yet.
+
+
+**Buildings placed by hand show before you click, and move together**
+
+The Structures tool shows what it is about to place in its own blocks, on the land as it will be, on the map and in the 3D views; the click places exactly that. R turns it, Shift R the other way, and it can be mirrored. Under it the land is levelled, left alone, or left with a foundation built down to it, of the building's own stone or a block you pick. Take several with Shift+click or a rectangle: a box round them moves them, turns them and spreads them, and Tool Settings mirrors, duplicates, raises and sets them back on the ground, block for block, each in one step to undo. A terrain graph applied under them no longer leaves them in the air or buried: each is set on the new land. Structures can be searched by name, and a card of the Asset Library is taken in hand with a click. R turns the map's light as before with every other tool.
+
+
+**Undo, save points and the backup keep what they should, and the window no longer waits**
+
+The rest of what a round of checks of the whole app found. **Undo:** undoing a change of the map's settings or of its blocks puts back that change alone; what you did since without a step of its own (the terrain graph, the camera path, a layer renamed) stays. **Save points:** in a map from Massif 1.4 or 1.5, restoring a save point no longer brings back its streams cut twice into the land, and **Restore a zone…** brings back the villages, buildings and walls of the zone too, which used to vanish at the next change of any village. **Contributions:** a level somebody added no longer mixes with one you added meanwhile: both are kept. **Water:** two islands lowered under one brush, in water at different levels, each keep their own. **Backup:** a backup that could not be written is told, and tried again, even if you touch nothing more. **Export:** two data packs with the same file name are both in the world. **Render:** the window no longer hangs while an animation's images are written, an image asked for while the map still loads waits for all of it, and the Preview gives its memory back once out of sight. **Tree sheets** are drawn in the background, with their progress and Cancel. A village that finishes building after you opened another map no longer stops on an error. **Safety:** damaged or hostile Minecraft worlds and WorldPainter files, and extensions that write data without end, give an error rather than close Massif; an extension runs the code of its own file alone, and one that asks for more than the Workshop shows is not installed.
+
+
+**Narrow views keep all their buttons, and Slope is no longer speckled**
+
+When the map, the 3D View or 3D Sculpt is too narrow for its header, Terrain, Height, Slope, Biome, Relief and True Colour now fold into one menu before any button is cut, in every language; narrower still, the last buttons go into a menu at the end of the row. With Smooth terrain on, the layers, slabs and stairs take the colours of Height, Slope, Biome and Relief in 3D, like the ground they lie on, instead of staying in their block's colour. The 3D View and 3D Sculpt also get the map's button that shows or hides the spawn point.
+
+
+**The Generator Viewer shows slopes as Apply lays them.** A terrain applied to a map smaller than itself could come out far steeper than it looked: a Caldera with gentle sides, put in the Alpine range sample's graph, had cliffs around it on a map of 768 blocks, 5.3 times steeper than in the viewer. That graph lays its heights in the world's blocks (**World range**), and the viewer did not show what that does. It now draws the relief as steep as the map will have it, and a note under **Apply** says how it will stand, such as "On this map · Y 70 to 258, slopes 5.3× steeper", with one click to **Keep proportions**, or back to World range when a relief shrunk with the map looks too low. The arrow beside Apply shows what both give. The Alpine range sample and the examples of the Node Library now start in Keep proportions, so the slopes you see are those you get; on a small map the sample's range is made taller in the graph itself, to still read as mountains. **Relief** says how much steeper than true a low relief is drawn. In Keep proportions on a map smaller than the terrain, shallow rivers keep their water, Forests no longer take gentle slopes for steep ones, and the viewer shows the water where Apply lays it; with the sea off, it no longer places the relief lower than Apply does. Maps and graphs you saved apply exactly as before, until you choose their **Heights** again; a graph made or changed so with this version is not built by Massif 1.5, which says that it was made with a newer one.
+
+
+**Path styles of your own.** Duplicate any style of the Path tool and make it yours: the blocks of its surface and how much of each, its edge, and what stands beside it, from rocks and hedges to small objects of your own. Under a section to open: how it wears, its plants, its lamps and how far apart, the slabs and stairs it climbs by, and its bridges. Any block can be picked, the mods' too, and a stretch of the path is drawn in its blocks as you change it. Styles are kept with the map, and in a library of yours for the others; a file sends one to someone else. Each change can be undone, and Reset goes back to the style it was made from. A path already built keeps its blocks whatever becomes of its style: only the one you are laying out and the next ones follow. The ten styles that come with Massif are as they were.
+
+**Paths wider here, narrower there.** Each point of a path being laid out can have its own width. Click a point and drag one of the two handles at the edges of the path, on the map or in 3D, turn the wheel over it with Alt, or type its width in Tool Settings; Shift + click picks several points at once. The path goes smoothly from one width to the next, with its edges, banks, lamps, steps, bridges and railings, so it can squeeze between two houses and open into a square. Points without a width of their own follow the path's, as before. Undo now goes back through the changes to the path one by one while you lay it out.
+
+
+**Windows and Linux, tried from end to end.** On Windows, Render now works on computers that draw with DirectX 12, where it stopped on an error until now: Massif comes with Microsoft's current shader compiler, which takes seconds where Windows' own takes minutes. A card too old for it still draws the map and the 3D view, and Render says it is not available there. Exporting over a world that exists goes through when another program holds one of its files for a moment (an antivirus, a cloud folder, a world open elsewhere) and when some of its files are read-only; if a file stays held, the export stops and the world is left as it was. A world whose name Windows cannot make a folder of is exported in a folder named as closely as it can be. The Enter key's sign (⏎) is no longer an empty box on buttons.
+
+
+**Massif leaves the other programs their memory**
+
+On Linux and Windows, Apply and the Generator Viewer now go by the memory that is free, a container's or a session's limit included, and no longer only by the memory the computer has: with little left, Apply keeps less in memory and writes the same terrain, and the Generator Viewer draws at a lower resolution. On Linux, Apply run again and again no longer fills the memory. The Render and the Diorama give their memory back after three minutes out of sight, and come back with their camera, their light and their timeline as they were; never while an image or an animation is being made. On Linux, what a closed map, view or window held goes back to the system. When the computer is almost out of memory, Massif gives back what it can and says so, in time to save the map.
+
+
+**Massif updates itself**
+
+1.6.0 is the last version to download by hand. When a new one is out, the pill at the top of the window opens its notes with **Update now**: it downloads while you work, and **Restart to update** puts it in place and opens your map again where you were, or it takes its place when you next quit. Unsaved changes are always asked about first. **Settings ▸ Updates** can also do it all by itself, at the next quit; by default Massif tells you and waits. Each file is checked against what GitHub says of it, the new version is tried before it takes its place, and the one you had is put back if the new one does not open. On macOS, Windows, and Linux as an AppImage or an archive; a .deb is downloaded, then opened for the system to install.
+
+
+**Villages, paths and plants hold in the real game**
+
+Chests, barrels, furnaces, campfires, bells and banners in villages and structures are complete from the moment the world opens, where some could be invisible until touched. No wild grass or flower grows any more on a village's streets, floors and ponds, on a path's edges or under a roof; gardens, fields and lawns stay as they were. With Smooth terrain, snow no longer stands in the water or right beside it, where the water washed it away. Populate lays sugar cane only with water beside it, cacti with their four sides free, and mushrooms on podzol and mycelium, with other plants in their place elsewhere: run it again on a map you populated before. A path under a solid block is dirt, as the game makes it, and the candles on the altars of the medieval church and chapel no longer fall. The 3D view shows the same.
+
+
+**The command line and the AI tools take much less memory on large maps.** Building a terrain graph into a map of 5,120 × 5,120 blocks (`terrain build`, or `terrain_build` for an AI assistant) could climb past 7 GB in under a minute, enough for Linux to end it. It kept every step of the graph in memory to the end, and a whole picture for each kind of block it lays. A step is now let go as soon as nothing else reads it, and the blocks take a thirtieth of the room; drawing a graph as a large picture gains from it too. The maps and pictures made are the same, byte for byte. In the Render view, the frames of a 4K or 8K animation now wait to be written one at a time instead of three.
+
+
+**The icons show on every Linux**
+
+On a Linux with the Inter typeface installed, most of Massif's icons were digits and accented letters. They now show there as everywhere else.
+
+
+**Minecraft 26.4, and fixes by Archietect**
+
+These come from [Archietect](https://github.com/Prometheus-Laboratories/Matlas)'s work on his version of Massif. Exports know Minecraft 26.4 and 26.4.1, with their 25 new blocks and the ice caves; for an older version each becomes the closest block it has. Import Minecraft World reads the worlds of 26.3 and 26.4: chunks with blocks of both kinds, with and without properties, were left out as damaged, and those the game had not finished were taken as whole. Its report says where the first damaged chunk is and why. Structure files (`.nbt`) saved by 26.3 and 26.4 can be imported as objects, where they were taken for empty. An export no longer stops where water lies beside a cave open to the bottom of the world. Bedrock no longer comes up through the ground of a flat world. In the 3D View, the trunks and walls of an imported world keep their own blocks all the way down instead of turning to stone. The movement keys of the 3D View and 3D Sculpt go by their place, so that Z Q S D move on an AZERTY keyboard; keys you chose yourself are still read by their letter. On Windows laptops with an NVIDIA card beside another maker's, text should no longer look cut across the window. The export settings, the Extensions page and five shortcuts are in French with Massif in French.
 
 ## New in 1.5.2
 
