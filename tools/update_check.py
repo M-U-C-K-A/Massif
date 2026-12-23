@@ -160,8 +160,28 @@ def fail(why):
     for f in ("update.log", "startup.log", "startup.previous.log", "update-failed.json"):
         print(f"--- {f}\n{read(f)[-6000:]}")
     print("asked:", asked)
+    try:
+        whole()
+    except Exception as e:
+        print("what is installed was not looked at:", e)
     close_all()
     sys.exit(1)
+
+
+def whole():
+    """What is installed after a failure: which version's files, all of them,
+    and whether it answers."""
+    now = {k: v for k, v in files(root).items() if mac or k != "My own.massif" and not k.startswith((".massif-update", f".{old_file.name}.update"))}
+    print("installed: the files of", [k for k, v in expected.items() if v == now] or "no version whole", "- left beside:", left())
+    try:
+        said = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=60)
+        print("it answers:", said.stdout.strip(), said.stderr.strip()[:500], said.returncode)
+    except Exception as e:
+        print("it does not answer:", e)
+    if not windows:
+        for command in (["ps", "-axo", "pid,ppid,etime,time,state,command"], ["df", "-h"], ["uptime"]):
+            lines = subprocess.run(command, capture_output=True, text=True, errors="replace").stdout.splitlines()
+            print("\n".join(l[:200] for l in lines if command[0] != "ps" or "assif" in l or "hdiu" in l or "diskimage" in l))
 
 
 def until(what, done, seconds=240):
@@ -375,6 +395,10 @@ if case == "open":
     time.sleep(3)
     both = ours()
     drive.write_text("restart")
+    if mac:
+        # Idle, it draws nothing and does not see the file: brought to the
+        # front, it does, as at a user's click.
+        subprocess.run(["open", root], check=True)
     until("the update is ready", lambda: "is ready" in read("update.log"))
     time.sleep(10)
     in_place("older")
