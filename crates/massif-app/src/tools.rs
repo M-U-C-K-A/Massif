@@ -4998,7 +4998,10 @@ mod tests {
         let (s, _) = begin_stroke(&mut map, &tools, at, false, false);
         let mut s = s.unwrap();
         continue_stroke(&mut map, &tools, &mut s, at, 1.0 / 60.0);
+        // (Each dab at once, however slow the machine: one that takes long
+        // is held back and laid with the next, for the time of both.)
         for _ in 0..10 {
+            s.cost = 0.0;
             continue_stroke(&mut map, &tools, &mut s, at, 0.05);
         }
         end_stroke(&mut map, s);
@@ -5008,6 +5011,9 @@ mod tests {
         let (s, _) = begin_sculpt(&mut view, &mut tools, false, &frame);
         let mut s = s.unwrap();
         for _ in 0..10 {
+            if let Stroke3d::Map(map) = &mut s.what {
+                map.cost = 0.0;
+            }
             sculpt_dab(&mut view, &tools, &mut s, &frame, 0.05);
         }
         end_sculpt(&mut view, &tools, s);
