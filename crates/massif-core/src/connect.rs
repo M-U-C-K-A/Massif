@@ -33,7 +33,7 @@ fn kind(state: &str) -> Option<Kind> {
 
 /// Whether `state` is a whole block with solid sides, which panes, fences
 /// and walls join (stairs, slabs, plants and the like are not).
-fn solid(state: &str) -> bool {
+pub(crate) fn solid(state: &str) -> bool {
     const NOT: [&str; 36] = [
         "air", "water", "lava", "stairs", "slab", "trapdoor", "door", "fence", "_wall", "pane", "bars", "torch", "carpet", "sign", "button", "lever", "rail", "chain", "campfire", "flower_pot", "potted_", "sapling", "fern", "vine", "ladder", "banner", "_bed", "candle", "flower", "tulip", "orchid", "bush", "pressure_plate", "_head", "skull", "lily_pad",
     ];
@@ -41,6 +41,29 @@ fn solid(state: &str) -> bool {
     let n = name_of(state).trim_start_matches("minecraft:");
     let lantern = n == "lantern" || n == "soul_lantern";
     !lantern && n != "snow" && !PLANTS.contains(&n) && !NOT.iter().any(|w| n.contains(w))
+}
+
+/// Whether a block turns the path or the farmland under it into dirt: what
+/// the game calls solid, which a trapdoor, a lantern or a sign is and a
+/// carpet, a torch or a plant is not (read from 26.3, block by block). A
+/// fence gate is the one it lets stand over a path. Of a mod's block, only
+/// what stands whole by its name.
+pub fn smothers(state: &str) -> bool {
+    const NOT: [&str; 54] = [
+        "air", "cave_air", "void_air", "water", "lava", "bubble_column", "bush", "red_shrub", "torch", "fire", "soul_fire", "redstone_wire", "wheat", "ladder", "rail", "lever", "repeater", "comparator", "nether_portal", "end_portal", "end_gateway", "vine", "glow_lichen", "resin_clump", "lily_pad", "nether_wart", "cocoa", "shelf_mushroom", "tripwire_hook", "tripwire", "flower_pot", "carrots", "potatoes", "beetroots", "light",
+        "end_rod", "chorus_plant", "chorus_flower", "structure_void", "sea_pickle", "scaffolding", "nether_sprouts", "candle", "powder_snow", "cave_vines", "spore_blossom", "azalea", "flowering_azalea", "big_dripleaf", "small_dripleaf", "frogspawn", "golden_dandelion", "cactus_flower", "mangrove_propagule",
+    ];
+    const ENDS: [&str; 26] = [
+        "_sapling", "_rail", "_torch", "_button", "_carpet", "_coral", "_coral_fan", "_coral_wall_fan", "_candle", "_tulip", "_vines", "_vines_plant", "_crop", "_fungus", "_skull", "_head", "_statue", "_fence_gate", "crimson_roots", "warped_roots", "hanging_roots", "pumpkin_stem", "melon_stem", "dripleaf_stem", "wildflowers", "_petals",
+    ];
+    let name = name_of(state);
+    let Some(short) = name.strip_prefix("minecraft:") else {
+        return name.contains(':') && !name.ends_with("_fence_gate") && !crate::registry::sits_on_layers(state) && (solid(state) || name.ends_with("_slab") || name.ends_with("_stairs"));
+    };
+    if matches!(short, "cactus" | "bamboo_sapling") || short.starts_with("dead_") && short.contains("_coral") {
+        return true;
+    }
+    crate::registry::plant_color(state).is_none() && !NOT.contains(&short) && !short.starts_with("potted_") && !ENDS.iter().any(|e| short.ends_with(e) && short != "piston_head")
 }
 
 /// The property `key` of `state`, if it has one.

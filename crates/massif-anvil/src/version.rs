@@ -316,6 +316,69 @@ impl Target {
         blocks().get(short).is_some_and(|&since| since <= self.data_version)
     }
 
+    /// The block entity the version keeps for the block `name` (as it writes
+    /// it), by its id; `None` for a block with none. Read from 26.3's own
+    /// blocks. Without one written, the game makes it only when something
+    /// asks the block for it: until then a chest, a bell or a banner is
+    /// there, but not drawn.
+    pub fn block_entity(&self, name: &str) -> Option<&'static str> {
+        let short = name.strip_prefix("minecraft:")?;
+        let ends = |s: &str| short.ends_with(s);
+        Some(match short {
+            "barrel" => "minecraft:barrel",
+            "beacon" => "minecraft:beacon",
+            "bee_nest" | "beehive" => "minecraft:beehive",
+            "bell" => "minecraft:bell",
+            "blast_furnace" => "minecraft:blast_furnace",
+            "brewing_stand" => "minecraft:brewing_stand",
+            "calibrated_sculk_sensor" => "minecraft:calibrated_sculk_sensor",
+            "campfire" | "soul_campfire" => "minecraft:campfire",
+            "chest" => "minecraft:chest",
+            "chiseled_bookshelf" => "minecraft:chiseled_bookshelf",
+            "command_block" | "chain_command_block" | "repeating_command_block" => "minecraft:command_block",
+            "comparator" => "minecraft:comparator",
+            "conduit" => "minecraft:conduit",
+            "crafter" => "minecraft:crafter",
+            "creaking_heart" => "minecraft:creaking_heart",
+            "daylight_detector" => "minecraft:daylight_detector",
+            "decorated_pot" => "minecraft:decorated_pot",
+            "dispenser" => "minecraft:dispenser",
+            "dropper" => "minecraft:dropper",
+            "enchanting_table" => "minecraft:enchanting_table",
+            "end_gateway" => "minecraft:end_gateway",
+            "end_portal" => "minecraft:end_portal",
+            "ender_chest" => "minecraft:ender_chest",
+            "furnace" => "minecraft:furnace",
+            "hopper" => "minecraft:hopper",
+            "jigsaw" => "minecraft:jigsaw",
+            "jukebox" => "minecraft:jukebox",
+            "lectern" => "minecraft:lectern",
+            "potent_sulfur" => "minecraft:potent_sulfur",
+            "sculk_catalyst" => "minecraft:sculk_catalyst",
+            "sculk_sensor" => "minecraft:sculk_sensor",
+            "sculk_shrieker" => "minecraft:sculk_shrieker",
+            "smoker" => "minecraft:smoker",
+            "spawner" => "minecraft:mob_spawner",
+            "structure_block" => "minecraft:structure_block",
+            "suspicious_gravel" | "suspicious_sand" => "minecraft:brushable_block",
+            "trapped_chest" => "minecraft:trapped_chest",
+            "trial_spawner" => "minecraft:trial_spawner",
+            "vault" => "minecraft:vault",
+            _ if ends("copper_chest") => "minecraft:chest",
+            _ if ends("copper_golem_statue") => "minecraft:copper_golem_statue",
+            _ if ends("_shelf") => "minecraft:shelf",
+            _ if ends("shulker_box") => "minecraft:shulker_box",
+            _ if ends("_banner") => "minecraft:banner",
+            // 26.3's beds are blocks like others.
+            _ if ends("_bed") && self.data_version < 5023 => "minecraft:bed",
+            // (Hanging signs came with one of their own.)
+            _ if ends("_hanging_sign") => "minecraft:hanging_sign",
+            _ if ends("_sign") => "minecraft:sign",
+            _ if ends("_skull") || ends("_head") && short != "piston_head" => "minecraft:skull",
+            _ => return None,
+        })
+    }
+
     /// The biome a version writes for `id`: itself, or from 1.18 on the
     /// closest biome the version has (plains for one it has nothing like).
     pub fn biome<'a>(&self, id: &'a str) -> &'a str {

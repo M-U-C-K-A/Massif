@@ -482,6 +482,50 @@ fn a_structures_crop_is_its_model_near_and_a_plant_from_afar() {
     assert_ne!(ground(0), ground(2), "each plant's colour on its ground");
 }
 
+/// The view shows a cover's plants where the export keeps them: on a
+/// village's lawn and the earth it leaves wild, not on its street nor
+/// under its roof; and a path under a solid block as dirt.
+#[test]
+fn wild_plants_and_paths_show_as_exported() {
+    let mut world = generate(&GenParams { tiles_x: 1, tiles_z: 1, landform: Landform::Flat, ..GenParams::default() });
+    let pos = world.dims[0].ground().positions().next().unwrap();
+    let grass = world.registry.add_cover(massif_core::registry::CoverDef::new("Thick grass", [0; 3], &[("minecraft:short_grass", 1)], 1.0));
+    let terrain = world.registry.terrain_by_name("Grass").unwrap();
+    {
+        let tile = world.dims[0].ground_mut().tile_mut(pos).unwrap();
+        for i in 0..massif_core::TILE_AREA {
+            tile.top.set(i, 70.0);
+            tile.fluid.set(i, massif_core::NO_FLUID);
+            tile.terrain.set(i, terrain.0);
+            tile.cover.set(i, grass);
+            tile.objects.set(i, 0);
+        }
+    }
+    let (x, z) = (pos.x * 128 + 40, pos.z * 128 + 40);
+    let trapdoor = "minecraft:spruce_trapdoor[facing=north,half=bottom,open=false,powered=false,waterlogged=false]";
+    let mut village = structure_of(
+        &[
+            ((x, 69, z), "minecraft:coarse_dirt"),
+            ((x + 1, 69, z), "minecraft:grass_block[snowy=false]"),
+            ((x + 2, 69, z), "minecraft:coarse_dirt"),
+            ((x + 3, 74, z), "minecraft:oak_planks"),
+            ((x + 5, 69, z), "minecraft:dirt_path"),
+            ((x + 5, 70, z), trapdoor),
+            ((x + 7, 69, z), "minecraft:dirt_path"),
+        ]
+        .into(),
+    );
+    village.wild = vec![[x + 2, z, 1]];
+    world.dims[0].structures.push(std::sync::Arc::new(village));
+    let style = crate::view3d::Style { mode: crate::map_render::MapMode::Terrain, water: true, lava: false, notes: None, caves: massif_core::compose::Caves::Openings, xray: false, objects: true, density: false };
+    let faces = crate::view3d::build_tile(&world.dims[0], &world.registry, world.meta.sea_level as f32, world.meta.seed, pos, style).faces;
+    let plant = |dx: u8| faces.plants.iter().any(|f| (f.x, f.y, f.z) == (40 + dx, 70, 40));
+    assert_eq!([0, 1, 2, 3, 4, 5, 7].map(plant), [false, true, true, false, true, false, false], "{:?}", faces.plants.len());
+    // The dirt is a whole block; the path, a little lower, is not.
+    let whole = |dx: u8| faces.solid.iter().chain(&faces.cubes).any(|f| f.dir == crate::view3d::UP && f.y == 70 && f.z == 40 && (f.x..f.x + f.len).contains(&(40 + dx)));
+    assert!(whole(5) && !whole(7), "{} {}", whole(5), whole(7));
+}
+
 /// Waits for the game's blocks to be read (again).
 pub(super) fn load_blocks(h: &mut Harness<'_, MassifApp>, pack: Option<PathBuf>) {
     let ctx = h.ctx.clone();

@@ -602,6 +602,17 @@ pub struct Column {
     /// a piece in a block under it is waterlogged, the shallowest step of
     /// layered ground under a lake's waterline included.
     pub water: i16,
+    /// Which of its blocks water touches, over it or beside it: bit 0 its
+    /// top block, bit 1 the one under it, bit 2 the place over its top.
+    /// The game's snow, which holds no water, does not last there: water
+    /// runs into it.
+    pub wet: u8,
+}
+
+/// Whether the block of layers `id` gives way to water beside it or over it
+/// (the game's snow; a mod's layers hold it, or are solid).
+pub fn washes_away(id: &str) -> bool {
+    id == "minecraft:snow"
 }
 
 /// The piece of a column, of the shapes it `may` use (those allowed and
@@ -769,11 +780,13 @@ pub fn plan_tile(dim: &Dimension, settings: &SmoothSettings, pos: TilePos) -> Ve
     let side = (TILE_SIZE + 2 * M) as usize;
     let at = |lx: i32, lz: i32| (lz + M) as usize * side + (lx + M) as usize;
     let (mut raw, mut wet) = (vec![None; side * side], vec![false; side * side]);
+    let mut level = vec![crate::NO_FLUID; side * side];
     for lz in -M..TILE_SIZE + M {
         for lx in -M..TILE_SIZE + M {
             let n = neighbour_height(ground, &here, pos, &mut near, lx, lz);
             raw[at(lx, lz)] = n.map(|n| n.0);
-            wet[at(lx, lz)] = n.is_some_and(|n| n.1);
+            level[at(lx, lz)] = n.map_or(crate::NO_FLUID, |n| n.1);
+            wet[at(lx, lz)] = level[at(lx, lz)] != crate::NO_FLUID;
         }
     }
     let mut surface: Vec<Option<(i32, u8)>> = vec![None; side * side];
@@ -816,6 +829,9 @@ pub fn plan_tile(dim: &Dimension, settings: &SmoothSettings, pos: TilePos) -> Ve
             let Some((y1, eighths)) = surface[at(lx, lz)] else { continue };
             let (mut up, mut diag, mut cliff, mut down, mut down2) = (0u8, 0u8, 0u8, 0u8, 0u8);
             let (mut beside, mut across) = ([i8::MIN; 4], [i8::MIN; 4]);
+            // The water over it, from its top up.
+            let own = level[at(lx, lz)];
+            let mut touched = if own != crate::NO_FLUID && own as i32 > y1 { 0b101 } else { 0 };
             for (k, side) in Side::ALL.into_iter().enumerate() {
                 let (dx, dz) = side.step();
                 let n = raw[at(lx + dx, lz + dz)];
@@ -823,6 +839,15 @@ pub fn plan_tile(dim: &Dimension, settings: &SmoothSettings, pos: TilePos) -> Ve
                     Some(t) if t == y1 + 1 => up |= 1 << k,
                     Some(t) if t >= y1 + 2 => cliff |= 1 << k,
                     _ => {}
+                }
+                // The water beside it, over the land there.
+                let there = level[at(lx + dx, lz + dz)];
+                if there != crate::NO_FLUID && let Some(n) = n {
+                    for (bit, y) in [(1, y1 - 1), (2, y1 - 2), (4, y1)] {
+                        if (crate::compose::block_top(n)..there as i32).contains(&y) {
+                            touched |= bit;
+                        }
+                    }
                 }
                 // A side shows where the land beside lies under its top by
                 // more than half an eighth.
@@ -837,26 +862,26 @@ pub fn plan_tile(dim: &Dimension, settings: &SmoothSettings, pos: TilePos) -> Ve
                 beside[k] = rel(y1, lx + dx, lz + dz);
                 across[k] = rel(y1, lx + dx + ex, lz + dz + ez);
             }
-            out.push(Column { cell: i as u16, y1, eighths, up, diag, cliff, down, down2, beside, across, terrain: TerrainId(here.terrain.get(i)), block, water: here.fluid.get(i) });
+            out.push(Column { cell: i as u16, y1, eighths, up, diag, cliff, down, down2, beside, across, terrain: TerrainId(here.terrain.get(i)), block, water: here.fluid.get(i), wet: touched });
         }
     }
     out
 }
 
 /// The height of the ground at `(lx, lz)` from tile `pos`'s corner, in
-/// `here` or a tile around it (read once into `near`), and whether water
-/// lies on it.
-fn neighbour_height<'a>(ground: &'a crate::level::Level, here: &crate::tile::Tile, pos: TilePos, near: &mut HashMap<(i32, i32), Option<TileRef<'a>>>, lx: i32, lz: i32) -> Option<(f32, bool)> {
+/// `here` or a tile around it (read once into `near`), and the level of the
+/// water on it.
+fn neighbour_height<'a>(ground: &'a crate::level::Level, here: &crate::tile::Tile, pos: TilePos, near: &mut HashMap<(i32, i32), Option<TileRef<'a>>>, lx: i32, lz: i32) -> Option<(f32, i16)> {
     if (0..TILE_SIZE).contains(&lx) && (0..TILE_SIZE).contains(&lz) {
         let i = local_index(lx, lz);
-        return Some((here.top.get(i), here.fluid.get(i) != crate::NO_FLUID));
+        return Some((here.top.get(i), here.fluid.get(i)));
     }
     let (tx, tz) = (lx.div_euclid(TILE_SIZE), lz.div_euclid(TILE_SIZE));
     let tile = near.entry((tx, tz)).or_insert_with(|| ground.view(pos.offset(tx, tz)));
     let (ox, oz) = pos.origin();
     tile.as_ref().map(|t| {
         let i = local_index(ox + lx, oz + lz);
-        (t.top.get(i), t.fluid.get(i) != crate::NO_FLUID)
+        (t.top.get(i), t.fluid.get(i))
     })
 }
 
@@ -938,7 +963,7 @@ mod tests {
         let c = |e: u8, up: u8, diag: u8, cliff: u8| {
             let beside = std::array::from_fn(|k| if up & (1 << k) != 0 { 8 } else if cliff & (1 << k) != 0 { 16 } else { 0 });
             let across = std::array::from_fn(|k| if diag & (1 << k) != 0 { 8 } else { 0 });
-            Column { cell: 0, y1: 64, eighths: e, up, diag, cliff, down: 0, down2: 0, beside, across, terrain: TerrainId(0), block: None, water: crate::NO_FLUID }
+            Column { cell: 0, y1: 64, eighths: e, up, diag, cliff, down: 0, down2: 0, beside, across, terrain: TerrainId(0), block: None, water: crate::NO_FLUID, wet: 0 }
         };
         let layers = ShapeSet::of(&[Shape::Layers]);
         // Three eighths under the top block's top: three eighths in its place.

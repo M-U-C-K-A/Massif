@@ -212,7 +212,27 @@ pub struct ExportContext<'a> {
     /// The columns the settlements' buildings stand in: no tree nor other
     /// object stands there (they may have been laid before the building).
     built: std::collections::HashSet<(i32, i32)>,
+    /// Of each structure, what each entry of its palette is to the plants
+    /// of covers, by whether they are of sand.
+    grounds: Vec<Vec<[u8; 2]>>,
+    /// Of each state, the plant of a cover it is to them: 0 none, 1 of
+    /// soil, 2 of sand.
+    wild: Vec<u8>,
+    /// The states of the paths and of the farmland, which a solid block over
+    /// them turns to dirt; whether each state is such a block.
+    trodden: Vec<bool>,
+    smothers: Vec<bool>,
+    /// The block entity each state needs, by its id.
+    entity_ids: Vec<Option<&'static str>>,
 }
+
+/// What a block a structure sets is to a cover's plant (see
+/// [`massif_core::structures::Ground`]): set, no plant stands on it, none
+/// stands on it but where the structure leaves the ground wild, a roof.
+const LAID: u8 = 1;
+const BARE: u8 = 2;
+const WORN: u8 = 4;
+const ROOF: u8 = 8;
 
 /// The partial blocks of one block, as states: of each piece, dry and in
 /// water (the same state twice for a block that holds no water).
@@ -557,6 +577,17 @@ impl<'a> ExportContext<'a> {
         // The structures' blocks, as they stand.
         let mut structures = Vec::with_capacity(dim.structures.len());
         let built = dim.structures.iter().filter(|s| matches!(s.owner, Some(massif_core::settlements::Item::Building(_)))).flat_map(|s| s.tops().into_keys()).collect();
+        let grounds = dim
+            .structures
+            .iter()
+            .map(|s| {
+                let of = |g: massif_core::structures::Ground, plant: &str| {
+                    let how = if g.holds_wild(plant, false) { 0 } else if g.holds_wild(plant, true) { WORN } else { BARE };
+                    LAID | how | if g.roof { ROOF } else { 0 }
+                };
+                s.grounds().into_iter().map(|g| ["minecraft:short_grass", "minecraft:dead_bush"].map(|p| of(g, p))).collect()
+            })
+            .collect();
         for s in &dim.structures {
             let ids: Vec<u16> = s
                 .palette
@@ -826,6 +857,21 @@ impl<'a> ExportContext<'a> {
             w.into_bytes()
         }));
         let mat = Materializer::new(reg, world.meta.seed, dim.min_y).with_smooth(&world.meta.smooth);
+        let text = |(name, props): &(String, Vec<(String, String)>)| {
+            if props.is_empty() { name.clone() } else { format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",")) }
+        };
+        let wild = states
+            .iter()
+            .enumerate()
+            .map(|(k, s)| {
+                let k = k as u16;
+                let plant = (reg.blocks.len() as u16..first_object).contains(&k) && (perched.contains(&k) || massif_core::structures::is_wild_plant(&text(s)));
+                if !plant { 0 } else { 1 + massif_core::structures::of_sand(&s.0) as u8 }
+            })
+            .collect();
+        let trodden = states.iter().map(|(name, _)| matches!(name.as_str(), "minecraft:dirt_path" | "minecraft:grass_path" | "minecraft:farmland")).collect();
+        let smothers = states.iter().map(|s| massif_core::connect::smothers(&text(s))).collect();
+        let entity_ids = states.iter().map(|(name, _)| if era == Era::Numbered { None } else { target.block_entity(name) }).collect();
         let smothered = (
             reg.blocks.iter().position(|b| b.name() == "minecraft:dirt").map_or(SKIP, |k| k as u16),
             reg.blocks.iter().enumerate().filter(|(_, b)| matches!(b.name(), "minecraft:grass_block" | "minecraft:mycelium" | "minecraft:farmland" | "minecraft:dirt_path" | "minecraft:grass_path")).map(|(k, _)| k as u16).collect(),
@@ -902,6 +948,11 @@ impl<'a> ExportContext<'a> {
             terrain_shapes,
             structures,
             built,
+            grounds,
+            wild,
+            trodden,
+            smothers,
+            entity_ids,
             cover_steep: world.meta.cover_steep,
             floats: reg.covers.iter().any(|c| c.on_water && !c.removed),
         })
@@ -975,6 +1026,7 @@ impl<'a> ExportContext<'a> {
     pub fn drop_structures(&mut self) {
         self.structures.clear();
         self.built.clear();
+        self.grounds.clear();
     }
 
     /// The block entities of the structures whose place is in `rect`,
@@ -1563,6 +1615,11 @@ fn compound_body(nbt: &[u8]) -> Option<&[u8]> {
 /// its coordinates when it has some.
 fn write_compounds(w: &mut NbtWriter, name: &str, list: &[(&[u8], Option<[i32; 3]>)]) {
     w.list(name, TagType::Compound, list.len());
+    write_items(w, list);
+}
+
+/// The items of [`write_compounds`]'s list.
+fn write_items(w: &mut NbtWriter, list: &[(&[u8], Option<[i32; 3]>)]) {
     for (body, pos) in list {
         w.item_compound();
         w.raw(body);
@@ -1599,12 +1656,85 @@ fn mend_halves(ctx: &ExportContext, blocks: &mut [u16], top: i32) {
     }
 }
 
+/// The block entities a chunk's section needs and has none of: those of its
+/// chests, bells, banners… whoever set them, `at` being its lowest corner.
+fn needed(ctx: &ExportContext, palette: &[u16], section: &[u16], at: [i32; 3], out: &mut Vec<(&'static str, [i32; 3])>) {
+    if palette.iter().all(|&b| ctx.entity_ids[b as usize].is_none()) {
+        return;
+    }
+    for (i, &b) in section.iter().enumerate() {
+        if let Some(id) = ctx.entity_ids[b as usize] {
+            out.push((id, [at[0] + (i & 15) as i32, at[1] + (i >> 8) as i32, at[2] + ((i >> 4) & 15) as i32]));
+        }
+    }
+}
+
+/// Write the block entity `id` of the block at `(x, y, z)`, as the game
+/// makes it with the block: empty.
+fn write_entity(w: &mut NbtWriter, id: &str, [x, y, z]: [i32; 3]) {
+    w.item_compound();
+    w.string("id", id);
+    w.int("x", x);
+    w.int("y", y);
+    w.int("z", z);
+    w.byte("keepPacked", 0);
+    w.end();
+}
+
+/// Take out the plants of the map's covers that a structure leaves no
+/// ground (a street, a floor, a pond, a path's edge) or puts a roof over,
+/// `laid` being what the structures set in the chunk (see [`LAID`]). A tall
+/// one goes whole.
+fn clear_wild(ctx: &ExportContext, blocks: &mut [u16], laid: &[[u8; 2]]) {
+    for column in 0..256 {
+        let rows = blocks.len() / 256;
+        let Some(roof) = (0..rows).rev().find(|y| laid[(y << 8) | column][0] != 0) else { continue };
+        let roof = (0..=roof).rev().find(|y| laid[(y << 8) | column][0] & ROOF != 0).unwrap_or(0);
+        let wild = |blocks: &[u16], y: usize| {
+            let i = (y << 8) | column;
+            if laid[i][0] == 0 { ctx.wild[blocks[i] as usize] } else { 0 }
+        };
+        let mut gone = false;
+        for y in 1..rows {
+            let kind = wild(blocks, y);
+            if kind == 0 {
+                gone = false;
+                continue;
+            }
+            // Its foot stands on what is under it, the rest on its foot.
+            let under = laid[((y - 1) << 8) | column][kind as usize - 1];
+            gone |= y < roof || under & BARE != 0;
+            if gone {
+                blocks[(y << 8) | column] = 0;
+            }
+        }
+    }
+}
+
+/// Make the paths and the farmland under a solid block the dirt the game
+/// makes of them, from the height `from` up to `top`.
+fn smother_paths(ctx: &ExportContext, blocks: &mut [u16], from: i32, top: i32) {
+    let dirt = ctx.smothered.0;
+    if dirt == SKIP {
+        return;
+    }
+    let rows = |y: i32| (y.clamp(ctx.min_y, ctx.max_y) - ctx.min_y) as usize * 256;
+    for i in rows(from)..rows(top.min(ctx.max_y - 1)) {
+        if ctx.trodden[blocks[i] as usize] && ctx.smothers[blocks[i + 256] as usize] {
+            blocks[i] = dirt;
+        }
+    }
+}
+
 /// Lay the structures' blocks over the chunk whose corner is `(x0, z0)`;
 /// returns the height above the highest block they set.
 fn lay_structures(ctx: &ExportContext, x0: i32, z0: i32, blocks: &mut [u16]) -> i32 {
     let (min_y, max_y) = (ctx.min_y, ctx.max_y);
     let mut top = min_y;
-    for (s, ids, _) in ctx.structures_in(x0, z0) {
+    let chunk = BlockRect::new(x0, z0, x0 + 16, z0 + 16);
+    // What they are to the plants of the covers.
+    let mut laid = vec![[0u8; 2]; if ctx.covers.is_empty() || ctx.structures_in(x0, z0).next().is_none() { 0 } else { blocks.len() }];
+    for ((s, ids, _), grounds) in ctx.structures.iter().zip(&ctx.grounds).filter(|((s, _, _), _)| !s.columns().intersect(&chunk).is_empty()) {
         let (wild, sown) = (s.wild_in(BlockRect::new(x0, z0, x0 + 16, z0 + 16)), s.sown());
         for sec in s.sections_at(x0 >> 4, z0 >> 4) {
             let y0 = sec.pos[1] * 16;
@@ -1632,8 +1762,16 @@ fn lay_structures(ctx: &ExportContext, x0: i32, z0: i32, blocks: &mut [u16]) -> 
                 if state != 0 {
                     top = top.max(y + 1);
                 }
+                if let (Some(l), Some(g)) = (laid.get_mut(at), grounds.get(k as usize)) {
+                    // (Where it leaves the ground wild, its earth is too.)
+                    let left = wild.get((i & 255) as usize) == Some(&true);
+                    *l = g.map(|g| if g & WORN == 0 { g } else if left { g & !WORN } else { g & !WORN | BARE });
+                }
             }
         }
+    }
+    if !laid.is_empty() {
+        clear_wild(ctx, blocks, &laid);
     }
     top
 }
@@ -2146,6 +2284,10 @@ fn fill_chunk(
             // A side of the top block shows: a whole block of its layers in
             // its place, so the layers wrap the step (dry: no water stands
             // in a whole block).
+            // (Not the game's snow where water touches it, over it or beside
+            // it: water runs into it. The block stays as it is.)
+            let washes = pieces.family.layers.as_deref().is_some_and(massif_core::shapes::washes_away);
+            let touched = |y: i32| washes && c.wet & match c.y1 - y { 0 => 4, 1 => 1, _ => 2 } != 0;
             if let Some(&[full, _]) = pieces.states.get(&massif_core::shapes::Kind::Layers(8))
                 && full != UNSET
             {
@@ -2155,12 +2297,12 @@ fn fill_chunk(
                 let whole = (pieces.family.stand_in.is_some() && may.has(Shape::Layers) && c.eighths == 8).then_some(c.y1 - 1);
                 for y in massif_core::shapes::sheath(c, may).into_iter().chain([whole]).flatten() {
                     // Of the ground only, never what stands in it.
-                    if y > min_y && (y == c.y1 - 1 && blocks[at(y)] == top_block || y < c.y1 - 1 && blocks[at(y)] != 0 && blocks[at(y)] != ctx.water && blocks[at(y)] < ctx.first_extra) {
+                    if y > min_y && !touched(y) && (y == c.y1 - 1 && blocks[at(y)] == top_block || y < c.y1 - 1 && blocks[at(y)] != 0 && blocks[at(y)] != ctx.water && blocks[at(y)] < ctx.first_extra) {
                         blocks[at(y)] = full;
                     }
                 }
             }
-            let Some(piece) = choose(c, may, pieces.family.slab_layers) else { continue };
+            let Some(piece) = choose(c, may, pieces.family.slab_layers).filter(|p| !(matches!(p.kind, massif_core::shapes::Kind::Layers(_)) && touched(p.y))) else { continue };
             let Some(states) = pieces.states.get(&piece.kind) else { continue };
             // Where it goes must be air or still water; in place of the top,
             // with air, water or plants over it; on the top under plants,
@@ -2240,6 +2382,9 @@ fn fill_chunk(
     if ctx.has_structures() {
         top = top.max(lay_structures(ctx, bx0, bz0, blocks));
     }
+    // No path nor farmland under what turns it to dirt.
+    let from = if ctx.has_structures() && ctx.structures_in(bx0, bz0).next().is_some() { min_y } else { laid };
+    smother_paths(ctx, blocks, from, top);
     // No half of a two-block plant left alone, where a structure, a path
     // or a tree took the other's place.
     mend_halves(ctx, blocks, top);
@@ -2269,6 +2414,7 @@ fn fill_chunk(
     w.list("sections", TagType::Compound, sections);
     let mut biome_ids = [0u16; 64];
     let mut biome_palette: Vec<u16> = Vec::with_capacity(4);
+    let mut wanted: Vec<(&'static str, [i32; 3])> = Vec::new();
     for s in 0..sections {
         let section = &blocks[s * SECTION_VOLUME..(s + 1) * SECTION_VOLUME];
         w.item_compound();
@@ -2296,6 +2442,9 @@ fn fill_chunk(
                 }
                 *slot = index;
             }
+        }
+        if s < filled {
+            needed(ctx, palette, section, [bx0, min_y + s as i32 * 16, bz0], &mut wanted);
         }
         w.compound("block_states");
         w.list("palette", TagType::Compound, palette.len());
@@ -2353,15 +2502,12 @@ fn fill_chunk(
     });
     let placed = ctx.block_entities(bx0, bz0);
     entities.retain(|&(_, x, y, z)| !placed.iter().any(|(_, p)| *p == [x, y, z]));
-    w.list("block_entities", TagType::Compound, entities.len() + placed.len());
+    // Then those of the other blocks that need one, empty.
+    let has: std::collections::HashSet<[i32; 3]> = if wanted.is_empty() { Default::default() } else { entities.iter().map(|&(_, x, y, z)| [x, y, z]).chain(placed.iter().map(|p| p.1)).collect() };
+    wanted.retain(|(_, p)| !has.contains(p));
+    w.list("block_entities", TagType::Compound, entities.len() + placed.len() + wanted.len());
     for &(id, x, y, z) in &entities {
-        w.item_compound();
-        w.string("id", id);
-        w.int("x", x);
-        w.int("y", y);
-        w.int("z", z);
-        w.byte("keepPacked", 0);
-        w.end();
+        write_entity(&mut w, id, [x, y, z]);
     }
     for (body, [x, y, z]) in &placed {
         w.item_compound();
@@ -2371,6 +2517,9 @@ fn fill_chunk(
         w.int("z", *z);
         w.byte("keepPacked", 0);
         w.end();
+    }
+    for &(id, p) in &wanted {
+        write_entity(&mut w, id, p);
     }
     w.list("block_ticks", TagType::Compound, 0);
     w.list("fluid_ticks", TagType::Compound, 0);
@@ -2464,6 +2613,7 @@ fn flat_chunk(
     w.int_array("Biomes", &biomes);
 
     let sections: Vec<usize> = (0..ctx.sections()).filter(|s| blocks[s * SECTION_VOLUME..(s + 1) * SECTION_VOLUME].iter().any(|&b| b != 0)).collect();
+    let mut wanted: Vec<(&'static str, [i32; 3])> = Vec::new();
     w.list("Sections", TagType::Compound, sections.len());
     for s in sections {
         let section = &blocks[s * SECTION_VOLUME..(s + 1) * SECTION_VOLUME];
@@ -2476,6 +2626,7 @@ fn flat_chunk(
                 palette.push(b);
             }
         }
+        needed(ctx, palette, section, [x0, ctx.min_y + s as i32 * 16, z0], &mut wanted);
         w.list("Palette", TagType::Compound, palette.len());
         for &b in palette.iter() {
             w.item_compound();
@@ -2498,7 +2649,14 @@ fn flat_chunk(
     let entities: Vec<(&[u8], Option<[i32; 3]>)> = if ctx.target.data_version < ENTITY_FILES { ctx.entities(x0, z0).into_iter().map(|b| (b, None)).collect() } else { Vec::new() };
     write_compounds(&mut w, "Entities", &entities);
     let block_entities: Vec<(&[u8], Option<[i32; 3]>)> = ctx.block_entities(x0, z0).into_iter().map(|(b, p)| (b, Some(p))).collect();
-    write_compounds(&mut w, "TileEntities", &block_entities);
+    let has: std::collections::HashSet<[i32; 3]> = block_entities.iter().filter_map(|(_, p)| *p).collect();
+    wanted.retain(|(_, p)| !has.contains(p));
+    // Those of the structures, then the others the blocks need, empty.
+    w.list("TileEntities", TagType::Compound, block_entities.len() + wanted.len());
+    write_items(&mut w, &block_entities);
+    for &(id, p) in &wanted {
+        write_entity(&mut w, id, p);
+    }
     w.list("TileTicks", TagType::Compound, 0);
     w.list("LiquidTicks", TagType::Compound, 0);
     w.compound("Heightmaps");

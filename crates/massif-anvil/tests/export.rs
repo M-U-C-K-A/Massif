@@ -4111,3 +4111,176 @@ fn a_built_path_is_kept_and_exported() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A tile of grass whose top block is at y 63, the grass cover painted all
+/// over it at full density, no water.
+fn meadow() -> (World, i32, i32) {
+    let mut w = generate(&GenParams { tiles_x: 1, tiles_z: 1, landform: Landform::Hills, seed: 3, ..GenParams::default() });
+    w.meta.ores.on = false;
+    let (grass, pos) = (w.registry.terrain_by_name("Grass").unwrap(), w.dims[0].ground().positions().next().unwrap());
+    let cover = w.registry.add_cover(CoverDef::new("Thick grass", [0; 3], &[("minecraft:short_grass", 1)], 1.0));
+    let tile = w.dims[0].ground_mut().tile_mut(pos).unwrap();
+    for i in 0..massif_core::TILE_AREA {
+        tile.top.set(i, 64.0);
+        tile.fluid.set(i, massif_core::NO_FLUID);
+        tile.terrain.set(i, grass.0);
+        tile.cover.set(i, cover);
+        tile.objects.set(i, 0);
+    }
+    let (ox, oz) = pos.origin();
+    (w, ox, oz)
+}
+
+fn exported(w: &mut World, name: &str, release: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    export(&w.snapshot(), &dir, &ExportOptions { target: Target::release(release).unwrap(), ..ExportOptions::default() }, &Progress::default()).unwrap();
+    dir
+}
+
+/// Every block the game keeps a block entity for has one, whoever set it,
+/// empty and at its place; a chest that had one keeps it alone. Beds are
+/// blocks like others in 26.3.
+#[test]
+fn every_block_that_needs_one_has_its_block_entity() {
+    use massif_core::settlements::{Item, structure_of};
+    let (mut w, ox, oz) = meadow();
+    let states = [
+        ("minecraft:chest[facing=north,type=single,waterlogged=false]", "minecraft:chest"),
+        ("minecraft:barrel[facing=up,open=false]", "minecraft:barrel"),
+        ("minecraft:blast_furnace[facing=north,lit=false]", "minecraft:blast_furnace"),
+        ("minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]", "minecraft:campfire"),
+        ("minecraft:bell[attachment=floor,facing=north,powered=false]", "minecraft:bell"),
+        ("minecraft:white_wall_banner[facing=north]", "minecraft:banner"),
+        ("minecraft:red_bed[facing=north,occupied=false,part=foot]", "minecraft:bed"),
+    ];
+    let mut blocks: Vec<([i32; 3], &str)> = states.iter().enumerate().map(|(k, s)| ([ox + 2 * k as i32, 70, oz + 1], s.0)).collect();
+    blocks.push(([ox, 70, oz + 3], "minecraft:piston_head[facing=up,short=false,type=normal]"));
+    w.dims[0].structures.push(std::sync::Arc::new(structure_of(1, "House", Item::Village(1), &blocks)));
+    for (release, beds) in [("1.21.11", true), ("26.3", false)] {
+        let dir = exported(&mut w, "needed-entities", release);
+        let mut want: Vec<(String, i32, i32, i32)> = states.iter().enumerate().filter(|(_, s)| beds || s.1 != "minecraft:bed").map(|(k, s)| (s.1.to_owned(), ox + 2 * k as i32, 70, oz + 1)).collect();
+        let mut got = block_entities(&dir, ox, oz);
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "{release}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    let dir = exported(&mut w, "needed-entities-1.16", "1.16.5");
+    let chunk = raw_chunk(&dir, "region", ox, oz).unwrap();
+    assert_eq!(list(&chunk, &["Level", "TileEntities"]).len(), states.len());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The plants of the map's covers stay on the land and on a village's
+/// lawns, and on the earth it leaves wild; never on its streets, floors
+/// and ponds, on the ground of a path, nor under a roof. What a village
+/// or a path plants itself stays as it is.
+#[test]
+fn no_wild_plant_grows_on_streets_floors_and_paths_nor_under_a_roof() {
+    use massif_core::settlements::{Item, structure_of};
+    let (mut w, ox, oz) = meadow();
+    let at = |x: i32, y: i32| [ox + x, y, oz + 4];
+    let mut village = structure_of(
+        1,
+        "Village",
+        Item::Village(1),
+        &[
+            (at(0, 63), "minecraft:coarse_dirt"),
+            (at(1, 63), "minecraft:stone_bricks"),
+            (at(2, 63), "minecraft:water[level=0]"),
+            (at(3, 63), "minecraft:grass_block[snowy=false]"),
+            (at(4, 63), "minecraft:coarse_dirt"),
+            // A roof four blocks over the land, and a crown of leaves.
+            (at(5, 68), "minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]"),
+            (at(6, 68), "minecraft:oak_leaves[distance=1,persistent=true,waterlogged=false]"),
+            // A plant of its own on its street.
+            (at(7, 63), "minecraft:coarse_dirt"),
+            (at(7, 64), "minecraft:poppy"),
+            // The ground dug away.
+            (at(8, 63), "minecraft:air"),
+        ],
+    );
+    village.wild = vec![[ox + 4, oz + 4, 1]];
+    let mut path = structure_of(2, "Path", Item::Village(2), &[(at(10, 63), "minecraft:dirt_path"), (at(11, 63), "minecraft:grass_block[snowy=false]"), (at(12, 63), "minecraft:coarse_dirt"), (at(12, 64), "minecraft:dead_bush")]);
+    path.pieces = vec![massif_core::structures::Piece { template: massif_core::path::lay::WAY.into(), min: path.min, max: path.max, origin: path.min, turn: 0, depth: 0, ground_delta: 1, rigid: true, processors: String::new(), key: None }];
+    assert!(path.is_path());
+    w.dims[0].structures.extend([std::sync::Arc::new(village), std::sync::Arc::new(path)]);
+    let dir = exported(&mut w, "wild-plants", "1.21.11");
+    let mut r = Reader::new(&dir);
+    let grass = "minecraft:short_grass";
+    let air = "minecraft:air";
+    for (x, want) in [(0, air), (1, air), (2, air), (3, grass), (4, grass), (5, air), (6, grass), (7, "minecraft:poppy"), (8, air), (9, grass), (10, air), (11, air), (12, "minecraft:dead_bush"), (13, grass)] {
+        assert_eq!(r.block(ox + x, 64, oz + 4), want, "column {x}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A path under a solid block is written as the dirt the game makes of it;
+/// under a fence gate or a carpet it stays.
+#[test]
+fn a_path_under_a_solid_block_is_dirt() {
+    use massif_core::settlements::{Item, structure_of};
+    let (mut w, ox, oz) = meadow();
+    let over = [
+        ("minecraft:spruce_trapdoor[facing=north,half=bottom,open=false,powered=false,waterlogged=false]", "minecraft:dirt"),
+        ("minecraft:oak_fence_gate[facing=north,in_wall=false,open=false,powered=false]", "minecraft:dirt_path"),
+        ("minecraft:red_carpet", "minecraft:dirt_path"),
+        ("minecraft:stone_bricks", "minecraft:dirt"),
+    ];
+    let blocks: Vec<([i32; 3], &str)> = over.iter().enumerate().flat_map(|(k, o)| [([ox + k as i32, 63, oz], "minecraft:dirt_path"), ([ox + k as i32, 64, oz], o.0)]).collect();
+    w.dims[0].structures.push(std::sync::Arc::new(structure_of(1, "Stable", Item::Village(1), &blocks)));
+    let dir = exported(&mut w, "smothered-paths", "1.21.11");
+    let mut r = Reader::new(&dir);
+    for (k, (state, want)) in over.iter().enumerate() {
+        assert_eq!(r.block(ox + k as i32, 63, oz), *want, "under {state}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With Smooth terrain, no layers of snow stand in the water, under it or
+/// beside it, where the game would run the water into them: snow blocks
+/// there, and the water whole. The dry steps keep their layers.
+#[test]
+fn smooth_snow_keeps_clear_of_the_water() {
+    let (mut w, ox, oz) = meadow();
+    w.meta.smooth.on = true;
+    let snow = w.registry.terrain_by_name("Snow").unwrap();
+    let pos = w.dims[0].ground().positions().next().unwrap();
+    let tile = w.dims[0].ground_mut().tile_mut(pos).unwrap();
+    // Steps of a block and of two, and a slope of a third of a block, down
+    // into a lake and away from it.
+    let height = |x: i32| match x {
+        0..20 => 70.0,
+        20..30 => 68.0,
+        30..60 => 68.0 - (x - 30) as f32 / 3.0,
+        60..70 => 57.0,
+        _ => 55.0,
+    };
+    for i in 0..massif_core::TILE_AREA {
+        let h = height((i % 128) as i32);
+        tile.top.set(i, h);
+        tile.fluid.set(i, if h < 63.5 { 64 } else { massif_core::NO_FLUID });
+        tile.terrain.set(i, snow.0);
+        tile.cover.set(i, 0);
+    }
+    let dir = exported(&mut w, "snow-and-water", "1.21.11");
+    let mut r = Reader::new(&dir);
+    let mut dry = 0;
+    let z = oz + 10;
+    for x in ox + 1..ox + 127 {
+        for y in 50..75 {
+            let b = r.block(x, y, z);
+            if height(x - ox) < 63.5 && y < 64 && y >= massif_core::compose::block_top(height(x - ox)) {
+                assert_eq!(r.state(x, y, z), "minecraft:water|level=0", "({x}, {y})");
+            }
+            if b == "minecraft:snow" {
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1)] {
+                    assert_ne!(r.block(x + dx, y + dy, z), "minecraft:water", "beside the snow at ({x}, {y})");
+                }
+                dry += 1;
+            }
+        }
+    }
+    assert!(dry > 3, "{dry} layers of snow left");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

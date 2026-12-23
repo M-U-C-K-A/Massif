@@ -428,8 +428,11 @@ struct Stood {
     fine: Vec<Fine>,
     shapes: Vec<Vec<crate::block_shapes::Box16>>,
     /// Where the structures set a block, their air included: no plant of
-    /// a cover stays there, as in the export.
-    taken: std::collections::HashSet<(i32, i32, i32)>,
+    /// a cover stays there, as in the export; and what it is to one on it,
+    /// on ground left wild or not.
+    taken: HashMap<(i32, i32, i32), (massif_core::structures::Ground, bool)>,
+    /// Their highest roof over a column.
+    roofs: HashMap<(i32, i32), i32>,
     /// The models of the blocks that have one of their own, by [`MODEL`]
     /// number, and those blocks.
     looks: Vec<crate::view3d_models::Model>,
@@ -572,6 +575,8 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
     // The structures placed, over the objects as in the export: their
     // blocks (their air, which carves their halls, is not drawn).
     let structure_base = crate::textures::structure_base(reg);
+    // Their paths and farmland, and what turns those to dirt, over them.
+    let (mut trodden, mut heavy) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     let plains = reg.biome_by_id("minecraft:plains").map_or(1, |b| b.0);
     for st in dim.structures.iter().filter(|_| s.structures) {
         if st.columns().intersect(&area).is_empty() {
@@ -580,6 +585,9 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         let biome = st.biome.as_deref().and_then(|b| reg.biome_by_id(b)).map_or(plains, |b| b.0);
         let mut looks: Vec<Option<StructureLook>> = vec![None; st.palette.len()];
         let (wild, sown) = (st.wild_in(area), st.sown());
+        let grounds = st.grounds();
+        let treads: Vec<bool> = st.palette.iter().map(|s| s == "minecraft:dirt_path" || s.starts_with("minecraft:farmland")).collect();
+        let smothers: Vec<bool> = st.palette.iter().map(|s| massif_core::connect::smothers(s)).collect();
         for sec in &st.sections {
             let (sx, sz) = (sec.pos[0] * 16, sec.pos[2] * 16);
             if sx + 16 <= x0 || sx >= x0 + w as i32 || sz + 16 <= z0 || sz >= z0 + d as i32 {
@@ -591,13 +599,25 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                 if i < 0 || j < 0 || i >= w as i32 || j >= d as i32 {
                     continue;
                 }
-                out.taken.insert((x, y, z));
+                let c = j as usize * w + i as usize;
+                let ground = grounds.get(k as usize).copied().unwrap_or_default();
+                out.taken.insert((x, y, z), (ground, wild.get(c) == Some(&true)));
+                if ground.roof {
+                    let roof = out.roofs.entry((x, z)).or_insert(y);
+                    *roof = y.max(*roof);
+                }
+                for (which, set) in [(&treads, &mut trodden), (&smothers, &mut heavy)] {
+                    if which.get(k as usize) == Some(&true) {
+                        set.insert((x, y, z));
+                    } else {
+                        set.remove(&(x, y, z));
+                    }
+                }
                 if st.is_air(k) {
                     continue;
                 }
                 // On the ground it leaves wild, a tree standing there keeps
                 // its place among what it sows, as in the export.
-                let c = j as usize * w + i as usize;
                 if wild.get(c) == Some(&true) && sown.get(k as usize) == Some(&true) && blocks[c].iter().any(|b| b.0 == y) {
                     continue;
                 }
@@ -605,6 +625,16 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                 let (color, mat, kind) = *look.get_or_insert_with(|| structure_look(st, k, &s, structure_base, biome, &mut out, cat.as_deref(), models.as_deref()));
                 blocks[c].push((y, color, mat, kind));
             }
+        }
+    }
+    // The paths under a solid block are the dirt the game makes of them.
+    if trodden.iter().any(|&(x, y, z)| heavy.contains(&(x, y + 1, z))) {
+        let dirt = "minecraft:dirt";
+        let own = cat.as_deref().map_or([134, 96, 67], |c| crate::textures::structure_color(c, dirt));
+        let color = s.truth.map_or(own, |t| t.any_state(dirt, own, plains, 64).map(|v| v.round().clamp(0.0, 255.0) as u8));
+        let mat = material(structure_base + crate::textures::structure_state(dirt));
+        for &(x, y, z) in trodden.iter().filter(|&&(x, y, z)| heavy.contains(&(x, y + 1, z))) {
+            blocks[(z - z0) as usize * w + (x - x0) as usize].push((y, color, mat, STRUCTURE as u32));
         }
     }
     for (c, column) in blocks.iter_mut().enumerate() {
@@ -778,11 +808,16 @@ struct Grid {
     top: Vec<Sample>,
     /// The cover painted on the top of each column; 0: none.
     cover: Vec<u16>,
+    /// The highest span of the land alone, whatever a structure put in its
+    /// place: its bottom, its top, its terrain.
+    land: Vec<(i32, i32, u16)>,
     /// The structures' blocks of other shapes than cubes, and their shapes.
     fine: Vec<Fine>,
     shapes: Vec<Vec<crate::block_shapes::Box16>>,
-    /// Where the structures set a block, their air included.
-    taken: std::collections::HashSet<(i32, i32, i32)>,
+    /// Where the structures set a block, their air included, and their
+    /// highest roof over a column (see [`Stood`]).
+    taken: HashMap<(i32, i32, i32), (massif_core::structures::Ground, bool)>,
+    roofs: HashMap<(i32, i32), i32>,
     /// The blocks with a model of their own, and where they are, with their
     /// material (but for the structures' plants, which hide nothing).
     models: Vec<Modelled>,
@@ -849,6 +884,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
                 pool_ends: Vec::with_capacity(w),
                 top: Vec::with_capacity(w),
                 cover: Vec::with_capacity(w),
+                land: Vec::with_capacity(w),
             };
             let mut sp: Vec<Span> = Vec::new();
             let mut fl: Vec<(i32, i32)> = Vec::new();
@@ -860,6 +896,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
                 let mut fluid = i32::MIN;
                 let mut top = Sample::EMPTY;
                 let mut cover = 0;
+                let mut land = (0, i32::MIN, 0);
                 if !kept(x, z) {
                     row.ends.push(row.spans.len() as u32);
                     row.water.push(wet);
@@ -867,6 +904,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
                     row.pool_ends.push(row.pools.len() as u32);
                     row.top.push(top);
                     row.cover.push(cover);
+                    row.land.push(land);
                     continue;
                 }
                 if let Some(stack) = stacks.get(&TilePos::containing(x, z)) {
@@ -927,6 +965,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
                     }
                     if let Some(t) = sp.last() {
                         cover = stack.surface_cover(cell, t);
+                        land = (t.y0, t.y1, t.terrain.0);
                     }
                 }
                 // The objects over the column, where it is air.
@@ -972,11 +1011,12 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
                 row.pool_ends.push(row.pools.len() as u32);
                 row.top.push(top);
                 row.cover.push(cover);
+                row.land.push(land);
             }
             row
         })
         .collect();
-    let (fine, shapes, taken, models) = stood.map_or_else(Default::default, |s| (s.fine, s.shapes, s.taken, s.models));
+    let (fine, shapes, taken, roofs, models) = stood.map_or_else(Default::default, |s| (s.fine, s.shapes, s.taken, s.roofs, s.models));
     let mut grid = Grid {
         x0,
         z0,
@@ -985,6 +1025,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
         fine,
         shapes,
         taken,
+        roofs,
         modelled: models.iter().filter(|m| !m.plant).map(|m| ((m.x, m.y, m.z), m.mat)).collect(),
         models,
         offsets: Vec::with_capacity(w * d + 1),
@@ -995,6 +1036,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
         pool_ends: Vec::with_capacity(w * d + 1),
         top: Vec::with_capacity(w * d),
         cover: Vec::with_capacity(w * d),
+        land: Vec::with_capacity(w * d),
     };
     grid.offsets.push(0);
     grid.pool_ends.push(0);
@@ -1009,6 +1051,7 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
         grid.pool_ends.extend(row.pool_ends.iter().map(|e| base + e));
         grid.top.extend(row.top);
         grid.cover.extend(row.cover);
+        grid.land.extend(row.land);
     }
     grid
 }
@@ -1024,6 +1067,7 @@ struct GridRow {
     pool_ends: Vec<u32>,
     top: Vec<Sample>,
     cover: Vec<u16>,
+    land: Vec<(i32, i32, u16)>,
 }
 
 /// What chunks are drawn with.
@@ -1934,9 +1978,16 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
                 if grid.cover[c] == 0 || grid.water[c] != i32::MIN || grid.fluid[c] != i32::MIN {
                     continue;
                 }
-                let Some(top) = grid.spans(x, z).last().filter(|s| s.color.is_none()) else { continue };
-                let Some((state, color)) = colors.plant(grid.cover[c], top.terrain, top.y0, top.y1, x, z, &grid.top[c]) else { continue };
-                if solid_at(x, z, top.y1) || grid.taken.contains(&(x, top.y1, z)) {
+                // On the land, or on what a structure put in its place,
+                // where the export keeps the plant.
+                let laid = |y1: i32| grid.taken.get(&(x, y1 - 1, z));
+                let (y0, y1, terrain) = match grid.spans(x, z).last() {
+                    Some(s) if s.color.is_none() => (s.y0, s.y1, s.terrain),
+                    Some(_) if laid(grid.land[c].1).is_some() => grid.land[c],
+                    _ => continue,
+                };
+                let Some((state, color)) = colors.plant(grid.cover[c], terrain, y0, y1, x, z, &grid.top[c]) else { continue };
+                if solid_at(x, z, y1) || grid.taken.contains_key(&(x, y1, z)) || grid.roofs.get(&(x, z)).is_some_and(|&r| y1 < r) || laid(y1).is_some_and(|(g, wild)| !g.holds_wild(state, *wild)) {
                     continue;
                 }
                 let mat = *mats.entry(state.to_owned()).or_insert_with(|| material(base + crate::textures::structure_state(state)));
@@ -1945,17 +1996,17 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
                 // it with its own texture, where there is room (as the
                 // export, which leaves no half alone).
                 if crate::block_shapes::is_double_plant(state) {
-                    if solid_at(x, z, top.y1 + 1) || grid.taken.contains(&(x, top.y1 + 1, z)) {
+                    if solid_at(x, z, y1 + 1) || grid.taken.contains_key(&(x, y1 + 1, z)) {
                         continue;
                     }
                     let name = state.split('[').next().unwrap_or(state);
                     let upper = format!("{name}[half=upper]");
                     let up = *mats.entry(upper.clone()).or_insert_with(|| material(base + crate::textures::structure_state(&upper)));
-                    stand(&mut out, state, face(i as u8, j as u8, CROSS, 1, clamp16(top.y1), 1, color, mat));
-                    stand(&mut out, &upper, face(i as u8, j as u8, CROSS, 1, clamp16(top.y1 + 1), 1, color, up));
+                    stand(&mut out, state, face(i as u8, j as u8, CROSS, 1, clamp16(y1), 1, color, mat));
+                    stand(&mut out, &upper, face(i as u8, j as u8, CROSS, 1, clamp16(y1 + 1), 1, color, up));
                     continue;
                 }
-                stand(&mut out, state, face(i as u8, j as u8, CROSS, 1, clamp16(top.y1), 1, color, mat));
+                stand(&mut out, state, face(i as u8, j as u8, CROSS, 1, clamp16(y1), 1, color, mat));
             }
         }
     }

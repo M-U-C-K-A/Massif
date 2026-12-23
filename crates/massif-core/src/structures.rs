@@ -167,6 +167,71 @@ pub struct Structure {
     pub way: Vec<[i32; 3]>,
 }
 
+/// What a structure's block is to a wild plant: one the map grows (a
+/// cover's), never one the structure sows itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ground {
+    /// What of the wild it carries.
+    pub holds: Holds,
+    /// Trodden earth where the structure uses it (a street's coarse dirt, a
+    /// yard): wild plants grow on it only where the ground is left wild.
+    pub worn: bool,
+    /// It covers what is under it as a roof does.
+    pub roof: bool,
+}
+
+/// The wild plants that stand on a block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Holds {
+    /// None: paving, a floor, a pond, a path's own ground; or air, where
+    /// the ground was dug away.
+    #[default]
+    None,
+    /// Those of sand (see [`of_sand`]).
+    Sand,
+    /// Those of soil.
+    Soil,
+}
+
+impl Ground {
+    /// Of a block, `path` when a path sets it (all of whose ground is kept
+    /// clear, and whose bridges and gates are no roof).
+    fn of(state: &str, path: bool) -> Ground {
+        let name = state.split('[').next().unwrap_or(state);
+        let short = name.rsplit(':').next().unwrap_or(name);
+        let holds = match short {
+            _ if path => Holds::None,
+            "farmland" | "dirt_path" => Holds::None,
+            "sand" | "red_sand" => Holds::Sand,
+            _ if crate::registry::is_soil(state) => Holds::Soil,
+            _ => Holds::None,
+        };
+        let lawn = short.split('_').any(|w| matches!(w, "grass" | "moss"));
+        let bark = ["_log", "_wood", "_stem", "_hyphae", "_leaves"].iter().any(|k| short.ends_with(k));
+        Ground { holds, worn: !lawn, roof: !path && !bark && crate::registry::plant_color(state).is_none() && (short.ends_with("_slab") || short.ends_with("_stairs") || crate::connect::solid(state)) }
+    }
+
+    /// Whether the wild plant `state` may stand on it, on ground its
+    /// structure leaves `wild` or not.
+    pub fn holds_wild(self, state: &str, wild: bool) -> bool {
+        (wild || !self.worn) && self.holds == if of_sand(state) { Holds::Sand } else { Holds::Soil }
+    }
+}
+
+/// Whether a plant is one of sand: a cactus, a dead bush, dry grass.
+pub fn of_sand(state: &str) -> bool {
+    matches!(state.split('[').next().unwrap_or(state), "minecraft:cactus" | "minecraft:dead_bush" | "minecraft:short_dry_grass" | "minecraft:tall_dry_grass")
+}
+
+/// Whether a block a cover grows is a plant standing on land: what goes
+/// where a structure leaves it no ground (not snow, fallen leaves nor what
+/// grows under water).
+pub fn is_wild_plant(state: &str) -> bool {
+    let name = state.split('[').next().unwrap_or(state);
+    let water = state.contains("waterlogged=true") || matches!(name, "minecraft:seagrass" | "minecraft:tall_seagrass" | "minecraft:kelp" | "minecraft:kelp_plant");
+    !water && !matches!(name, "minecraft:snow" | "minecraft:leaf_litter") && (crate::registry::plant_color(state).is_some() || crate::registry::sits_on_layers(state))
+}
+
 /// Who placed a structure.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StructureSource {
@@ -257,6 +322,13 @@ impl Structure {
             return Vec::new();
         }
         self.palette.iter().map(|s| crate::registry::plant_color(s).is_some() || crate::registry::is_soil(s) || s.split('[').next().unwrap_or(s).ends_with("_leaves")).collect()
+    }
+
+    /// What each entry of its palette is to the plants the map grows (see
+    /// [`Ground`]).
+    pub fn grounds(&self) -> Vec<Ground> {
+        let path = self.is_path();
+        self.palette.iter().map(|s| Ground::of(s, path)).collect()
     }
 
     /// It without what it sows on the ground it leaves wild (see
