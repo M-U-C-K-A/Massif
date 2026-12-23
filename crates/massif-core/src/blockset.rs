@@ -239,6 +239,46 @@ pub struct BlockSet {
     /// Pieces of wood laid by their shape rather than by role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tubes: Option<Tubes>,
+    /// What the trees of a habit are made of in this set, by its name (see
+    /// [`crate::treegen::habit`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub looks: BTreeMap<String, Look>,
+}
+
+/// What the trees of a habit are made of in a set. Its wood and its leaves
+/// go by the names [`BlockSet::resolve`] takes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    pub wood: String,
+    /// The wood of its limbs' pieces, where it is not the one that the set
+    /// gives with `wood`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub limbs: String,
+    /// The bark changing up its stem, the lowest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<Band>,
+    pub leaves: String,
+    /// Leaves of a second kind among them: their block, none when empty, and
+    /// their share, 0 to 1.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub second: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub share: f32,
+    /// The sprays a conifer's boughs are laid in, by the leaves of their
+    /// [`Plates`]: one kind, or two of which `light` is the share of the
+    /// second. None: those of its own leaves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sprays: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub light: f32,
+}
+
+/// The wood whose bark a stem has from the share `from` of the tree's height
+/// up (see [`Look::bands`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Band {
+    pub from: f32,
+    pub wood: String,
 }
 
 /// Pieces of wood a set lays by their shape, not by role: a mod's diagonal
@@ -265,6 +305,138 @@ pub struct Tubes {
     /// with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needles: Vec<Needles>,
+    /// Needles laid in sprays round the trunk rather than as leaves, by
+    /// the leaves they go with (a spruce's, a larch's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plates: Vec<Plates>,
+    /// The bark changing up the trunk, the lowest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bark: Vec<Bark>,
+    /// Steep pieces a slender stem leans through a block in, each from where
+    /// it comes in under the block to where it goes out over it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steep: Vec<Piece>,
+    /// Sprays of twigs that go on from a limb's last piece.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sprays: Vec<Spray>,
+    /// The pieces' other forms: with a root, with twigs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forms: Vec<Form>,
+    /// What a trunk's foot steps down in, out along the ground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<Roots>,
+    /// Leaves that hang in strands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strands: Vec<Strand>,
+}
+
+impl Tubes {
+    /// Whether it has all that a smooth tree is laid with (see
+    /// [`crate::treegen::habit`]): a set of before has not.
+    pub fn lays_habits(&self) -> bool {
+        !(self.pieces.is_empty() || self.pillars.is_empty() || self.quarters.is_empty() || self.sprays.is_empty() || self.forms.is_empty())
+    }
+}
+
+/// Leaves that hang in strands: the state of a block of them with more under
+/// it, and that of a strand's last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Strand {
+    /// The leaves they stand for.
+    pub leaves: String,
+    pub held: String,
+    pub last: String,
+    /// The one with none of them over it, where it is another: rounder, as
+    /// a strand's own top is cut level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<String>,
+}
+
+/// A spray of twigs that goes on from a limb's last piece: the point of its
+/// block that piece ends at (outside the block for some), and the way the
+/// twigs grow from there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spray {
+    pub block: String,
+    pub at: [f32; 3],
+    pub way: [f32; 3],
+}
+
+/// The other forms of a [`Piece`], by the block's `toggle`: the piece is
+/// `block` (without its properties) at `toggle`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Form {
+    pub block: String,
+    pub toggle: u8,
+    /// The one with a root that goes into the wood the limb leaves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<u8>,
+    /// Those with twigs on their side.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub twigs: Vec<u8>,
+    /// A level piece, whose `facing` looks away from the wood it leaves
+    /// when it has its root.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away: bool,
+}
+
+/// What a trunk's foot steps down in: each block faces `out`, away from the
+/// trunk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Roots {
+    /// Roots that lie along the ground, a thick one and a thin one.
+    pub thick: Vec<Faced>,
+    pub thin: Vec<Faced>,
+    /// Low steps of bark, by their height, the lowest first.
+    pub steps: Vec<Vec<Faced>>,
+    /// Lumps in a corner between two roots.
+    pub corners: Vec<Faced>,
+}
+
+/// The bark of a trunk changing up the tree, as a Scots pine's grey and
+/// furrowed below turns orange above: below `below` of the tree's height,
+/// `from` in the name of a block of the trunk is `to`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bark {
+    pub below: f32,
+    pub from: String,
+    pub to: String,
+}
+
+/// A spruce's or a larch's needles as a builder of the mod lays them: a
+/// spray in each block round the trunk, facing out, short or long, needles
+/// on the trunk itself between the sprays, a spike at the top and bare dead
+/// twigs low down. Each block names `{facing}` (north, east, south, west)
+/// and `{toggle}`, the long sprays `{type}` too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Plates {
+    /// The leaves they stand for.
+    pub leaves: String,
+    /// A short spray in the block beside the trunk (toggles 1 to 4).
+    pub short: String,
+    /// A long spray reaching out of its block (toggles 1 to 3 straight
+    /// out, 4 swung forward and to the left, for a block at a corner of the
+    /// trunk's; types top and bottom, the spray higher or lower).
+    pub long: String,
+    /// The spike over the top.
+    pub top: String,
+    /// Needles on the trunk, between the sprays.
+    pub core: String,
+    /// A pad of needles laid over a long limb, if the needles have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slab: Option<String>,
+    /// The same pad low or high in its block (`{type}` bottom or top), for
+    /// the boughs of a habit (see [`crate::treegen::habit`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<String>,
+    /// Laid in even rings, eight sprays round the trunk at each whorl and
+    /// four between (a larch's), rather than in uneven tiers (a spruce's).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rings: bool,
+    /// Bare dead twigs on the trunk under the crown (toggles 1 to 4), and
+    /// longer ones (toggles 1 to 3).
+    pub dead: String,
+    pub dead_long: String,
 }
 
 /// Needles laid as a builder of the mod lays a pine's: pads of clumps, with
@@ -280,6 +452,27 @@ pub struct Needles {
     pub rim: Vec<Faced>,
     pub up: Vec<Faced>,
     pub under: Vec<Faced>,
+    /// A pine laid as the mod's builders lay one (`pines`): a block of
+    /// needles at a pad's heart, sprays hanging from wood or needles facing
+    /// out from it, short over medium over long, branches standing up out
+    /// of the trunk under a clump, sprigs beside a pad. Templates with `{facing}` and
+    /// `{toggle}`, the sprays a few kinds each (green and sunlit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fans: Option<Fans>,
+}
+
+/// The sprays a pine is laid with ([`Needles::fans`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fans {
+    pub core: String,
+    pub short: Vec<String>,
+    pub medium: Vec<String>,
+    pub long: Vec<String>,
+    pub upward: Vec<String>,
+    /// Sprigs of needles standing beside a pad's block of needles, facing
+    /// out from it (`{facing}`, `{toggle}` 1 or 2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sprig: Vec<String>,
 }
 
 /// A block facing `out` (x, y).
@@ -359,7 +552,7 @@ impl Default for Cell {
 pub const SIDES: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
 
 /// Its name in a state: east, west, south, north.
-fn facing_name(dx: i8, dy: i8) -> &'static str {
+pub(crate) fn facing_name(dx: i8, dy: i8) -> &'static str {
     match (dx, dy) {
         (1, _) => "east",
         (-1, _) => "west",
@@ -387,9 +580,40 @@ impl BlockSet {
         }
     }
 
+    /// What a tree of `habit` whose settings name `wood` and `leaves` is made
+    /// of here: the habit's own look in this set where they name that, or
+    /// its look in the game's blocks; otherwise the wood or the leaves they
+    /// name.
+    pub fn look(&self, habit: &str, wood: &str, leaves: &str) -> Look {
+        let own = self.looks.get(habit);
+        let known = [own, BlockSet::vanilla(true).looks.get(habit)];
+        let mut look = own.cloned().unwrap_or_default();
+        if own.is_none() || !known.iter().flatten().any(|l| l.wood == wood) {
+            (look.wood, look.limbs, look.bands) = (wood.to_owned(), String::new(), Vec::new());
+        }
+        if own.is_none() || !known.iter().flatten().any(|l| l.leaves == leaves) {
+            look = Look { wood: look.wood, limbs: look.limbs, bands: look.bands, leaves: leaves.to_owned(), ..Look::default() };
+        }
+        look
+    }
+
     /// Its blocks for a species of `wood` and `leaves`, the templates
     /// filled in.
     pub fn resolve(&self, wood: &str, leaves: &str) -> Resolved {
+        self.filled(wood, leaves, None)
+    }
+
+    /// Its blocks for a [`Look`], its trunk of `wood`: the look's own, or
+    /// that of one of its bands.
+    pub fn resolve_look(&self, look: &Look, wood: &str) -> Resolved {
+        let given = || self.woods.get(&look.wood).and_then(|w| w.get("tube_wood")).or(self.vars.get("tube_wood")).cloned().unwrap_or_default();
+        let limbs = if look.limbs.is_empty() { given() } else { look.limbs.clone() };
+        self.filled(wood, &look.leaves, Some(&limbs))
+    }
+
+    /// `limbs`: the wood of the pieces of its limbs, the trunk's pieces then
+    /// being of `wood` itself; none for those the set gives with `wood`.
+    fn filled(&self, wood: &str, leaves: &str, limbs: Option<&str>) -> Resolved {
         let wood_name = if wood.is_empty() { "oak" } else { wood };
         let leaves_name = if leaves.is_empty() { "oak" } else { leaves };
         let lookup = |name: &str| -> Option<String> {
@@ -397,6 +621,8 @@ impl BlockSet {
                 "wood" => Some(wood_name.to_owned()),
                 "leaves" => Some(leaves_name.to_owned()),
                 "leaves_block" if leaves.contains(':') => Some(leaves.to_owned()),
+                "tube_wood" if limbs.is_some() => limbs.map(str::to_owned),
+                "tube_log" if limbs.is_some() => Some(wood_name.to_owned()),
                 _ => self.leaves.get(leaves).and_then(|m| m.get(name)).or_else(|| self.woods.get(wood_name).and_then(|m| m.get(name))).or_else(|| self.vars.get(name)).cloned(),
             }
         };
@@ -421,6 +647,7 @@ impl BlockSet {
         // (A wood without the pieces: none.)
         let tubes = self.tubes.as_ref().filter(|_| !fill("{tube_wood}").is_empty()).map(|t| {
             let opt = |m: &Option<String>| m.as_deref().map(fill).filter(|m| !m.is_empty());
+            let faced = |v: &Vec<Faced>| -> Vec<Faced> { v.iter().map(|x| Faced { block: fill(&x.block), out: x.out }).collect() };
             Tubes {
                 pieces: t.pieces.iter().map(|x| Piece { block: fill(&x.block), ..x.clone() }).collect(),
                 tips: t.tips.iter().map(|x| Tip { block: fill(&x.block), ..x.clone() }).collect(),
@@ -428,9 +655,18 @@ impl BlockSet {
                 quarters: t.quarters.iter().map(|x| Quarter { block: fill(&x.block), corner: x.corner, half: x.half, mossy: opt(&x.mossy) }).collect(),
                 feet: t.feet.iter().map(|x| Column { block: fill(&x.block), half: x.half, mossy: opt(&x.mossy) }).collect(),
                 needles: t.needles.clone(),
+                plates: t.plates.clone(),
+                // (A wood whose bark stays the same: none.)
+                bark: t.bark.iter().map(|b| Bark { below: b.below, from: fill(&b.from), to: fill(&b.to) }).filter(|b| b.from != b.to && !b.to.is_empty()).collect(),
+                steep: t.steep.iter().map(|x| Piece { block: fill(&x.block), ..x.clone() }).collect(),
+                sprays: t.sprays.iter().map(|x| Spray { block: fill(&x.block), ..x.clone() }).collect(),
+                forms: t.forms.iter().map(|x| Form { block: fill(&x.block), ..x.clone() }).collect(),
+                roots: t.roots.as_ref().map(|r| Roots { thick: faced(&r.thick), thin: faced(&r.thin), steps: r.steps.iter().map(faced).collect(), corners: faced(&r.corners) }),
+                strands: t.strands.clone(),
             }
         });
-        Resolved { roles, tones: [tone("warm_leaves"), tone("dark_leaves")], props: self.props.clone(), facing_in: self.facing_in.clone(), tubes }
+        let one_wood = fill("{tube_log}") == fill("{tube_wood}");
+        Resolved { roles, tones: [tone("warm_leaves"), tone("dark_leaves")], props: self.props.clone(), facing_in: self.facing_in.clone(), tubes, one_wood }
     }
 }
 
@@ -475,6 +711,7 @@ pub struct Resolved {
     props: BTreeMap<String, Vec<String>>,
     facing_in: Vec<String>,
     tubes: Option<Tubes>,
+    one_wood: bool,
 }
 
 impl Resolved {
@@ -486,6 +723,36 @@ impl Resolved {
     /// wood have them.
     pub fn tubes(&self) -> Option<&Tubes> {
         self.tubes.as_ref()
+    }
+
+    /// Whether the pieces of its limbs are of its trunk's wood: a stem may
+    /// then go on in them.
+    pub fn one_wood(&self) -> bool {
+        self.one_wood
+    }
+
+    /// The block of its leaves, or of their warmer kind (`tone` below 0) or
+    /// darker (above 0) where the set has it.
+    pub fn leaves(&self, tone: i8) -> Option<&str> {
+        let toned = match tone.signum() {
+            -1 => self.tones[0].as_deref(),
+            1 => self.tones[1].as_deref(),
+            _ => None,
+        };
+        toned.or(self.get(Role::Leaves).map(|f| f.block.as_str()))
+    }
+
+    /// The state of `block`, one of leaves, `distance` blocks from wood:
+    /// only the properties it has, the `age` of new leaves for those that
+    /// have one.
+    pub fn leaf(&self, block: &str, distance: u8) -> String {
+        let has = self.props.get(block);
+        let kept: Vec<String> = [("age", "0".to_owned()), ("distance", distance.clamp(1, 7).to_string()), ("persistent", "true".to_owned()), ("waterlogged", "false".to_owned())]
+            .into_iter()
+            .filter(|(k, _)| has.map_or(*k != "age", |h| h.iter().any(|v| v == k)))
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        if kept.is_empty() { block.to_owned() } else { format!("{block}[{}]", kept.join(",")) }
     }
 
     /// The patches of another block among `role`'s: (block, above, scale,
@@ -651,8 +918,21 @@ fn vanilla_set(survival: bool) -> BlockSet {
     roles.insert(Role::Litter, role("minecraft:leaf_litter", Shape::Litter { amount: s("segment_amount") }));
     roles.insert(Role::Petals, role("minecraft:pink_petals", Shape::Litter { amount: s("flower_amount") }));
     roles.insert(Role::Snow, role("minecraft:snow", Shape::Layers));
+    let looks = [
+        ("paper_birch", "birch", "birch"),
+        ("water_birch", "spruce", "birch"),
+        ("red_alder", "acacia", "oak"),
+        ("mountain_alder", "oak", "oak"),
+        ("oak", "oak", "oak"),
+        ("beech", "acacia", "oak"),
+        ("pine", "spruce", "spruce"),
+        ("willow", "oak", "oak"),
+        ("spruce", "spruce", "spruce"),
+        ("larch", "spruce", "spruce"),
+    ];
+    let looks = looks.into_iter().map(|(habit, wood, leaves)| (s(habit), Look { wood: s(wood), leaves: s(leaves), ..Look::default() })).collect();
     let (id, name) = if survival { ("vanilla_survival", "Vanilla · Survival") } else { ("vanilla_detailed", "Vanilla · Detailed") };
-    BlockSet { id: s(id), name: s(name), experimental: false, requires: Vec::new(), fine: !survival, vars, woods, leaves, roles, props: BTreeMap::new(), facing_in: Vec::new(), tubes: None }
+    BlockSet { id: s(id), name: s(name), experimental: false, requires: Vec::new(), fine: !survival, vars, woods, leaves, roles, props: BTreeMap::new(), facing_in: Vec::new(), tubes: None, looks }
 }
 
 #[cfg(test)]

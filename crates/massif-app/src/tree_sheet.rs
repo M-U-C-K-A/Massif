@@ -41,11 +41,14 @@ pub struct Options {
     pub dark: bool,
     /// Every tree of each species rather than one of each size class.
     pub all: bool,
+    /// Each tree seen straight from the side, level, as a builder's
+    /// elevation, rather than three-quarters from a little above.
+    pub front: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { width: WIDTHS[0], dark: false, all: false }
+        Options { width: WIDTHS[0], dark: false, all: false, front: false }
     }
 }
 
@@ -65,6 +68,52 @@ pub struct Pack {
 pub fn generator_pack() -> Pack {
     let trees = massif_core::species::builtin().into_iter().filter(|s| s.is_grown()).flat_map(|s| s.trees_and_sizes(1).into_iter().map(move |d| (s.name.clone(), d))).collect();
     Pack { name: tr!("Grown species").to_owned(), trees }
+}
+
+/// The heights a species is grown at on a sheet of a mod's trees: one tree
+/// of each size class from S to XXL.
+#[cfg(test)]
+const SIZES: [f32; 5] = [3.8, 7.5, 12.0, 18.0, 25.0];
+
+/// The generator's species in Conquest Reforged's blocks (`set`, the
+/// Conquest Trees block set), each grown at every size class from S to XXL.
+#[cfg(test)]
+pub fn conquest_pack(set: &massif_core::blockset::BlockSet) -> Pack {
+    let trees = massif_core::species::conquest(set)
+        .into_iter()
+        .flat_map(|s| {
+            let full = s.recipe.clone().grown().map_or(1.0, |p| p.height);
+            SIZES
+                .iter()
+                .enumerate()
+                .map(move |(k, h)| {
+                    // (Of a few seeds, the first whose tree is of the class
+                    // asked for.)
+                    let grow = |seed: u64| s.grow(&massif_core::species::Origin { species: s.id.clone(), variant: k as u16, scale: h / full, shrink: 1.0, seed });
+                    let tree = (0..8u64).map(|n| grow(11 + k as u64 + 100 * n)).find(|d| tree_class::class(d) == k as u8 + 1).unwrap_or_else(|| grow(11 + k as u64));
+                    (s.name.clone(), tree)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    Pack { name: "Conquest".to_owned(), trees }
+}
+
+/// A tree's name when it is the size it is drawn as on a sheet: a class's
+/// letters (XS to 4XL…), with " multi" after them for a tree of several
+/// stems.
+fn size_label(name: &str) -> Option<&str> {
+    let class = name.strip_suffix(" multi").unwrap_or(name);
+    let letters = class.trim_start_matches(|c: char| c.is_ascii_digit());
+    (["XS", "S", "M", "L"].contains(&letters) || (letters.ends_with('L') && letters.trim_end_matches('L').chars().all(|c| c == 'X') && letters.len() >= 2)).then_some(name)
+}
+
+/// British Columbia's trees laid by hand in the game's logs and leaves, at
+/// the sizes each species grows at; `only`, when not empty, the ids of the species
+/// to draw.
+#[cfg(test)]
+pub fn bc_pack(only: &[&str]) -> Pack {
+    Pack { name: "British Columbia".to_owned(), trees: massif_core::species::british_columbia_trees(only, 0) }
 }
 
 /// The tree pack's sixteen kinds.
@@ -119,7 +168,8 @@ pub fn entries(packs: &[Pack], all: bool) -> Vec<Entry> {
     }
     out.retain(|e| !e.trees.is_empty());
     for e in &mut out {
-        e.trees.sort_by_key(|(c, d)| (*c, d.size[1]));
+        // (Trees named by their size, as "S multi", after the others.)
+        e.trees.sort_by_key(|(c, d)| (size_label(&d.name).is_some_and(|l| l.ends_with(" multi")), *c, d.size[1]));
     }
     out
 }
@@ -130,8 +180,8 @@ struct Sprite {
     foot: f32,
 }
 
-fn sprite(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32) -> Sprite {
-    let (img, foot) = crate::tree_view::picture(def, cat, ppb);
+fn sprite(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32, front: bool) -> Sprite {
+    let (img, foot) = crate::tree_view::picture(def, cat, ppb, front);
     Sprite { img, foot }
 }
 
@@ -156,7 +206,7 @@ fn family_title(f: Family) -> &'static str {
 /// mods' blocks, gives the trees their textures (without it, their
 /// colours).
 pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: Options) -> RgbaImage {
-    let Options { width, dark, all } = options;
+    let Options { width, dark, all, front } = options;
     let inks = if dark { &DARK } else { &LIGHT };
     let entries = entries(packs, all);
     let s = width as f32 / 2400.0;
@@ -167,7 +217,7 @@ pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: O
     let tallest = entries.iter().flat_map(|e| e.trees.iter().map(|(_, d)| tree_class::measure(d).0)).fold(1.0f32, f32::max);
     // (Seen three-quarters, a tree stands a little shorter than it is.)
     let ppb = (14.0 * s).min(600.0 * s / tallest).round().max(1.0);
-    let sprites: Vec<Vec<Sprite>> = entries.iter().map(|e| e.trees.iter().map(|(_, d)| sprite(d, cat, ppb)).collect()).collect();
+    let sprites: Vec<Vec<Sprite>> = entries.iter().map(|e| e.trees.iter().map(|(_, d)| sprite(d, cat, ppb, front)).collect()).collect();
     let known = entries.iter().any(|e| tree_class::latin(&e.name).is_some() || e.family != Family::Other);
     let section = |e: &Entry| if known { Section::Family(e.family) } else { Section::Pack(e.pack) };
     let mut order: Vec<usize> = (0..entries.len()).collect();
@@ -240,11 +290,11 @@ pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: O
             let e = &entries[g.k];
             let trees: f32 = sprites[g.k].iter().map(|sp| sp.img.width() as f32).sum::<f32>() + gap * (sprites[g.k].len().saturating_sub(1)) as f32;
             let mut x = margin + g.x + (g.width - trees).max(0.0) / 2.0;
-            for ((class, _), sp) in e.trees.iter().zip(&sprites[g.k]) {
+            for ((class, def), sp) in e.trees.iter().zip(&sprites[g.k]) {
                 let (w, h) = sp.img.dimensions();
                 let _ = h;
                 image::imageops::overlay(&mut img, &sp.img, x.round() as i64, (ground - sp.foot).round() as i64);
-                let label = tree_class::label(*class);
+                let label = size_label(&def.name).map_or_else(|| tree_class::label(*class), str::to_owned);
                 let lw = Marks::measure(&label, class_px, 500.0);
                 texts.push((label, [x + w as f32 / 2.0 - lw / 2.0, ground + deep + 14.0 * s + class_px], class_px, 500.0, inks.weak, false));
                 x += w as f32 + gap;
@@ -373,7 +423,7 @@ impl SheetForm {
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add_enabled(ticked > 0, crate::theme::primary_button(ui, tr!("Export…"))).clicked() {
-                choice = Choice::Export(self.packs.iter().filter(|p| p.1).map(|p| p.0.clone()).collect(), Options { width: WIDTHS[self.width.min(WIDTHS.len() - 1)], dark: self.dark, all: self.all });
+                choice = Choice::Export(self.packs.iter().filter(|p| p.1).map(|p| p.0.clone()).collect(), Options { width: WIDTHS[self.width.min(WIDTHS.len() - 1)], dark: self.dark, all: self.all, front: false });
             }
             if ui.button(tr!("Close")).clicked() {
                 choice = Choice::Close;
@@ -407,7 +457,40 @@ mod tests {
         let Some(dir) = std::env::var_os("MASSIF_SHEET_DIR").map(std::path::PathBuf::from) else { return };
         // The game's blocks, with Conquest Reforged's when MASSIF_CONQUEST_JAR names its jar.
         let cat = crate::gradient_ui::shots::catalogues().map(|(vanilla, modded)| modded.unwrap_or(vanilla));
-        let options = Options { width: std::env::var("MASSIF_SHEET_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(WIDTHS[0]), dark: std::env::var_os("MASSIF_SHEET_DARK").is_some(), all: false };
+        let options = Options { width: std::env::var("MASSIF_SHEET_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(WIDTHS[0]), dark: std::env::var_os("MASSIF_SHEET_DARK").is_some(), all: false, front: std::env::var_os("MASSIF_SHEET_FRONT").is_some() };
+        // (MASSIF_SHEET_BC: British Columbia's trees laid by hand, all of
+        // them, or the species MASSIF_SHEET_ONLY lists by id.)
+        if std::env::var_os("MASSIF_SHEET_BC").is_some() {
+            let only = std::env::var("MASSIF_SHEET_ONLY").unwrap_or_default();
+            let only: Vec<&str> = only.split(',').filter(|s| !s.is_empty()).collect();
+            let t = std::time::Instant::now();
+            let packs = [bc_pack(&only)];
+            // (The pixels a block is drawn at, as `render` reckons them.)
+            let tallest = entries(&packs, true).iter().flat_map(|e| e.trees.iter().map(|(_, d)| tree_class::measure(d).0)).fold(1.0f32, f32::max);
+            let s = options.width as f32 / 2400.0;
+            eprintln!("bc: {} px a block", (14.0 * s).min(600.0 * s / tallest).round().max(1.0));
+            let img = render(&packs, cat.as_ref(), Options { all: true, ..options });
+            eprintln!("bc: {}×{} in {:.2?}", img.width(), img.height(), t.elapsed());
+            img.save(dir.join(std::env::var("MASSIF_SHEET_NAME").unwrap_or_else(|_| "tree-sheet-bc".into()) + ".png")).unwrap();
+            return;
+        }
+        // (MASSIF_SHEET_CONQUEST: the generator's Conquest species alone.)
+        // (With MASSIF_SHEET_SCHEMS, beside the schematics of that folder.)
+        if std::env::var_os("MASSIF_SHEET_CONQUEST").is_some() {
+            let set: massif_core::blockset::BlockSet = serde_json::from_str(include_str!("../assets/workshop/conquest_trees.json")).unwrap();
+            let mut packs = vec![conquest_pack(&set)];
+            if let Some(schems) = std::env::var_os("MASSIF_SHEET_SCHEMS").map(std::path::PathBuf::from) {
+                let mut files: Vec<_> = std::fs::read_dir(&schems).unwrap().flatten().map(|f| f.path()).collect();
+                files.sort();
+                let trees = files.iter().filter_map(|f| massif_objects::read(f).ok()).map(|i| (String::new(), i.object)).collect();
+                packs.push(Pack { name: "Schematics".to_owned(), trees });
+            }
+            let t = std::time::Instant::now();
+            let img = render(&packs, cat.as_ref(), options);
+            eprintln!("conquest: {}×{} in {:.2?}", img.width(), img.height(), t.elapsed());
+            img.save(dir.join("tree-sheet-conquest.png")).unwrap();
+            return;
+        }
         let t = std::time::Instant::now();
         let img = render(&[generator_pack(), tree_pack()], cat.as_ref(), options);
         eprintln!("built-in: {}×{} in {:.2?}", img.width(), img.height(), t.elapsed());

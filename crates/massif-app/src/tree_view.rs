@@ -970,10 +970,14 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> (Model, egu
 
 /// A tree's blocks drawn on the processor for a tree sheet: each of its
 /// model and textures as [`blocks`] makes them, seen three-quarters from the
-/// south-west and a little above, without perspective, `ppb` pixels a block,
-/// in the game's light on their faces and the shadows the sun casts through
-/// the leaves. Gives the picture and the row of the ground under its foot.
-pub fn picture(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32) -> (image::RgbaImage, f32) {
+/// south-west and a little above, without perspective (`front`: from the
+/// south as a builder's [`elevation`]), `ppb` pixels a block, in the game's
+/// light on their faces and the shadows the sun casts through the leaves.
+/// Gives the picture and the row of the ground under its foot.
+pub fn picture(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32, front: bool) -> (image::RgbaImage, f32) {
+    if front {
+        return elevation(def, cat, ppb);
+    }
     let (m, atlas) = build(def, cat);
     let (yaw, pitch) = (35f32.to_radians(), 22f32.to_radians());
     // Toward the eye; across and up the picture.
@@ -1066,6 +1070,176 @@ pub fn picture(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32
     });
     // (The middle of the foot's block, on the ground.)
     (img, -dot([0.5, 0.0, 0.5], up) * ppb - o[1])
+}
+
+/// A tree seen from the south as a builder's elevation photographed from
+/// afar: the eye a little under the middle of it and not twice its height
+/// away, so that the tops of its lower limbs show, and the undersides of
+/// its upper ones. Its blocks in the game's light on their faces and its
+/// smooth lighting (darker in corners and under limbs), its leaves drawn
+/// whole, their gaps in the shade of the leaves behind, each pixel the mean
+/// of nine. `ppb` pixels a block at its trunk; gives the picture and the row
+/// of the ground under its foot.
+fn elevation(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32) -> (image::RgbaImage, f32) {
+    const FINE: usize = 3;
+    /// How bright a face lit as the top of a block is.
+    const SUNLIT: f32 = 1.4;
+    let (m, atlas) = build(def, cat);
+    if m.pos.is_empty() {
+        return (image::RgbaImage::new(1, 1), 0.0);
+    }
+    let tall = m.pos.iter().map(|p| p[1]).fold(1.0f32, f32::max);
+    let (eye_y, away) = (tall * 0.47, 15.0 + tall * 0.9);
+    let px = ppb * FINE as f32;
+    // Across and down the picture, and how near the eye (1 / its distance).
+    let at: Vec<[f32; 3]> = m
+        .pos
+        .iter()
+        .map(|p| {
+            let q = 1.0 / (away - (p[2] - 0.5));
+            let s = away * q;
+            [(p[0] - 0.5) * s * px, -(eye_y + (p[1] - eye_y) * s) * px, q]
+        })
+        .collect();
+    let b = at.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    // (The picture's corner on a whole pixel from the trunk's middle, so
+    // that every tree's blocks fall alike.)
+    let o = [(b[0] / FINE as f32).floor() * FINE as f32, (b[1] / FINE as f32).floor() * FINE as f32];
+    let (w, h) = (((b[2] - o[0]) / FINE as f32).ceil() as usize + 1, ((b[3] - o[1]) / FINE as f32).ceil() as usize + 1);
+    let (fw, fh) = (w * FINE, h * FINE);
+    // What shows through the gaps of each texture, its own colour: in shade,
+    // but on the top of a block, seen from the side.
+    let (cols, rows) = (atlas.size[0] / TILE, atlas.size[1] / TILE);
+    let gaps: Vec<[f32; 3]> = (0..cols * rows)
+        .map(|k| {
+            let (ox, oy) = (k % cols * TILE, k / cols * TILE);
+            let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+            for y in 0..TILE {
+                for c in &atlas.pixels[(oy + y) * atlas.size[0] + ox..][..TILE] {
+                    if c.a() >= 128 {
+                        n += 1.0;
+                        for (s, v) in sum.iter_mut().zip([c.r(), c.g(), c.b()]) {
+                            *s += v as f32;
+                        }
+                    }
+                }
+            }
+            sum.map(|s| s / n.max(1.0))
+        })
+        .collect();
+    let [bw, bh, bl] = def.size.map(|s| s as i32);
+    let foot = [def.anchor[0] as i32, def.anchor[1] as i32, def.anchor[2] as i32];
+    let filled = |c: [i32; 3]| {
+        let [x, y, z] = [0, 1, 2].map(|i| c[i] + foot[i]);
+        x >= 0 && y >= 0 && z >= 0 && x < bw && y < bh && z < bl && def.at(x as usize, y as usize, z as usize) != 0
+    };
+    // (Through the gaps of leaves against the wood, the wood shows.)
+    let woods: Vec<Option<[f32; 3]>> = def
+        .palette
+        .iter()
+        .enumerate()
+        .map(|(k, state)| {
+            let id = state.split('[').next().unwrap_or(state);
+            (id.ends_with("_log") || id.ends_with("_wood")).then(|| def.color(k as u16).map(|v| v as f32 * 0.34))
+        })
+        .collect();
+    let wood_at = |c: [i32; 3]| {
+        let [x, y, z] = [0, 1, 2].map(|i| c[i] + foot[i]);
+        if filled(c) { woods.get(def.at(x as usize, y as usize, z as usize) as usize).copied().flatten() } else { None }
+    };
+    let mut near = vec![0.0f32; fw * fh];
+    let mut fine = vec![[0.0f32; 3]; fw * fh];
+    for (q, _) in &m.quads {
+        let q = q.map(|i| i as usize);
+        // Which way the face looks, the block before it, and how much light
+        // its four corners get past the blocks round that one.
+        let n = cross(sub(m.pos[q[1]], m.pos[q[0]]), sub(m.pos[q[2]], m.pos[q[0]]));
+        let k = (0..3).max_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs())).unwrap_or(0);
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        let mid = [0, 1, 2].map(|c| q.iter().map(|&v| m.pos[v][c]).sum::<f32>() / 4.0);
+        let seen = match k {
+            0 => mid[0] < 0.5,
+            1 => mid[1] < eye_y,
+            _ => true,
+        };
+        // (A face looks to the side that shows it to the eye.)
+        let out = if seen { 0 } else { -1 };
+        let mut cell = mid.map(|v| v.floor() as i32);
+        cell[k] = mid[k].round() as i32 + out;
+        let past = |di: i32, dj: i32| {
+            let mut c = cell;
+            c[i] += di;
+            c[j] += dj;
+            filled(c)
+        };
+        let corner = |di: i32, dj: i32| {
+            let (a, b) = (past(di, 0), past(0, dj));
+            1.0 - 0.2 * (a as u8 + b as u8 + (a && b || past(di, dj)) as u8) as f32
+        };
+        let light = [[corner(-1, -1), corner(-1, 1)], [corner(1, -1), corner(1, 1)]];
+        let shade = if k == 1 && seen { 1.0 } else { 0.38 };
+        let behind = if k == 2 { wood_at([cell[0], cell[1], cell[2] - 2]) } else { None };
+        let vc = m.color[q[0]];
+        let lit = [vc.r(), vc.g(), vc.b()].map(|v| v as f32 / 255.0 * SUNLIT);
+        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            let [a, b, d] = t.map(|v| [at[v][0] - o[0], at[v][1] - o[1], at[v][2]]);
+            let area = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+            // (Its back.)
+            if area > -1e-6 {
+                continue;
+            }
+            let (x0, x1) = (a[0].min(b[0]).min(d[0]).floor().max(0.0) as usize, (a[0].max(b[0]).max(d[0]).ceil() as usize).min(fw));
+            let (y0, y1) = (a[1].min(b[1]).min(d[1]).floor().max(0.0) as usize, (a[1].max(b[1]).max(d[1]).ceil() as usize).min(fh));
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let w0 = ((b[0] - px) * (d[1] - py) - (b[1] - py) * (d[0] - px)) / area;
+                    let w1 = ((d[0] - px) * (a[1] - py) - (d[1] - py) * (a[0] - px)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let z = w0 * a[2] + w1 * b[2] + w2 * d[2];
+                    let i_px = y * fw + x;
+                    if z <= near[i_px] {
+                        continue;
+                    }
+                    near[i_px] = z;
+                    let wt = [w0 * a[2] / z, w1 * b[2] / z, w2 * d[2] / z];
+                    let mix = |f: &dyn Fn(usize) -> f32| wt[0] * f(t[0]) + wt[1] * f(t[1]) + wt[2] * f(t[2]);
+                    let (u, v) = (mix(&|c| m.uv[c].x), mix(&|c| m.uv[c].y));
+                    let (tx, ty) = (((u * atlas.size[0] as f32) as usize).min(atlas.size[0] - 1), ((v * atlas.size[1] as f32) as usize).min(atlas.size[1] - 1));
+                    let tex = atlas.pixels[ty * atlas.size[0] + tx];
+                    let c = if tex.a() >= 128 { [tex.r(), tex.g(), tex.b()].map(|v| v as f32) } else { behind.unwrap_or(gaps[ty / TILE * cols + tx / TILE].map(|v| v * shade)) };
+                    let (fi, fj) = ((mix(&|c| m.pos[c][i]) - cell[i] as f32).clamp(0.0, 1.0), (mix(&|c| m.pos[c][j]) - cell[j] as f32).clamp(0.0, 1.0));
+                    let k = (light[0][0] * (1.0 - fj) + light[0][1] * fj) * (1.0 - fi) + (light[1][0] * (1.0 - fj) + light[1][1] * fj) * fi;
+                    fine[i_px] = [0, 1, 2].map(|c_| c[c_] * lit[c_] * k);
+                }
+            }
+        }
+    }
+    let mut img = image::RgbaImage::new(w as u32, h as u32);
+    for y in 0..h {
+        for x in 0..w {
+            let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+            for fy in 0..FINE {
+                for fx in 0..FINE {
+                    let i = (y * FINE + fy) * fw + x * FINE + fx;
+                    if near[i] > 0.0 {
+                        n += 1.0;
+                        for (s, v) in sum.iter_mut().zip(fine[i]) {
+                            *s += v;
+                        }
+                    }
+                }
+            }
+            if n > 0.0 {
+                let [r, g, b] = sum.map(|s| (s / n).min(255.0) as u8);
+                img.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, (n * 255.0 / (FINE * FINE) as f32) as u8]));
+            }
+        }
+    }
+    (img, -o[1] / FINE as f32)
 }
 
 /// The texture of the trees as they grow, loaded once.

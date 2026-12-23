@@ -23,7 +23,8 @@
 
 use crate::objects::{ObjectDef, ObjectLayerDef};
 use crate::registry::Registry;
-use crate::treegen::{TreeParams, TreePreset, TreeScale};
+use crate::blockset::BlockSet;
+use crate::treegen::{Engine, TreeParams, TreePreset, TreeScale};
 use crate::treepack::{TreeKind, VARIANTS};
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +112,216 @@ pub fn builtin() -> Vec<Species> {
     let grown = TreePreset::ALL.iter().map(|&p| grown_preset(p, TreeScale::Game));
     let pack = TreeKind::ALL.iter().map(|&k| Species { id: kind_id(k), name: k.name().to_owned(), recipe: Recipe::Pack(k) });
     grown.chain(pack).collect()
+}
+
+/// Species grown in Conquest Reforged's blocks as the mod's builders make
+/// them, European trees each with its own look, from `set`, the Conquest
+/// Trees block set. Not built in: they need the set.
+pub fn conquest(set: &BlockSet) -> Vec<Species> {
+    let base = |p: TreePreset, wood: &str, leaves: &str| TreeParams { wood: wood.into(), leaves: leaves.into(), block_set: Some(Box::new(set.clone())), survival: false, engine: Engine::Growth, ..p.params_at(TreeScale::Game) };
+    // A Norway spruce: a dense, even cone of drooping sprays down to a
+    // short bare foot.
+    let spruce = |leaves: &str| TreeParams { height: 18.0, start: 0.14, length: 0.13, branches: 24, gravity: 0.35, crook: 0.05, leaf_density: 0.95, ..base(TreePreset::Spruce, "norway_spruce", leaves) };
+    // A European larch: an open crown, fuller in its middle, its sprays
+    // hanging.
+    let larch = |leaves: &str| TreeParams { height: 19.0, start: 0.2, length: 0.15, branches: 24, gravity: 0.55, crook: 0.08, leaf_density: 0.92, ..base(TreePreset::Fir, "larch", leaves) };
+    // A Scots pine: a long trunk, orange up high, under a flat, open crown
+    // of needle pads.
+    let pine = TreeParams { height: 18.0, trunk: 1.5, start: 0.8, length: 0.2, ..base(TreePreset::Pine, "orange_pine", "conquest:pine_needles") };
+    let s = |id: &str, name: &str, p: TreeParams| Species { id: id.into(), name: name.into(), recipe: Recipe::Grown(p) };
+    vec![
+        s("scots_pine", "Scots pine", pine),
+        s("norway_spruce", "Norway spruce", spruce("conquest:dark_spruce_needles")),
+        s("norway_spruce_light", "Norway spruce, light", spruce("conquest:light_spruce_needles")),
+        s("norway_spruce_dead", "Norway spruce, dead", spruce("conquest:dead_spruce_needles")),
+        s("european_larch", "European larch", larch("conquest:larch_needles")),
+        s("european_larch_orange", "European larch, orange", larch("conquest:orange_autumnal_larch_needles")),
+        s("european_larch_yellow", "European larch, yellow", larch("conquest:yellow_autumnal_larch_needles")),
+    ]
+}
+
+/// The trees of British Columbia laid by hand in the game's logs and leaves,
+/// as a survival builder lays them ([`Engine::Hand`]), each at its full
+/// size: the coast's giant cedars, spruces and Douglas-firs, the
+/// interior's pines and larches, the mountains' firs and hemlocks, and the
+/// broadleaves of the valleys and the understorey.
+pub fn british_columbia() -> Vec<Species> {
+    use crate::treegen::Crown::{self, Cone, Round, Umbrella, Weeping};
+    let base = TreeParams { engine: Engine::Hand, survival: true, block_set: None, scale: TreeScale::Game, edge: 0.45, foliage: 0.0, ..TreePreset::Spruce.params_at(TreeScale::Game) };
+    // A conifer: its trunk to the top, `tiers` tiers of limbs up its crown,
+    // which starts `start` of the way up a full-grown one and reaches out
+    // from its bark a block and a half and `length` of its height.
+    #[allow(clippy::too_many_arguments)]
+    let con = |height: f32, start: f32, length: f32, tiers: u8, crown: Crown, gravity: f32, leaf_size: f32, density: f32, wood: &str, leaves: &str| TreeParams {
+        height,
+        trunk: if height >= 45.0 { 2.0 } else { 1.0 },
+        trunk_share: 1.0,
+        start,
+        length,
+        branches: tiers,
+        crown,
+        gravity,
+        sun: 0.15,
+        leaf_size,
+        leaf_density: density,
+        wood: wood.into(),
+        leaves: leaves.into(),
+        ..base.clone()
+    };
+    // A broadleaf: its trunk forking `start` of the way up into `limbs`
+    // limbs `angle` degrees off it, each ending in clumps `leaf_size`
+    // blocks out.
+    #[allow(clippy::too_many_arguments)]
+    let broad = |height: f32, start: f32, length: f32, limbs: u8, angle: f32, crown: Crown, leaf_size: f32, density: f32, crook: f32, wood: &str, leaves: &str| TreeParams {
+        height,
+        trunk: if height >= 45.0 { 2.0 } else { 1.0 },
+        trunk_share: 0.5,
+        levels: 2,
+        start,
+        length,
+        branches: limbs,
+        angle,
+        crown,
+        gravity: 0.1,
+        sun: 0.1,
+        leaf_size,
+        leaf_density: density,
+        crook,
+        wood: wood.into(),
+        leaves: leaves.into(),
+        ..base.clone()
+    };
+    let s = |id: &str, name: &str, p: TreeParams| Species { id: id.into(), name: name.into(), recipe: Recipe::Grown(p) };
+    vec![
+        // Conifers.
+        s("western_redcedar", "Western redcedar", TreeParams { crook: 0.15, ..con(56.0, 0.21, 0.125, 8, Round, 0.55, 1.5, 0.92, "acacia", "spruce") }),
+        s("yellow_cedar", "Yellow-cedar", TreeParams { crook: 0.15, ..con(22.0, 0.27, 0.125, 6, Cone, 0.45, 1.5, 0.93, "acacia", "spruce") }),
+        s("rocky_mountain_juniper", "Rocky Mountain juniper", con(10.0, 0.35, 0.16, 4, Umbrella, 0.2, 1.5, 0.94, "mangrove", "spruce")),
+        s("lodgepole_pine", "Lodgepole pine", TreeParams { bark2: "stripped_spruce".into(), ..con(26.0, 0.36, 0.02, 6, Weeping, 0.15, 1.5, 0.94, "acacia", "spruce") }),
+        s("ponderosa_pine", "Ponderosa pine", con(41.0, 0.34, 0.092, 6, Round, 0.2, 1.5, 0.92, "oak", "spruce")),
+        s("whitebark_pine", "Whitebark pine", con(19.0, 0.2, 0.2, 8, Umbrella, 0.1, 1.5, 0.93, "acacia", "spruce")),
+        s("limber_pine", "Limber pine", con(9.0, 0.12, 0.24, 2, Round, 0.15, 1.5, 0.93, "spruce", "spruce")),
+        s("western_white_pine", "Western white pine", con(56.0, 0.31, 0.066, 8, Round, 0.2, 1.6, 0.93, "oak", "spruce")),
+        s("western_larch", "Western larch", con(72.0, 0.31, 0.059, 12, Cone, 0.25, 1.5, 0.93, "oak", "azalea")),
+        s("tamarack", "Tamarack", con(13.0, 0.3, 0.12, 3, Cone, 0.25, 1.5, 0.92, "oak", "spruce")),
+        s("alpine_larch", "Alpine larch", con(13.0, 0.3, 0.1, 4, Round, 0.2, 1.5, 0.92, "oak", "spruce")),
+        s("white_spruce", "White spruce", con(36.0, 0.19, 0.046, 7, Weeping, 0.3, 1.5, 0.94, "acacia", "spruce")),
+        s("engelmann_spruce", "Engelmann spruce", con(48.0, 0.13, 0.048, 13, Weeping, 0.3, 1.6, 0.95, "spruce", "spruce")),
+        s("sitka_spruce", "Sitka spruce", con(64.0, 0.19, 0.073, 12, Cone, 0.35, 1.5, 0.93, "pale_oak", "spruce")),
+        s("black_spruce", "Black spruce", con(18.0, 0.13, 0.01, 5, Weeping, 0.3, 1.5, 0.95, "spruce", "spruce")),
+        s("grand_fir", "Grand fir", con(72.0, 0.25, 0.053, 12, Cone, 0.15, 1.5, 0.94, "acacia", "spruce")),
+        s("amabilis_fir", "Amabilis fir", con(44.0, 0.24, 0.088, 8, Cone, 0.2, 1.5, 0.93, "acacia", "spruce")),
+        s("subalpine_fir", "Subalpine fir", con(41.0, 0.17, 0.05, 8, Cone, 0.15, 1.6, 0.95, "pale_oak", "spruce")),
+        s("western_hemlock", "Western hemlock", TreeParams { bark2: "spruce".into(), ..con(42.0, 0.27, 0.065, 8, Cone, 0.55, 1.5, 0.92, "dark_oak", "spruce") }),
+        s("mountain_hemlock", "Mountain hemlock", con(27.0, 0.3, 0.078, 6, Cone, 0.5, 1.5, 0.93, "mangrove", "spruce")),
+        s("douglas_fir", "Douglas-fir", con(76.0, 0.44, 0.055, 8, Round, 0.35, 1.5, 0.92, "spruce", "spruce")),
+        s("western_yew", "Western yew", TreeParams { crook: 0.4, ..con(14.0, 0.5, 0.2, 3, Round, 0.45, 1.6, 0.92, "oak", "spruce") }),
+        // Broadleaves.
+        s("pacific_dogwood", "Pacific dogwood", broad(15.0, 0.52, 0.24, 5, 50.0, Round, 2.3, 0.92, 0.1, "oak", "oak")),
+        s("bigleaf_maple", "Bigleaf maple", TreeParams { moss: 0.6, ..broad(33.0, 0.42, 0.26, 14, 42.0, Umbrella, 1.8, 0.81, 0.2, "acacia", "oak") }),
+        s("douglas_maple", "Douglas maple", broad(6.0, 0.25, 0.5, 4, 50.0, Round, 1.8, 0.9, 0.3, "spruce", "oak")),
+        s("vine_maple", "Vine maple", broad(8.0, 0.2, 0.62, 4, 60.0, Round, 2.2, 0.9, 0.3, "oak", "oak")),
+        s("arbutus", "Arbutus", TreeParams { trunk: 1.5, bark2: "stripped_spruce".into(), ..broad(28.0, 0.17, 0.35, 8, 38.0, Umbrella, 2.1, 0.85, 0.45, "stripped_mangrove", "azalea") }),
+        s("black_hawthorn", "Black hawthorn", broad(7.0, 0.45, 0.44, 4, 50.0, Round, 1.9, 0.9, 0.2, "spruce", "oak")),
+        s("cascara", "Cascara", broad(9.0, 0.42, 0.33, 4, 42.0, Round, 1.8, 0.9, 0.3, "spruce", "oak")),
+        s("garry_oak", "Garry oak", broad(19.0, 0.5, 0.38, 5, 48.0, Umbrella, 3.5, 0.92, 0.2, "dark_oak", "oak")),
+        s("pacific_crab_apple", "Pacific crab apple", broad(9.0, 0.38, 0.53, 5, 58.0, Round, 2.1, 0.92, 0.3, "spruce", "oak")),
+        s("choke_cherry", "Choke cherry", broad(5.0, 0.25, 0.72, 4, 60.0, Round, 2.0, 0.92, 0.1, "spruce", "oak")),
+        s("pin_cherry", "Pin cherry", broad(10.0, 0.55, 0.34, 5, 50.0, Round, 2.3, 0.93, 0.1, "mangrove", "oak")),
+        s("bitter_cherry", "Bitter cherry", broad(8.0, 0.35, 0.39, 4, 45.0, Cone, 2.0, 0.93, 0.1, "oak", "oak")),
+        // (Those with a habit: their numbers are the habit's own.)
+        s("red_alder", "Red alder", TreeParams { habit: "red_alder".into(), ..broad(20.0, 0.3, 0.2, 6, 44.0, Round, 2.3, 0.9, 0.15, "acacia", "oak") }),
+        s("mountain_alder", "Mountain alder", TreeParams { habit: "mountain_alder".into(), stems: 3, ..broad(8.0, 0.16, 0.3, 4, 38.0, Round, 2.1, 0.9, 0.2, "oak", "oak") }),
+        s("paper_birch", "Paper birch", TreeParams { habit: "paper_birch".into(), ..broad(30.0, 0.27, 0.18, 7, 34.0, Round, 2.3, 0.9, 0.15, "birch", "birch") }),
+        s("water_birch", "Water birch", TreeParams { habit: "water_birch".into(), stems: 3, ..broad(8.0, 0.2, 0.27, 9, 30.0, Round, 1.4, 0.9, 0.1, "spruce", "birch") }),
+        s("black_cottonwood", "Black cottonwood", broad(50.0, 0.52, 0.25, 8, 42.0, Umbrella, 2.8, 0.92, 0.2, "spruce", "oak")),
+        s("balsam_poplar", "Balsam poplar", broad(26.0, 0.58, 0.21, 7, 45.0, Round, 2.4, 0.93, 0.1, "oak", "oak")),
+        s("trembling_aspen", "Trembling aspen", broad(25.0, 0.7, 0.17, 7, 50.0, Round, 2.2, 0.93, 0.15, "stripped_pale_oak", "oak")),
+    ]
+}
+
+/// The sizes [`british_columbia`]'s species grow at, in blocks: a species'
+/// id, the heights of its trees of one stem, the smallest first, those of
+/// its trees of several, and the height from which its trunk is two logs
+/// wide (0: never).
+pub(crate) const BRITISH_COLUMBIA_SIZES: [(&str, &[f32], &[f32], f32); 41] = [
+    ("western_redcedar", &[5.0, 13.0, 25.0, 40.0, 56.0], &[], 38.0),
+    ("yellow_cedar", &[5.0, 11.0, 22.0], &[], 0.0),
+    ("rocky_mountain_juniper", &[4.0, 10.0], &[], 0.0),
+    ("lodgepole_pine", &[5.0, 11.0, 18.0, 26.0], &[], 0.0),
+    ("ponderosa_pine", &[5.0, 12.0, 24.0, 41.0], &[], 40.0),
+    ("whitebark_pine", &[4.0, 8.5, 17.0], &[8.0, 17.0], 0.0),
+    ("limber_pine", &[4.0, 9.0], &[], 0.0),
+    ("western_white_pine", &[5.0, 14.0, 25.0, 41.0, 56.0], &[], 0.0),
+    ("western_larch", &[5.0, 15.0, 31.0, 50.0, 72.0], &[], 48.0),
+    ("tamarack", &[4.0, 8.0, 13.0], &[], 0.0),
+    ("alpine_larch", &[4.0, 8.0, 13.0], &[], 0.0),
+    ("white_spruce", &[5.0, 11.0, 22.0, 36.0], &[], 0.0),
+    ("engelmann_spruce", &[5.0, 13.0, 26.0, 38.0, 48.0], &[], 0.0),
+    ("sitka_spruce", &[5.0, 15.0, 31.0, 49.0, 64.0], &[], 60.0),
+    ("black_spruce", &[2.0, 8.0, 18.0], &[], 0.0),
+    ("grand_fir", &[5.0, 15.0, 31.0, 52.0, 72.0], &[], 70.0),
+    ("amabilis_fir", &[5.0, 13.0, 25.0, 36.0, 44.0], &[], 0.0),
+    ("subalpine_fir", &[5.0, 9.0, 18.0, 27.0, 41.0], &[], 0.0),
+    ("western_hemlock", &[5.0, 11.0, 23.0, 42.0], &[], 0.0),
+    ("mountain_hemlock", &[5.0, 10.0, 19.0, 27.0], &[], 0.0),
+    ("douglas_fir", &[5.0, 14.0, 33.0, 54.0, 76.0], &[], 50.0),
+    ("western_yew", &[4.0, 8.0, 14.0], &[], 0.0),
+    ("pacific_dogwood", &[4.0, 8.0, 15.0], &[], 0.0),
+    ("bigleaf_maple", &[5.0, 10.0, 21.0, 33.0], &[], 0.0),
+    ("douglas_maple", &[3.0, 6.0], &[], 0.0),
+    ("vine_maple", &[4.0, 8.0], &[], 0.0),
+    ("arbutus", &[6.0, 11.0, 19.0, 28.0], &[], 0.0),
+    ("black_hawthorn", &[4.0, 7.0], &[], 0.0),
+    ("cascara", &[4.0, 9.0], &[], 0.0),
+    ("garry_oak", &[5.0, 12.0, 19.0], &[], 0.0),
+    ("pacific_crab_apple", &[4.0, 9.0], &[], 0.0),
+    ("choke_cherry", &[5.0], &[], 0.0),
+    ("pin_cherry", &[4.0, 10.0], &[], 0.0),
+    ("bitter_cherry", &[4.0, 8.0], &[], 0.0),
+    ("red_alder", &[5.0, 11.0, 20.0], &[11.0, 20.0], 0.0),
+    ("mountain_alder", &[4.0, 8.0], &[], 0.0),
+    ("paper_birch", &[5.0, 12.0, 21.0, 30.0], &[12.0, 21.0, 30.0], 0.0),
+    ("water_birch", &[4.0, 8.0], &[], 0.0),
+    ("black_cottonwood", &[5.0, 11.0, 28.0, 38.0, 50.0], &[], 45.0),
+    ("balsam_poplar", &[6.0, 12.0, 26.0], &[], 0.0),
+    ("trembling_aspen", &[6.0, 11.0, 25.0], &[12.0, 23.0], 0.0),
+];
+
+/// British Columbia's trees, one of each size each species grows at (`only`,
+/// when not empty, the ids of the species to grow), each with its species'
+/// name and named by its size: `XS` to `XL`, `S multi` for one of several
+/// stems. Another `shuffle` grows others of the same sizes.
+pub fn british_columbia_trees(only: &[&str], shuffle: u64) -> Vec<(String, crate::objects::ObjectDef)> {
+    let species = british_columbia();
+    let mut trees = Vec::new();
+    for (nth, &(id, sizes, multi, wide)) in BRITISH_COLUMBIA_SIZES.iter().enumerate() {
+        if !only.is_empty() && !only.contains(&id) {
+            continue;
+        }
+        let Some(s) = species.iter().find(|s| s.id == id) else { continue };
+        let Some(p) = s.recipe.clone().grown() else { continue };
+        // (The multi-stemmed after the single, a third stem on the tallest
+        // of a birch.)
+        let all = sizes.iter().map(|&h| (h, 0u8)).chain(multi.iter().map(|&h| (h, if h >= 28.0 { 3 } else { 2 })));
+        for (k, (h, stems)) in all.enumerate() {
+            let trunk = if wide == 0.0 { p.trunk.min(1.5) } else if h >= wide { 2.0 } else { 1.0 };
+            let mut q = TreeParams { height: h, trunk, stems: if stems > 0 { stems } else { p.stems }, seed: 7 + 31 * k as u64 + 1009 * nth as u64 + 104_729 * shuffle, ..p.clone() };
+            // (A young Douglas-fir's bark is smooth and grey, a young
+            // cottonwood's light.)
+            match id {
+                "douglas_fir" if h < 20.0 => q.wood = "acacia".into(),
+                "black_cottonwood" if h < 20.0 => q.wood = "oak".into(),
+                _ => {}
+            }
+            // (Named by its size: the class of the single tree nearest its
+            // height.)
+            let near = sizes.iter().enumerate().min_by(|a, b| (a.1 - h).abs().total_cmp(&(b.1 - h).abs())).map_or(0, |(i, _)| i);
+            let label = ["XS", "S", "M", "L", "XL", "XXL"][near.min(5)].to_owned() + if stems > 0 { " multi" } else { "" };
+            trees.push((s.name.clone(), crate::treegen::grow(&q, &label)));
+        }
+    }
+    trees
 }
 
 /// The built-in species of preset `p`, at `scale`.

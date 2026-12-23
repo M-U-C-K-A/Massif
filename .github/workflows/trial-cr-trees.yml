@@ -1,0 +1,36 @@
+# Temporary: the whole workspace with the trees' new fields, as clippy sees it (this branch only).
+name: Trial trees
+on:
+  push:
+    branches: ["ci/trial-cr-trees"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-cr-trees
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  workspace:
+    if: github.repository == 'M-U-C-K-A/Massif'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: check-lint-none
+          restore-keys: check-lint-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-
+      - name: Clippy
+        run: |
+          [ ! -x tools/fresh.sh ] || tools/fresh.sh target
+          tools/checks.sh lint "$RUNNER_TEMP/tests"

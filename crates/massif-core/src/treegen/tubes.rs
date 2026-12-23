@@ -22,28 +22,28 @@ const JOIN: f32 = 0.42;
 
 /// A piece laid: its block, what it is and the ends of its tube.
 #[derive(Clone)]
-struct Put {
-    block: String,
-    kind: Kind,
-    ends: [V; 2],
+pub(super) struct Put {
+    pub(super) block: String,
+    pub(super) kind: Kind,
+    pub(super) ends: [V; 2],
     /// Its radius (a column's half width).
-    r: f32,
+    pub(super) r: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Trunk,
     Limb,
     Tip,
 }
 
-type Key = (i32, i32, i32);
+pub(super) type Key = (i32, i32, i32);
 
 /// The crown's shape, as a builder of the mod gives it: an egg round the
 /// trunk from about a quarter of the height to the top, a third of the
 /// height across. The limbs end at it, and the leaves fill it.
 #[derive(Debug, Clone, Copy)]
-struct Crown {
+pub(super) struct Crown {
     c: [f32; 2],
     low: f32,
     top: f32,
@@ -55,7 +55,12 @@ impl Crown {
         let c = lines.first().and_then(|l| l.first()).map_or([0.0; 2], |(v, _)| [v[0], v[1]]);
         let top = lines.iter().flatten().map(|(v, _)| v[2]).fold(1.0f32, f32::max);
         // (A pine's narrower: its limbs end in their needles.)
-        Crown { c, low: top * 0.27, top, r: top * if broadleaf { 0.3 } else { 0.22 } + 1.0 }
+        if broadleaf { Crown { c, low: top * 0.27, top, r: top * 0.3 + 1.0 } } else { Crown { c, low: top * 0.42, top, r: (top * 0.18 + 0.4).max(1.0) } }
+    }
+
+    /// A crown that never stops a limb.
+    pub(super) fn open() -> Crown {
+        Crown { c: [0.0; 2], low: -1e4, top: 1e4, r: 1e4 }
     }
 
     /// How far out `v` is, 1 on the crown's surface (`grow` blocks wider
@@ -97,6 +102,9 @@ pub(super) fn lay(sk: &Skeleton, p: &TreeParams, height: f32, set: &Resolved, t:
     // above the flare.
     let above = sk.trunk.iter().find(|(v, _)| v[2] >= 1.5).or(sk.trunk.first()).map_or(0.5, |&(_, r)| r).max(0.05);
     let thick = ((0.017 * height + 0.09) * (p.trunk / 2.0).clamp(0.7, 1.3)).clamp(0.12, 0.7);
+    // (A pine's trunk is one column all the way: its thickest pillar at
+    // most, never four quarter logs it would leave a block aside from.)
+    let thick = if t.needles.iter().any(|n| n.leaves == p.leaves) { thick.min(0.4) } else { thick };
     let k = thick / above;
     let lines: Vec<Vec<(V, f32)>> = lines.into_iter().map(|l| l.into_iter().map(|(v, r)| (v, r * k)).collect()).collect();
     // (Needles the set lays in pads, or leaves.)
@@ -121,7 +129,9 @@ pub(super) fn lay(sk: &Skeleton, p: &TreeParams, height: f32, set: &Resolved, t:
         hide(&mut put, &all, t, true);
         prune(&mut put, &all, 3);
         let needles = cover(&put, needles, &crown, p, kit);
-        let needles = trim(&mut put, needles, p, kit);
+        let mut needles = trim(&mut put, needles, p, kit);
+        // (None out past the crown's side: a young pine stays slim.)
+        needles.retain(|(k, _)| (k.0 as f32 + 0.5 - crown.c[0]).hypot(k.1 as f32 + 0.5 - crown.c[1]) <= crown.r + 0.6);
         return write(&put, &[], needles, p, set, name);
     }
     let leaves = leaves(&put, &twigs, &crown, p, 1.5, true);
@@ -198,7 +208,7 @@ fn sampled(line: &[(V, f32)]) -> Vec<(V, f32)> {
 /// round one corner, all the way up. Where it stops standing (the sample
 /// its line goes on from as a limb).
 #[allow(clippy::too_many_arguments)]
-fn trunk(samples: &[(V, f32)], thick: f32, height: f32, upright: bool, p: &TreeParams, t: &Tubes, put: &mut HashMap<Key, Put>) -> usize {
+pub(super) fn trunk(samples: &[(V, f32)], thick: f32, height: f32, upright: bool, p: &TreeParams, t: &Tubes, put: &mut HashMap<Key, Put>) -> usize {
     if t.pillars.is_empty() || samples.is_empty() {
         return 0;
     }
@@ -250,7 +260,9 @@ fn trunk(samples: &[(V, f32)], thick: f32, height: f32, upright: bool, p: &TreeP
         // A trunk thicker than one block (above its flare): four quarter
         // logs round a corner, and on up round it as it thins, to half a
         // block, with no step aside where it would show, under the crown.
-        if !t.quarters.is_empty() && thick >= 0.42 && (r >= 0.2 || upright && vertex.is_some()) && (vertex.is_some() || tile.is_none()) {
+        // (An old pine's stands on four only at its foot, a third of the way
+        // up.)
+        if !t.quarters.is_empty() && thick >= 0.42 && (r >= 0.2 || upright && vertex.is_some()) && (vertex.is_some() || tile.is_none()) && !(upright && z as f32 > 0.3 * height) {
             let (mut vx, mut vy) = vertex.unwrap_or((c[0].round() as i32, c[1].round() as i32));
             for (v, at) in [(c[0], &mut vx), (c[1], &mut vy)] {
                 if (v - *at as f32).abs() > 0.65 {
@@ -274,6 +286,15 @@ fn trunk(samples: &[(V, f32)], thick: f32, height: f32, upright: bool, p: &TreeP
         tile = Some((tx, ty));
         (corner, half) = column(c, (tx, ty), z, r, (corner, half), upright, p, t, put);
     }
+    // The bark as it changes up the tree.
+    if !t.bark.is_empty() {
+        for (k, q) in put.iter_mut().filter(|(_, q)| q.kind == Kind::Trunk) {
+            let share = k.2 as f32 / height.max(1.0);
+            if let Some(b) = t.bark.iter().find(|b| share < b.below) {
+                q.block = q.block.replace(&b.from, &b.to);
+            }
+        }
+    }
     // (From the top of the last block it stands in.)
     samples.iter().position(|(v, _)| v[2] >= (level + 1) as f32).map_or(stop, |i| i.min(stop).max(1) - 1)
 }
@@ -281,7 +302,7 @@ fn trunk(samples: &[(V, f32)], thick: f32, height: f32, upright: bool, p: &TreeP
 /// Four quarter logs at height `z` round the corner `v`, each about `r`
 /// wide and none wider than the trunk `below`.
 #[allow(clippy::too_many_arguments)]
-fn quarters(v: (i32, i32), z: i32, r: f32, below: Option<f32>, p: &TreeParams, t: &Tubes, put: &mut HashMap<Key, Put>) {
+pub(super) fn quarters(v: (i32, i32), z: i32, r: f32, below: Option<f32>, p: &TreeParams, t: &Tubes, put: &mut HashMap<Key, Put>) {
     let (vx, vy) = v;
     let mut corners: Vec<[i8; 2]> = t.quarters.iter().map(|q| q.corner).collect();
     corners.sort_unstable();
@@ -370,7 +391,7 @@ fn cell(v: V) -> Key {
 /// One limb (its samples, from where it leaves its parent): a chain of
 /// pieces, each starting where the one before ends; a spray of twigs past
 /// the last; where its twigs gather.
-fn limb<'a>(s: &[(V, f32)], crown: &Crown, p: &TreeParams, t: &'a Tubes, put: &mut HashMap<Key, Put>, twigs: &mut HashMap<Key, f32>) {
+pub(super) fn limb<'a>(s: &[(V, f32)], crown: &Crown, p: &TreeParams, t: &'a Tubes, put: &mut HashMap<Key, Put>, twigs: &mut HashMap<Key, f32>) {
     if s.len() < 2 {
         return;
     }
@@ -600,7 +621,7 @@ fn touch(a: &Put, b: &Put) -> bool {
 }
 
 /// Keep only the pieces joined to the trunk, piece to piece.
-fn joined(put: &mut HashMap<Key, Put>) {
+pub(super) fn joined(put: &mut HashMap<Key, Put>) {
     let mut seen: HashSet<Key> = HashSet::new();
     let mut roots: Vec<Key> = put.iter().filter(|(_, q)| q.kind == Kind::Trunk).map(|(&k, _)| k).collect();
     roots.sort_unstable();
@@ -675,7 +696,7 @@ fn leaves(put: &HashMap<Key, Put>, twigs: &HashMap<Key, f32>, crown: &Crown, p: 
     let want = (put.len() as f32 * per * (p.leaf_density / 0.7).clamp(0.4, 1.6)).round() as usize;
     // (A pine's pads, about three a block of its height, however long its
     // limbs.)
-    let want = if broadleaf { want } else { want.min((crown.top * 2.8) as usize) };
+    let want = if broadleaf { want } else { want.min((crown.top * 1.15) as usize) };
     let mut taken: HashSet<Key> = HashSet::new();
     let alone = |taken: &HashSet<Key>, k: Key| !SIDES.iter().any(|&(dx, dy, dz)| taken.contains(&(k.0 + dx, k.1 + dy, k.2 + dz)));
     for (_, k) in spots {
@@ -707,7 +728,8 @@ fn leaves(put: &HashMap<Key, Put>, twigs: &HashMap<Key, f32>, crown: &Crown, p: 
     }
     hollows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     hollows.dedup_by_key(|h| h.1);
-    for (_, k) in hollows {
+    // (A pine's crown stays open: its hollows are left.)
+    for (_, k) in hollows.into_iter().filter(|_| broadleaf) {
         if taken.len() >= want + want / 8 {
             break;
         }
@@ -747,8 +769,8 @@ fn needles(put: &HashMap<Key, Put>, pads: &[Key], crown: &Crown, p: &TreeParams,
         let o: [i8; 2] = if dx.abs() >= dy.abs() { [dx.signum() as i8, 0] } else { [0, dy.signum() as i8] };
         let h = hash3(k.0, k.1, k.2, p.seed ^ 0x70C);
         let under = (k.0, k.1, k.2 - 1);
-        if free(under, &out) && h < 0.5 {
-            let b = if h < 0.3 { faced(&kit.rim, o, under, 0x70D) } else { faced(&kit.under, o, under, 0x70E) };
+        if free(under, &out) && h < 0.85 {
+            let b = if h < 0.2 { faced(&kit.rim, o, under, 0x70D) } else { faced(&kit.under, o, under, 0x70E) };
             if let Some(b) = b {
                 out.insert(under, b);
             }
@@ -772,7 +794,7 @@ fn needles(put: &HashMap<Key, Put>, pads: &[Key], crown: &Crown, p: &TreeParams,
 fn cover(put: &HashMap<Key, Put>, needles: Vec<(Key, String)>, crown: &Crown, p: &TreeParams, kit: &Needles) -> Vec<(Key, String)> {
     let mut out: HashMap<Key, String> = needles.into_iter().collect();
     let top = put.keys().map(|k| k.2).max().unwrap_or(0);
-    let mut over: Vec<Key> = put.iter().filter(|(k, q)| q.kind == Kind::Tip || q.kind == Kind::Limb && k.2 >= top - 2).map(|(&(x, y, z), _)| (x, y, z + 1)).collect();
+    let mut over: Vec<Key> = put.iter().filter(|(k, q)| q.kind == Kind::Tip || q.kind == Kind::Limb && k.2 >= top - 1).map(|(&(x, y, z), _)| (x, y, z + 1)).collect();
     let wood = |k: Key| (-1..=1).flat_map(|a| (-1..=1).flat_map(move |b| (-1..=1).map(move |c| (k.0 + a, k.1 + b, k.2 + c)))).filter(|n| *n != k && put.contains_key(n)).count();
     for (&(x, y, z), q) in put {
         if q.kind != Kind::Limb || wood((x, y, z)) > 1 {
@@ -899,13 +921,28 @@ fn hide(put: &mut HashMap<Key, Put>, leaves: &[Key], t: &Tubes, needles: bool) {
 }
 
 /// The object: the pieces, and the leaves with their distance from wood.
-fn write(put: &HashMap<Key, Put>, leaves: &[Key], more: Vec<(Key, String)>, p: &TreeParams, set: &Resolved, name: &str) -> ObjectDef {
+pub(super) fn write(put: &HashMap<Key, Put>, leaves: &[Key], more: Vec<(Key, String)>, p: &TreeParams, set: &Resolved, name: &str) -> ObjectDef {
+    let far = distances(leaves, &|k| put.contains_key(&k));
+    let mut states: Vec<(Key, String)> = put.iter().map(|(&k, q)| (k, q.block.clone())).collect();
+    for &k in leaves {
+        let cell = Cell { distance: far.get(&k).copied().unwrap_or(7), tone: tone(p, k), ..Cell::default() };
+        let beside = |_: usize| None;
+        if let Some(s) = set.state(Role::Leaves, cell, &beside, false) {
+            states.push((k, s));
+        }
+    }
+    states.extend(more);
+    object(states, name)
+}
+
+/// How far each of these leaves is from wood, through leaves, as the game
+/// counts: none for those that hold to none.
+pub(super) fn distances(leaves: &[Key], wood: &dyn Fn(Key) -> bool) -> HashMap<Key, u8> {
     let leafy: HashSet<Key> = leaves.iter().copied().collect();
-    // How far each leaf is from wood, through leaves, as the game counts.
     let mut dist: HashMap<Key, u8> = HashMap::new();
     let mut queue: VecDeque<Key> = VecDeque::new();
     for &k in leaves {
-        if SIDES.iter().any(|&(dx, dy, dz)| put.contains_key(&(k.0 + dx, k.1 + dy, k.2 + dz))) {
+        if SIDES.iter().any(|&(dx, dy, dz)| wood((k.0 + dx, k.1 + dy, k.2 + dz))) {
             dist.insert(k, 1);
             queue.push_back(k);
         }
@@ -920,18 +957,18 @@ fn write(put: &HashMap<Key, Put>, leaves: &[Key], more: Vec<(Key, String)>, p: &
             }
         }
     }
-    let mut states: Vec<(Key, String)> = put.iter().map(|(&k, q)| (k, q.block.clone())).collect();
-    for &k in leaves {
-        let mut cell = Cell { distance: dist.get(&k).copied().unwrap_or(7), ..Cell::default() };
-        if p.foliage != 0.0 && vnoise(k.0 as f32 * 0.3, k.1 as f32 * 0.3, k.2 as f32 * 0.3, p.seed ^ 0x70E) < p.foliage.abs() * 0.9 {
-            cell.tone = p.foliage.signum() as i8;
-        }
-        let beside = |_: usize| None;
-        if let Some(s) = set.state(Role::Leaves, cell, &beside, false) {
-            states.push((k, s));
-        }
-    }
-    states.extend(more);
+    dist
+}
+
+/// Whether the leaves at `k` are of the warmer kind (-1) or the darker (1)
+/// that the settings mix in, in patches; 0 for the usual.
+pub(super) fn tone(p: &TreeParams, k: Key) -> i8 {
+    let patch = p.foliage != 0.0 && vnoise(k.0 as f32 * 0.3, k.1 as f32 * 0.3, k.2 as f32 * 0.3, p.seed ^ 0x70E) < p.foliage.abs() * 0.9;
+    if patch { p.foliage.signum() as i8 } else { 0 }
+}
+
+/// The object that these blocks make, anchored on the tree's foot.
+pub(super) fn object(mut states: Vec<(Key, String)>, name: &str) -> ObjectDef {
     let reach = states.iter().map(|((x, y, _), _)| x.abs().max(y.abs())).max().unwrap_or(0);
     let depth = -states.iter().map(|((_, _, z), _)| *z).min().unwrap_or(0).min(0);
     let height = states.iter().map(|((_, _, z), _)| z + 1 + depth).max().unwrap_or(1).max(1);
@@ -968,8 +1005,9 @@ mod tests {
     fn compared() -> Vec<(TreeParams, usize)> {
         let set = conquest();
         let at = |preset: TreePreset, wood: &str, leaves: &str, height: f32, seed: u64| TreeParams { engine: Engine::Growth, block_set: Some(Box::new(set.clone())), height, seed, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
-        // (By hand, the oaks 226 and 152 blocks, the pines 151 and 128.)
-        vec![(at(TreePreset::Oak, "oak", "oak", 17.0, 1), 189), (at(TreePreset::Oak, "oak", "oak", 16.0, 2), 189), (at(TreePreset::Pine, "orange_pine", "conquest:pine_needles", 17.0, 1), 140), (at(TreePreset::Pine, "orange_pine", "conquest:pine_needles", 18.0, 2), 140)]
+        // (By hand, the oaks 226 and 152 blocks; the Scots pines 17 and 18
+        // high, 68 to 151, 92 on average.)
+        vec![(at(TreePreset::Oak, "oak", "oak", 17.0, 1), 189), (at(TreePreset::Oak, "oak", "oak", 16.0, 2), 189), (at(TreePreset::Pine, "orange_pine", "conquest:pine_needles", 17.0, 1), 92), (at(TreePreset::Pine, "orange_pine", "conquest:pine_needles", 18.0, 2), 92)]
     }
 
     fn cells(def: &ObjectDef) -> Vec<((i32, i32, i32), &str)> {
@@ -1016,32 +1054,32 @@ mod tests {
         }
     }
 
-    /// A Conquest pine's trunk stands as one column: from its foot up, its
-    /// pillars on the one block over its stump, none a block aside nor in a
-    /// corner of its block.
+    /// A Conquest pine stands on its foot as a hand-built one: a trunk
+    /// unbroken from the ground up at least eight blocks, block over block,
+    /// grey at its foot and orange up high.
     #[test]
-    fn a_conquest_pines_trunk_is_one_column() {
+    fn a_conquest_pine_stands_on_its_foot() {
         for (p, _) in compared().into_iter().filter(|(p, _)| p.wood == "orange_pine") {
             let def = grow(&p, "tree");
             let cells = cells(&def);
-            let foot = cells.iter().find(|(k, b)| k.2 == 0 && b.contains("_log_stump")).map(|(k, _)| (k.0, k.1)).expect("a stump");
-            let trunk: Vec<&((i32, i32, i32), &str)> = cells.iter().filter(|(k, b)| k.2 > 0 && (b.contains("_log_pillar") || b.contains("_log_vertical_quarter")) && (k.0 - foot.0).abs() <= 1 && (k.1 - foot.1).abs() <= 1).collect();
-            let top = trunk.iter().filter(|(k, _)| (k.0, k.1) == foot).map(|(k, _)| k.2).max().unwrap_or(0);
-            assert!(top >= 8, "{} {}: a trunk {top} high", p.wood, p.seed);
-            for z in 1..=top {
-                let here: Vec<&&((i32, i32, i32), &str)> = trunk.iter().filter(|(k, _)| k.2 == z).collect();
-                assert!(here.len() == 1 && (here[0].0.0, here[0].0.1) == foot && here[0].1.contains("_log_pillar"), "{} {}: at {z}, {here:?}", p.wood, p.seed);
+            let trunk: HashSet<Key> = cells.iter().filter(|(_, b)| b.contains("_log_pillar") || b.contains("_log_vertical_quarter") || b.contains("_log_stump")).map(|(k, _)| *k).collect();
+            let mut at: Vec<Key> = trunk.iter().filter(|k| k.2 == 0).copied().collect();
+            assert!(!at.is_empty(), "{} {}: no foot", p.wood, p.seed);
+            for z in 1..=8 {
+                at = trunk.iter().filter(|k| k.2 == z && at.iter().any(|a| (a.0 - k.0).abs() <= 1 && (a.1 - k.1).abs() <= 1)).copied().collect();
+                assert!(!at.is_empty(), "{} {}: the trunk breaks at {z}", p.wood, p.seed);
             }
+            assert!(cells.iter().any(|(k, b)| k.2 == 0 && (b.starts_with("conquest:pine_log") || b.starts_with("conquest:mossy_pine_log"))), "{} {}: not grey at its foot", p.wood, p.seed);
+            assert!(cells.iter().any(|(_, b)| b.starts_with("conquest:orange_pine_log")), "{} {}: not orange up high", p.wood, p.seed);
         }
     }
 
-    /// A Conquest oak or pine takes about the blocks a builder of the mod
-    /// lays for one of its height: within a third or so of the hand-built
-    /// trees of its species.
     #[test]
     fn conquest_trees_take_a_hand_built_trees_blocks() {
         for (p, hand) in compared() {
-            let n = grow(&p, "tree").blocks.iter().filter(|&&b| b != 0).count();
+            // (A pine forks or not with its seed: its blocks over four.)
+            let seeds = if p.wood == "orange_pine" { 4 } else { 1 };
+            let n = (0..seeds).map(|i| grow(&TreeParams { seed: p.seed + i, ..p.clone() }, "tree").blocks.iter().filter(|&&b| b != 0).count()).sum::<usize>() / seeds as usize;
             let ours = n as f32 / hand as f32;
             assert!((0.65..=1.45).contains(&ours), "{} {}: {n} blocks against {hand} by hand", p.wood, p.seed);
         }
@@ -1054,7 +1092,7 @@ mod tests {
     fn trees_without_the_pieces_stay_the_same() {
         let with = conquest();
         let without = BlockSet { tubes: None, ..with.clone() };
-        for (preset, engine, wood, leaves) in [(TreePreset::Oak, Engine::Rules, "oak", "oak"), (TreePreset::Pine, Engine::Rules, "orange_pine", "conquest:pine_needles"), (TreePreset::Spruce, Engine::Growth, "norway_spruce", "conquest:dark_spruce_needles"), (TreePreset::Birch, Engine::Growth, "dark_oak", "birch")] {
+        for (preset, engine, wood, leaves) in [(TreePreset::Oak, Engine::Rules, "oak", "oak"), (TreePreset::Pine, Engine::Rules, "orange_pine", "conquest:pine_needles"), (TreePreset::Spruce, Engine::Growth, "dark_spruce", "conquest:dark_spruce_needles"), (TreePreset::Birch, Engine::Growth, "dark_oak", "birch")] {
             for seed in 1..3 {
                 let at = |set: &BlockSet| TreeParams { engine, block_set: Some(Box::new(set.clone())), seed, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
                 let (a, b) = (grow(&at(&with), "tree"), grow(&at(&without), "tree"));

@@ -15,9 +15,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::PI;
 
+mod blocks;
 mod growth;
+pub mod habit;
+mod hand;
+mod pieces;
 mod plant;
+mod pines;
+mod plates;
+mod space;
 mod tubes;
+mod tufts;
 pub use plant::{Card, Joint, Leaf, Plant, plant};
 
 /// What the generator's trees say they were read from.
@@ -137,6 +145,23 @@ pub struct TreeParams {
     /// limbs open to the sky, more of them and deeper as it rises.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub snow: f32,
+    /// How many stems grow from its foot (0 or 1: one), each leaning out
+    /// with a crown of its own. Laid by hand only (see [`Engine::Hand`]).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub stems: u8,
+    /// A second wood its bark shows, none when empty: up the top half of a
+    /// conifer's trunk (a lodgepole pine's, orange over its grey foot), in
+    /// patches where a broadleaf's peels (a paper birch's). Laid by hand
+    /// only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bark2: String,
+    /// The way its species grows, by name (see [`habit`]), none when empty.
+    /// A smooth tree is then drawn first, and laid in the blocks: height,
+    /// where the crown starts, how long the limbs are, how wide the trunk is
+    /// and how dense the leaves are shape the habit, the other settings of
+    /// limbs and leaves do nothing. Laid by hand only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub habit: String,
     pub seed: u64,
 }
 
@@ -152,6 +177,13 @@ pub enum Engine {
     /// (the pipe model), shaded twigs bare, the leaves in small tufts along
     /// the twigs (see the `growth` module).
     Growth,
+    /// Laid block by block in logs and leaves alone, as a builder lays a
+    /// survival tree by hand: a conifer's tiers of flat pads up a straight
+    /// trunk, a broadleaf's limbs climbing out in steps to lumpy clumps
+    /// (see the `hand` module). A species that has a [`habit`] is drawn
+    /// smooth first and laid in the blocks of its set, a mod's own pieces of
+    /// wood among them.
+    Hand,
 }
 
 impl Engine {
@@ -161,6 +193,7 @@ impl Engine {
         match self {
             Engine::Rules => "Rules",
             Engine::Growth => "Growth",
+            Engine::Hand => "Hand-laid",
         }
     }
 
@@ -169,6 +202,7 @@ impl Engine {
         match self {
             Engine::Rules => "rules",
             Engine::Growth => "growth",
+            Engine::Hand => "hand",
         }
     }
 
@@ -179,6 +213,10 @@ impl Engine {
 
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 /// What has become of a tree. Any species grows in any form, the same tree
@@ -373,6 +411,9 @@ impl TreePreset {
             engine: Engine::Rules,
             foliage: 0.0,
             snow: 0.0,
+            stems: 0,
+            bark2: String::new(),
+            habit: String::new(),
             seed: 1,
         };
         if scale == TreeScale::Game {
@@ -1000,8 +1041,26 @@ fn axis(d: V) -> u8 {
     }
 }
 
+/// Lay a smooth tree in the blocks that the settings name: in a mod's own
+/// pieces of wood where their set has them, else in logs and leaves.
+pub fn lay(plan: &habit::Plan, p: &TreeParams, name: &str) -> ObjectDef {
+    let look = p.blocks().look(&p.habit, &p.wood, &p.leaves);
+    let set = p.blocks().resolve_look(&look, &look.wood);
+    match set.tubes().filter(|t| t.lays_habits()) {
+        Some(tubes) => pieces::lay(plan, p.blocks(), &look, &set, tubes, p, name),
+        None => blocks::lay(plan, &look, &set, p, name),
+    }
+}
+
 /// Grow a tree. The same settings and seed give the same tree.
 pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
+    // A tree laid by hand, standing: over the smooth one of its habit.
+    if p.engine == Engine::Hand && p.form.is_alive() {
+        return match habit::plan_of(p) {
+            Some(plan) => lay(&plan, p, name),
+            None => hand::lay(p, name),
+        };
+    }
     // All changes precede voxelisation and the connectivity / decay pass.
     // The user's own shapes, game scale, dead forms and unlisted species
     // retain the original stream, including its order of random draws.
@@ -1016,13 +1075,31 @@ pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
         bare = TreeParams { leaf_density: 0.0, ..p.clone() };
         &bare
     };
+    // A spruce or a larch standing, in a set that lays its needles in
+    // sprays round the trunk: as a builder of the mod lays one.
+    if p.crown != Crown::Palm && p.form.is_alive() && p.leaf_density > 0.0 {
+        let set = p.blocks().resolve(&p.wood, &p.leaves);
+        if let Some((t, kit)) = set.tubes().and_then(|t| t.plates.iter().find(|k| k.leaves == p.leaves).map(|k| (t, k))) {
+            return plates::lay(p, &set, t, kit, name);
+        }
+        // A grown pine, in a set that lays its needles in pads with sprays
+        // hanging under them: as a builder of the mod lays one.
+        if p.engine == Engine::Growth
+            && let Some((t, kit, fans)) = set.tubes().and_then(|t| t.needles.iter().find(|k| k.leaves == p.leaves).and_then(|k| k.fans.as_ref().map(|f| (t, k, f))))
+        {
+            return pines::lay(p, &set, t, kit, fans, name);
+        }
+    }
     // A grown tree standing, in a set with pieces laid by their shape: as a
     // builder of the mod lays one, its crown starting low on the trunk and
     // taller than wide.
     if p.engine == Engine::Growth && p.crown != Crown::Palm && p.form.is_alive() {
         let set = p.blocks().resolve(&p.wood, &p.leaves);
         if let Some(t) = set.tubes() {
-            let (sk, height, _, _) = skeleton(&TreeParams { start: p.start * 0.75, length: p.length * 0.8, ..p.clone() });
+            // (A young pine, its needles in pads, stands slim: its limbs
+            // shorter the smaller it is.)
+            let young = if t.needles.iter().any(|n| n.leaves == p.leaves) { (0.55 + p.height / 30.0).min(1.0) } else { 1.0 };
+            let (sk, height, _, _) = skeleton(&TreeParams { start: p.start * 0.75, length: p.length * 0.8 * young, ..p.clone() });
             return tubes::lay(&sk, p, height, &set, t, name);
         }
     }
