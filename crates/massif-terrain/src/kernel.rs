@@ -282,6 +282,13 @@ pub type GeometryFn = fn(&Ctx, &[Option<&Grid>], &(dyn Fn() -> bool + Sync)) -> 
 /// `out` has one plane set per output, the geometry ones left empty.
 pub type RasterizeFn = fn(&Ctx, &[Arc<Geo>], &mut [Vec<f32>]);
 
+/// The rivers of the whole terrain, from the raster inputs over it at
+/// `ctx.lod`, the simulations' level; `None` when cancelled.
+pub type TraceFn = fn(&Ctx, &[Option<&Grid>], &(dyn Fn() -> bool + Sync)) -> Option<massif_core::hydro::shape::Net>;
+/// Fills the outputs at the samples `ctx.rect` of `ctx.lod` from the rivers
+/// and the raster inputs there, a halo around them.
+pub type LayFn = fn(&Ctx, &massif_core::hydro::lay::Bed, &[Option<&Grid>], &mut [Vec<f32>]);
+
 /// Blocks a side of a brick of a volume.
 pub const BRICK: i32 = 16;
 

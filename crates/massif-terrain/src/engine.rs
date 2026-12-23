@@ -22,6 +22,7 @@
 //! something needs them elsewhere: [`Engine::tiles`] gives them on the CPU,
 //! [`Engine::gpu_tiles`] on the card, for views that draw from it.
 
+use massif_core::hydro::{lay::Bed, shape::Net};
 use crate::compile::Compiled;
 use crate::gpu::{Gpu, GpuGrid, GpuTile, Job};
 use crate::kernel::{BRICK, Brick, Geo, Grid, Stats};
@@ -217,6 +218,8 @@ enum Key {
     Stats { hash: u64, port: u8, lod: i8 },
     /// Geometry a node made, whole.
     Geo { hash: u64, port: u8 },
+    /// The rivers a node traced over the whole terrain.
+    Net { hash: u64 },
     /// A simulation's refinement over window `(x, z)` (see [`windows`]) of
     /// level `lod`.
     Window { hash: u64, port: u8, lod: i8, x: u32, z: u32 },
@@ -231,6 +234,7 @@ enum Entry {
     Stats(Stats),
     Geo(Arc<Geo>),
     Brick(Arc<Brick>),
+    Net(Arc<Net>),
 }
 
 impl Entry {
@@ -241,6 +245,7 @@ impl Entry {
             Entry::Whole(g) => g.data.len() * 4,
             Entry::Stats(_) => 64,
             Entry::Geo(g) => geo_bytes(g),
+            Entry::Net(n) => 256 + n.rivers.iter().map(|r| std::mem::size_of_val(&r.knots[..])).sum::<usize>() + n.lakes.iter().map(|l| l.cells.len()).sum::<usize>(),
             Entry::Brick(b) => b.data.len() * 4 + 32,
         }
     }
@@ -939,8 +944,45 @@ impl Engine {
                     })
                     .collect()
             }
+            Kernel::Traced { lay, halo, .. } => {
+                let net = self.traced(c, n, cancel)?;
+                let bed = Bed::new(&net);
+                self.feeds_to_cpu(c, n, tiles, have);
+                tiles
+                    .par_iter()
+                    .map(|&(l, x, z)| {
+                        if cancel() {
+                            return Err(EvalError::Cancelled);
+                        }
+                        let read = Rect::tile(x, z).expand(halo);
+                        let ins: Vec<Option<Grid>> = node.inputs.iter().map(|i| i.filter(|&s| c.kind(s).is_raster()).map(|src| assemble(have, src, l, read))).collect();
+                        let refs: Vec<Option<&Grid>> = ins.iter().map(Option::as_ref).collect();
+                        let mut outs = fresh();
+                        lay(&ctx_of(c, &geos, n, l, Rect::tile(x, z), &[], &[]), &bed, &refs, &mut outs);
+                        Ok(done(outs))
+                    })
+                    .collect()
+            }
             Kernel::Volume { .. } => unreachable!("not made by tiles"),
         }
+    }
+
+    /// The rivers of node `n`, found once over the whole terrain.
+    fn traced(&self, c: &Compiled, n: usize, cancel: Cancel) -> Result<Arc<Net>, EvalError> {
+        let node = &c.nodes[n];
+        let Kernel::Traced { trace, .. } = node.spec.kernel else { unreachable!("only rivers are traced") };
+        let key = Key::Net { hash: node.hash };
+        if let Some(Entry::Net(net)) = self.get(&key) {
+            return Ok(net);
+        }
+        let run = c.sim_lod();
+        let whole = c.space.whole(run);
+        let inputs: Vec<Option<Grid>> = node.inputs.iter().map(|i| i.filter(|&s| c.kind(s).is_raster()).map(|src| self.region(c, src, run, whole, cancel)).transpose()).collect::<Result<_, _>>()?;
+        let refs: Vec<Option<&Grid>> = inputs.iter().map(Option::as_ref).collect();
+        let net = Arc::new(trace(&ctx_of(c, &[], n, run, whole, &[], &[]), &refs, cancel).ok_or(EvalError::Cancelled)?);
+        self.counters.globals.fetch_add(1, Ordering::Relaxed);
+        self.put(key, Entry::Net(net.clone()));
+        Ok(net)
     }
 
     /// For each input of node `n`, the geometry feeding it, made whole;
@@ -1305,6 +1347,7 @@ fn feeds(c: &Compiled, n: usize, l: i8, x: i32, z: i32) -> Vec<Option<Feed>> {
             .map(|(k, i)| if carry.contains(&Some(k as u8)) { at_tile(*i) } else { None })
             .chain(driven.map(|_| None))
             .collect(),
+        Kernel::Traced { halo, .. } => node.inputs.iter().map(|i| i.filter(|&s| c.kind(s).is_raster()).map(|src| Feed { src, lod: l, rect: tile.expand(halo) })).collect(),
         Kernel::Output | Kernel::Geometry { .. } | Kernel::Volume { .. } => Vec::new(),
     }
 }

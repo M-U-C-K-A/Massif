@@ -482,6 +482,10 @@ pub enum Kernel {
     /// whole terrain, its raster inputs read whole at the simulations'
     /// level, its geometry inputs whole; cached as one value.
     Geometry { cpu: GeometryFn },
+    /// Rivers: found once over the whole terrain, the raster inputs read
+    /// whole at the simulations' level, and cached; then laid tile by tile,
+    /// at any level, from its raster inputs with `halo` samples around.
+    Traced { trace: crate::kernel::TraceFn, lay: crate::kernel::LayFn, halo: u32 },
     /// A field over the volume, one brick of 16³ blocks at a time from the
     /// same bricks of its volume inputs and the columns under them of its
     /// raster inputs (with `halo` samples around), by

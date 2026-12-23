@@ -611,7 +611,7 @@ impl Builder {
             h.write_u32(self.space.ground.1.to_bits());
             h.write_u8(self.space.as_before as u8);
         }
-        if matches!(spec.kernel, Kernel::Global { .. } | Kernel::Stats { .. } | Kernel::Geometry { .. }) {
+        if matches!(spec.kernel, Kernel::Global { .. } | Kernel::Stats { .. } | Kernel::Geometry { .. } | Kernel::Traced { .. }) {
             h.write_u32(self.sim_res);
         }
         match spec.reads {

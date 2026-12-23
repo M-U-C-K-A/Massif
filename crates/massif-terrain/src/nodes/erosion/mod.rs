@@ -21,7 +21,7 @@ use crate::registry::{Family, Kernel, NodeSpec, ParamSpec, PortKind, PortSpec, S
 use rayon::prelude::*;
 
 /// The node types of this family, in the library's order.
-pub static NODES: &[&NodeSpec] = &[&STREAM_6, &STREAM_5, &STREAM_4, &STREAM_3, &STREAM_2, &MICRO_3, &MICRO_2, &MICRO, &ROCKSLIDE_3, &ROCKSLIDE_2, &ROCKSLIDE, &VALLEYS_2, &VALLEYS, &STREAM, &PARTICLE, &THERMAL, &DEPOSIT, &GLACIER, &WIND, &FLOW, &RIVERS, &LAKES, &SEA];
+pub static NODES: &[&NodeSpec] = &[&STREAM_6, &STREAM_5, &STREAM_4, &STREAM_3, &STREAM_2, &MICRO_3, &MICRO_2, &MICRO, &ROCKSLIDE_3, &ROCKSLIDE_2, &ROCKSLIDE, &VALLEYS_2, &VALLEYS, &STREAM, &PARTICLE, &THERMAL, &DEPOSIT, &GLACIER, &WIND, &FLOW, &RIVERS_2, &RIVERS, &LAKES, &SEA];
 
 /// The masks every erosion node gives beside its height, named as the Map
 /// Output's inputs are.
@@ -673,6 +673,43 @@ pub static RIVERS: NodeSpec = NodeSpec {
     ],
     kernel: Kernel::Global { cpu: water::rivers_cpu, gpu: Some(water::rivers_gpu), carry: &[Some(0), None, None] },
     refine: Some(water::water_refine),
+    ..NodeSpec::BASE
+};
+
+/// Version 2: rivers traced as lines that wind and join as rivers do, on
+/// the River tool's engine, and laid at every sample at any detail; the
+/// first carved from the drainage's own cells.
+pub static RIVERS_2: NodeSpec = NodeSpec {
+    id: "water.rivers",
+    version: 2,
+    label: "Rivers",
+    family: Family::Simulate,
+    summary: "Rivers where enough of the land drains: winding down their valleys, joined by their tributaries, their beds, banks and lakes shaped into the relief.",
+    help: "Follows the rain down to the sea or the terrain's edge, and lays a river wherever enough land drains: a thread at its source, wider and deeper as water joins it. On gentle land it winds, deep under its outer bank and shallow inside its bends; on steep land it runs straight, falling from pool to pool. Its water only ever goes down, a whole block at a time, and never stands over its banks. Threshold sets how many rivers there are; Width and Depth those of the largest; Bends, Valley, Braids and Delta what they do to the land. Gravel, Sand, Mud and Rock are masks to paint the beds with. It is the engine of the River tool: the terrain applied gives what the viewer shows.",
+    keywords: &["river", "stream", "channel", "riverbed", "drainage", "water", "lakes", "meander", "delta", "tributary"],
+    inputs: &[PortSpec::new("height", "Height", PortKind::Height, "The relief the rivers run over."), PortSpec::new("water", "Water", PortKind::Height, "Water already there (a map's rivers and lakes): kept, and rivers run into it.").or("no water yet")],
+    outputs: &[
+        height_out("The relief with the rivers' beds and banks shaped in."),
+        PortSpec::new("rivers", "Rivers", PortKind::Mask, "1 in the rivers and lakes, fading out over the floor of their valleys."),
+        WATER_OUT,
+        PortSpec::new("gravel", "Gravel", PortKind::Mask, "Where beds and banks are gravel."),
+        PortSpec::new("sand", "Sand", PortKind::Mask, "Where they are sand: inside bends, on gentle land."),
+        PortSpec::new("mud", "Mud", PortKind::Mask, "Where they are clay and mud, under slow water."),
+        PortSpec::new("rock", "Rock", PortKind::Mask, "Where rock or earth is bare: boulders, gorges, cut banks."),
+    ],
+    params: &[
+        ParamSpec::float("threshold", "Threshold", Unit::Ratio, 0.55, 0.0, 1.0, "How much land must drain to a place for a river to run there: higher, fewer and larger rivers."),
+        ParamSpec::float("width", "Width", Unit::Blocks, 18.0, 2.0, 256.0, "The width of the largest river where it ends; the others by the water they carry.").soft(4.0, 64.0),
+        ParamSpec::float("depth", "Depth", Unit::Blocks, 5.0, 1.0, 64.0, "The depth of the largest river.").soft(2.0, 16.0),
+        ParamSpec::float("bends", "Bends", Unit::Ratio, 0.6, 0.0, 1.0, "How much rivers wind where the land lets them."),
+        ParamSpec::float("valley", "Valley", Unit::Ratio, 0.5, 0.0, 1.0, "How wide a floor rivers wear beside them on gentle land."),
+        ParamSpec::float("lakes", "Lakes", Unit::Ratio, 0.5, 0.0, 1.0, "Which hollows hold lakes rather than being cut through: 0 none, 1 nearly all."),
+        ParamSpec::float("braids", "Braids", Unit::Ratio, 0.25, 0.0, 1.0, "How much wide rivers part round bars of gravel.").section(Section::Detail),
+        ParamSpec::float("delta", "Delta", Unit::Ratio, 0.4, 0.0, 1.0, "How far up rivers part into arms before a low coast.").section(Section::Detail),
+        ParamSpec::float("sea", "Sea level", Unit::Blocks, 62.0, -64.0, 320.0, "Rivers end where the ground goes under it.").section(Section::Detail),
+        ParamSpec::seed(),
+    ],
+    kernel: Kernel::Traced { trace: water::rivers_trace, lay: water::rivers_lay, halo: water::RIVERS_HALO },
     ..NodeSpec::BASE
 };
 

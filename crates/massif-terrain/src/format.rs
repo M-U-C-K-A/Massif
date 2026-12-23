@@ -468,7 +468,7 @@ fn node_json(s: &'static NodeSpec) -> Value {
         // Written `<setting>.<number>`: `mode.3` is input 3's.
         v["open_settings"] = json!(s.open_params.iter().map(param_json).collect::<Vec<_>>());
     }
-    if matches!(s.kernel, Kernel::Global { .. }) {
+    if matches!(s.kernel, Kernel::Global { .. } | Kernel::Traced { .. }) {
         v["simulates"] = json!(true);
     }
     if matches!(s.kernel, Kernel::Geometry { .. }) {
@@ -683,7 +683,7 @@ fn ports_markdown(md: &mut String, title: &str, ports: &[PortSpec]) {
 
 fn node_markdown(md: &mut String, s: &'static NodeSpec) {
     let _ = writeln!(md, "\n### {} — `{}`\n\n{} {}", s.label, s.type_name(), s.summary, s.help);
-    if matches!(s.kernel, Kernel::Global { .. }) {
+    if matches!(s.kernel, Kernel::Global { .. } | Kernel::Traced { .. }) {
         md.push_str("\nA simulation: it works over the whole terrain at the simulations' resolution.\n");
     }
     if matches!(s.kernel, Kernel::Geometry { .. }) {

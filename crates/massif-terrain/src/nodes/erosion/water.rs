@@ -556,6 +556,64 @@ pub(super) fn water_refine(ctx: &Ctx, _: &[Option<&Grid>], coarse: &[Grid], _: i
     Some(out)
 }
 
+// ---- rivers, version 2: the engine of the River tool
+
+use massif_core::hydro::{self, DRY as NO_RIVER, Relief, Soil, Style, lay::Bed, network::Search, shape::Net};
+
+/// Samples read around a tile: [`hydro::lay::lay`] looks two away.
+pub(super) const RIVERS_HALO: u32 = 2;
+
+fn style_of(ctx: &Ctx) -> Style {
+    let p = |n: &str| ctx.params.f(n);
+    Style { width: p("width").max(2.0), depth: p("depth").max(1.0), bends: p("bends").clamp(0.0, 1.0), valley: p("valley").clamp(0.0, 1.0), braids: p("braids").clamp(0.0, 1.0), delta: p("delta").clamp(0.0, 1.0), sea: Some(p("sea").round()), seed: ctx.seed as u64 }
+}
+
+pub(super) fn rivers_trace(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Sync)) -> Option<Net> {
+    let src = inputs[0].expect("rivers have their input");
+    let (w, d, step) = (src.rect.w as usize, src.rect.h as usize, ctx.spacing() as f32);
+    let style = style_of(ctx);
+    let sea = style.sea.unwrap_or(f32::MIN);
+    let h = src.plane(0);
+    let water = inputs.get(1).copied().flatten().map_or(&[][..], |g| g.plane(0));
+    let cell = step * step;
+    let land = h.iter().filter(|v| **v > sea).count() as f32 * cell;
+    // As many rivers as version 1 finds.
+    let t = ctx.params.f("threshold").clamp(0.0, 1.0);
+    let least = (land * 10f32.powf(-3.6 + 2.6 * t)).min(10f32.powf(4.6 + 2.6 * t)).max(12.0 * cell).max(6.0 * style.width * style.width);
+    let lakes = ctx.params.f("lakes").clamp(0.0, 1.0);
+    let what = Search { least, share: 1.0 / 60.0, lake_depth: if lakes <= 0.001 { f32::INFINITY } else { 1.5 + (1.0 - lakes) * 20.0 }, lake_most: (land / 64.0).max(4096.0) * 4f32.powf(2.0 * lakes - 1.0), sea: style.sea };
+    hydro::rivers(&Relief { w, d, x0: src.rect.x as f32 * step, z0: src.rect.z as f32 * step, step, h, water }, &what, &style, &|| cancel())
+}
+
+pub(super) fn rivers_lay(ctx: &Ctx, bed: &Bed, inputs: &[Option<&Grid>], out: &mut [Vec<f32>]) {
+    let src = inputs[0].expect("rivers have their input");
+    let (rw, rd, step) = (src.rect.w as usize, src.rect.h as usize, ctx.spacing() as f32);
+    let (i0, j0, w, d) = ((ctx.rect.x - src.rect.x) as usize, (ctx.rect.z - src.rect.z) as usize, ctx.rect.w as usize, ctx.rect.h as usize);
+    let water = inputs.get(1).copied().flatten().map(|g| g.plane(0));
+    let (x0, z0) = (src.rect.x as f32 * step, src.rect.z as f32 * step);
+    let h = src.plane(0);
+    let there = |c: usize, ground: f32| water.map_or(ground - DRY, |l| if l[c] > h[c] + 0.3 { l[c] } else { ground - DRY });
+    if !bed.touches(x0, z0, x0 + rw as f32 * step, z0 + rd as f32 * step) {
+        #[allow(clippy::needless_range_loop)]
+        for k in 0..w * d {
+            let c = (j0 + k / w) * rw + i0 + k % w;
+            (out[0][k], out[2][k]) = (h[c], there(c, h[c]));
+        }
+        return;
+    }
+    let land = Relief { w: rw, d: rd, x0, z0, step, h, water: water.unwrap_or(&[]) };
+    for (k, col) in hydro::lay::lay(bed, &land, (i0, j0, w, d)).into_iter().enumerate() {
+        let c = (j0 + k / w) * rw + i0 + k % w;
+        out[0][k] = col.h;
+        out[1][k] = col.near;
+        out[2][k] = if col.water != NO_RIVER { col.water as f32 } else { there(c, col.h) };
+        out[3][k] = (col.soil == Soil::Gravel) as u8 as f32;
+        out[4][k] = (col.soil == Soil::Sand) as u8 as f32;
+        out[5][k] = (col.soil == Soil::Mud) as u8 as f32;
+        out[6][k] = matches!(col.soil, Soil::Rock | Soil::Earth) as u8 as f32;
+    }
+}
+
 #[cfg(test)]
 mod hold_tests {
     use super::*;

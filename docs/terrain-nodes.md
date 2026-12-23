@@ -1826,31 +1826,37 @@ Outputs:
 }
 ```
 
-### Rivers — `water.rivers`
+### Rivers — `water.rivers@2`
 
-Rivers where enough of the land drains, their beds and banks dug into the relief, wider and deeper downstream, holding lakes in deep hollows. Follows the rain to the sea or the terrain's edge and lays a river wherever enough land drains: a thread at its source, wider and deeper as water joins it. Its water only ever goes down, cutting through the rims of shallow hollows and filling deep ones with lakes. Threshold sets how many rivers there are; Width and Depth those of the largest; Banks how gently the land slopes down to them. Water already on the map (wired to Water) is kept, and rivers end where they reach it.
+Rivers where enough of the land drains: winding down their valleys, joined by their tributaries, their beds, banks and lakes shaped into the relief. Follows the rain down to the sea or the terrain's edge, and lays a river wherever enough land drains: a thread at its source, wider and deeper as water joins it. On gentle land it winds, deep under its outer bank and shallow inside its bends; on steep land it runs straight, falling from pool to pool. Its water only ever goes down, a whole block at a time, and never stands over its banks. Threshold sets how many rivers there are; Width and Depth those of the largest; Bends, Valley, Braids and Delta what they do to the land. Gravel, Sand, Mud and Rock are masks to paint the beds with. It is the engine of the River tool: the terrain applied gives what the viewer shows.
 
 A simulation: it works over the whole terrain at the simulations' resolution.
 
 Inputs:
 
 - `height` (height) — The relief the rivers run over.
-- `water` (height, optional) — Water already there (a map's rivers and lakes): kept, and rivers end in it. Left empty: no water yet.
+- `water` (height, optional) — Water already there (a map's rivers and lakes): kept, and rivers run into it. Left empty: no water yet.
 
 Outputs:
 
-- `height` (height) — The relief with the rivers' beds and banks dug in.
-- `rivers` (mask) — 1 in the rivers' beds, fading out over their banks.
+- `height` (height) — The relief with the rivers' beds and banks shaped in.
+- `rivers` (mask) — 1 in the rivers and lakes, fading out over the floor of their valleys.
 - `water` (height) — The surface of the water where there is some, in blocks; well under the ground elsewhere.
+- `gravel` (mask) — Where beds and banks are gravel.
+- `sand` (mask) — Where they are sand: inside bends, on gentle land.
+- `mud` (mask) — Where they are clay and mud, under slow water.
+- `rock` (mask) — Where rock or earth is bare: boulders, gorges, cut banks.
 
 | Setting | Kind | Default | Range | What it does |
 |---|---|---|---|---|
 | `threshold` | number | 0.55 | 0 to 1 | How much land must drain to a place for a river to run there: higher, fewer and larger rivers. |
-| `width` | number | 14 | 1 to 256 blocks | The width of the largest river; the smallest are a quarter of it. In blocks. Usually 2 to 64. |
-| `depth` | number | 5 | 0.5 to 64 blocks | The depth of the largest river. In blocks. Usually 1 to 16. |
-| `banks` | number | 1 | 0 to 8 | How far the banks slope down to the water, in river widths. Usually 0 to 4. |
-| `meander` | number | 0.5 | 0 to 3 | How far the rivers wind about the water's way, in river widths: 0 follows it straight. Usually 0 to 1.5. |
-| `lakes` | number | 0.5 | 0 to 1 | Which hollows hold lakes rather than being cut through: 0 none, 1 every hollow a block deep. |
+| `width` | number | 18 | 2 to 256 blocks | The width of the largest river where it ends; the others by the water they carry. In blocks. Usually 4 to 64. |
+| `depth` | number | 5 | 1 to 64 blocks | The depth of the largest river. In blocks. Usually 2 to 16. |
+| `bends` | number | 0.6 | 0 to 1 | How much rivers wind where the land lets them. |
+| `valley` | number | 0.5 | 0 to 1 | How wide a floor rivers wear beside them on gentle land. |
+| `lakes` | number | 0.5 | 0 to 1 | Which hollows hold lakes rather than being cut through: 0 none, 1 nearly all. |
+| `braids` | number | 0.25 | 0 to 1 | How much wide rivers part round bars of gravel. |
+| `delta` | number | 0.4 | 0 to 1 | How far up rivers part into arms before a low coast. |
 | `sea` | number | 62 | -64 to 320 blocks | Rivers end where the ground goes under it. In blocks. |
 | `seed` | seed | — | 0 to 4294967295 | Another seed gives another variation of the same settings. Left out, it comes from the node's name. |
 
@@ -1859,7 +1865,7 @@ Outputs:
   "nodes": {
     "out": { "type": "output.map", "inputs": { "height": "rivers" } },
     "relief": { "type": "noise.fbm", "params": { "height": 250, "scale": 1500 } },
-    "rivers": { "type": "water.rivers", "inputs": { "height": "relief" } }
+    "rivers": { "type": "water.rivers@2", "inputs": { "height": "relief" } }
   }
 }
 ```

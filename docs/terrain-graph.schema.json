@@ -19668,6 +19668,21 @@
           "if": {
             "properties": {
               "type": {
+                "const": "water.rivers@2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/water.rivers@2"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "water.rivers"
               }
             },
@@ -20932,6 +20947,7 @@
                 "ice.glacier",
                 "wind.erosion",
                 "water.flow",
+                "water.rivers@2",
                 "water.rivers",
                 "water.lakes",
                 "water.sea",
@@ -27444,6 +27460,192 @@
         },
         "type": {
           "const": "water.rivers"
+        }
+      },
+      "required": [
+        "type",
+        "inputs"
+      ],
+      "title": "Rivers",
+      "type": "object"
+    },
+    "water.rivers@2": {
+      "additionalProperties": false,
+      "description": "Rivers where enough of the land drains: winding down their valleys, joined by their tributaries, their beds, banks and lakes shaped into the relief. Follows the rain down to the sea or the terrain's edge, and lays a river wherever enough land drains: a thread at its source, wider and deeper as water joins it. On gentle land it winds, deep under its outer bank and shallow inside its bends; on steep land it runs straight, falling from pool to pool. Its water only ever goes down, a whole block at a time, and never stands over its banks. Threshold sets how many rivers there are; Width and Depth those of the largest; Bends, Valley, Braids and Delta what they do to the land. Gravel, Sand, Mud and Rock are masks to paint the beds with. It is the engine of the River tool: the terrain applied gives what the viewer shows.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "$ref": "#/$defs/source",
+              "description": "The relief the rivers run over. (height)",
+              "title": "Height"
+            },
+            "water": {
+              "$ref": "#/$defs/source",
+              "description": "Water already there (a map's rivers and lakes): kept, and rivers run into it. (height) Left empty: no water yet.",
+              "title": "Water"
+            }
+          },
+          "required": [
+            "height"
+          ],
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "bends": {
+              "default": 0.6,
+              "description": "How much rivers wind where the land lets them.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Bends",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "braids": {
+              "default": 0.25,
+              "description": "How much wide rivers part round bars of gravel.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Braids",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "delta": {
+              "default": 0.4,
+              "description": "How far up rivers part into arms before a low coast.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Delta",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "depth": {
+              "default": 5.0,
+              "description": "The depth of the largest river. In blocks. Usually 2 to 16.",
+              "maximum": 64.0,
+              "minimum": 1.0,
+              "title": "Depth",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                2.0,
+                16.0
+              ],
+              "x-unit": "blocks"
+            },
+            "lakes": {
+              "default": 0.5,
+              "description": "Which hollows hold lakes rather than being cut through: 0 none, 1 nearly all.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Lakes",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "sea": {
+              "default": 62.0,
+              "description": "Rivers end where the ground goes under it. In blocks.",
+              "maximum": 320.0,
+              "minimum": -64.0,
+              "title": "Sea level",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "seed": {
+              "description": "Another seed gives another variation of the same settings. Left out, it comes from the node's name.",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "title": "Seed",
+              "type": "integer",
+              "x-section": "detail"
+            },
+            "threshold": {
+              "default": 0.55,
+              "description": "How much land must drain to a place for a river to run there: higher, fewer and larger rivers.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Threshold",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "valley": {
+              "default": 0.5,
+              "description": "How wide a floor rivers wear beside them on gentle land.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Valley",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "width": {
+              "default": 18.0,
+              "description": "The width of the largest river where it ends; the others by the water they carry. In blocks. Usually 4 to 64.",
+              "maximum": 256.0,
+              "minimum": 2.0,
+              "title": "Width",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                4.0,
+                64.0
+              ],
+              "x-unit": "blocks"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "water.rivers@2"
         }
       },
       "required": [
