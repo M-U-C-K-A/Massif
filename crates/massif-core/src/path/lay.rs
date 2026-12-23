@@ -1500,6 +1500,48 @@ mod tests {
         out
     }
 
+    /// A path crosses a river of the River tool on a bridge: the river still
+    /// runs under it, and the way over it has a deck.
+    #[test]
+    fn a_path_bridges_a_river_of_the_tool() {
+        use crate::hydro::tool;
+        let mut world = land();
+        let found: Vec<(f32, f32)> = (0..216).map(|k| (90.0 + (k as f32 / 30.0).sin() * 6.0, 20.0 + k as f32)).collect();
+        let course = tool::Course { pins: vec![0, 215], found: found.clone(), pond: true, ..Default::default() };
+        let net = tool::plan(world.dims[0].ground(), &course, 40.0, &tool::Settings { source: 8.0, width: 14.0, ..Default::default() }, &|| false).expect("a river");
+        let mut history = History::new(10);
+        history.begin("River", 0);
+        tool::build(&mut history.edit(&mut world, 0), &net, vec![found[0], found[215]], false, serde_json::Value::Null, &tool::Paint { water: true, ..Default::default() }).expect("dug");
+        history.commit();
+        let water = |w: &World| -> Vec<(i32, i32, i16)> {
+            let l = w.dims[0].ground();
+            (0..256)
+                .flat_map(|z| (40..140).map(move |x| (x, z)))
+                .filter_map(|(x, z)| {
+                    let f = l.view(TilePos::containing(x, z)).unwrap().fluid.get(local_index(x, z));
+                    (f != NO_FLUID).then_some((x, z, f))
+                })
+                .collect()
+        };
+        let before = water(&world);
+        assert!(before.len() > 800, "{} columns of water", before.len());
+        let (_, report) = lay(&mut world, &[(30.0, 130.0), (150.0, 130.0)], &spec("country"));
+        // Its water is as it was, but at the very edge, where the bridge sets
+        // foot on the bank: it still runs under it, no narrower than half.
+        let after = water(&world);
+        assert!(after.iter().all(|c| before.contains(c)), "no water where there was none, nor higher");
+        let lost: Vec<_> = before.iter().filter(|c| !after.contains(c)).collect();
+        assert!(lost.len() < 60 && lost.iter().all(|c| (118..=142).contains(&c.1)), "{} columns filled: {lost:?}", lost.len());
+        let across = |w: &[(i32, i32, i16)], z: i32| w.iter().filter(|c| c.1 == z).count();
+        for z in 110..150 {
+            assert!(across(&after, z) * 2 > across(&before, z), "{} of {} left at {z}", across(&after, z), across(&before, z));
+        }
+        assert!(report.deck >= 12, "{report:?}");
+        let blocks = blocks(&world);
+        let over = before.iter().filter(|(x, z, f)| (*f as i32..*f as i32 + 5).any(|y| blocks.contains_key(&[*x, y, *z]))).count();
+        assert!(over >= 12, "{over} columns of water bridged");
+    }
+
     const ROUTE: [(f32, f32); 4] = [(20.0, 60.0), (120.0, 90.0), (230.0, 50.0), (370.0, 100.0)];
 
     /// Every style is laid over a hill and a lake; no block floats, nothing

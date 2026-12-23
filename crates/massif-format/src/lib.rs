@@ -179,6 +179,9 @@ struct DimDoc {
     /// [`massif_core::forest`]).
     #[serde(default, skip_serializing_if = "massif_core::forest::Forest::is_empty")]
     forest: massif_core::forest::Forest,
+    /// The rivers made with the River tool (see [`massif_core::hydro::tool`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rivers: massif_core::hydro::tool::Rivers,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -434,6 +437,7 @@ impl Layout<'_> {
                 areas,
                 settlements: (*dim.settlements).clone(),
                 forest: (*dim.forest).clone(),
+                rivers: dim.rivers.clone(),
             });
         }
         Ok(dims)
@@ -1073,6 +1077,7 @@ fn read_dims(parsed: &Parsed, docs: &[DimDoc], frames: &mut Frames, keep: bool) 
         if !dim.settlements.is_empty() {
             dimension.settlements = std::sync::Arc::new(dim.settlements.clone());
         }
+        dimension.rivers.clone_from(&dim.rivers);
         if !dim.forest.is_empty() {
             dimension.forest = std::sync::Arc::new(dim.forest.clone());
         }

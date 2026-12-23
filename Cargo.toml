@@ -24,7 +24,7 @@ rayon = "1.12"
 zstd = "0.14"
 crc32c = "0.6"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
 log = "0.4"

@@ -49,6 +49,7 @@ pub mod house;
 pub mod keep_away;
 pub mod landcover;
 pub mod history;
+pub mod hydro;
 pub mod level;
 pub mod live;
 pub mod mask;

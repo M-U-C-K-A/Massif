@@ -308,6 +308,9 @@ pub struct Dimension {
     /// The trees terrain graphs' Forest nodes stood on it (see
     /// [`crate::forest`]).
     pub forest: std::sync::Arc<crate::forest::Forest>,
+    /// The rivers made with the River tool, in the order they were made
+    /// (see [`crate::hydro::tool`]).
+    pub rivers: crate::hydro::tool::Rivers,
     pub(crate) next_level_id: u32,
     pub(crate) span: Span,
 }
@@ -327,6 +330,7 @@ impl Dimension {
             areas: Vec::new(),
             settlements: Default::default(),
             forest: Default::default(),
+            rivers: Vec::new(),
             next_level_id: 1,
             span: Span::default(),
         }
@@ -348,6 +352,7 @@ impl Dimension {
             areas: self.areas.clone(),
             settlements: self.settlements.clone(),
             forest: self.forest.clone(),
+            rivers: self.rivers.clone(),
             next_level_id: self.next_level_id,
             span: self.span,
         }
@@ -372,6 +377,7 @@ impl Dimension {
             areas: Vec::new(),
             settlements: Default::default(),
             forest: Default::default(),
+            rivers: Vec::new(),
             next_level_id,
             span: Span::default(),
         }
@@ -465,6 +471,7 @@ impl Dimension {
             areas: self.areas.clone(),
             settlements: self.settlements.clone(),
             forest: self.forest.clone(),
+            rivers: self.rivers.clone(),
             next_level_id: self.next_level_id,
             span: self.span,
         }
@@ -484,6 +491,7 @@ impl Dimension {
             areas: self.areas.clone(),
             settlements: self.settlements.clone(),
             forest: self.forest.clone(),
+            rivers: self.rivers.clone(),
             next_level_id: self.next_level_id,
             span: self.span,
         }
@@ -570,6 +578,8 @@ impl Dimension {
         let before = self.structures.len();
         self.structures.retain(|s| touches(&s.columns()));
         dropped |= self.structures.len() < before;
+        // A river cut by the map's new edge is ground and water like any.
+        self.rivers.retain(|r| r.course.iter().all(|p| on_map(p.0.floor() as i32, p.1.floor() as i32)));
         if self.forest.trees().any(|t| !on_map(t.x, t.z)) {
             std::sync::Arc::make_mut(&mut self.forest).retain(|t| on_map(t.x, t.z));
             dropped = true;

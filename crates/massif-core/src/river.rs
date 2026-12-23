@@ -199,6 +199,12 @@ const FALL_MAX: i32 = 5;
 /// fall, as deep as most of the fall and as long as the river is wide
 /// (`half`: half its width at each point, in blocks).
 pub(crate) fn pools_and_falls(level: &mut [f32], step: f32, half: &dyn Fn(usize) -> f32, keep: &dyn Fn(usize) -> bool) -> Vec<f32> {
+    pools_and_falls_by(level, step, half, keep, 0.5, FALL_MAX)
+}
+
+/// [`pools_and_falls`], each fall `share` of what the land goes down over
+/// the next stretch, `most` blocks at most.
+pub(crate) fn pools_and_falls_by(level: &mut [f32], step: f32, half: &dyn Fn(usize) -> f32, keep: &dyn Fn(usize) -> bool, share: f32, most: i32) -> Vec<f32> {
     let n = level.len();
     let mut plunge = vec![0.0f32; n];
     if n < 2 {
@@ -237,7 +243,7 @@ pub(crate) fn pools_and_falls(level: &mut [f32], step: f32, half: &dyn Fn(usize)
             last = allowed;
             continue;
         }
-        let height = (drop / 2).clamp(2, FALL_MAX);
+        let height = ((drop as f32 * share) as i32).clamp(2, most);
         let p = (allowed - (height - 1)).max(later).max(floor[k]);
         let fall = last - p;
         pool = Some(p);
@@ -1649,6 +1655,50 @@ pub const GUIDE_REACH: f32 = 12.0;
 /// another down the next valley. Where no way is found within it, the way
 /// [`route`] finds.
 pub fn route_near(level: &crate::level::Level, from: (f32, f32), to: (f32, f32), cells: usize, guide: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut ground = Ground::new(level);
+    route_by(&mut |x, z, _| ground.at(x, z), from, to, cells, guide)
+}
+
+/// The land of a level every few blocks, kept from one route to the next:
+/// a point dragged routes over the same tiles again and again, and each has
+/// to be unpacked to be read.
+#[derive(Debug, Default)]
+pub struct Coarse(std::sync::Mutex<HashMap<TilePos, CoarseTile>>);
+
+/// A tile every [`COARSE`] blocks, as [`Ground::at`] gives it (`None`: off
+/// the map).
+type CoarseTile = Option<std::sync::Arc<[(f32, Option<f32>)]>>;
+const COARSE: i32 = 8;
+
+impl Coarse {
+    fn at(&self, level: &crate::level::Level, x: i32, z: i32) -> Option<(f32, Option<f32>)> {
+        let pos = TilePos::containing(x, z);
+        let known = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&pos).cloned();
+        let tile = known.unwrap_or_else(|| {
+            let mut ground = Ground::new(level);
+            let r = pos.rect();
+            let n = (r.x1 - r.x0) / COARSE;
+            let of: Option<Vec<_>> = (0..n * n).map(|k| ground.at(r.x0 + k % n * COARSE + COARSE / 2, r.z0 + k / n * COARSE + COARSE / 2)).collect();
+            let tile: CoarseTile = of.map(Into::into);
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(pos, tile.clone());
+            tile
+        })?;
+        let r = pos.rect();
+        Some(tile[((z - r.z0) / COARSE * ((r.x1 - r.x0) / COARSE) + (x - r.x0) / COARSE) as usize])
+    }
+
+    /// [`route_near`], over what is kept where its samples are far enough
+    /// apart.
+    pub fn route(&self, level: &crate::level::Level, from: (f32, f32), to: (f32, f32), cells: usize) -> Vec<(f32, f32)> {
+        let mut ground = Ground::new(level);
+        route_by(&mut |x, z, step| if step >= COARSE as f32 { self.at(level, x, z) } else { ground.at(x, z) }, from, to, cells, &[])
+    }
+}
+
+/// Height and water at a block, for samples so many blocks apart.
+type Sample<'a> = dyn FnMut(i32, i32, f32) -> Option<(f32, Option<f32>)> + 'a;
+
+fn route_by(ground: &mut Sample<'_>, from: (f32, f32), to: (f32, f32), cells: usize, guide: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let dist = (to.0 - from.0).hypot(to.1 - from.1);
     if dist < 3.0 {
         return vec![from, to];
@@ -1662,12 +1712,11 @@ pub fn route_near(level: &crate::level::Level, from: (f32, f32), to: (f32, f32),
     let at = |k: usize| (x0 + (k % nx) as f32 * step, z0 + (k / nx) as f32 * step);
     // The height of each sample — the water's surface where there is
     // water — NaN off the map.
-    let mut ground = Ground { level, tiles: HashMap::new() };
     let mut h = vec![f32::NAN; nx * nz];
     let mut wet = vec![false; nx * nz];
     for (k, (hk, wk)) in h.iter_mut().zip(wet.iter_mut()).enumerate() {
         let (x, z) = at(k);
-        if let Some((g, w)) = ground.at(x.floor() as i32, z.floor() as i32) {
+        if let Some((g, w)) = ground(x.floor() as i32, z.floor() as i32, step) {
             *hk = w.unwrap_or(g);
             *wk = w.is_some();
         }
