@@ -1,6 +1,6 @@
 # Third-party notices
 
-Massif translates parts of the following software. Their notices follow.
+Massif translates or adapts parts of the following software. Their notices follow.
 
 ## cloud-lab
 
@@ -29,3 +29,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Matlas, by Archietect
+
+https://github.com/Prometheus-Laboratories/Matlas: a fork of Massif. Taken or adapted from it: Minecraft 26.4's data (`crates/massif-anvil`), whole rows on computers with two graphics cards (`crates/massif-app/src/whole_rows.rs`), palettes of mixed entries (`crates/massif-legacy/src/minecraft`), movement keys by place (`crates/massif-app/src/keymap.rs`), the blocks of imported worlds in 3D (`crates/massif-app/src/view3d.rs`), the floor of flat worlds and water over open caves (`crates/massif-core`), and French texts.
+
+Copyright (C) 2026 Archietect
+
+Licensed under the GNU General Public License, version 3 or (at your option) any later version (GPL-3.0-or-later), as Massif itself: https://www.gnu.org/licenses/gpl-3.0.html.
