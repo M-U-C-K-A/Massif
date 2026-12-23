@@ -103,20 +103,6 @@ fn a_huge_brush_stroke_ends() {
 }
 
 /// The processor time the process took so far, in seconds.
-#[cfg(not(unix))]
 pub(crate) fn cpu_seconds() -> f64 {
-    0.0
-}
-
-/// The processor time the process took so far, in seconds.
-#[cfg(unix)]
-pub(crate) fn cpu_seconds() -> f64 {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // SAFETY: getrusage fills the struct it is given.
-    let usage = unsafe {
-        libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr());
-        usage.assume_init()
-    };
-    let s = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-    s(usage.ru_utime) + s(usage.ru_stime)
+    crate::devtools::cpu_time().map_or(0.0, |t| t.as_secs_f64())
 }

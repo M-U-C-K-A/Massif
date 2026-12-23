@@ -4,6 +4,9 @@
 //! `cargo test --release -p massif-format --test points_perf -- --ignored --nocapture`
 //! (MASSIF_POINTS_TILES: tiles a side, 64 by default.)
 
+// The processor time is asked the Unix way.
+#![cfg(unix)]
+
 use massif_core::generate::{GenParams, Landform, generate};
 use massif_core::history::History;
 use massif_core::versions::SavePoint;

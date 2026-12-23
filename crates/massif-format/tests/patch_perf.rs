@@ -6,6 +6,9 @@
 //! (MASSIF_PATCH_WORLD: the `.massif` of a real map; a generated one
 //! otherwise.)
 
+// The processor time is asked the Unix way.
+#![cfg(unix)]
+
 use massif_core::fingerprint::Prints;
 use massif_core::generate::{GenParams, generate};
 use massif_core::patch::{Kind, Patch};

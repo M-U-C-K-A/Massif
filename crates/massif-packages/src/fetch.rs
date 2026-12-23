@@ -67,7 +67,9 @@ mod tests {
     fn relative_locations_are_read_beside_the_index() {
         assert_eq!(resolve("a.zip", "https://x.io/ext/index.json"), "https://x.io/ext/a.zip");
         assert_eq!(resolve("https://y.io/a.zip", "https://x.io/index.json"), "https://y.io/a.zip");
-        assert_eq!(resolve("dist/a.zip", "/tmp/site/index.json"), "/tmp/site/dist/a.zip");
-        assert_eq!(resolve("a.zip", "file:///tmp/site/index.json"), "/tmp/site/a.zip");
+        // Windows joins with its own separator, and reads both.
+        let file = |location, base| resolve(location, base).replace('\\', "/");
+        assert_eq!(file("dist/a.zip", "/tmp/site/index.json"), "/tmp/site/dist/a.zip");
+        assert_eq!(file("a.zip", "file:///tmp/site/index.json"), "/tmp/site/a.zip");
     }
 }

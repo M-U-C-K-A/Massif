@@ -85,7 +85,14 @@ pub(crate) fn load(path: &Path) -> World {
     }
 }
 
+/// The processor time of this process so far (none told on Windows).
+#[cfg(not(unix))]
+fn cpu_time() -> Duration {
+    Duration::ZERO
+}
+
 /// The processor time of this process so far.
+#[cfg(unix)]
 fn cpu_time() -> Duration {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: getrusage fills the struct it is given.
