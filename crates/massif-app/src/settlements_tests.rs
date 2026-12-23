@@ -3736,3 +3736,111 @@ fn building_designer_on_a_village_house() {
     assert_eq!(applied.params.get(&key), Some(&2.0));
     assert!(!applied.params.contains_key("pack house"), "the user's now");
 }
+
+/// Maps with what 1.6 adds, exported for tools/ingame_check.py to open in
+/// Minecraft itself: with MASSIF_INGAME_MAPS (a folder), a map for each of
+/// Massif's packs, its village built with a path of the Path tool across
+/// it, every style of path beside it over a river (steps, a bridge, lamps,
+/// a point wider than the others), Smooth terrain on, and Populate's plants
+/// over ten biomes, twice as thick as the game's. Each is written for the
+/// versions of MASSIF_INGAME_VERSIONS (`26.3,1.20.1` by default).
+#[test]
+fn maps_to_check_in_the_game() {
+    use massif_core::path::{CurveKind, PathPoint, PathSpec, plan_path, styles};
+    let Some(dir) = std::env::var_os("MASSIF_INGAME_MAPS").map(PathBuf::from) else { return };
+    let versions = std::env::var("MASSIF_INGAME_VERSIONS").unwrap_or_else(|_| "26.3,1.20.1".into());
+    std::fs::create_dir_all(&dir).unwrap();
+    builtin_packs_dir();
+    // The lanes of the paths, from north to south, and the river they cross.
+    let lane = |k: usize| -345.0 + 70.0 * k as f32;
+    const RIVER: std::ops::Range<i32> = -205..-191;
+    const BIOMES: [(&str, &str); 10] = [("plains", "Grass"), ("forest", "Grass"), ("taiga", "Grass"), ("snowy_plains", "Snow"), ("jungle", "Grass"), ("swamp", "Grass"), ("savanna", "Grass"), ("desert", "Sand"), ("badlands", "Red Sand"), ("cherry_grove", "Grass")];
+    for pack in ["Medieval", "Japanese"] {
+        let mut h = app(Tool::Structure);
+        h.set_size(egui::vec2(1920.0, 1080.0));
+        {
+            let app = h.state_mut();
+            let mut world = generate(&GenParams { tiles_x: 6, tiles_z: 6, landform: Landform::Hills, relief: 120.0, seed: 7, ..GenParams::default() });
+            world.meta.smooth.on = true;
+            let terrain = |n: &str| world.registry.terrain_by_name(n).unwrap_or_else(|| panic!("no terrain {n}")).0;
+            let biomes = BIOMES.map(|(b, t)| (world.registry.biome_by_id(&format!("minecraft:{b}")).unwrap_or_else(|| panic!("no biome {b}")).0, terrain(t)));
+            let (stone, sand, snow) = (terrain("Stone"), terrain("Sand"), terrain("Snow"));
+            let positions: Vec<TilePos> = world.dims[0].ground().positions().collect();
+            for pos in positions {
+                let (ox, oz) = pos.origin();
+                let tile = world.dims[0].ground_mut().tile_mut(pos).unwrap();
+                for i in 0..massif_core::TILE_AREA {
+                    let (x, z) = (ox + (i % 128) as i32, oz + (i / 128) as i32);
+                    if x < 76 && z >= 60 {
+                        let k = ((x + 384) / 92).min(4) + if z >= 222 { 5 } else { 0 };
+                        tile.biome.set(i, biomes[k as usize].0);
+                        tile.terrain.set(i, biomes[k as usize].1);
+                    } else if z < 0 {
+                        let k = ((x + 380) / 70).max(0) as usize;
+                        match styles().get(k).map(|s| s.id.as_str()) {
+                            Some("desert") => tile.terrain.set(i, sand),
+                            Some("snow") => tile.terrain.set(i, snow),
+                            Some("stone" | "royal") => tile.terrain.set(i, stone),
+                            _ => {}
+                        }
+                        if RIVER.contains(&z) {
+                            tile.top.set(i, 56.0);
+                            tile.fluid.set(i, 62);
+                        }
+                    }
+                }
+            }
+            app.doc = crate::doc::Document::new(world, None, 51);
+            let doc = &mut app.doc;
+            let reg = doc.world.registry.clone();
+            let sea = doc.world.meta.sea_level;
+            let mut settings = massif_core::populate::Settings::default();
+            settings.plants.density = massif_core::populate::MAX_DENSITY;
+            doc.history.begin("Populate", doc.dim);
+            let laid = massif_core::populate::lay(&mut doc.history.edit(&mut doc.world, 0), &reg, &massif_core::auto::AutoRules::default(), sea, &settings, None, &Default::default());
+            doc.commit();
+            if let Some(r) = laid.registry {
+                doc.world.registry = r;
+            }
+            for (k, style) in styles().iter().enumerate().take(11) {
+                let spec = PathSpec { style: style.resolved(&|b| crate::path_draft::has_block(None, b)), width: style.width, curve: CurveKind::Smooth, edges: style.edges, decoration: 1.0, lamps: 12, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.4, seed: 11 + k as u64 };
+                let x = lane(k);
+                let mut points = [(x, -360.0), (x + 18.0, -280.0), (x, -198.0), (x + 18.0, -110.0), (x, -30.0)].map(PathPoint::new);
+                points[1].width = Some(style.width + 6.0);
+                let plan = plan_path(&doc.world, doc.dim, &points, &spec);
+                doc.history.begin("Path", doc.dim);
+                let laid = crate::path_draft::lay(&mut doc.history, &mut doc.world, doc.dim, &plan, &spec, None);
+                doc.commit();
+                eprintln!("{pack}: path {} at x {x}: {laid:?}", style.id);
+                assert!(laid.id != 0 && laid.deck > 0, "{}: no bridge", style.id);
+            }
+            app.map_cache.invalidate_all();
+            app.view3d.invalidate_all();
+        }
+        h.run_steps(4);
+        a_path(&mut h, "town", [(110.0, 222.0), (350.0, 234.0)]);
+        new_village_of(&mut h, pack);
+        zoom(&mut h, 1.6, [230.0, 250.0]);
+        h.run_steps(3);
+        click(&mut h, 230.0, 250.0);
+        h.run_steps(3);
+        let vid = settlements(&h).villages[0].id;
+        {
+            let app = h.state_mut();
+            crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        }
+        h.run_steps(2);
+        settle_jobs(&mut h, 300);
+        let names: Vec<String> = settlements(&h).buildings.iter().filter(|b| b.village == Some(vid)).map(|b| b.name.clone()).collect();
+        eprintln!("{pack}: {} buildings: {names:?}", names.len());
+        assert!(names.len() >= 6, "{pack}: the village was not built");
+        let world = h.state_mut().doc.world.snapshot();
+        let name = pack.to_lowercase();
+        massif_format::save(&world, &dir.join(format!("{name}.massif"))).unwrap();
+        for version in versions.split(',') {
+            let options = massif_anvil::ExportOptions { target: massif_anvil::Target::release(version).expect("a version Massif exports to"), surroundings: massif_anvil::level_dat::Surroundings::Void, overwrite: true, ..Default::default() };
+            let stats = massif_anvil::export(&world, &dir.join(format!("{name}-{version}")), &options, &massif_anvil::Progress::default()).unwrap();
+            eprintln!("{pack} for {version}: {} chunks", stats.chunks);
+        }
+    }
+}
