@@ -261,11 +261,19 @@ fn triple(v: Option<&Value>) -> Option<[i64; 3]> {
 }
 
 /// A block state from a palette entry: `Name` and its `Properties`, in the
-/// game's order (by name).
+/// game's order (by name) — `id` and `properties` from 26.3, which renamed
+/// them. The game's structures hold nothing else; the palettes of its chunks
+/// also have names alone, wrapped in a compound under an empty name beside
+/// others that are compounds, and are read here too.
 fn state_of(entry: &Value) -> String {
-    let Value::Compound(c) = entry else { return "minecraft:air".to_owned() };
-    let name = string(c, "Name").unwrap_or("minecraft:air");
+    let c = match entry {
+        Value::Compound(c) => c,
+        Value::String(name) => return name.clone(),
+        _ => return "minecraft:air".to_owned(),
+    };
+    let name = ["Name", "id", ""].into_iter().find_map(|key| string(c, key)).unwrap_or("minecraft:air");
     let mut props: Vec<(String, String)> = compound(c, "Properties")
+        .or_else(|| compound(c, "properties"))
         .map(|p| {
             p.iter()
                 .map(|(k, v)| {
@@ -863,6 +871,46 @@ mod tests {
             ("blocks", Value::List(blocks)),
         ]);
         check_tree(&read_bytes("nbt", &nbt(&file)).unwrap());
+    }
+
+    /// The structure Minecraft 26.3 and 26.4 save of stone, a log, stairs and
+    /// dirt in a row, as their servers wrote it: `id` and `properties`, each
+    /// block a compound whether it has properties or not.
+    #[test]
+    fn structures_saved_by_26_3_are_read() {
+        let s = |t: &str| Value::String(t.into());
+        let int3 = |v: [i32; 3]| Value::List(v.map(Value::Int).to_vec());
+        let entry = |id: &str, props: &[(&str, &str)]| {
+            let mut e = vec![("id", s(id))];
+            if !props.is_empty() {
+                e.push(("properties", c(props.iter().map(|(k, v)| (*k, s(v))).collect())));
+            }
+            c(e)
+        };
+        let file = |palette: Vec<Value>| {
+            nbt(&c(vec![
+                ("size", int3([4, 1, 1])),
+                ("entities", Value::List(vec![])),
+                ("blocks", Value::List([(0, 0), (1, 1), (3, 2), (2, 3)].map(|(x, k)| c(vec![("pos", int3([x, 0, 0])), ("state", Value::Int(k))])).to_vec())),
+                ("palette", Value::List(palette)),
+                ("DataVersion", Value::Int(5136)),
+            ]))
+        };
+        let want = ["minecraft:stone", "minecraft:oak_log[axis=x]", "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]", "minecraft:dirt"];
+        let log = entry("minecraft:oak_log", &[("axis", "x")]);
+        let stairs = entry("minecraft:oak_stairs", &[("half", "bottom"), ("waterlogged", "false"), ("shape", "straight"), ("facing", "east")]);
+        let row = |bytes: &[u8]| {
+            let o = read_bytes("row", bytes).unwrap().object;
+            assert_eq!(o.size, [4, 1, 1]);
+            (0..4).map(|x| o.palette[o.at(x, 0, 0) as usize].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(row(&file(vec![entry("minecraft:stone", &[]), log.clone(), entry("minecraft:dirt", &[]), stairs.clone()])), want);
+        // As the palettes of chunks have them: names wrapped beside
+        // compounds, or all alone.
+        let wrapped = |id: &str| c(vec![("", s(id))]);
+        assert_eq!(row(&file(vec![wrapped("minecraft:stone"), log, wrapped("minecraft:dirt"), stairs])), want);
+        let names = ["minecraft:stone", "minecraft:sand", "minecraft:dirt", "minecraft:clay"];
+        assert_eq!(row(&file(names.map(s).to_vec())), ["minecraft:stone", "minecraft:sand", "minecraft:clay", "minecraft:dirt"]);
     }
 
     #[test]

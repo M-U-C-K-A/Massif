@@ -13,7 +13,7 @@
 use super::Side;
 use super::buildings::turn_for;
 use crate::geom::{BBox, place};
-use crate::nbt::Compound;
+use crate::nbt::{self, Compound};
 use fastnbt::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -61,7 +61,7 @@ fn old_chunk(level: &Compound, out: &mut impl FnMut([i32; 3], String)) {
     }
 }
 
-/// The blocks of a chunk of 1.13 or later, through fastanvil.
+/// The blocks of a chunk of 1.13 to 26.2, through fastanvil.
 fn new_chunk(bytes: &[u8], cx: i32, cz: i32, out: &mut impl FnMut([i32; 3], String)) {
     use fastanvil::Chunk;
     let Ok(c) = fastanvil::JavaChunk::from_bytes(bytes) else { return };
@@ -83,9 +83,40 @@ fn new_chunk(bytes: &[u8], cx: i32, cz: i32, out: &mut impl FnMut([i32; 3], Stri
     }
 }
 
+/// The blocks of a chunk of 26.3 or later, whose palettes fastanvil does not
+/// know: at least 4 bits a block, never across two longs.
+fn chunk_since_26_3(root: &Compound, cx: i32, cz: i32, out: &mut impl FnMut([i32; 3], String)) {
+    for section in nbt::list(root, "sections") {
+        let Value::Compound(section) = section else { continue };
+        let (Some(y0), Some(states)) = (nbt::int(section.get("Y")), nbt::compound(section, "block_states")) else { continue };
+        let palette: Vec<String> = nbt::list(states, "palette").iter().map(nbt::state_of).collect();
+        let data: &[i64] = match states.get("data") {
+            Some(Value::LongArray(d)) => d,
+            _ => &[],
+        };
+        let bits = (usize::BITS - palette.len().saturating_sub(1).leading_zeros()).max(4) as usize;
+        for i in 0..4096usize {
+            let k = data.get(i / (64 / bits)).map_or(0, |l| (*l as u64 >> (i % (64 / bits) * bits)) & ((1 << bits) - 1));
+            let Some(state) = palette.get(k as usize).filter(|s| !is_air(s)) else { continue };
+            out([cx * 16 + (i & 15) as i32, y0 as i32 * 16 + (i >> 8) as i32, cz * 16 + (i >> 4 & 15) as i32], state.clone());
+        }
+    }
+}
+
+/// The blocks of chunk `(cx, cz)`, of any version.
+fn read_chunk(bytes: &[u8], cx: i32, cz: i32, out: &mut impl FnMut([i32; 3], String)) {
+    let Ok(Value::Compound(root)) = fastnbt::from_bytes::<Value>(bytes) else { return };
+    match root.get("Level") {
+        Some(Value::Compound(level)) if matches!(level.get("Sections"), Some(Value::List(l)) if l.iter().any(|s| matches!(s, Value::Compound(c) if c.contains_key("Blocks")))) => old_chunk(level, out),
+        _ if nbt::int(root.get("DataVersion")).is_some_and(|v| v >= 5006) => chunk_since_26_3(&root, cx, cz, out),
+        _ => new_chunk(bytes, cx, cz, out),
+    }
+}
+
 /// Every block of the world's region files that is not air.
 fn read_world(world: &Path) -> Result<HashMap<[i32; 3], String>, String> {
-    let dir = world.join("region");
+    // (Where the worlds of 26.1 on keep the overworld.)
+    let dir = Some(world.join("dimensions/minecraft/overworld/region")).filter(|d| d.is_dir()).unwrap_or_else(|| world.join("region"));
     let mut blocks = HashMap::new();
     let mut put = |p: [i32; 3], s: String| {
         blocks.insert(p, s);
@@ -101,11 +132,7 @@ fn read_world(world: &Path) -> Result<HashMap<[i32; 3], String>, String> {
         for z in 0..32usize {
             for x in 0..32usize {
                 let Ok(Some(bytes)) = region.read_chunk(x, z) else { continue };
-                let Ok(Value::Compound(root)) = fastnbt::from_bytes::<Value>(&bytes) else { continue };
-                match root.get("Level") {
-                    Some(Value::Compound(level)) if matches!(level.get("Sections"), Some(Value::List(l)) if l.iter().any(|s| matches!(s, Value::Compound(c) if c.contains_key("Blocks")))) => old_chunk(level, &mut put),
-                    _ => new_chunk(&bytes, rx * 32 + x as i32, rz * 32 + z as i32, &mut put),
-                }
+                read_chunk(&bytes, rx * 32 + x as i32, rz * 32 + z as i32, &mut put);
             }
         }
     }
@@ -441,4 +468,30 @@ pub fn layers(world: &Path, y0: i32, y1: i32) -> Result<Layers, String> {
         v.truncate(6);
         (y, v)
     }).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chunk as 26.4 writes it: `status`, `id` and `properties`, a name
+    /// alone wrapped beside compounds, or bare in a palette of names.
+    #[test]
+    fn chunks_of_26_4_are_read() {
+        let c = |kv: Vec<(&str, Value)>| Value::Compound(kv.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+        let s = |t: &str| Value::String(t.into());
+        let section = |y: i8, palette: Vec<Value>| {
+            // Of the first block, the second state; of the next, the third.
+            let mut data = vec![0i64; 256];
+            data[0] = 1 | 2 << 4;
+            c(vec![("Y", Value::Byte(y)), ("block_states", c(vec![("palette", Value::List(palette)), ("data", Value::LongArray(fastnbt::LongArray::new(data)))]))])
+        };
+        let log = c(vec![("id", s("minecraft:oak_log")), ("properties", c(vec![("axis", s("x"))]))]);
+        let mixed = vec![c(vec![("", s("minecraft:air"))]), log, c(vec![("", s("minecraft:stone"))])];
+        let names = ["air", "dirt", "sand"].map(|n| s(&format!("minecraft:{n}"))).to_vec();
+        let root = c(vec![("DataVersion", Value::Int(5136)), ("xPos", Value::Int(2)), ("zPos", Value::Int(-1)), ("status", s("minecraft:full")), ("sections", Value::List(vec![section(-4, mixed), section(0, names)]))]);
+        let mut got = Vec::new();
+        read_chunk(&fastnbt::to_bytes(&root).unwrap(), 2, -1, &mut |p, s| got.push((p, s)));
+        assert_eq!(got, [([32, -64, -16], "minecraft:oak_log[axis=x]"), ([33, -64, -16], "minecraft:stone"), ([32, 0, -16], "minecraft:dirt"), ([33, 0, -16], "minecraft:sand")].map(|(p, s)| (p, s.to_owned())));
+    }
 }

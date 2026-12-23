@@ -64,10 +64,15 @@ pub fn triple_f(v: Option<&Value>) -> Option<[f64; 3]> {
 
 /// A block state from a palette entry: its `Name` and its `Properties` in
 /// the game's order (by name) — `id` and `properties` from 26.3, which
-/// renamed them.
+/// renamed them. In the palettes of its chunks, a name alone too, wrapped in
+/// a compound under an empty name beside others that are compounds.
 pub fn state_of(entry: &Value) -> String {
-    let Value::Compound(c) = entry else { return "minecraft:air".to_owned() };
-    let name = string(c, "Name").or_else(|| string(c, "id")).unwrap_or("minecraft:air");
+    let c = match entry {
+        Value::Compound(c) => c,
+        Value::String(name) => return with_props(name, Vec::new()),
+        _ => return "minecraft:air".to_owned(),
+    };
+    let name = ["Name", "id", ""].into_iter().find_map(|key| string(c, key)).unwrap_or("minecraft:air");
     let props: Vec<(String, String)> = compound(c, "Properties")
         .or_else(|| compound(c, "properties"))
         .map(|p| {
