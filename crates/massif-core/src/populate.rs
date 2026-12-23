@@ -787,6 +787,40 @@ impl Rule {
     }
 }
 
+/// The plants the game keeps in few places: it breaks them elsewhere as
+/// soon as a block beside them changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Picky {
+    /// On earth or sand with water beside the block it stands on.
+    Cane,
+    /// On sand, nothing beside it.
+    Cactus,
+    /// On podzol, mycelium or nylium: elsewhere it wants the dark.
+    Mushroom,
+}
+
+impl Picky {
+    fn of(state: &str) -> Option<Picky> {
+        match state.split('[').next().unwrap_or(state) {
+            "minecraft:sugar_cane" => Some(Picky::Cane),
+            "minecraft:cactus" => Some(Picky::Cactus),
+            "minecraft:brown_mushroom" | "minecraft:red_mushroom" => Some(Picky::Mushroom),
+            _ => None,
+        }
+    }
+
+    /// Whether it grows on a block, its place aside.
+    fn roots_in(self, state: &str) -> bool {
+        let short = state.strip_prefix("minecraft:").unwrap_or(state).split('[').next().unwrap_or(state);
+        let sand = matches!(short, "sand" | "red_sand" | "suspicious_sand");
+        match self {
+            Picky::Cane => sand || crate::registry::is_soil(state) && !matches!(short, "farmland" | "dirt_path"),
+            Picky::Cactus => sand,
+            Picky::Mushroom => matches!(short, "podzol" | "mycelium" | "crimson_nylium" | "warped_nylium"),
+        }
+    }
+}
+
 /// Everything a column's choice needs, read once for a pass.
 struct Chooser<'a> {
     reader: &'a Reader<'a>,
@@ -806,6 +840,11 @@ struct Chooser<'a> {
     vegetation: Vec<Option<(f32, f32)>>,
     /// Where structures stand: no trees nor plants there.
     taken: Vec<Taken>,
+    /// The map's registry and the world's seed, for the block a column has
+    /// at its top; the covers with a plant the game keeps in few places.
+    reg: &'a Registry,
+    seed: u64,
+    picky: HashMap<u16, crate::registry::CoverDef>,
     woods: Patches,
     clumps: Patches,
     kinds: Patches,
@@ -819,7 +858,8 @@ struct Chooser<'a> {
 }
 
 impl<'a> Chooser<'a> {
-    fn new(reader: &'a Reader<'a>, rules: &crate::auto::AutoRules, reg: &Registry, sea: i32, settings: &'a Settings, kit: Kit, dim: &Dimension) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    fn new(reader: &'a Reader<'a>, rules: &crate::auto::AutoRules, reg: &'a Registry, all: &Registry, sea: i32, settings: &'a Settings, kit: Kit, dim: &Dimension, world_seed: u64) -> Self {
         let seed = settings.seed;
         let rule = |id: &str| Rule::new(recipe(id), Group::of(id), settings, &kit, reg);
         Self {
@@ -833,6 +873,9 @@ impl<'a> Chooser<'a> {
             vegetation: vegetation_of(reg),
             kit,
             taken: dim.structures.iter().map(|s| Taken::of(s, 2)).collect(),
+            reg,
+            seed: world_seed,
+            picky: all.covers.iter().enumerate().filter(|(_, c)| c.plants.iter().any(|p| Picky::of(&p.0).is_some())).map(|(k, c)| (k as u16 + 1, c.clone())).collect(),
             woods: Patches::new(seed, 1),
             clumps: Patches::new(seed, 2),
             kinds: Patches::new(seed, 3),
@@ -841,6 +884,41 @@ impl<'a> Chooser<'a> {
             stands: Patches::new(seed, 6),
             mountains: rules.land.mountains,
             peaks: rules.land.peaks,
+        }
+    }
+
+    /// Whether cover `cover` can be laid at `(x, z)`: what it grows there,
+    /// if anything, stands in the game.
+    fn keeps(&self, cover: u16, s: &Survey, x: i32, z: i32) -> bool {
+        let Some(def) = self.picky.get(&cover) else { return true };
+        let Some(f) = s.facts(x, z) else { return true };
+        let top = crate::compose::block_top(f.height);
+        let kind = |p: &(String, u16)| Picky::of(&p.0);
+        let plant = if def.plants.iter().all(|p| kind(p) == Some(Picky::Mushroom)) {
+            // (A cover of mushrooms alone leaves the column to another
+            // whether one grows there or not, or its bare columns would thin
+            // the plants out.)
+            Some(Picky::Mushroom)
+        } else {
+            def.growth_at(x, top, z, self.seed).and_then(|g| kind(&def.plants[g.plant]))
+        };
+        let Some(plant) = plant else { return true };
+        let ground = crate::shapes::surface_block(self.reg, crate::TerrainId(f.terrain), (x, top - 1, z), f.height, self.seed);
+        if !ground.is_some_and(|b| plant.roots_in(&self.reg.block(b).state)) {
+            return false;
+        }
+        let mut beside = [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter();
+        match plant {
+            Picky::Mushroom => true,
+            // The water of a column beside, over the land there: some at the
+            // height of the block it stands on.
+            Picky::Cane => beside.any(|(dx, dz)| s.facts(x + dx, z + dz).is_some_and(|n| n.depth > 0.0 && crate::compose::block_top(n.height) < top && n.level > (top - 1) as f32)),
+            // Of two side by side, neither stands: the second is left out.
+            Picky::Cactus => {
+                let alone = beside.all(|(dx, dz)| s.facts(x + dx, z + dz).is_none_or(|n| crate::compose::block_top(n.height) <= top));
+                let grows = |x: i32, z: i32| def.growth_at(x, top, z, self.seed).is_some_and(|g| kind(&def.plants[g.plant]) == Some(Picky::Cactus));
+                alone && !grows(x - 1, z) && !grows(x, z - 1)
+            }
         }
     }
 
@@ -914,7 +992,7 @@ impl<'a> Chooser<'a> {
         // Sugar cane: on a bank, by water at its foot.
         let bank = st.water.on && !r.cold && f.slope < 40.0 && matches!(ground, Ground::Grass | Ground::Sand | Ground::RedSand | Ground::Mud | Ground::ForestFloor | Ground::Moss) && {
             [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| s.facts(x + dx, z + dz).is_some_and(|n| n.depth > 0.0 && (n.level - f.height).abs() < 0.5))
-        };
+        } && self.keeps(self.kit.covers[CANE as usize], s, x, z);
         if bank && self.canes.at(x, z, 12.0) < 0.35 * water {
             out[0] = self.kit.covers[CANE as usize];
         } else if st.plants.on {
@@ -922,19 +1000,29 @@ impl<'a> Chooser<'a> {
             let share = rule.plant_share * plants;
             let group_cover = group.and_then(|g| g.2);
             let grows = grows || (group_cover.is_some() && f.slope < 50.0);
-            out[0] = if let Some(c) = group_cover.filter(|_| grows && (plants >= 1.0 || grain(seed, x, z, 11) < plants)) {
+            out[0] = if let Some(c) = group_cover.filter(|&c| grows && (plants >= 1.0 || grain(seed, x, z, 11) < plants) && self.keeps(c, s, x, z)) {
                 c
             } else if grows && !rule.plants.is_empty() && (share >= 1.0 || grain(seed, x, z, 11) < share) {
-                let mut at = self.kinds.at(x, z, 18.0);
-                let mut cover = rule.plants[rule.plants.len() - 1].0;
-                for &(c, w) in &rule.plants {
-                    if at < w {
+                let kind = |among: &dyn Fn(u16) -> bool, share: f32| {
+                    let mut at = self.kinds.at(x, z, 18.0) * share;
+                    let mut cover = 0;
+                    for &(c, w) in rule.plants.iter().filter(|p| among(p.0)) {
                         cover = c;
-                        break;
+                        if at < w {
+                            break;
+                        }
+                        at -= w;
                     }
-                    at -= w;
+                    cover
+                };
+                let cover = kind(&|_| true, 1.0);
+                if self.keeps(cover, s, x, z) {
+                    cover
+                } else {
+                    // The others in its place, as thick, each by its share.
+                    let among = |c: u16| c != cover && self.keeps(c, s, x, z);
+                    kind(&among, rule.plants.iter().filter(|p| among(p.0)).map(|p| p.1).sum())
                 }
-                cover
             } else {
                 0
             };
@@ -1027,7 +1115,7 @@ pub fn lay(edit: &mut Edit, reg: &Registry, rules: &crate::auto::AutoRules, sea:
     let kit = install_all(&mut all, settings);
     let base = crate::auto::base_terrain(edit.dim(), reg);
     let reader = Reader::new(rules, reg, sea).with_base(base);
-    let chooser = Chooser::new(&reader, rules, reg, sea, settings, kit.clone(), edit.dim());
+    let chooser = Chooser::new(&reader, rules, reg, &all, sea, settings, kit.clone(), edit.dim(), edit.seed());
     let locks = Locks::of(reg);
     // The tiles by squares, the squares row by row (see `auto`).
     let mut squares: HashMap<(i32, i32), Vec<TilePos>> = HashMap::new();
@@ -1295,8 +1383,9 @@ pub struct Preview {
 type Sampled = ([usize; 4], HashMap<(usize, u16), usize>);
 
 /// What [`lay`] would do, from up to `tiles` of the map's tiles evenly
-/// spread, every fourth column read.
-pub fn preview(dim: &Dimension, reg: &Registry, rules: &crate::auto::AutoRules, sea: i32, settings: &Settings, area: Option<&Arc<Selection>>, tiles: usize) -> Preview {
+/// spread, every fourth column read, `seed` being the world's.
+#[allow(clippy::too_many_arguments)]
+pub fn preview(dim: &Dimension, seed: u64, reg: &Registry, rules: &crate::auto::AutoRules, sea: i32, settings: &Settings, area: Option<&Arc<Selection>>, tiles: usize) -> Preview {
     let mut positions: Vec<TilePos> = dim.ground().positions().filter(|p| area.is_none_or(|s| s.tile(*p).is_some())).collect();
     positions.sort_unstable_by_key(|p| (p.z, p.x));
     let step = (positions.len() / tiles.max(1)).max(1);
@@ -1305,7 +1394,7 @@ pub fn preview(dim: &Dimension, reg: &Registry, rules: &crate::auto::AutoRules, 
     let kit = install_all(&mut all, settings);
     let base = crate::auto::base_terrain(dim, reg);
     let reader = Reader::new(rules, reg, sea).with_base(base);
-    let chooser = Chooser::new(&reader, rules, reg, sea, settings, kit, dim);
+    let chooser = Chooser::new(&reader, rules, reg, &all, sea, settings, kit, dim, seed);
     let locks = Locks::of(reg);
     let found: Vec<Sampled> = sample
         .par_iter()

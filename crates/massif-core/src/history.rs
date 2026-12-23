@@ -358,9 +358,10 @@ impl History {
         }
         let step = self.open.as_mut().expect("begun above");
         let sea = world.meta.sea_level.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16;
+        let seed = world.meta.seed as u64;
         let dim = &mut world.dims[step.dim];
         assert!(level < dim.levels.len(), "no such level");
-        Edit { dim, step, level, locks: &self.locks, sea }
+        Edit { dim, step, level, locks: &self.locks, sea, seed }
     }
 
     /// Undo the open step, as far as it went, and drop it: after an error
@@ -949,12 +950,19 @@ pub struct Edit<'a> {
     locks: &'a crate::registry::Locks,
     /// The world's sea level (its water's default level).
     sea: i16,
+    /// The world's seed, which the blocks of its terrains' mixes go by.
+    seed: u64,
 }
 
 impl Edit<'_> {
     /// The world's sea level: the level of the water a new tile has.
     pub fn sea_level(&self) -> i16 {
         self.sea
+    }
+
+    /// The world's seed.
+    pub fn seed(&self) -> u64 {
+        self.seed
     }
 
     pub fn dim(&self) -> &Dimension {

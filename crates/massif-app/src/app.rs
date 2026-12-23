@@ -5941,7 +5941,7 @@ impl MassifApp {
             }
             Command::Populate => {
                 let map = self.doc.world.dims[self.doc.dim].snapshot();
-                let form = crate::populate_ui::PopulateForm::new(map, self.doc.world.registry.clone(), self.tools.auto.clone(), self.doc.world.meta.sea_level, self.populate.clone());
+                let form = crate::populate_ui::PopulateForm::new(map, self.doc.world.registry.clone(), self.tools.auto.clone(), self.doc.world.meta.sea_level, self.populate.clone()).of_world(self.doc.world.meta.seed as u64);
                 self.dialog = Some(Dialog::Populate(Box::new(form)));
             }
             Command::LayerCovers => self.dialog = Some(Dialog::LayerCovers(self.layer_covers(None))),

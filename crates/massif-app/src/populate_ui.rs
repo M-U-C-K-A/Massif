@@ -74,6 +74,8 @@ pub struct PopulateForm {
     registry: Arc<Registry>,
     rules: Arc<AutoRules>,
     sea: i32,
+    /// The world's seed (see [`PopulateForm::of_world`]).
+    seed: u64,
     selection: Option<Arc<Selection>>,
     made_for: Option<String>,
     changed: Option<(f64, String)>,
@@ -113,7 +115,13 @@ impl PopulateForm {
         }
         let mut settings = last.unwrap_or_default();
         settings.selection_only = selection.is_some();
-        Self { settings, map: Arc::new(map), registry: Arc::new(registry), rules: Arc::new(rules), sea, selection, made_for: None, changed: None, rx: None, found: None, group: Group::Plains, groups }
+        Self { settings, map: Arc::new(map), registry: Arc::new(registry), rules: Arc::new(rules), sea, seed: 0, selection, made_for: None, changed: None, rx: None, found: None, group: Group::Plains, groups }
+    }
+
+    /// The same, for the world of seed `seed`: its preview reads the blocks
+    /// the terrains' mixes have there.
+    pub fn of_world(self, seed: u64) -> Self {
+        Self { seed, ..self }
     }
 
     /// What the preview found (for tests).
@@ -363,13 +371,14 @@ impl PopulateForm {
             }
             let since = self.changed.as_ref().map_or(0.0, |(t, _)| now - t);
             if since > 0.25 || self.made_for.is_none() {
+                let seed = self.seed;
                 self.made_for = Some(key);
                 let (tx, rx) = channel();
                 self.rx = Some(rx);
                 let (map, reg, rules, sea, settings, ctx) = (self.map.clone(), self.registry.clone(), self.rules.clone(), self.sea, self.settings.clone(), ctx.clone());
                 let area = self.selection.clone().filter(|_| settings.selection_only);
                 let work = move || {
-                    let preview = massif_core::populate::preview(&map, &reg, &rules, sea, &settings, area.as_ref(), PREVIEW_TILES);
+                    let preview = massif_core::populate::preview(&map, seed, &reg, &rules, sea, &settings, area.as_ref(), PREVIEW_TILES);
                     let sites = massif_core::populate::village_sites(&map, &reg, &rules, sea, &settings, area.as_ref());
                     let _ = tx.send((preview, sites));
                     ctx.request_repaint();

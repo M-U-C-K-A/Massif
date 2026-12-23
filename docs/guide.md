@@ -2482,8 +2482,8 @@ rubbed out or repainted, before anything is exported.
 | Family | What it lays | As |
 |---|---|---|
 | Trees | The tree pack's species of each biome: oaks and birches in forests, birches, dark and pale oaks, cherry trees, spruces and firs in taigas (firs on snow), slender spruces on windswept hills, acacias in savannas, rainforest giants in jungles, willows in swamps; a forest with its clearings, plains with a clump here and there; bushes under some trees | Object layers (Oak and birch forest, Taiga forest, Big oaks…) and the Bushes sub-canopy layer |
-| Ground plants | Grass, tall grass, flowers in patches, ferns and mushrooms in forests, sunflowers, pink petals under cherries, blue orchids in swamps, dry grass in savannas, dead bushes and cacti in deserts and badlands, snow in snowy biomes | Ground covers |
-| Water plants | Seagrass, kelp in deep oceans, coral in warm seas, sugar cane on banks with water at their foot | Ground covers |
+| Ground plants | Grass, tall grass, flowers in patches, ferns in forests, mushrooms there on podzol and mycelium (the game breaks them on grass), sunflowers, pink petals under cherries, blue orchids in swamps, dry grass in savannas, dead bushes and cacti in deserts and badlands, snow in snowy biomes | Ground covers |
+| Water plants | Seagrass, kelp in deep oceans, coral in warm seas, sugar cane on banks, with water beside the block it stands on | Ground covers |
 | Ores | The game's ores for the map's depth (1.18 and later below 0, before 1.18 otherwise), as rich as set; a map's own ores are kept unless Replace is on | Edit ▸ Ores, laid by the export |
 | Villages (off at first) | The game's villages (Plains, Desert, Savanna, Taiga, Snowy) as its village generator spaces them, one in each square of 34 chunks (closer at a higher density), on dry land flat enough, clear of other structures | Structures, as the village brush places them: select, move, draw again with another seed, delete |
 
