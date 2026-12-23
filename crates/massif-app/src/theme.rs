@@ -620,7 +620,8 @@ pub fn primary_button(ui: &egui::Ui, text: impl Into<String>) -> egui::Button<'s
 }
 
 /// The system's interface typeface and its monospaced one, when they can be
-/// read: SF Pro and SF Mono on macOS, Segoe UI and Consolas on Windows.
+/// read: SF Pro and SF Mono on macOS, Segoe UI and Consolas on Windows;
+/// Inter, built into Massif, elsewhere.
 fn system_fonts() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     let read = |paths: &[&str]| paths.iter().find_map(|p| std::fs::read(p).ok());
     if cfg!(target_os = "macos") {
@@ -631,10 +632,10 @@ fn system_fonts() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     } else if cfg!(target_os = "windows") {
         (read(&["C:\\Windows\\Fonts\\segoeui.ttf"]), read(&["C:\\Windows\\Fonts\\consola.ttf"]))
     } else {
-        (
-            read(&["/usr/share/fonts/truetype/inter/Inter-Regular.ttf", "/usr/share/fonts/opentype/inter/Inter-Regular.otf"]),
-            None,
-        )
+        // Massif's own Inter. The one Linux distributions package has glyphs
+        // of its own where Lucide's are (U+E000 on): with it installed, most
+        // icons were digits and accented letters.
+        (None, None)
     }
 }
 
