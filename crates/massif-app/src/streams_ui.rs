@@ -391,6 +391,7 @@ mod tests {
         tools.select(Tool::River);
         tools.river.width = 6.0;
         tools.river.draw_only = true;
+        tools.river.bends = 0.0;
         let before = at(&doc, 0, 12);
         let draw = |doc: &mut Document, tools: &mut ToolState| {
             assert!(crate::tools::start_river(doc, tools, -30.5, 0.5).is_none());

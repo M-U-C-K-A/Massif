@@ -634,30 +634,46 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
                     .custom_parser(crate::widgets::parse_percent)
             }
             let mut changed = false;
-            changed |= tip_row(ui, tr!("Width"), tr!("Width of the water at the source"), |ui| ui.add(crate::widgets::Field::new(&mut r.width, 2.0..=200.0).suffix(tr!(" blocks")).max_decimals(0)));
-            changed |= tip_row(ui, tr!("Flow"), tr!("How much wider and deeper it grows downstream"), |ui| ui.add(percent(&mut r.flow)));
-            changed |= tip_row(ui, tr!("Depth"), tr!("Depth of the water at the source"), |ui| ui.add(crate::widgets::Field::new(&mut r.depth, 1.0..=30.0).suffix(tr!(" blocks")).max_decimals(0)));
-            changed |= tip_row(ui, tr!("Erosion"), tr!("How much it wears the land beside its bed"), |ui| ui.add(percent(&mut r.erosion)));
-            changed |= tip_row(ui, tr!("Banks"), tr!("How far its banks slope back up to the land"), |ui| ui.add(crate::widgets::Field::new(&mut r.banks, 0.0..=120.0).suffix(tr!(" blocks")).max_decimals(0)));
-            changed |= tip_row(ui, tr!("Lakes"), tr!("Which hollows on its way fill up as lakes: none, the deep ones, all"), |ui| ui.add(percent(&mut r.lakes)));
-            crate::widgets::checkbox(ui, &mut r.water, tr!("Fill it with water"));
-            crate::widgets::checkbox(ui, &mut r.biome, tr!("River biome on its water"));
+            changed |= tip_row(ui, tr!("Width"), tr!("Its width near its source, on gentle land: a river is narrower where it is steep, and wider as it runs on"), |ui| ui.add(crate::widgets::Field::new(&mut r.width, 2.0..=200.0).suffix(tr!(" blocks")).max_decimals(0)));
+            changed |= tip_row(ui, tr!("Flow"), tr!("How much wider and deeper it grows as it runs on: fully only over a long way"), |ui| ui.add(percent(&mut r.flow)));
+            changed |= tip_row(ui, tr!("Depth"), tr!("Its depth near its source, on gentle land"), |ui| ui.add(crate::widgets::Field::new(&mut r.depth, 1.0..=30.0).suffix(tr!(" blocks")).max_decimals(0)));
+            changed |= tip_row(ui, tr!("Bends"), tr!("How much it winds where the land lets it"), |ui| ui.add(percent(&mut r.bends)));
             ui.horizontal(|ui| {
-                side_label(ui, tr!("Bed"));
-                let shown = if r.bed.is_empty() { tr!("As it is").to_owned() } else { r.bed.clone() };
-                let width = (ui.available_width() - ui.spacing().item_spacing.x).clamp(60.0, 150.0);
-                crate::widgets::combo("river bed").selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
-                    if ui.selectable_label(r.bed.is_empty(), tr!("As it is")).clicked() {
-                        r.bed.clear();
-                    }
-                    for t in &doc.world.registry.terrains {
-                        if ui.selectable_label(t.name == r.bed, &t.name).clicked() {
-                            r.bed = t.name.clone();
-                        }
-                    }
-                });
+                side_label(ui, tr!("Tributaries"));
+                let now = [0.0f32, 0.4, 0.9].iter().enumerate().min_by(|a, b| (a.1 - r.tributaries).abs().total_cmp(&(b.1 - r.tributaries).abs())).map_or(0, |k| k.0);
+                if let Some(k) = crate::widgets::button_group(ui, "river tributaries", &[tr!("None"), tr!("Few"), tr!("Many")], &[now == 0, now == 1, now == 2]) {
+                    r.tributaries = [0.0, 0.4, 0.9][k];
+                    changed = true;
+                }
             });
-            changed |= tip_row(ui, tr!("Range"), tr!("The longest it runs from its source"), |ui| ui.add(crate::widgets::Field::new(&mut r.range, 16.0..=crate::tools::SPRING_REACH as f32).logarithmic(true).suffix(tr!(" blocks")).max_decimals(0)));
+            egui::CollapsingHeader::new(tr!("Details")).id_salt("river details").show(ui, |ui| {
+                changed |= tip_row(ui, tr!("Valley"), tr!("How wide a floor it wears beside it on gentle land"), |ui| ui.add(percent(&mut r.erosion)));
+                changed |= tip_row(ui, tr!("Gravel bars"), tr!("How much it parts round bars of gravel where it is wide"), |ui| ui.add(percent(&mut r.braids)));
+                changed |= tip_row(ui, tr!("Delta"), tr!("How far up it parts into arms before a low coast"), |ui| ui.add(percent(&mut r.delta)));
+                changed |= tip_row(ui, tr!("Lakes"), tr!("Which hollows on its way fill up as lakes: none, the deep ones, all"), |ui| ui.add(percent(&mut r.lakes)));
+                changed |= tip_row(ui, tr!("Range"), tr!("The longest it runs from its source"), |ui| ui.add(crate::widgets::Field::new(&mut r.range, 16.0..=crate::tools::SPRING_REACH as f32).logarithmic(true).suffix(tr!(" blocks")).max_decimals(0)));
+                changed |= crate::widgets::checkbox(ui, &mut r.water, tr!("Fill it with water")).changed();
+                changed |= crate::widgets::checkbox(ui, &mut r.biome, tr!("River biome on its water")).changed();
+                ui.horizontal(|ui| {
+                    side_label(ui, tr!("Bed"));
+                    let shown = if r.bed.is_empty() { tr!("As it is").to_owned() } else { r.bed.clone() };
+                    let width = (ui.available_width() - ui.spacing().item_spacing.x).clamp(60.0, 150.0);
+                    crate::widgets::combo("river bed").selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
+                        if ui.selectable_label(r.bed.is_empty(), tr!("As it is")).clicked() {
+                            r.bed.clear();
+                        }
+                        for t in &doc.world.registry.terrains {
+                            if ui.selectable_label(t.name == r.bed, &t.name).clicked() {
+                                r.bed = t.name.clone();
+                            }
+                        }
+                    });
+                });
+                if crate::widgets::button(ui, theme::with_icon(Icon::Dices, tr!("Shuffle"))).on_hover_text(tr!("Other bends and bars, along the same way")).clicked() {
+                    r.seed = r.seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    changed = true;
+                }
+            });
             crate::widgets::checkbox(ui, &mut r.draw_only, tr!("Draw only"));
             if r.draw_only {
                 ui.horizontal(|ui| {
@@ -689,27 +705,35 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
                 });
                 hint(ui, tr!("Paints its course, as wide as it would be dug, and leaves the land as it is: a stream cuts its own bed."));
             }
-            let spec = r.spring_spec(&doc.world.registry);
-            hint(
-                ui,
-                &tr!("{width:.0} × {depth:.0} at the source, {width_end:.0} × {depth_end:.0} at the end (width × depth).", width = spec.width, depth = spec.depth, width_end = spec.width_end, depth_end = spec.depth_end),
-            );
+            if let Some(main) = tools.river_draft.as_ref().and_then(|d| d.made.as_ref()).and_then(|n| n.rivers.first()) {
+                let (from, to) = main.knots.iter().fold((f32::MAX, 0.0f32), |(a, b), k| (a.min(2.0 * k.half), b.max(2.0 * k.half)));
+                let deep = main.knots.iter().fold(0.0f32, |a, k| a.max(k.depth));
+                hint(ui, &tr!("{from:.0} to {to:.0} blocks wide, {deep:.0} deep at most.", from, to, deep));
+            }
             ui.add_space(4.0);
             if changed && let Some(draft) = &mut tools.river_draft {
                 draft.plan(doc, &tools.river, None);
             }
-            match &tools.river_draft {
-                None => hint(ui, tr!("Click on land: where it springs. The water finds its way down.")),
-                Some(draft) => {
-                    ui.label(RichText::new(draft.summary()).strong());
-                    hint(ui, tr!("Drag the river to guide it · click elsewhere: where it ends · right-click a point: remove it."));
+            let drafted = tools.river_draft.as_ref().map(|d| (d.summary(), d.editing.is_some(), crate::tools::river_verb(d, &tools.river)));
+            match drafted {
+                None => {
+                    hint(ui, tr!("Click on land: where it springs. The water finds its way down."));
+                    if !doc.dimension().rivers.is_empty() {
+                        hint(ui, tr!("Click a river made with this tool to change it or take it away."));
+                    }
+                }
+                Some((summary, editing, label)) => {
+                    ui.label(RichText::new(summary).strong());
+                    hint(ui, tr!("Drag the river to guide it · click elsewhere: where it ends · right-click a point: remove it · wheel over a point: wider or narrower there."));
                     ui.horizontal(|ui| {
-                        let label = if tools.river.draw_only { tr!("Draw river") } else { tr!("Dig river") };
                         if crate::widgets::button(ui, theme::with_icon(Icon::Route, label)).on_hover_text(tr!("Enter")).clicked() {
                             tools.river_note = crate::tools::dig_draft(doc, tools);
                         }
                         if crate::widgets::button(ui, tr!("Cancel")).on_hover_text(tr!("Esc")).clicked() {
                             tools.river_draft = None;
+                        }
+                        if editing && crate::widgets::button(ui, tr!("Remove")).on_hover_text(tr!("Take it off the map: the land is again as it was before it")).clicked() {
+                            tools.river_note = crate::tools::remove_river(doc, tools);
                         }
                     });
                 }

@@ -1,10 +1,11 @@
-//! The path being laid out, shown as it will be built: laid by the very
-//! functions Build calls, on a copy of the map, away from the interface's
+//! The path or the river being laid out, shown as it will be built: laid by
+//! the very functions Build and Dig river call, on a copy of the map, away from the interface's
 //! thread. The map and the 3D views draw the tiles it changes from that
 //! copy ([`Preview::swap`]); the map itself is not touched.
 
 use crate::doc::Document;
 use crate::path_draft::{RoadDraft, RoadSettings};
+use crate::tools::{RiverDraft, RiverSettings};
 use massif_core::path::PathPlan;
 use massif_core::{TilePos, World};
 use std::sync::Arc;
@@ -30,11 +31,17 @@ struct Ghost {
     tiles: Vec<TilePos>,
 }
 
-/// A path worked out.
+/// What was laid out.
+enum Plan {
+    Path(Box<PathPlan>),
+    River(Arc<massif_core::hydro::shape::Net>),
+}
+
+/// A path or a river worked out.
 struct Done {
     key: u64,
     ghost: Ghost,
-    plan: PathPlan,
+    plan: Plan,
     took: Duration,
 }
 
@@ -97,16 +104,29 @@ impl Preview {
 
     /// Once a frame: take what was worked out, ask for what is not. The
     /// tiles to draw again.
-    pub fn tick(&mut self, doc: &Document, draft: Option<&mut RoadDraft>, settings: &RoadSettings, ctx: &egui::Context) -> Vec<TilePos> {
+    pub fn tick(&mut self, doc: &Document, draft: Option<&mut RoadDraft>, settings: &RoadSettings, river: Option<(&mut RiverDraft, &RiverSettings)>, ctx: &egui::Context) -> Vec<TilePos> {
         let mut dirty = Vec::new();
         let now = state(doc);
         let draft = draft.filter(|d| d.points.len() >= 2 && settings.path_style().is_some());
-        let key = draft.as_ref().map(|d| d.key(doc, settings));
+        // (A river drawn on the land, or that has no way yet, has no blocks
+        // of its own.)
+        let mut river = river;
+        if let Some((d, s)) = &mut river {
+            d.settle(doc, s);
+            if d.settling() {
+                ctx.request_repaint();
+            }
+        }
+        let river = river.filter(|(d, s)| !s.draw_only && d.found().found.len() >= 3);
+        let settling = draft.is_none() && river.as_ref().is_some_and(|(d, _)| d.settling());
+        let key = draft.as_ref().map(|d| d.key(doc, settings)).or(river.as_ref().map(|(d, s)| d.key(doc, s)));
         if let Some(rx) = &self.work {
             match rx.try_recv() {
                 Ok(done) => {
                     self.work = None;
-                    if let Some(d) = draft
+                    let same = matches!((&done.plan, &draft, &river), (Plan::Path(_), Some(_), _) | (Plan::River(_), None, Some(_)));
+                    if let Some(key) = key
+                        && same
                         && done.ghost.of == now
                     {
                         dirty.extend(done.ghost.tiles.iter().copied());
@@ -114,17 +134,23 @@ impl Preview {
                         self.ghost = Some(Box::new(done.ghost));
                         self.shown = Some(done.key);
                         self.took = done.took;
-                        d.planned(done.key, &done.plan);
+                        match (done.plan, draft, river) {
+                            (Plan::Path(p), Some(d), _) => d.planned(done.key, &p),
+                            (Plan::River(net), _, Some((d, _))) => d.planned(done.key, key, net),
+                            _ => {}
+                        }
                     }
                     ctx.request_repaint();
                 }
                 Err(TryRecvError::Disconnected) => self.work = None,
                 Err(TryRecvError::Empty) => {}
             }
-        } else if let (Some(d), Some(key)) = (draft, key)
-            && self.shown != Some(key)
-        {
-            self.ask(doc, d, settings, key, ctx);
+        } else if let Some(key) = key.filter(|k| self.shown != Some(*k) && !settling) {
+            match (draft, river) {
+                (Some(d), _) => self.ask(doc, d, settings, key, ctx),
+                (None, Some((d, s))) => self.ask_river(doc, d, s, key, ctx),
+                _ => {}
+            }
         }
         // Dropped, built, or the map changed under it.
         if key.is_none() || self.ghost.as_ref().is_some_and(|g| g.of != now) {
@@ -184,7 +210,33 @@ impl Preview {
             tiles.sort_unstable();
             tiles.dedup();
             tiles.retain(|t| ground.contains(*t));
-            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles }, plan, took: started.elapsed() });
+            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles }, plan: Plan::Path(Box::new(plan)), took: started.elapsed() });
+            ctx.request_repaint();
+        });
+    }
+
+    fn ask_river(&mut self, doc: &Document, draft: &RiverDraft, settings: &RiverSettings, key: u64, ctx: &egui::Context) {
+        let of = state(doc);
+        if self.base.as_ref().is_none_or(|b| b.0 != of) {
+            self.base = Some((of, Arc::new(doc.world.copy_unfrozen())));
+        }
+        let Some((_, base)) = &self.base else { return };
+        let (base, dim, ctx) = (base.clone(), doc.dim, ctx.clone());
+        let (mut draft, settings) = (draft.clone(), settings.clone());
+        let (tx, rx) = channel();
+        self.work = Some(rx);
+        rayon::spawn(move || {
+            let started = std::time::Instant::now();
+            let mut world = base.copy_unfrozen();
+            let mut history = massif_core::history::History::new(1);
+            history.begin("River", dim);
+            crate::tools::lay_river(&mut history, &mut world, &mut draft, key, &settings);
+            history.commit();
+            let mut tiles: Vec<TilePos> = world.dims[dim].levels.iter_mut().flat_map(|l| l.take_dirty()).collect();
+            tiles.sort_unstable();
+            tiles.dedup();
+            let net = draft.made.unwrap_or_default();
+            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles }, plan: Plan::River(net), took: started.elapsed() });
             ctx.request_repaint();
         });
     }

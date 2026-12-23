@@ -6,7 +6,7 @@
 //! with the settings a new user has and with a level set under the land.
 //! With MASSIF_SNAPSHOT_DIR, each sequence is drawn as a strip of images.
 
-use super::tests::{click_on, drag_on, harness_with};
+use super::tests::{click_on, drag_on, harness_with, laid_out};
 use super::*;
 use egui::{Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::Harness;
@@ -222,6 +222,7 @@ fn river_points_land_where_clicked() {
                 let before = anchors(&h);
                 let clicked = map(&h).world_at(p);
                 click_on(&mut h, p, PointerButton::Primary);
+                laid_out(&mut h);
                 let after = anchors(&h);
                 assert_eq!(after.len(), before.len() + 1, "{label}: click {n} adds a point: {before:?} → {after:?}");
                 assert_eq!(after[..before.len()], before[..], "{label}: click {n} moved no point");
@@ -253,10 +254,12 @@ fn river_points_land_where_clicked() {
             let laid = anchors(&h);
             let second = map(&h).screen_of(laid[1].0 as f64, laid[1].1 as f64);
             click_on(&mut h, second + vec2(5.0, -4.0), PointerButton::Primary);
+            laid_out(&mut h);
             assert_eq!(anchors(&h), laid, "{label}: a click on a handle moves nothing");
             // The second point dragged: it alone moves, by the pointer's way.
             let (from, to) = (second + vec2(3.0, 2.0), second + vec2(3.0 + 55.0, 2.0 - 42.0));
             drag_on(&mut h, from, to);
+            laid_out(&mut h);
             let moved = anchors(&h);
             let want = map(&h).world_at(second + (to - from));
             assert_eq!(moved.len(), laid.len());
@@ -280,6 +283,7 @@ fn river_points_land_where_clicked() {
             if let Some((_, q)) = pick {
                 let clicked = m.world_at(q);
                 click_on(&mut h, q, PointerButton::Primary);
+                laid_out(&mut h);
                 let now = anchors(&h);
                 assert_eq!(now.len(), moved.len() + 1, "{label}: a point more on the course");
                 assert_eq!(now[..3], moved[..3]);
@@ -291,6 +295,7 @@ fn river_points_land_where_clicked() {
                 // The right button on it: taken away, the others stay.
                 let at = map(&h).screen_of(now[3].0 as f64, now[3].1 as f64);
                 click_on(&mut h, at, PointerButton::Secondary);
+                laid_out(&mut h);
                 assert_eq!(anchors(&h), moved, "{label}: the right button takes it away");
             } else {
                 eprintln!("{label}: no room on the course between the third and fourth points");
@@ -298,6 +303,7 @@ fn river_points_land_where_clicked() {
             // The right button on the end: the point before it is the end.
             let last = map(&h).screen_of(moved[4].0 as f64, moved[4].1 as f64);
             click_on(&mut h, last, PointerButton::Secondary);
+            laid_out(&mut h);
             assert_eq!(anchors(&h), moved[..4], "{label}: the end taken away");
             assert_eq!(h.state().tools.river_draft.as_ref().unwrap().layout.end, Some(moved[3]));
             if draw {
@@ -307,6 +313,7 @@ fn river_points_land_where_clicked() {
             let p = free_spot(&h, area.lerp_inside(vec2(0.9, 0.75)), false, area);
             let clicked = map(&h).world_at(p);
             quick_click(&mut h, p);
+            laid_out(&mut h);
             let now = anchors(&h);
             assert_eq!(now.len(), 5, "{label}: a quick click adds a point");
             assert_eq!(now[..4], moved[..4]);
@@ -345,14 +352,15 @@ fn the_river_bar_takes_its_clicks() {
     view(&mut h, 1.5, (0.0, 0.0));
     let area = area(&h);
     let canvas = map(&h).canvas();
-    let lay = |h: &mut Harness<'_, MassifApp>| {
-        for f in [(0.2, 0.3), (0.8, 0.6)] {
+    let lay = |h: &mut Harness<'_, MassifApp>, at: [(f32, f32); 2]| {
+        for f in at {
             let p = free_spot(h, area.lerp_inside(vec2(f.0, f.1)), true, area);
             click_on(h, p, PointerButton::Primary);
+            laid_out(h);
         }
         assert_eq!(anchors(h).len(), 2);
     };
-    lay(&mut h);
+    lay(&mut h, [(0.2, 0.3), (0.8, 0.6)]);
     let mut frames = vec![shot(&mut h, canvas)];
     let [bar, dig, _] = map(&h).river_bar_rects().expect("the bar over the river");
     // Over Dig river: a hand.
@@ -365,6 +373,7 @@ fn the_river_bar_takes_its_clicks() {
     // A drag begun on the bar: nothing moves, nothing is added.
     let laid = anchors(&h);
     drag_on(&mut h, bar.left_center() + vec2(14.0, 0.0), bar.left_center() + vec2(60.0, -120.0));
+    laid_out(&mut h);
     assert_eq!(anchors(&h), laid, "a drag from the bar reaches no point");
     // Pressed on Dig river: no point added; let go: dug as laid out.
     let steps = h.state().doc.history.undo_count();
@@ -383,7 +392,8 @@ fn the_river_bar_takes_its_clicks() {
     }
     // Cancel drops it, digging nothing, the message of the river just dug
     // still shown (over the bar, it took its clicks).
-    lay(&mut h);
+    // (Away from the river just dug, which a click would take up again.)
+    lay(&mut h, [(0.15, 0.9), (0.45, 0.95)]);
     let steps = h.state().doc.history.undo_count();
     // Its width follows what it says: where its Cancel button is now.
     let [_, _, cancel] = map(&h).river_bar_rects().expect("the bar again");
@@ -392,6 +402,7 @@ fn the_river_bar_takes_its_clicks() {
     let [_, _, cancel] = map(&h).river_bar_rects().expect("the bar again");
     let before = anchors(&h);
     click_on(&mut h, cancel.center(), PointerButton::Primary);
+    laid_out(&mut h);
     assert!(h.state().tools.river_draft.is_none(), "dropped: {cancel:?} {:?}, {before:?} → {:?}, {}", map(&h).river_bar_rects(), anchors(&h), status(&h));
     assert_eq!(h.state().doc.history.undo_count(), steps, "nothing dug");
     if let Some(dir) = dir {

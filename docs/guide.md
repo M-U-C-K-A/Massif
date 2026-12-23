@@ -1978,140 +1978,79 @@ the others.
 
 ## Rivers
 
-The **River** tool (Water group) lays a river out from its source:
+The **River** tool (Water group) lays a river out from its source, on the
+map or in a 3D view, and shows it at once in the blocks it will be made of:
 
 ![The River tool in hand: its Tool Settings beside the map](images/river-tool.png)
 
 - **Click** on land: the river springs there, and its water finds its own
-  way down — down the slope, a block at a time; a hollow it meets fills up
-  to where it overflows, and it goes on from there — to the sea, into water
-  already there, or off the map. Before the click, hovering shows where the
-  water would go.
-- **Click elsewhere**: a point more, exactly where you clicked, and the
-  river ends there; each click on the land after that adds a point at the
-  end, the points already laid staying where they are. The way from one
-  point to the next is worked out over the land, as water would take it:
-  along the valleys, climbing as little as it can, into the water it
-  meets, keeping near the line between the two. The points are numbered
-  in the order the river runs through them: the source blue, the end
-  dark.
-- **Click on the river**, or drag it, anywhere along its course to bend
-  it: a point it must pass, between the two points that stretch joins.
-  Drag a point (its handle, the numbered circle) to move it: it alone
-  moves, by as much as the pointer, and a click on a handle without
-  dragging moves nothing. **Right-click** a point to take it away: the
-  others stay, the point before the end becomes the end, and the one after
-  the source the source.
-- **Dig river** (or Enter) digs it, one undoable step; **Cancel** (or Esc)
-  drops it. The bar over the map says how long it is and where it goes.
+  way down to the sea, into water already there, or off the map; a hollow
+  it meets fills up to where it overflows. Before the click, hovering on
+  the map shows where the water would go.
+- **Click elsewhere**: the river ends there; each click after that adds a
+  point at the end. The way from one point to the next follows the
+  valleys, climbing as little as it can. The points are numbered from the
+  source, which is blue.
+- **Drag the river**, anywhere along it, to bend it through a point; drag
+  a point to move it; **right-click** a point to take it away; turn the
+  **wheel** over a point to make the river wider or narrower there.
+- **Dig river** (or Enter) digs it, one step to undo; **Cancel** (or Esc)
+  drops it.
 
-Its settings: **Width** at the source, **Flow** (how much it grows
-downstream: up to five times wider and two and a half times deeper at its
-mouth; on the way, as the land draining into it grows, as water finds its
-way over the ground around it: it widens over some thirty blocks where a
-valley joins it, little along a stretch that gathers nothing),
-**Depth**, **Erosion** (how much it wears the land beside its bed: a wider
-valley), **Banks**, **Lakes** (which hollows fill: deep ones only, or every
-one, or none — through the others it cuts a gorge), the terrain of its bed
-and a river biome on its water. **Range** is the longest it runs from its
-source, in blocks: a course found further is cut short there.
+**A river stays an object of the map.** Click it with the tool, later or
+once the map is opened again, and its points and settings are back: change
+them and press **Update river**, or press **Remove** and the land, the
+water, the trees and the plants are again as they were before it. What was
+sculpted or painted over it since is kept.
 
-**Draw only** paints the course instead of digging it, as wide as it would
-be dug, and leaves the land as it is. **With** picks what it paints: a
-stream's profile (see [Streams](#streams)), which then cuts its own bed
-and lays its own water, or a terrain. The button then reads **Draw river**.
+Its settings: **Width** and **Depth** near its source on gentle land,
+**Flow** (how much it grows as it runs on: up to five times wider and two
+and a half times deeper, over thousands of blocks; it is never wider than a
+fourteenth of its length, and down to a third as wide where it is steep),
+**Bends** (how much it winds where the land lets it) and **Tributaries**
+(none, few or many rivers join it, found from the land around it). Under
+**Details**: **Valley** (how wide a floor it wears beside it on gentle
+land), **Gravel bars** (how much it parts round them where it is wide),
+**Delta** (how far up it parts into arms before a low coast), **Lakes**
+(which hollows fill: none, the deep ones, all; it cuts a gorge through the
+others), **Range** (the longest it runs from its source), its water, its
+biome, the terrain of its bed, and **Shuffle**, for other bends along the
+same way.
 
-- The course is made natural before it is shown and dug. Where it comes
-  back within a width of where it was before (water filling a shallow
-  hollow wanders round it), it goes straight across instead, unless that
-  would climb; its runs along the grid (the ways found across hollows and
-  over the land go from cell to cell) are smoothed over about its width,
-  without moving up a slope; and on gentle ground (a drop of less than one
-  block in twenty) it meanders: a wave across its way some ten times its
-  width long and up to half its width to either side, smaller where it
-  would climb out of its valley, none near its ends and the points you
-  dragged it through. None of this moves it more than half its width from
-  the way found, nor across itself or back on itself: a stretch between
-  two points that would is left as found. Then a smooth curve runs
-  through all of it, through every point you dragged it through and to
-  the end you clicked: what is dug is what was shown. While a point is
-  dragged its way is worked out coarsely; let go, finely, along the way
-  shown rather than down another valley.
-- Water runs from the source down. Its level along the river is the lowest
-  the land allows so far, a
-  little under the banks: it never rises downstream, whatever the bumps.
-- Where the land is really steep (the river would drop seven blocks or
-  more over the next 24, a grade of some 30 %), it falls from pool to pool
-  instead of stepping down a block every few blocks: its water stays level
-  in a pool dug into the slope, then falls three to five blocks into the
-  next one, the steeper the higher, with a plunge pool dug under each
-  fall, rounded out a quarter wider. On gentler ground (down a valley of
-  10 or 20 % too) it steps down a block at a time, rapids. Through a lake or a river on its
-  way, it keeps their level, and never falls below the water it ends in.
-- Its shape follows the land. On gentle ground the river is a little
-  wider, over a flat bed with rounded sides; where the land is steep (a
-  grade of 12 % or more over 16 blocks either way), it is narrower and a
-  quarter shallower, cut in a V. Its width wanders by about a tenth over
-  some fifty blocks, as a real river's does.
-- The bed is `depth` deep in the middle and rises to the water's edge;
-  banks climb back to the ground smoothly, over the chosen width at least,
-  and over two and a half times as far as the river lies under the land
-  around it (48 blocks at most): a valley sloping down to the water, not
-  the walls of a trench. The banks follow the river's level smoothed over
-  some twenty blocks either way, as one valley: past a fall they ramp
-  down rather than step, and no row of ledges lines them. Only the ground is lowered, but for a bank that
-  rises back towards the ground it had to hold the water.
-- Where the water runs slowly, on gentle ground, the bed has patches of
-  clay among its gravel.
-- A course that starts on a river is a branch, leaving it at its level; one
-  that ends on a river or a lake is a tributary, meeting it at its level.
-  Two branches that meet again make a split stream.
-- The bed gets a terrain (gravel by default), the water a river biome.
-  Its shallows are sand: the edges of the bed, the inside of its bends,
-  where the current is slow, with a strip of beach at the foot of the bank
-  there.
-- Into the sea, the river does not widen: its channel goes on under the
-  water, cut into the sea floor and down it, shallower and shallower until
-  it fades into the floor (or after six times its width), opening out a
-  third wider at most; its floor is sand, with a fan of sand where it
-  ends, and the river's biome thins out into the sea's. Its water never
-  goes under the sea's surface, even where it reaches the sea over a beach
-  at the water's level.
-- The lakes and the rivers it runs into keep their floor, their terrain
-  and their water.
+**Draw only** paints the course instead of digging it and leaves the land
+as it is. **With** picks what it paints: a stream's profile (see
+[Streams](#streams)), which then cuts its own bed and lays its own water,
+or a terrain. The button then reads **Draw river**.
 
-The water's level is a whole block per column, so it stands in steps
-along the river. The 3D View and 3D Sculpt draw each step as the game
-does: flowing water poured over the lower water, its surface sloping down
-from the water above (a fall: a curtain of it down to the water below),
-not a wall of water. The water stays in its bed: where a bank was dug lower
-than the water beside it, the bank rises back towards the ground it had
-to hold it, and where it cannot, the river's own water goes down to the
-bank's height. Water that was on the map before the river (painted by
-hand, or brought in from WorldPainter) is never lowered. Edit ▸ Whole map ▸
-Rivers holds its water the same way.
+How it is made:
 
-### Water in the game
+- **Its way.** On gentle land it winds, and a bend that comes to touch
+  itself is cut through, as real rivers do; on steep land it keeps to its
+  valley. It never crosses itself, and it passes every point you gave it.
+- **Its bed.** Deep under the outer bank of a bend, shallow inside it,
+  with a beach there and a cut bank opposite. Gravel where the water runs
+  fast, sand and clay where it is slow, rock and boulders in gorges.
+- **Its water.** It only ever goes down, a whole block at a time, level
+  from bank to bank, in rapids on gentle slopes and in a few high falls down
+  steep ones, with a plunge pool under each. Nothing leaks: ground
+  beside the water that is lower than it is raised to hold it.
+- **Where rivers meet.** A tributary turns into the river it joins and
+  comes down to its level before it. A lake keeps its shore, and the river
+  leaves it at its level.
+- **The sea.** The channel fades into the sea's floor.
+- **Snow and frost.** Under a cover of Frost its water is ice, but where it
+  falls, and its banks keep their snow.
+- **On dry land.** A river told to end in a meadow, or that finds no way
+  out, ends in a pond, its water under the grass.
+- Water that was on the map before it is kept at its level.
 
-Minecraft leaves the water of an exported world still until a block next
-to it changes: then every water block with open air beside it runs into
-it. Two sources beside the same block make a new source, so a pool one
-step under another rises to the upper level, then the next, until the
-water overflows its banks. On a WorldPainter map with rivers and lakes of
-5,888 blocks a side, nearly 400,000 blocks of water would appear that way,
-157,000 of them over dry land.
+The water's level is a whole block per column. The 3D views draw each step
+as the game does: flowing water poured over the lower water, not a wall of
+water.
 
-The export writes the water as the game leaves it once every block of it
-is updated, worked out with the game's own rules: a row of flowing water
-at the edge of each step, falling water where it drops. Only where two
-sources would make a new one, and a pool rise, are the sources beside it
-written as flowing water instead, which over other water never spreads.
-The game then finds nothing left to change: no pool rises, nothing
-overflows. Water painted over land lower than itself (on a slope, say)
-runs down that land in the export as it would in the game. Blocks of
-custom objects that stand in still water and can hold it (fences, slabs,
-stairs, leaves…) are written waterlogged, with no pocket of air. A world
-of lava is written as before.
+The **Rivers** node of the terrain generator (version 2) is made by the
+same engine, over a whole relief. Graphs made before keep the first version
+and the rivers they had. **Edit ▸ Whole map ▸ Rivers** keeps its own.
 
 ## Paths
 

@@ -10183,10 +10183,12 @@ impl MassifApp {
         self.tour_ui(&ctx);
         self.autosave_tick(&ctx);
 
-        // The path being laid out, as the map and the 3D views show it.
+        // The path or the river being laid out, as the map and the 3D views show it.
         let laying = self.tools.tool == Tool::Road;
+        let digging = self.tools.tool == Tool::River;
         crate::path_styles::settle(&mut self.doc, &mut self.tools, &ctx);
-        let drafted = self.tools.path_preview.tick(&self.doc, self.tools.road_draft.as_mut().filter(|_| laying), &self.tools.road, &ctx);
+        let river = self.tools.river_draft.as_mut().filter(|_| digging).map(|d| (d, &self.tools.river));
+        let drafted = self.tools.path_preview.tick(&self.doc, self.tools.road_draft.as_mut().filter(|_| laying), &self.tools.road, river, &ctx);
         // What the Structures tool is about to do, the same.
         self.tools.structure.rt.end_frame(ctx.input(|i| i.pointer.latest_pos()));
         let want = crate::structure_hand::wanted(&self.doc, &self.tools);
@@ -22144,6 +22146,20 @@ mod tests {
         }
     }
 
+    /// Until the river laid out is shown as it will be dug, worked out beside
+    /// the interface.
+    pub(super) fn laid_out(h: &mut egui_kittest::Harness<'_, MassifApp>) {
+        for _ in 0..2000 {
+            if h.state().tools.river_draft.as_ref().is_none_or(|d| d.made.is_some()) {
+                h.run_steps(2);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.step();
+        }
+        panic!("the river is never worked out");
+    }
+
     pub(super) fn click_on(h: &mut egui_kittest::Harness<'_, MassifApp>, p: egui::Pos2, button: egui::PointerButton) {
         h.event(egui::Event::PointerMoved(p));
         h.step();
@@ -22666,6 +22682,114 @@ mod tests {
         }
     }
 
+    /// A river dug with the tool is taken up again by a click on it, changed,
+    /// then taken away: the ground is as it was before it. Its way is worked
+    /// out while a point is dragged; MASSIF_PERF prints how long that takes.
+    #[test]
+    fn a_river_is_taken_up_again_and_taken_away() {
+        use crate::tools::{RiverHit, dig_draft, press_river, remove_river};
+        let mut doc = crate::doc::Document::new(massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 8, tiles_z: 8, ..Default::default() }), None, 9);
+        let mut tools = crate::tools::ToolState::default();
+        tools.select(Tool::River);
+        let ground = |doc: &crate::doc::Document| {
+            let l = doc.dimension().ground();
+            let mut at: Vec<_> = l.positions().collect();
+            at.sort_unstable();
+            at.into_iter()
+                .flat_map(|p| {
+                    let t = l.view(p).unwrap();
+                    (0..massif_core::coords::TILE_AREA).map(|k| (t.top.get(k).to_bits(), t.fluid.get(k), t.terrain.get(k), t.biome.get(k), t.objects.get(k))).collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        // The highest dry land of the middle.
+        let sea = doc.world.meta.sea_level as f32;
+        let high = |x: i32, z: i32| crate::tools::probe(&doc, x, z).map_or(f32::MIN, |p| p.height);
+        let (x, z) = (-300..300).step_by(20).flat_map(|z| (-300..300).step_by(20).map(move |x| (x, z))).max_by(|a, b| high(a.0, a.1).total_cmp(&high(b.0, b.1))).unwrap();
+        assert!(high(x, z) > sea, "dry land");
+        let before = ground(&doc);
+        let mut note = None;
+        press_river(&doc, &mut tools, None, (x as f32, z as f32), false, 4.0, &mut note);
+        assert!(tools.river_draft.is_some(), "{note:?}");
+        dig_draft(&mut doc, &mut tools);
+        assert_eq!(doc.dimension().rivers.len(), 1);
+        let dug = ground(&doc);
+        assert!(dug != before);
+        // Clicked in its middle: in hand again, and a point of it dragged.
+        let way = doc.dimension().rivers[0].course.clone();
+        let mid = way[way.len() / 2];
+        press_river(&doc, &mut tools, None, mid, false, 4.0, &mut note);
+        let draft = tools.river_draft.as_ref().expect("taken up");
+        assert_eq!(draft.editing, Some(doc.dimension().rivers[0].id));
+        let i = draft.plan.course.len() / 2;
+        let at = draft.plan.course[i];
+        let k = press_river(&doc, &mut tools, Some(RiverHit::Course(i)), at, false, 4.0, &mut note).expect("a point in hand");
+        let mut took = Vec::new();
+        for step in 0..20 {
+            let settings = tools.river.clone();
+            let draft = tools.river_draft.as_mut().unwrap();
+            draft.layout.through[k - 1] = (at.0 + step as f32, at.1 + 0.7 * step as f32);
+            let t = std::time::Instant::now();
+            draft.plan(&doc, &settings, Some(k));
+            took.push(t.elapsed().as_secs_f32() * 1000.0);
+        }
+        took.sort_by(f32::total_cmp);
+        if std::env::var_os("MASSIF_PERF").is_some() {
+            println!("a river of {} points dragged: median {:.1} ms, worst {:.1} ms", tools.river_draft.as_ref().unwrap().plan.course.len(), took[10], took[19]);
+        }
+        // The line follows, a few frames behind.
+        let shown = tools.river_draft.as_ref().unwrap().plan.course.clone();
+        for step in 0.. {
+            let settings = tools.river.clone();
+            let draft = tools.river_draft.as_mut().unwrap();
+            draft.plan(&doc, &settings, Some(k));
+            let p = draft.layout.through[k - 1];
+            if draft.plan.course != shown && draft.plan.course.iter().any(|q| (p.0 - q.0).hypot(p.1 - q.1) < 4.0) {
+                break;
+            }
+            assert!(step < 2000, "the line never follows");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if std::env::var_os("MASSIF_PERF").is_some() {
+            // A long one, over a map of 4,096 blocks.
+            let big = crate::doc::Document::new(massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 32, tiles_z: 32, ..Default::default() }), None, 9);
+            let layout = crate::tools::RiverLayout { source: (-1700.0, -900.0), through: vec![(0.0, 0.0)], end: Some((1700.0, 900.0)), ..Default::default() };
+            let mut draft = crate::tools::RiverDraft::new(layout.source);
+            draft.layout = layout;
+            let long = tools.river.clone();
+            let t = std::time::Instant::now();
+            draft.plan(&big, &long, None);
+            println!("laid out first: {:.0} ms", t.elapsed().as_secs_f32() * 1000.0);
+            // (The copy of the map it is chased on, taken once.)
+            draft.plan(&big, &long, Some(1));
+            let mut took: Vec<f32> = (0..12)
+                .map(|step| {
+                    draft.layout.through[0] = (step as f32 * 6.0, step as f32 * 4.0);
+                    let t = std::time::Instant::now();
+                    draft.plan(&big, &long, Some(1));
+                    t.elapsed().as_secs_f32() * 1000.0
+                })
+                .collect();
+            took.sort_by(f32::total_cmp);
+            let t = std::time::Instant::now();
+            draft.plan(&big, &long, Some(1));
+            println!("held still: {:.2} ms", t.elapsed().as_secs_f32() * 1000.0);
+            let t = std::time::Instant::now();
+            draft.plan(&big, &long, None);
+            println!("let go: {:.1} ms", t.elapsed().as_secs_f32() * 1000.0);
+            println!("a river of {:.0} blocks dragged: median {:.1} ms, worst {:.1} ms", massif_core::hydro::course::length(&draft.plan.course), took[6], took[11]);
+        }
+        dig_draft(&mut doc, &mut tools);
+        assert_eq!(doc.dimension().rivers.len(), 1, "changed, not another one");
+        assert!(ground(&doc) != dug);
+        let way = doc.dimension().rivers[0].course.clone();
+        let mid = way[way.len() / 2];
+        press_river(&doc, &mut tools, None, mid, false, 4.0, &mut note);
+        remove_river(&mut doc, &mut tools);
+        assert!(doc.dimension().rivers.is_empty());
+        assert!(ground(&doc) == before, "the ground is as it was before it");
+    }
+
     /// The River tool: a click and the water finds its way down from the
     /// source; the course dragged bends it, a click elsewhere gives it an
     /// end, a right-click takes a point back, Enter digs it. No GPU needed.
@@ -22692,6 +22816,7 @@ mod tests {
         let (source, end) = river_ends(h.state());
         let p = at(&h, source);
         click_on(&mut h, p, egui::PointerButton::Primary);
+        laid_out(&mut h);
         let draft = h.state().tools.river_draft.clone().expect("a click places the source");
         assert!(draft.plan.course.len() > 10, "the water finds its way: {}", draft.plan.course.len());
         assert!(draft.layout.through.is_empty() && draft.layout.end.is_none());
@@ -22699,6 +22824,7 @@ mod tests {
         let mid = draft.plan.course[draft.plan.course.len() / 3];
         let from = at(&h, mid);
         drag_on(&mut h, from, from + vec2(30.0, 25.0));
+        laid_out(&mut h);
         let draft = h.state().tools.river_draft.clone().unwrap();
         assert_eq!(draft.layout.through.len(), 1, "{:?}", draft.layout);
         let bend = draft.layout.through[0];
@@ -22706,6 +22832,7 @@ mod tests {
         // A click elsewhere: where it ends.
         let p = at(&h, end);
         click_on(&mut h, p, egui::PointerButton::Primary);
+        laid_out(&mut h);
         let draft = h.state().tools.river_draft.clone().unwrap();
         assert!(draft.layout.end.is_some());
         let last = *draft.plan.course.last().unwrap();
@@ -22713,6 +22840,7 @@ mod tests {
         // The point taken back with the right button.
         let p = at(&h, bend);
         click_on(&mut h, p, egui::PointerButton::Secondary);
+        laid_out(&mut h);
         assert!(h.state().tools.river_draft.as_ref().unwrap().layout.through.is_empty());
         h.event(egui::Event::Key {
             key: egui::Key::Enter,

@@ -1,5 +1,6 @@
 //! The 2D map editor: navigation, brush strokes and overlays.
 
+use crate::tools::RiverHit;
 use crate::doc::Document;
 use crate::map_render::{CHUNK_PX, ChunkKey, MAX_LOD, MapCache, MapMode, MapStyle};
 use crate::theme::{self, Icon, Palette};
@@ -128,17 +129,6 @@ const EXACT_REACH: f32 = 320.0;
 /// How near a handle of a river the pointer takes hold of it, in points:
 /// on the handle drawn, or just by it.
 const HANDLE_REACH: f32 = 10.0;
-
-/// What the pointer is over, on a river being laid out.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum RiverHit {
-    /// One of its anchors: the source, a point it passes, its end.
-    Anchor(usize),
-    /// The end of the way it runs by itself.
-    Mouth,
-    /// Its course, at this point of it.
-    Course(usize),
-}
 
 /// The widest brush (in blocks) whose "Keep away from…" is hatched column
 /// by column: a wider one every few columns.
@@ -789,6 +779,8 @@ impl MapView {
             }
         }
         let n = plan.course.len();
+        // Its blocks show already: a thin line down its middle.
+        let shown = handles.is_some_and(|h| h.0.made.is_some());
         if n >= 2 {
             // Points a pixel and a half apart at least, with how far down
             // the river they are.
@@ -799,7 +791,7 @@ impl MapView {
                     pts.push((p, k as f32 / (n - 1) as f32));
                 }
             }
-            let width = |t: f32| (spec.width + (spec.width_end - spec.width) * t) * self.zoom;
+            let width = |t: f32| if shown { 0.0 } else { (spec.width + (spec.width_end - spec.width) * t) * self.zoom };
             // In pieces of steady width, the width growing downstream.
             let pieces: Vec<&[(Pos2, f32)]> = pts.chunks(24).collect();
             let joined = |k: usize| -> Vec<Pos2> {
@@ -810,17 +802,15 @@ impl MapView {
                 v
             };
             for (layer, color) in [
-                (0, water.gamma_multiply(0.14)),
-                (1, Color32::from_rgba_unmultiplied(6, 24, 56, 170)),
-                (2, water.gamma_multiply(0.92)),
+                (1, Color32::from_rgba_unmultiplied(6, 24, 56, if shown { 70 } else { 170 })),
+                (2, if shown { Color32::from_white_alpha(120) } else { water.gamma_multiply(0.92) }),
             ] {
                 for k in 0..pieces.len() {
                     let t = pieces[k][pieces[k].len() / 2].1;
                     let w = width(t);
                     let stroke = match layer {
-                        0 => w + 2.0 * spec.banks * self.zoom,
-                        1 => w.max(2.5) + 2.0,
-                        _ => w.max(2.5),
+                        1 => w.max(1.5) + 2.0,
+                        _ => w.max(1.5),
                     };
                     let line = joined(k);
                     if line.len() >= 2 {
@@ -892,7 +882,7 @@ impl MapView {
         let Some(draft) = &tools.river_draft else { return };
         let font = FontId::proportional(12.5);
         let text = painter.layout_no_wrap(draft.summary(), font.clone(), Color32::from_gray(225));
-        let dig = painter.layout_no_wrap(tr!("Dig river").to_owned(), FontId::proportional(12.5), Color32::WHITE);
+        let dig = painter.layout_no_wrap(tools::river_verb(draft, &tools.river).to_owned(), FontId::proportional(12.5), Color32::WHITE);
         let enter = painter.layout_no_wrap("⏎".to_owned(), FontId::proportional(11.0), Color32::from_white_alpha(170));
         let cancel = painter.layout_no_wrap(tr!("Cancel").to_owned(), font, Color32::from_gray(210));
         let esc = painter.layout_no_wrap("esc".to_owned(), FontId::proportional(10.5), Color32::from_gray(130));
@@ -1701,8 +1691,19 @@ impl MapView {
                     let width = tools.road.width * self.zoom;
                     crate::path_draft::wheel(doc, tools, p, &screen, width, ui, response.id)
                 };
-                if bent {
-                    // The point under the pointer bends.
+                let widened = tools.tool == Tool::River && scroll.y != 0.0 && zoom_delta == 1.0 && {
+                    let hit = tools.river_draft.as_ref().and_then(|d| self.river_hit(canvas, d, &tools.river, p));
+                    match (hit, &mut tools.river_draft) {
+                        (Some(RiverHit::Anchor(k)), Some(d)) => {
+                            d.layout.widen(k, (scroll.y * 0.004).exp());
+                            d.plan(doc, &tools.river, None);
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if bent || widened {
+                    // The point under the pointer bends, or its river widens.
                 } else if zoom_delta != 1.0 {
                     self.goal = None;
                     self.zoom_at(canvas, p, zoom_delta);
@@ -1818,60 +1819,17 @@ impl MapView {
                     _ => None,
                 };
                 self.river_offset = Vec2::ZERO;
-                match (&mut tools.river_draft, hit, secondary) {
-                    // The first click: where it springs (dragged, it moves).
-                    (None, _, false) => {
-                        *feedback = tools::start_river(doc, tools, at.0, at.1);
-                        if tools.river_draft.is_some() {
-                            self.river_grab = Some(0);
-                        }
-                    }
-                    // A point taken hold of: dragged, it moves by as much as
-                    // the pointer, not to it.
-                    (Some(draft), Some(RiverHit::Anchor(k)), false) => {
-                        if let (Some(&a), Some(p)) = (draft.layout.anchors().get(k), pointer) {
-                            self.river_offset = self.to_screen(canvas, a.0 as f64, a.1 as f64) - p;
-                        }
-                        self.river_grab = Some(k);
-                    }
-                    // A point taken away.
-                    (Some(draft), Some(RiverHit::Anchor(k)), true) => {
-                        if tools::remove_river_point(draft, k) {
-                            draft.plan(doc, &tools.river, None);
-                        } else {
-                            tools.river_draft = None;
-                            *feedback = Some(tr!("River dropped").into());
-                        }
-                    }
-                    // Where it runs to by itself, held: its end, to move.
-                    (Some(draft), Some(RiverHit::Mouth), false) => {
-                        let mouth = draft.plan.course.last().copied().unwrap_or(at);
-                        if let Some(p) = pointer {
-                            self.river_offset = self.to_screen(canvas, mouth.0 as f64, mouth.1 as f64) - p;
-                        }
-                        draft.layout.end = Some(mouth);
-                        self.river_grab = Some(draft.layout.anchors().len() - 1);
-                    }
-                    // The course itself: a point it must pass, between the
-                    // two points that leg of it joins, where clicked.
-                    (Some(draft), Some(RiverHit::Course(i)), false) => {
-                        let leg = draft.stops.iter().rposition(|&s| s <= i).unwrap_or(0);
-                        let k = leg.min(draft.layout.through.len());
-                        draft.layout.through.insert(k, at);
-                        draft.plan(doc, &tools.river, Some(k + 1));
-                        self.river_grab = Some(k + 1);
-                    }
-                    // Anywhere else: a point more, where clicked, the last
-                    // one: the river ends there.
-                    (Some(draft), None, false) => {
-                        if let Some(end) = draft.layout.end.replace(at) {
-                            draft.layout.through.push(end);
-                        }
-                        let k = draft.layout.anchors().len() - 1;
-                        draft.plan(doc, &tools.river, Some(k));
-                        self.river_grab = Some(k);
-                    }
-                    _ => {}
+                // A point is dragged by as much as the pointer, not to it.
+                let from = match (&tools.river_draft, hit) {
+                    (Some(d), Some(RiverHit::Anchor(k))) => d.layout.anchors().get(k).copied(),
+                    (Some(d), Some(RiverHit::Mouth)) => d.plan.course.last().copied(),
+                    _ => None,
+                };
+                if let (Some(a), Some(p), false) = (from, pointer, secondary) {
+                    self.river_offset = self.to_screen(canvas, a.0 as f64, a.1 as f64) - p;
+                }
+                if let Some(k) = tools::press_river(doc, tools, hit, at, secondary, 4.0 / self.zoom, feedback) {
+                    self.river_grab = Some(k);
                 }
             } else if tools.tool == Tool::TravelRange {
                 // A click pins the rings' centre, the right button lets
@@ -2046,8 +2004,8 @@ impl MapView {
                             let at = (at.0 as f32, at.1 as f32);
                             if draft.layout.anchors().get(k) != Some(&at) {
                                 draft.layout.set(k, at);
-                                draft.plan(doc, &tools.river, Some(k));
                             }
+                            draft.plan(doc, &tools.river, Some(k));
                         }
                         ui.ctx().request_repaint();
                     } else {

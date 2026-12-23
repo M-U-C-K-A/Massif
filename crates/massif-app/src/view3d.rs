@@ -8416,13 +8416,14 @@ impl View3d {
         };
         // The Path tool takes hold of its path; the rest is the camera's.
         let paths = drive.is_none() && crate::path_3d::active(tools, walking);
-        let taken = if paths || by_hand {
+        let rivers = drive.is_none() && crate::river_3d::active(tools, walking);
+        let taken = if paths || rivers || by_hand {
             let (reach, water, camera) = ((self.camera.distance as f64 + extent as f64) * 1.5, self.water, self.camera);
             let land = |doc: &Document, p: egui::Pos2| {
                 let (o, d) = camera_ray(&camera, rect, p);
                 zoom_point(doc.dimension(), o, d, reach, water)
             };
-            let take = if by_hand { crate::structure_hand::pointer_3d } else { crate::path_3d::pointer };
+            let take = if by_hand { crate::structure_hand::pointer_3d } else if rivers { crate::river_3d::pointer } else { crate::path_3d::pointer };
             take(ui, &response, self.sight(rect), doc, tools, &land, &mut self.feedback)
         } else {
             Default::default()
@@ -9053,6 +9054,9 @@ impl View3d {
                 self.seen = Some(sight);
             }
             crate::structure_hand::draw_3d(ui, sight, doc, tools);
+        }
+        if rivers {
+            crate::river_3d::draw(ui, &response, self.sight(rect), doc, tools, &mut self.feedback);
         }
         if let Some(err) = &self.error {
             painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(13.0), pal.danger);

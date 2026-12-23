@@ -103,6 +103,7 @@ mod path_3d;
 mod path_draft;
 mod path_preview;
 mod path_styles;
+mod river_3d;
 mod curve_draft;
 mod select;
 mod settings_backup;
