@@ -90,7 +90,7 @@ impl Trunks {
         }
     }
 
-    fn solid(&self, p: [i32; 3]) -> bool {
+    pub fn solid(&self, p: [i32; 3]) -> bool {
         // (A tree stands in its trunk's tile but for a leaning one's top.)
         let t = TilePos::containing(p[0], p[2]);
         [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|(x, z)| self.tiles.get(&TilePos::new(t.x + x, t.z + z)).is_some_and(|(_, s)| s.contains(&p)))

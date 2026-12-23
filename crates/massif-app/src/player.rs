@@ -1,4 +1,4 @@
-//! Walking through the 3D Sculpt view as in Minecraft: W A S D walk, Space
+//! Walking through a 3D view as in Minecraft: W A S D walk, Space
 //! jumps (twice quickly: flies, and twice again: falls back), Q sneaks
 //! (flying: goes down), Shift runs (or W twice). The body is Minecraft's
 //! (0.6 × 1.8 blocks, its eyes at 1.62) and bumps into the blocks of the map
@@ -33,6 +33,10 @@ const DOUBLE_TAP: f64 = 0.35;
 /// The longest step of the simulation; a longer frame is cut in steps.
 const STEP: f64 = 1.0 / 120.0;
 const EPS: f64 = 1e-7;
+/// Slower than this with no key held, the player stands still.
+const REST: f64 = 0.02;
+/// The highest step gone up without a jump.
+const STEP_UP: f64 = 0.6;
 
 /// The keys held (and pressed) for a frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -64,10 +68,18 @@ pub enum Motion {
     Ghost,
 }
 
+/// See [`Blocks::boxes`].
+pub type Boxes = std::rc::Rc<[[f64; 6]]>;
+
 /// What the body bumps into and swims in.
 pub trait Blocks {
     fn solid(&mut self, x: i32, y: i32, z: i32) -> bool;
     fn fluid(&mut self, x: i32, y: i32, z: i32) -> bool;
+    /// The boxes of a block that fills its place only in part (stairs, a
+    /// slab, a fence), in the block, `[x0, y0, z0, x1, y1, z1]`.
+    fn boxes(&mut self, _x: i32, _y: i32, _z: i32) -> Option<Boxes> {
+        None
+    }
     /// Below this nothing holds: the player falls back where they stood.
     fn bottom(&self) -> i32;
 }
@@ -87,6 +99,8 @@ pub struct MapBlocks<'a> {
 #[derive(Default)]
 struct Column {
     solid: Vec<(i32, i32)>,
+    /// The structures' blocks that fill their place in part, by height.
+    parts: Vec<(i32, Boxes)>,
     fluid: Vec<(i32, i32)>,
 }
 
@@ -127,6 +141,8 @@ impl<'a> MapBlocks<'a> {
                     let stops = if eyes { stops_eyes(state) } else { crate::block_shapes::is_cross(state) || crate::block_shapes::shape_of(state) != crate::block_shapes::Shape::Full };
                     if !s.is_air(k) && (if eyes { stops } else { !stops }) {
                         column.solid.push((y, y + 1));
+                    } else if !eyes && !s.is_air(k) && let Some(boxes) = body_boxes(state) {
+                        column.parts.push((y, boxes));
                     }
                 }
             }
@@ -156,9 +172,34 @@ impl Blocks for MapBlocks<'_> {
         self.column(x, z).fluid.iter().any(|&(a, b)| a <= y && y < b)
     }
 
+    fn boxes(&mut self, x: i32, y: i32, z: i32) -> Option<Boxes> {
+        self.column(x, z).parts.iter().find(|p| p.0 == y).map(|p| p.1.clone())
+    }
+
     fn bottom(&self) -> i32 {
         self.dim.min_y
     }
+}
+
+/// What a body bumps into of a structure's block `state` that is not whole:
+/// its boxes, a fence's or a wall's half a block higher than it is drawn, as
+/// in the game. Not a door nor a gate: they let the player in, as nobody
+/// opens them here; nor what hangs, lies or grows there.
+fn body_boxes(state: &str) -> Option<Boxes> {
+    use crate::block_shapes::{Shape, is_cross, shape_of};
+    let name = state.split(['[', '|']).next().unwrap_or(state);
+    const SOFT: [&str; 20] = ["door", "fence_gate", "torch", "sign", "banner", "button", "lever", "rail", "pressure_plate", "carpet", "vine", "ladder", "tripwire", "candle", "redstone_wire", "web", "lichen", "petals", "litter", "item_frame"];
+    let trapdoor_closed = name.ends_with("trapdoor") && !state.contains("open=true");
+    if is_cross(state) || (!trapdoor_closed && SOFT.iter().any(|s| name.contains(s))) {
+        return None;
+    }
+    let Shape::Boxes(boxes) = shape_of(state) else { return None };
+    let tall = name.ends_with("fence") || name.ends_with("_wall");
+    let boxes: Boxes = boxes.iter().map(|b| {
+        let [x0, y0, z0, x1, y1, z1] = b.map(|c| c as f64 / 16.0);
+        [x0, y0, z0, x1, if tall { 1.5 } else { y1 }, z1]
+    }).collect();
+    (!boxes.is_empty()).then_some(boxes)
 }
 
 /// Whether a structure's block `state` stops the camera's eyes: a whole
@@ -203,6 +244,8 @@ pub struct Player {
     pub fly_speed: f64,
     /// The height of the eyes over the feet, easing as the body crouches.
     eye: f64,
+    /// How far the eyes are still behind the feet that went up a step.
+    lag: f64,
     /// Seconds since Space, and W, last went down.
     since_jump: f64,
     since_forward: f64,
@@ -224,6 +267,7 @@ impl Player {
             auto_jump: true,
             fly_speed: 1.0,
             eye: EYE,
+            lag: 0.0,
             since_jump: f64::INFINITY,
             since_forward: f64::INFINITY,
             safe: feet,
@@ -232,7 +276,7 @@ impl Player {
 
     /// Where the eyes are.
     pub fn eye(&self) -> [f64; 3] {
-        [self.feet[0], self.feet[1] + self.eye, self.feet[2]]
+        [self.feet[0], self.feet[1] + self.eye - self.lag, self.feet[2]]
     }
 
     /// The box of the body standing (or crouching) at `feet`.
@@ -265,7 +309,7 @@ impl Player {
 
     /// Whether moving: something to draw again.
     pub fn moving(&self) -> bool {
-        !self.on_ground && !self.flying || self.velocity.iter().any(|v| v.abs() > 1e-3) || (self.eye - self.target_eye()).abs() > 1e-3
+        !self.on_ground && !self.flying || self.velocity.iter().any(|v| v.abs() > 1e-3) || (self.eye - self.target_eye()).abs() > 1e-3 || self.lag > 1e-3
     }
 
     fn target_eye(&self) -> f64 {
@@ -276,6 +320,14 @@ impl Player {
     /// toward −z; turning right lowers it).
     pub fn step(&mut self, blocks: &mut impl Blocks, keys: Keys, yaw: f32, dt: f64) {
         let dt = dt.clamp(0.0, 0.1);
+        self.lag *= (-dt * 16.0).exp();
+        // Come to rest for good: a view holds still, and refines.
+        if self.lag < 1e-3 {
+            self.lag = 0.0;
+        }
+        if (self.eye - self.target_eye()).abs() < 1e-3 {
+            self.eye = self.target_eye();
+        }
         // Presses count once, in the first step.
         self.since_jump += dt;
         self.since_forward += dt;
@@ -297,6 +349,12 @@ impl Player {
         let n = (dt / STEP).ceil().max(1.0);
         for _ in 0..n as usize {
             self.tick(blocks, keys, yaw, dt / n);
+        }
+        if keys.forward == 0.0 && keys.right == 0.0 && self.velocity[0].hypot(self.velocity[2]) < REST {
+            (self.velocity[0], self.velocity[2]) = (0.0, 0.0);
+        }
+        if (self.flying || self.ghost) && !keys.jump && !keys.sneak && self.velocity[1].abs() < REST {
+            self.velocity[1] = 0.0;
         }
     }
 
@@ -412,6 +470,21 @@ impl Player {
                     moved = 0.0;
                 }
             }
+            // Stairs, a slab, a carpet: up onto them without a jump, as in
+            // the game.
+            if moved != d && self.on_ground && !self.flying && !self.swimming {
+                let up = sweep(blocks, lo, hi, 1, STEP_UP);
+                let raised = |c: [f64; 3], by: f64| [c[0], c[1] + by, c[2]];
+                let across = sweep(blocks, raised(lo, up), raised(hi, up), axis, d);
+                let mut at = (raised(lo, up), raised(hi, up));
+                (at.0[axis], at.1[axis]) = (at.0[axis] + across, at.1[axis] + across);
+                let rise = up + sweep(blocks, at.0, at.1, 1, -up);
+                if across.abs() > moved.abs() + EPS && rise > EPS {
+                    self.feet[1] += rise;
+                    self.lag = (self.lag + rise).min(STEP_UP);
+                    moved = across;
+                }
+            }
             if moved != d {
                 // A step of one block, walked into: up onto it, if there
                 // is room.
@@ -491,7 +564,7 @@ pub fn eyes_in_blocks(blocks: &mut impl Blocks, eye: [f64; 3], radius: f64) -> b
 }
 
 /// Whether the box `lo`..`hi` is in a solid block.
-fn overlaps(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3]) -> bool {
+pub fn overlaps(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3]) -> bool {
     for x in cells(lo[0], hi[0]) {
         for z in cells(lo[2], hi[2]) {
             for y in cells(lo[1], hi[1]) {
@@ -501,7 +574,26 @@ fn overlaps(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3]) -> bool {
             }
         }
     }
-    false
+    let mut met = false;
+    parts(blocks, lo, hi, |a, b| met |= (0..3).all(|i| a[i] < hi[i] - EPS && b[i] > lo[i] + EPS));
+    met
+}
+
+/// Each box of the blocks that fill their place in part, in and just under
+/// the box `lo`..`hi` (a fence goes half a block higher than its place).
+fn parts(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3], mut each: impl FnMut([f64; 3], [f64; 3])) {
+    for x in cells(lo[0], hi[0]) {
+        for z in cells(lo[2], hi[2]) {
+            for y in cells(lo[1] - 0.5, hi[1]) {
+                if let Some(boxes) = blocks.boxes(x, y, z) {
+                    let at = [x as f64, y as f64, z as f64];
+                    for b in boxes.iter() {
+                        each(std::array::from_fn(|i| at[i] + b[i]), std::array::from_fn(|i| at[i] + b[i + 3]));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Whether a layer of blocks across `axis`, at `c`, meets the box's
@@ -527,8 +619,25 @@ fn layer(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3], axis: usize, c: i
 }
 
 /// How far the box `lo`..`hi` goes when moved by `d` along `axis`, up to
-/// the first solid block.
+/// the first solid block, or the first box of one that is not whole.
 pub fn sweep(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3], axis: usize, d: f64) -> f64 {
+    let mut far = sweep_whole(blocks, lo, hi, axis, d);
+    let (mut from, mut to) = (lo, hi);
+    if far > 0.0 { to[axis] += far } else { from[axis] += far }
+    parts(blocks, from, to, |a, b| {
+        if (0..3).all(|i| i == axis || (a[i] < hi[i] - EPS && b[i] > lo[i] + EPS)) {
+            if d > 0.0 && a[axis] >= hi[axis] - EPS {
+                far = far.min((a[axis] - hi[axis]).max(0.0));
+            } else if d < 0.0 && b[axis] <= lo[axis] + EPS {
+                far = far.max((b[axis] - lo[axis]).min(0.0));
+            }
+        }
+    });
+    far
+}
+
+/// [`sweep`] among the whole blocks.
+fn sweep_whole(blocks: &mut impl Blocks, lo: [f64; 3], hi: [f64; 3], axis: usize, d: f64) -> f64 {
     if d > 0.0 {
         let first = (hi[axis] - EPS).floor() as i32 + 1;
         let last = (hi[axis] + d - EPS).floor() as i32;
@@ -559,6 +668,7 @@ mod tests {
     struct World {
         blocks: HashSet<(i32, i32, i32)>,
         water: HashSet<(i32, i32, i32)>,
+        parts: HashMap<(i32, i32, i32), Boxes>,
         /// The ground ends here along x (a cliff into the void).
         edge: Option<i32>,
     }
@@ -569,6 +679,9 @@ mod tests {
         }
         fn fluid(&mut self, x: i32, y: i32, z: i32) -> bool {
             self.water.contains(&(x, y, z))
+        }
+        fn boxes(&mut self, x: i32, y: i32, z: i32) -> Option<Boxes> {
+            self.parts.get(&(x, y, z)).cloned()
         }
         fn bottom(&self) -> i32 {
             0
@@ -635,6 +748,47 @@ mod tests {
         run(&mut p, &mut w, Keys { jump: true, jump_pressed: true, ..NORTH }, 2.0);
         assert!(p.feet[2] > -7.0 + 0.29, "stopped by the wall: {:?}", p.feet);
         assert!(!p.flying, "held, Space jumps again, it does not fly");
+    }
+
+    /// Stairs and slabs are walked up without a jump, the eyes rising
+    /// smoothly; a fence is not jumped over, nor gone through at any speed.
+    #[test]
+    fn stairs_are_walked_up_and_a_fence_stops() {
+        let parts = |state: &str| body_boxes(state).unwrap_or_else(|| panic!("{state} has a body"));
+        let slab = parts("minecraft:oak_slab[type=bottom,waterlogged=false]");
+        let fence = parts("minecraft:oak_fence[east=true,north=false,south=false,west=true,waterlogged=false]");
+        assert!(fence.iter().any(|b| b[4] == 1.5), "a fence is a block and a half high: {fence:?}");
+        for open in ["minecraft:oak_door[facing=east,half=lower,open=false]", "minecraft:oak_fence_gate[facing=east,open=false]", "minecraft:wall_torch[facing=east]", "minecraft:white_carpet", "minecraft:poppy"] {
+            assert!(body_boxes(open).is_none(), "{open} lets the player through");
+        }
+        let mut w = World::default();
+        for x in -3..=3 {
+            // A slab, a block, a slab on it, two blocks: half a block each.
+            w.parts.insert((x, 64, -3), slab.clone());
+            w.blocks.insert((x, 64, -4));
+            w.blocks.insert((x, 64, -5));
+            w.parts.insert((x, 65, -5), slab.clone());
+            for z in -12..=-6 {
+                w.blocks.insert((x, 64, z));
+                w.blocks.insert((x, 65, z));
+            }
+            w.parts.insert((x, 66, -10), fence.clone());
+        }
+        for (fps, run_too) in [(15.0, true), (60.0, false), (120.0, true)] {
+            let mut p = Player::new([0.5, 64.0, 0.5]);
+            p.auto_jump = false;
+            let mut eye = p.eye()[1];
+            for _ in 0..(4.0 * fps) as usize {
+                p.step(&mut w, Keys { run: run_too, ..NORTH }, 0.0, 1.0 / fps);
+                assert!((p.eye()[1] - eye).abs() < 0.02 + 8.0 / fps, "the eyes rise smoothly at {fps}: {eye} to {}", p.eye()[1]);
+                eye = p.eye()[1];
+            }
+            assert!((p.feet[1] - 66.0).abs() < 1e-6 && p.on_ground, "up the stairs at {fps}: {:?}", p.feet);
+            assert!(p.feet[2] > -10.0 + 0.6 && p.feet[2] < -8.9, "against the fence at {fps}: {:?}", p.feet);
+            p.auto_jump = true;
+            run(&mut p, &mut w, Keys { jump: true, jump_pressed: true, ..NORTH }, 3.0);
+            assert!(p.feet[2] > -10.0 + 0.6, "not over it: {:?}", p.feet);
+        }
     }
 
     #[test]

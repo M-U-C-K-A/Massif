@@ -894,9 +894,6 @@ pub struct ToolState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SculptSettings {
-    /// Walking in the view as a player would (for the session only).
-    #[serde(skip)]
-    pub player: bool,
     /// How fast the player flies, as a share of the game's speed (Axiom's
     /// flight speed).
     pub fly_speed: f32,
@@ -905,7 +902,6 @@ pub struct SculptSettings {
 impl Default for SculptSettings {
     fn default() -> Self {
         Self {
-            player: false,
             fly_speed: 1.0,
         }
     }

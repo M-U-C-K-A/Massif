@@ -9,6 +9,9 @@
 massif-render *
 massif-app the_render_side_s_looks_set_what_they_own
 massif-app the_camera_slides_along_a_village_s_walls_and_roofs
+massif-app player_shots
+massif-app the_traced_image_comes_back_as_the_player_stands
+massif-app walking_in_the_render_timed
 massif-app a_map_still_loading_shows_no_unwritten_image
 massif-app a_still_being_drawn_shows_as_it_comes
 massif-app the_render_scene_stays_while_the_camera_moves

@@ -1,0 +1,3 @@
+**Walk your map as a player in every 3D view, the Render included**
+
+**Player**, until now only in 3D Sculpt, has its button in the 3D View and in the Render Viewport too, and a key: `P` over any of them drops you where the pointer is, on the ground or on a roof, and `P` again leaves, the view staying where you stand. It walks as in Minecraft: the mouse looks around, W A S D, Space jumps (twice: flies), Shift sneaks, Ctrl sprints, Esc gives the mouse back. Fences, slabs, stairs and tree trunks now stop you as in the game, and stairs are walked up without a jump. In the Render, the picture stays fluid as you walk and the traced one comes over it when you stop; the still is drawn from your eyes, and `I` keeps place after place as keyframes of the Timeline.

@@ -805,7 +805,7 @@ fn doc_captures_3d() {
     save(&mut h, "flood-lake", Some(r));
     // 3D Sculpt's Player mode, in Ghost, among the hills.
     activate(&mut h, "3D Sculpt");
-    h.state_mut().tools.sculpt.player = true;
+    h.state_mut().sculpt3d.play = true;
     h.run_steps(10);
     let view = area(&h, EditorKind::Sculpt3d);
     hover(&mut h, view.center());
@@ -814,7 +814,7 @@ fn doc_captures_3d() {
     hover(&mut h, view.center());
     h.run_steps(10);
     save(&mut h, "player-ghost", Some(view));
-    h.state_mut().tools.sculpt.player = false;
+    h.state_mut().sculpt3d.play = false;
     h.run_steps(5);
 }
 

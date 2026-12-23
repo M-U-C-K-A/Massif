@@ -2662,9 +2662,22 @@ to the shared one.)
   most). On open land, a cliff of it too, they work on the columns as on
   the map.
 - **Player** walks in the view as in Minecraft with Axiom, to see and
-  sculpt the land at a player's height: it comes down where the middle of
-  the view looks, with Minecraft's body (0.6 × 1.8 blocks, its eyes at
-  1.62) and field of view.
+  sculpt the land at a player's height. The same button is in the header of
+  the **3D View** and of the **Render Viewport** (there you walk and look;
+  only 3D Sculpt works with its tool), and `P` over any of the three does
+  the same. The button comes down where the middle of the view looks, `P`
+  where the pointer is — on the ground, or on a roof —, with Minecraft's
+  body (0.6 × 1.8 blocks, its eyes at 1.62) and field of view (in the
+  Render, the lens of its camera). In the 3D View and the Render the view
+  takes the mouse at once.
+  - In the Render, what moves is the quick image of **Preview**; in
+    **Rendered**, the traced one comes over it when you stand still, and
+    refines. Where you stand is the camera: **Save image** draws from
+    there, and `I` keeps the place as a keyframe of the Timeline shown, the
+    next one three seconds after the last.
+  - Walls, fences, slabs, stairs and the trunks of trees stop the player
+    as in the game; slabs and stairs are walked up without a jump. Doors,
+    gates, plants and leaves let them through.
   - It looks like the game: the textures of the game's own blocks (read
     from the Minecraft installed on the computer, as the Blocks panel
     does), the game's light — tops full, the sides along z and x darker,
@@ -2706,8 +2719,8 @@ to the shared one.)
     the ground, the player comes up to the first air above.
   - Water slows and lets swim, and under it the world turns blue and dim,
     as in the game; matter sculpted over the player lifts them, and a fall
-    off the map puts them back where they last stood. Player off, the
-    orbit camera comes back from the player's eyes.
+    off the map puts them back where they last stood. Player off (its
+    button, or `P` again), the view goes on from the player's eyes.
 
 Sculpted matter is kept by cubes of 16 blocks, each standing for its whole
 cube. A brush on the map that moves the ground under it takes it along: in
@@ -4591,9 +4604,10 @@ In the 3D view:
 | Header buttons | Look at the middle of the map view; show the whole map |
 | The dot on the 2D map | Where the 3D view is (the point it turns about, or the player, ringed), with a wedge the way it looks; it follows the view live, and dragging it moves the 3D view there. With the grid shown, a small faint plus marks the world's origin, x 0, z 0 |
 | In 3D Sculpt, with the tool of the Tools panel | Left uses it where the cursor points, right inverts; middle drag or Alt + drag turns, Shift + middle drag moves |
+| `P`, over the 3D View, 3D Sculpt or the Render Viewport | **Player**: walk from where the pointer is; again, leave, the view staying where the player stands |
 | 3D Sculpt's **Player**, cursor free (Axiom's editor) | Left drag looks around; right uses the tool under the cursor (Alt: inverts); middle picks the block; Ctrl (⌘) + left turns about the point, Ctrl + right moves, Ctrl + middle sizes the brush; the wheel sets the flight speed |
 | 3D Sculpt's **Player**, mouse taken (a click) | The mouse looks around; right uses the tool at the crosshair, left inverts; Esc gives the mouse back |
-| 3D Sculpt's **Player**, keys | W A S D walk, Ctrl or W twice sprints, Space jumps (twice: flies, up), Shift or Q sneaks (flying: down), G turns Ghost on and off (flies through the ground) |
+| **Player**, keys | W A S D walk, Ctrl or W twice sprints, Space jumps (twice: flies, up), Shift or Q sneaks (flying: down), G turns Ghost on and off (flies through the ground) |
 
 ### Moving smoothly
 

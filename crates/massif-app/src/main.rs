@@ -79,6 +79,7 @@ mod panels;
 mod perf;
 mod picker;
 mod player;
+mod player_land;
 mod quit;
 mod real_terrain;
 mod map_size;

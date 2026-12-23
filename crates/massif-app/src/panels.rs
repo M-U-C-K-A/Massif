@@ -117,6 +117,25 @@ fn toggle_chip(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Response
     response
 }
 
+/// Player, in the headers of the 3D views: walking in the view, as in
+/// Minecraft; its picture alone where there is little room.
+pub fn player_chip(ui: &mut Ui, play: &mut bool, narrow: bool) {
+    let tip = crate::view3d::player_tip();
+    let chip = if narrow {
+        crate::widgets::toggle_button(ui, theme::glyph(Icon::PersonStanding).to_string(), *play).on_hover_text(tip)
+    } else {
+        toggle_chip(ui, Icon::PersonStanding, tr!("Player"), *play).on_hover_text(tip)
+    };
+    let on = *play;
+    chip.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tr!("Player")));
+    if chip.clicked() {
+        *play = !*play;
+        crate::sounds::play(crate::sounds::Cue::Toggle);
+        // Space would press it again.
+        chip.surrender_focus();
+    }
+}
+
 // ------------------------------------------------------------------ tools --
 
 pub fn tools_panel(ui: &mut Ui, tools: &mut ToolState) {
@@ -181,11 +200,11 @@ pub fn tools_panel(ui: &mut Ui, tools: &mut ToolState) {
 // --------------------------------------------------------- tool settings --
 
 /// Along the top of the 3D Sculpt editor: the tool in hand — the one chosen
-/// in the Tools panel, as on the map —, the player, the brush — the one
+/// in the Tools panel, as on the map —, the brush — the one
 /// chosen in the Brushes panel, as on the map —, how big, how hard; with
 /// Paint, the terrain it paints; what the buttons do. Whether the brush was
 /// clicked, to show the Brushes panel.
-pub fn sculpt_toolbar(ui: &mut Ui, tools: &mut ToolState, library: &mut BrushLibrary, reg: &Registry) -> bool {
+pub fn sculpt_toolbar(ui: &mut Ui, tools: &mut ToolState, play: bool, library: &mut BrushLibrary, reg: &Registry) -> bool {
     use crate::tools::Use3d;
     let pal = Palette::of(ui);
     let use3d = tools.in_3d_here();
@@ -195,24 +214,6 @@ pub fn sculpt_toolbar(ui: &mut Ui, tools: &mut ToolState, library: &mut BrushLib
         ui.spacing_mut().interact_size.y = 22.0;
         let name = crate::i18n::tr_name(tools.tool.label());
         crate::cards::tool(tool_tag(ui, tools.tool, name, use3d != Use3d::MapOnly || tools.tool == Tool::Road), tools.tool);
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
-        // Walking in the view, as in Minecraft.
-        let player = toggle_chip(ui, Icon::PersonStanding, tr!("Player"), tools.sculpt.player).on_hover_text(
-            "See and walk the map as in Minecraft with Axiom: the game's blocks, light and sky. The cursor free, \
-             the left button looks around, the right one uses the tool (Alt: its inverse), the middle one picks a block, \
-             Ctrl turns about a point or moves the view, the wheel sets the flight speed. A click takes the mouse \
-             as in the game (Esc gives it back): the right button builds, the left one breaks. W A S D walk, \
-             Space jumps (twice: flies), Shift sneaks or goes down, Ctrl sprints, G turns Ghost on and off: \
-             flying through the ground, into caves",
-        );
-        if player.clicked() {
-            tools.sculpt.player = !tools.sculpt.player;
-            crate::sounds::play(crate::sounds::Cue::Toggle);
-            // Space would press it again.
-            player.surrender_focus();
-        }
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -241,7 +242,7 @@ pub fn sculpt_toolbar(ui: &mut Ui, tools: &mut ToolState, library: &mut BrushLib
         let hint = match use3d {
             Use3d::MapOnly if tools.tool == Tool::Road => std::borrow::Cow::Borrowed(tr!("Click: add a point · drag a point or the path: move it, curve it · wheel over a point: its bend · drag elsewhere: turn")),
             Use3d::MapOnly => tr!("{name} works on the map: here the left button turns the view, the right one moves it", name).into(),
-            _ if tools.sculpt.player => std::borrow::Cow::Borrowed(tr!("The keys and buttons: along the bottom of the view")),
+            _ if play => std::borrow::Cow::Borrowed(tr!("The keys and buttons: along the bottom of the view")),
             Use3d::Paint if tools.unpaint == crate::tools::Unpaint::MapTerrain => tr!("Left: paint · right: back to the map's terrain · Shift+drag: move · Alt+drag: turn · ⌘+wheel: size · Alt+wheel: fly to the point").into(),
             Use3d::Paint => tr!("Left: paint · right: what the height calls for · Shift+drag: move · Alt+drag: turn · ⌘+wheel: size · Alt+wheel: fly to the point").into(),
             Use3d::Smooth => tr!("Left: smooth · Shift+drag: move · Alt+drag: turn · ⌘+wheel: size · Alt+wheel: fly to the point").into(),

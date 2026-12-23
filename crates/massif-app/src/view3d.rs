@@ -5713,6 +5713,15 @@ impl Camera {
         ]
     }
 
+    /// Seen from the same place the same way, its point `to` blocks ahead.
+    pub fn ahead(&self, to: f64) -> Camera {
+        let eye = self.eye();
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        let ahead = [-(cp * sy) as f64, -sp as f64, -(cp * cy) as f64];
+        Camera { target: std::array::from_fn(|i| eye[i] + ahead[i] * to), distance: to as f32, ..*self }
+    }
+
     /// The vertical field of view: wider at a player's eyes (the orbit
     /// camera never comes as close to what it looks at).
     pub fn fov(&self) -> f32 {
@@ -6430,6 +6439,11 @@ pub struct Drive {
     pub fov: f32,
     /// Toward the sun, if it is up.
     pub sun: Option<[f32; 3]>,
+    /// The path tracer's image, shown over the view's own, and how much of
+    /// it (1: it alone).
+    pub traced: Option<(egui::TextureId, f32)>,
+    /// A Timeline is shown: I keeps the player's place in it.
+    pub timeline: bool,
 }
 
 /// The fly speed's bounds, blocks a second, and its first value.
@@ -6516,7 +6530,12 @@ pub struct View3d {
     /// Asked from the header: look where the map view is, frame the map.
     goto_map: bool,
     frame_map: bool,
-    /// Walking in the view (3D Sculpt's player mode).
+    /// Player: walking in the view asked for (the button, the key), and
+    /// where in the view to come down, else at its middle.
+    pub play: bool,
+    play_at: Option<egui::Pos2>,
+    /// Its tiles were all built once since its renderer was made.
+    whole: bool,
     walk: Option<Walk>,
     /// The caves under the ground drawn through it.
     pub xray: bool,
@@ -6596,7 +6615,7 @@ pub fn rested(ctx: &egui::Context, shown_at: f64, after: f64) -> bool {
 const STUDIO_SKY: [u8; 3] = [30, 31, 34];
 
 /// The height of the bar along the bottom of the player's view.
-const BAR_HEIGHT: f32 = 36.0;
+pub const BAR_HEIGHT: f32 = 36.0;
 
 /// What the drawn image's side is, while the camera moves, of the view's
 /// pixels: on a high-density screen, and on another.
@@ -6757,6 +6776,9 @@ impl Default for View3d {
             frame: None,
             goto_map: false,
             frame_map: false,
+            play: false,
+            play_at: None,
+            whole: false,
             walk: None,
             xray: false,
             objects: true,
@@ -6859,7 +6881,7 @@ impl View3d {
             self.studio = ctx.data_mut(|d| d.get_persisted::<bool>(studio)).unwrap_or(false);
             self.studio_read = true;
         }
-        let icons = [Icon::Waves, Icon::ScanEye, Icon::TreePine, Icon::Grid3x3, Icon::MapPinHouse, Icon::SunMedium, Icon::Aperture, Icon::Crosshair, Icon::Rotate3d];
+        let icons = [Icon::PersonStanding, Icon::Waves, Icon::ScanEye, Icon::TreePine, Icon::Grid3x3, Icon::MapPinHouse, Icon::SunMedium, Icon::Aperture, Icon::Crosshair, Icon::Rotate3d];
         let mut widths = icons.map(|i| fit::icon(ui, i)).to_vec();
         widths[0] += fit::separator(ui);
         // Sculpt by its name too, when there is room for it.
@@ -6879,40 +6901,41 @@ impl View3d {
             }
             let glyph = icons.get(k).map(|&i| theme::glyph(i).to_string()).unwrap_or_default();
             match k {
-                0 => {
+                0 => crate::panels::player_chip(ui, &mut self.play, !menu),
+                1 => {
                     ui.toggle_value(&mut self.water, glyph).on_hover_text(tr!("Show water"));
                 }
-                1 => {
+                2 => {
                     ui.toggle_value(&mut self.xray, glyph).on_hover_text(tr!("X-ray: the caves under the ground drawn through it, warm near the surface, cold deep down"));
                 }
-                2 => {
+                3 => {
                     ui.toggle_value(self.objects_mut(), glyph).on_hover_text(tr!("Objects: the trees, bushes and rocks of the layers, shown or hidden"));
                 }
-                3 => {
+                4 => {
                     ui.toggle_value(&mut self.density, glyph)
                         .on_hover_text(tr!("Density: the land coloured by how many objects its layers will place, from few (blue) to many (red); the objects step aside meanwhile"));
                 }
-                4 => {
+                5 => {
                     ui.toggle_value(spawn, glyph).on_hover_text(tr!("The spawn point's pin, on the map and in 3D"));
                 }
-                5 => {
+                6 => {
                     if ui.toggle_value(&mut self.shaders, glyph).on_hover_text(tr!("Shaders: the look of a shader pack, with the sun's shadows, shade in the corners and softer colours")).changed() {
                         ctx.data_mut(|d| d.insert_persisted(shaders, self.shaders));
                         self.needs_render = true;
                     }
                 }
-                6 => {
+                7 => {
                     if ui.toggle_value(&mut self.studio, glyph).on_hover_text(tr!("Studio: a plain dark sky, without fog, clouds or shaders, and the land's surface alone, without the map's sides")).changed() {
                         ctx.data_mut(|d| d.insert_persisted(studio, self.studio));
                         self.needs_render = true;
                     }
                 }
-                7 => {
+                8 => {
                     if ui.small_button(glyph).on_hover_text(tr!("Look at the middle of the map view")).clicked() {
                         self.goto_map = true;
                     }
                 }
-                8 => {
+                9 => {
                     if ui.small_button(glyph).on_hover_text(tr!("Show the whole map")).clicked() {
                         self.frame_map = true;
                     }
@@ -7143,6 +7166,7 @@ impl View3d {
     /// it everything again, the blocks' colours and textures included.
     fn drop_renderer(&mut self) {
         self.renderer = None;
+        self.whole = false;
         self.tiles.clear();
         self.near = None;
         self.near_next = None;
@@ -7313,7 +7337,6 @@ impl View3d {
     }
 
     /// Whether the view holds the mouse.
-    #[cfg(test)]
     pub fn captured(&self) -> bool {
         self.walk.as_ref().is_some_and(|w| w.captured)
     }
@@ -7366,8 +7389,24 @@ impl View3d {
         }
     }
 
-    /// Come down into the map where the middle of the view looks, as a
-    /// player: on the ground there, before a wall, under a roof.
+    /// Whether someone walks in the view.
+    pub fn walking(&self) -> bool {
+        self.walk.is_some()
+    }
+
+    /// Whether its own image shows the map (every tile of a first build in).
+    pub fn shown_whole(&self) -> bool {
+        self.whole
+    }
+
+    /// The player gone, without a move of the camera, the mouse given back.
+    pub fn leave_player(&mut self, ctx: &egui::Context) {
+        self.play = false;
+        if self.walk.take().is_some_and(|w| w.captured) {
+            hold_mouse(ctx, false);
+        }
+    }
+
     /// Walking as a ghost, through the ground, for tests.
     #[cfg(test)]
     pub fn ghost_for_tests(&mut self) {
@@ -7376,21 +7415,19 @@ impl View3d {
         }
     }
 
-    fn start_walking(&mut self, doc: &Document, rect: Rect) {
-        let (o, d) = self.ray(rect, rect.center());
+    /// Come down into the map where the view looks at `at`, as a player: on
+    /// the ground there, on a roof, before a wall. `take`: the view takes
+    /// the mouse at once (3D Sculpt waits for a click: its cursor works).
+    fn start_walking(&mut self, ctx: &egui::Context, doc: &Document, rect: Rect, at: egui::Pos2, take: bool) {
+        let (o, d) = self.ray(rect, at);
         let dim = doc.dimension();
-        let mut blocks = crate::player::MapBlocks::new(dim);
-        let feet = match massif_core::voxel::raycast_out(dim, o, d, 100_000.0) {
-            Some(hit) => {
-                let (n, p) = (hit.normal, hit.point);
-                let y = if n.1 < 0 { p[1] - crate::player::HEIGHT - 0.05 } else { p[1] + 0.02 };
-                Some([p[0] + n.0 as f64 * 0.35, y, p[2] + n.2 as f64 * 0.35])
-            }
-            None => {
-                let (x, z) = (self.camera.target[0], self.camera.target[2]);
-                blocks.top(x.floor() as i32, z.floor() as i32).map(|y| [x, y as f64, z])
-            }
-        };
+        let feet = crate::player_land::landing(dim, o, d).or_else(|| {
+            let (x, z) = (self.camera.target[0], self.camera.target[2]);
+            crate::player::MapBlocks::new(dim).top(x.floor() as i32, z.floor() as i32).map(|y| [x, y as f64, z])
+        });
+        if take {
+            hold_mouse(ctx, true);
+        }
         let mut player = crate::player::Player::new(feet.unwrap_or(self.camera.target));
         // Over nothing, flying.
         player.flying = feet.is_none();
@@ -7398,9 +7435,9 @@ impl View3d {
         self.camera.pitch = 0.15;
         self.walk = Some(Walk {
             player,
-            captured: false,
-            swallow: false,
-            anchor: None,
+            captured: take,
+            swallow: take,
+            anchor: take.then_some(at),
             pinned: None,
             raw: None,
             raw_delta: egui::Vec2::ZERO,
@@ -7418,12 +7455,10 @@ impl View3d {
             hold_mouse(ctx, false);
         }
         let eye = walk.player.eye();
-        let (sy, cy) = self.camera.yaw.sin_cos();
-        let (sp, cp) = self.camera.pitch.sin_cos();
-        let ahead = [-(cp * sy) as f64, -sp as f64, -(cp * cy) as f64];
+        let ahead = self.camera.ahead(1.0).target;
+        let ahead: [f64; 3] = std::array::from_fn(|i| ahead[i] - self.camera.eye()[i]);
         let to = massif_core::voxel::raycast_out(doc.dimension(), eye, ahead, 256.0).map_or(32.0, |h| h.distance).clamp(8.0, 256.0);
-        self.camera.distance = to as f32;
-        self.camera.target = [eye[0] + ahead[0] * to, eye[1] + ahead[1] * to, eye[2] + ahead[2] * to];
+        self.camera = self.camera.ahead(to);
     }
 
     /// A frame of walking: the mouse taken and given back, looking around,
@@ -7433,10 +7468,17 @@ impl View3d {
     /// Ctrl moves it, the middle one with Ctrl sizes the brush, the wheel
     /// sets the speed of flight; a click lends the view the mouse, as in
     /// the game.
-    fn walk_ui(&mut self, ui: &Ui, response: &egui::Response, doc: &Document, tools: &mut ToolState, rect: Rect) {
+    ///
+    /// Outside 3D Sculpt (`sculpt`), the buttons shape nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_ui(&mut self, ui: &Ui, response: &egui::Response, doc: &Document, tools: &mut ToolState, rect: Rect, sculpt: bool) {
         profiling::scope!("3D view: walking");
-        let Some(walk) = &mut self.walk else { return };
+        let (lens, objects) = (self.lens(), self.objects_on());
         let ctx = ui.ctx().clone();
+        let Some(walk) = &mut self.walk else { return };
+        if objects && !walk.player.ghost {
+            self.trunks.follow(doc, walk.player.eye(), &ctx);
+        }
         walk.pass = ctx.cumulative_pass_nr();
         // Read before the input is locked: `peek` locks the context itself,
         // and a lock taken inside another freezes the app as soon as a
@@ -7476,7 +7518,7 @@ impl View3d {
             && ctrl
             && let Some(p) = pressed_at(PointerButton::Primary).or_else(|| pressed_at(PointerButton::Secondary))
         {
-            let (o, d) = camera_ray(&camera, camera.fov(), rect, p);
+            let (o, d) = camera_ray(&camera, lens, rect, p);
             walk.pivot = Some(match cast(doc.dimension(), o, d, 4096.0) {
                 Some(hit) => hit.point,
                 None => [o[0] + d[0] * 32.0, o[1] + d[1] * 32.0, o[2] + d[2] * 32.0],
@@ -7519,12 +7561,12 @@ impl View3d {
             let d = response.drag_delta();
             let eye = walk.player.eye();
             let far = walk.pivot.map_or(32.0, |p| ((p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2)).sqrt()).max(4.0);
-            let k = far * 2.0 * (camera.fov() as f64 * 0.5).tan() / rect.height().max(1.0) as f64;
+            let k = far * 2.0 * (lens as f64 * 0.5).tan() / rect.height().max(1.0) as f64;
             let [_, s, u] = basis(self.camera.yaw, self.camera.pitch);
             let to = std::array::from_fn(|i| eye[i] - s[i] * d.x as f64 * k + u[i] * d.y as f64 * k);
             put_eyes(walk, to);
         }
-        if free && ctrl && response.dragged_by(PointerButton::Middle) {
+        if sculpt && free && ctrl && response.dragged_by(PointerButton::Middle) {
             // The brush's size, sideways (as wide as the tool goes in 3D).
             use crate::tools::Use3d;
             // (Raise / Lower, wider, raises open land as on the map.)
@@ -7545,11 +7587,11 @@ impl View3d {
             walk.captured = false;
             hold_mouse(&ctx, false);
         }
-        if free && !ctrl && response.clicked_by(PointerButton::Middle) {
+        if sculpt && free && !ctrl && response.clicked_by(PointerButton::Middle) {
             // Pick block: the terrain under the cursor becomes the one
             // painted.
             if let Some(p) = response.interact_pointer_pos() {
-                let (o, d) = camera_ray(&camera, camera.fov(), rect, p);
+                let (o, d) = camera_ray(&camera, lens, rect, p);
                 if let Some(hit) = cast(doc.dimension(), o, d, 4096.0)
                     && let Some(probe) = crate::tools::probe(doc, hit.block.0, hit.block.2)
                 {
@@ -7633,8 +7675,11 @@ impl View3d {
         if walk.frame != frame {
             walk.frame = frame;
             walk.player.fly_speed = tools.sculpt.fly_speed as f64;
-            let mut blocks = crate::player::MapBlocks::new(doc.dimension());
-            walk.player.step(&mut blocks, keys, self.camera.yaw, dt);
+            let mut land = crate::player_land::PlayerLand::new(doc.dimension(), objects.then_some(&self.trunks));
+            if !walk.player.ghost {
+                walk.player.feet = land.beside_trunk(walk.player.feet);
+            }
+            walk.player.step(&mut land, keys, self.camera.yaw, dt);
         }
         // The camera at the eyes, looking just ahead.
         let eye = walk.player.eye();
@@ -7650,7 +7695,8 @@ impl View3d {
     /// Over the player's view: the game's crosshair while the view holds
     /// the mouse, and along the bottom, as in Axiom's editor, what the
     /// buttons and keys do, how the player moves and the speed of flight.
-    fn player_bar(&mut self, ui: &mut Ui, rect: Rect, tools: &mut ToolState, back: Option<&str>, inside: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn player_bar(&mut self, ui: &mut Ui, rect: Rect, tools: &mut ToolState, back: Option<&str>, inside: bool, sculpt: bool) {
         use crate::player::Motion;
         use crate::tools::Use3d;
         let Some(walk) = &mut self.walk else { return };
@@ -7683,9 +7729,13 @@ impl View3d {
             Use3d::Click => (Some(name), None),
             Use3d::Brush => (Some(name), Some(tr!("Inverse"))),
         };
+        // Only 3D Sculpt works with its tool; elsewhere one walks.
+        let (tool, inverse) = if sculpt { (tool, inverse) } else { (None, None) };
+        let keep = self.drive.is_some_and(|d| d.timeline);
+        let leave_key = crate::keymap::get().label(crate::keymap::Action::Player);
         let ghost_key = crate::keymap::get().label(crate::keymap::Action::Ghost);
         let ghost_hint = (walk.player.ghost, ghost_key.as_deref());
-        let map_only = tool.is_none().then(|| tr!("{name}: on the map only", name));
+        let map_only = (sculpt && tool.is_none()).then(|| tr!("{name}: on the map only", name));
         let mut hints: Vec<(&str, &str)> = Vec::new();
         if walk.captured {
             if let Some(tool) = tool {
@@ -7699,6 +7749,20 @@ impl View3d {
                 hints.push((key, if on { tr!("Leave Ghost") } else { tr!("Ghost: through the ground") }));
             }
             hints.push(("Esc", tr!("Free the mouse")));
+            if keep {
+                hints.push(("I", tr!("Keyframe here")));
+            }
+            if let Some(key) = &leave_key {
+                hints.push((key, tr!("Leave Player")));
+            }
+        } else if !sculpt {
+            hints.extend([(tr!("Click"), tr!("Take the mouse")), ("LMB", tr!("Look around")), ("W A S D", tr!("Move")), ("Ctrl+LMB", tr!("Orbit")), ("Ctrl+RMB", tr!("Pan"))]);
+            if keep {
+                hints.push(("I", tr!("Keyframe here")));
+            }
+            if let Some(key) = &leave_key {
+                hints.push((key, tr!("Leave Player")));
+            }
         } else {
             hints.push(("LMB", tr!("Look around")));
             match (tool, &map_only) {
@@ -7737,7 +7801,7 @@ impl View3d {
         let font = FontId::proportional(11.0);
         let width = |text: &str, size: f32| painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), pal.text).size().x;
         let group_w: f32 = labels.iter().map(|l| width(l, 12.5) + 26.0).sum::<f32>() + 6.0;
-        let right_w = 16.0 + 150.0 + 8.0 + group_w + state.map_or(0.0, |s| 8.0 + width(s, 11.0));
+        let right_w = 18.0 + 150.0 + 8.0 + group_w + state.map_or(0.0, |s| 8.0 + width(s, 11.0));
         let mut x = bar.left() + 10.0;
         let limit = bar.right() - right_w - 8.0;
         for (key, what) in hints {
@@ -7755,6 +7819,9 @@ impl View3d {
         }
         let right = Rect::from_min_max(pos2(bar.right() - right_w, bar.top() + 1.0), bar.right_bottom());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(right.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        // (Its gaps are those counted in `right_w`: with egui's own between
+        // them too, the three motions had no room and stood on one another.)
+        child.spacing_mut().item_spacing.x = 0.0;
         let mut percent = (tools.sculpt.fly_speed * 100.0).round();
         let (lo, hi) = crate::tools::SculptSettings::FLY_SPEEDS;
         let field = child.add(crate::widgets::Field::new(&mut percent, (lo * 100.0).round()..=(hi * 100.0).round()).text(tr!("Flight speed")).suffix("%").width(150.0));
@@ -8004,6 +8071,7 @@ impl View3d {
         }
         let away = self.builder.as_ref().map_or(0, |b| b.given.len().saturating_sub(b.delivered));
         self.pending = todo.len() - done + away;
+        self.whole |= self.pending == 0 && !self.tiles.is_empty();
         // At once for the work left here, or what the builder brought that
         // did not fit in this frame; the builder wakes the frames itself as
         // it brings more.
@@ -8298,12 +8366,7 @@ impl View3d {
         if self.generation != Some(doc.generation) {
             self.generation = Some(doc.generation);
             self.sculpt = None;
-            if let Some(walk) = self.walk.take() {
-                if walk.captured {
-                    hold_mouse(ui.ctx(), false);
-                }
-                tools.sculpt.player = false;
-            }
+            self.leave_player(ui.ctx());
             // Where it was left in the project, else all of the map (the
             // Render's view keeps the camera it is given).
             if drive.is_none() {
@@ -8313,6 +8376,7 @@ impl View3d {
                 };
             }
             self.tiles.clear();
+            self.whole = false;
             self.grid = None;
             self.pairs = Pairs::default();
             renderer.clear();
@@ -8320,12 +8384,7 @@ impl View3d {
         }
         if std::mem::take(&mut self.frame_map) {
             // The whole map is seen from above: no more walking.
-            if let Some(walk) = self.walk.take() {
-                if walk.captured {
-                    hold_mouse(ui.ctx(), false);
-                }
-                tools.sculpt.player = false;
-            }
+            self.leave_player(ui.ctx());
             self.look_goal = Some(Camera {
                 yaw: self.camera.yaw,
                 ..framing(doc)
@@ -8363,20 +8422,30 @@ impl View3d {
         // ---- walking ---------------------------------------------------------
         drop(section);
         let section = profiling::tracing::span!(profiling::tracing::Level::INFO, "3D view: walking and camera").entered();
-        // 3D Sculpt's player mode: a click lends the view the mouse (Esc
-        // takes it back), which looks around; the keys walk, jump, fly; the
-        // buttons sculpt at the crosshair.
-        let walking = sculpt && tools.sculpt.player;
+        // Player, in every 3D view: the view holds the mouse (Esc gives it
+        // back, a click lends it again), which looks around; the keys walk,
+        // jump, fly; in 3D Sculpt the buttons sculpt at the crosshair. Its
+        // key comes down where the pointer is, its button where the middle
+        // of the view looks.
+        let hovered = response.hover_pos();
+        if input && (hovered.is_some() || self.captured()) && !ui.ctx().egui_wants_keyboard_input() && crate::keymap::take(ui.ctx(), crate::keymap::Action::Player).is_some() {
+            self.play = !self.play;
+            self.play_at = hovered;
+            crate::sounds::play(crate::sounds::Cue::Toggle);
+            ui.ctx().request_repaint();
+        }
+        let walking = self.play && input;
         if walking != self.walk.is_some() {
             if walking {
-                self.start_walking(doc, rect);
+                let at = self.play_at.take().unwrap_or(rect.center());
+                self.start_walking(ui.ctx(), doc, rect, at, !sculpt);
             } else {
                 self.stop_walking(ui.ctx(), doc);
                 // (From the ghost's place in the ground, gently out.)
                 self.nav.rest_at(self.camera);
             }
         }
-        self.walk_ui(ui, &response, doc, tools, rect);
+        self.walk_ui(ui, &response, doc, tools, rect, sculpt);
         let captured = self.walk.as_ref().is_some_and(|w| w.captured);
 
         // ---- camera control ------------------------------------------------
@@ -8764,17 +8833,18 @@ impl View3d {
             // through, as in the game's spectator mode, up to the air
             // beyond (the tracer starts there; the meshes show only the
             // faces turned to the eyes, those of the caves beyond).
-            (blocks.fluid(x, (eye[1] + 0.12).floor() as i32, z), sculpt && blocks.solid(x, eye[1].floor() as i32, z))
+            (blocks.fluid(x, (eye[1] + 0.12).floor() as i32, z), (sculpt || walking) && blocks.solid(x, eye[1].floor() as i32, z))
         };
         // The player's view looks like the game: its blocks, light, sky and
         // clouds, the brush marking the blocks it takes as Axiom does.
-        let game = walking && !self.studio && matches!(self.mode, MapMode::Terrain | MapMode::TrueColour);
+        // (The Render's Preview keeps the sun and the haze of its own.)
+        let game = walking && drive.is_none() && !self.studio && matches!(self.mode, MapMode::Terrain | MapMode::TrueColour);
         let under_water = under && self.water;
         let sky = if self.studio && !under_water {
             Sky::flat(STUDIO_SKY)
         } else if under_water {
             Sky::under_water(if doc.world.meta.lava { [150, 52, 12] } else { [22, 64, 112] })
-        } else if game {
+        } else if game || (walking && !self.studio && drive.is_some_and(|d| d.sun.is_some())) {
             Sky::GAME
         } else {
             Sky::of(&pal)
@@ -8935,6 +9005,10 @@ impl View3d {
         if let Some(id) = self.texture.filter(|_| draw) {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(region[0] as f32 / px[0].max(1) as f32, region[1] as f32 / px[1].max(1) as f32));
             painter.image(id, rect, uv, Color32::WHITE);
+        }
+        // Rendered: the path tracer's image, under the controls.
+        if let Some((id, shown)) = drive.and_then(|d| d.traced) {
+            painter.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(shown));
         }
         if inside {
             vignette(&painter, rect);
@@ -9123,7 +9197,8 @@ impl View3d {
         let pill = (self.walk.is_none() && input).then(|| self.fly_controls(ui, rect, doc));
         // The camera kept with the project (not a change to save by itself).
         if drive.is_none() {
-            let c = self.camera;
+            // (Walking, as it is given back on leaving.)
+            let c = if self.walk.is_some() { self.camera.ahead(32.0) } else { self.camera };
             let saved = massif_core::world::SavedCamera { target: c.target, yaw: c.yaw, pitch: c.pitch, distance: c.distance as f64, lens: None };
             if doc.world.meta.cameras.get("3d") != Some(&saved) {
                 doc.world.meta.cameras.insert("3d".to_owned(), saved);
@@ -9150,7 +9225,7 @@ impl View3d {
             }
         }
         let back = crate::tools::unpaint_to(doc, tools).map(|t| crate::i18n::tr_name(&doc.world.registry.terrain(t).name).to_owned());
-        self.player_bar(ui, rect, tools, back.as_deref(), inside);
+        self.player_bar(ui, rect, tools, back.as_deref(), inside, sculpt);
         if captured {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         } else if response.hovered() {
@@ -9173,6 +9248,12 @@ impl View3d {
     /// (Spectator off), without the way there being swept.
     pub fn place(&mut self, camera: Camera) {
         self.camera = camera;
+        // The player goes there, flying, and looks the same way.
+        if let Some(walk) = &mut self.walk {
+            let (eye, motion) = (camera.eye(), walk.player.motion());
+            walk.player = crate::player::Player::new([eye[0], eye[1] - crate::player::EYE, eye[2]]);
+            walk.player.set_motion(if motion == crate::player::Motion::Ghost { motion } else { crate::player::Motion::Flying });
+        }
         // No glide, turn or drift of before carries it off from there.
         self.look_goal = None;
         self.nav.stop();
@@ -9184,7 +9265,7 @@ impl View3d {
     /// (through solid blocks or not) and the speed of flight.
     fn fly_controls(&mut self, ui: &mut Ui, rect: Rect, doc: &Document) -> Rect {
         let pal = Palette::of(ui);
-        let size = vec2(262.0, 30.0);
+        let size = vec2(290.0, 30.0);
         let at = Rect::from_min_size(rect.right_bottom() - size - vec2(10.0, 10.0), size);
         ui.painter().rect(at, crate::theme::PILL, pal.panel, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(at.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -9201,12 +9282,31 @@ impl View3d {
         if recentre.clicked() {
             self.look_goal = Some(framing(doc));
         }
+        if player_button(&mut inner, false).clicked() {
+            self.play = true;
+        }
         let ghost = crate::widgets::toggle_button(&mut inner, crate::theme::glyph(crate::theme::Icon::Ghost).to_string(), self.through_blocks).on_hover_text(tr!("Spectator: fly through solid blocks"));
         if ghost.clicked() {
             self.through_blocks = !self.through_blocks;
         }
         inner.add(crate::widgets::Field::new(&mut self.fly_speed, FLY_SLOWEST..=FLY_FASTEST).logarithmic(true).suffix(tr!(" b/s")).max_decimals(0)).on_hover_text(tr!("Speed of flight with the keys, faster high over the land (the wheel while flying; Shift faster, Alt slower)"));
         at
+    }
+}
+
+/// The Player's button of the views' corner: its picture alone.
+fn player_button(ui: &mut Ui, on: bool) -> egui::Response {
+    let r = crate::widgets::toggle_button(ui, crate::theme::glyph(crate::theme::Icon::PersonStanding).to_string(), on).on_hover_text(player_tip());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tr!("Walk here as a player")));
+    r
+}
+
+/// What the Player's buttons say, with its key.
+pub fn player_tip() -> String {
+    let what = tr!("Player: walk the map at a player's height, as in Minecraft. W A S D walk, Space jumps (twice: flies), Shift sneaks, Ctrl sprints; Esc gives the mouse back");
+    match crate::keymap::get().label(crate::keymap::Action::Player) {
+        Some(key) => tr!("{what}. {key}, over a view: come down where the pointer is", what, key),
+        None => what.to_owned(),
     }
 }
 

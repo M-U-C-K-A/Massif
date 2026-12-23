@@ -7330,7 +7330,7 @@ impl MassifApp {
                 }
                 let called = egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(8, 6))
-                    .show(&mut cui, |ui| panels::sculpt_toolbar(ui, &mut self.tools, &mut self.brushes, &self.doc.world.registry));
+                    .show(&mut cui, |ui| panels::sculpt_toolbar(ui, &mut self.tools, self.sculpt3d.play, &mut self.brushes, &self.doc.world.registry));
                 if called.inner {
                     self.call_brushes(cui.ctx());
                 }
@@ -9960,8 +9960,11 @@ impl MassifApp {
         let now = ctx.input(|i| i.time);
         self.apply_memory_limit(&ctx, now);
         crate::graphics::set_loading(crate::graphics::Loading { whole: self.settings.load_whole, distance: self.settings.view_distance });
-        // Walking in 3D Sculpt held the mouse, and its view is gone.
+        // Walking in a view held the mouse, and the view is gone.
         self.sculpt3d.release_if_hidden(&ctx);
+        self.view3d.release_if_hidden(&ctx);
+        self.extra3d.iter_mut().for_each(|v| v.release_if_hidden(&ctx));
+        self.render_side.release_if_hidden(&ctx);
         // A 3D view the workspace no longer shows builds nothing, and gives
         // its memory back after a while.
         self.view3d.rest_if_hidden(&ctx);
@@ -10333,6 +10336,9 @@ impl eframe::App for MassifApp {
         // The player's view holding the mouse keeps the pointer at its
         // crosshair.
         self.sculpt3d.pin_pointer(raw_input);
+        self.view3d.pin_pointer(raw_input);
+        self.extra3d.iter_mut().for_each(|v| v.pin_pointer(raw_input));
+        self.render_side.pin_pointer(raw_input);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -11544,6 +11550,9 @@ mod populate_village_tests;
 #[cfg(test)]
 #[path = "view3d_structure_shots.rs"]
 mod view3d_structure_shots;
+#[cfg(test)]
+#[path = "player_tests.rs"]
+mod player_tests;
 
 #[cfg(test)]
 #[path = "structure_hand_tests.rs"]
@@ -15982,7 +15991,7 @@ mod tests {
             image::save_buffer(dir.join(format!("{name}.png")), &rgba, w, hgt, image::ColorType::Rgba8).unwrap();
         };
         shot(&mut h, "walk-river-orbit");
-        h.state_mut().tools.sculpt.player = true;
+        h.state_mut().sculpt3d.play = true;
         h.run_steps(20);
         let areas: Vec<(AreaId, Rect)> = h.ctx.data(|d| d.get_temp(Id::unique("massif areas"))).unwrap();
         let view = areas.into_iter().find(|(id, _)| h.state().layout.current().root.editor_of(*id) == Some(EditorKind::Sculpt3d)).map(|(_, r)| r).unwrap();
@@ -16086,7 +16095,7 @@ mod tests {
         h.run_steps(5);
         let yaw = (-(toward.0 as f32)).atan2(-(toward.1 as f32));
         h.state_mut().sculpt3d.camera = crate::view3d::Camera { target: [x as f64 + 0.5, top as f64, z as f64 + 0.5], yaw, pitch: 0.35, distance: 20.0 };
-        h.state_mut().tools.sculpt.player = true;
+        h.state_mut().sculpt3d.play = true;
         h.run_steps(3);
         let wait = |h: &mut egui_kittest::Harness<'_, MassifApp>| {
             let mut frames = 0;
@@ -18584,7 +18593,7 @@ mod tests {
         };
         let areas: Vec<(AreaId, Rect)> = h.ctx.data(|d| d.get_temp(Id::unique("massif areas"))).unwrap_or_default();
         if let Some(view) = areas.into_iter().find(|(id, _)| h.state().layout.current().root.editor_of(*id) == Some(EditorKind::Sculpt3d)).map(|(_, r)| r) {
-            h.state_mut().tools.sculpt.player = true;
+            h.state_mut().sculpt3d.play = true;
             h.event(egui::Event::PointerMoved(view.center()));
             h.run_steps(5);
             if let Some(player) = h.state_mut().sculpt3d.player_mut() {
@@ -20365,7 +20374,7 @@ mod tests {
         h.run_steps(20);
         let areas: Vec<(AreaId, Rect)> = h.ctx.data(|d| d.get_temp(Id::unique("massif areas"))).unwrap();
         let view = areas.into_iter().find(|(id, _)| h.state().layout.current().root.editor_of(*id) == Some(EditorKind::Sculpt3d)).map(|(_, r)| r).unwrap();
-        h.state_mut().tools.sculpt.player = true;
+        h.state_mut().sculpt3d.play = true;
         let at = view.center() + vec2(0.0, 60.0);
         h.event(egui::Event::PointerMoved(at));
         h.run_steps(20);
@@ -20734,7 +20743,7 @@ mod tests {
             .find(|(id, _)| h.state().layout.current().root.editor_of(*id) == Some(EditorKind::Sculpt3d))
             .map(|(_, r)| r)
             .expect("the 3D Sculpt workspace shows its editor");
-        h.state_mut().tools.sculpt.player = true;
+        h.state_mut().sculpt3d.play = true;
         h.event(egui::Event::PointerMoved(view.center() + vec2(0.0, 60.0)));
         h.run_steps(20);
         let p = h.state().sculpt3d.player().expect("walking");
@@ -20820,7 +20829,7 @@ mod tests {
         h.run_steps(5);
         // Player off, the orbit camera returns, from the eyes.
         let eye = h.state().sculpt3d.camera.eye();
-        h.state_mut().tools.sculpt.player = false;
+        h.state_mut().sculpt3d.play = false;
         h.run_steps(2);
         assert!(h.state().sculpt3d.player().is_none());
         let camera = h.state().sculpt3d.camera;
@@ -21295,7 +21304,7 @@ mod tests {
         h.run_steps(20);
         let areas: Vec<(AreaId, Rect)> = h.ctx.data(|d| d.get_temp(Id::unique("massif areas"))).unwrap();
         let view = areas.into_iter().find(|(id, _)| h.state().layout.current().root.editor_of(*id) == Some(EditorKind::Sculpt3d)).map(|(_, r)| r).unwrap();
-        h.state_mut().tools.sculpt.player = true;
+        h.state_mut().sculpt3d.play = true;
         h.event(egui::Event::PointerMoved(view.center()));
         h.run_steps(5);
         // Flying a little off the hill's top, looking at it.
@@ -21371,7 +21380,7 @@ mod tests {
         h.run_steps(20);
         let areas: Vec<(AreaId, Rect)> = h.ctx.data(|d| d.get_temp(Id::unique("massif areas"))).unwrap();
         let view = areas.into_iter().find(|(id, _)| h.state().layout.current().root.editor_of(*id) == Some(EditorKind::Sculpt3d)).map(|(_, r)| r).unwrap();
-        h.state_mut().tools.sculpt.player = true;
+        h.state_mut().sculpt3d.play = true;
         h.event(egui::Event::PointerMoved(view.center()));
         h.run_steps(5);
         // Ghost, from the control at the bottom right.
@@ -23164,7 +23173,7 @@ mod tests {
             app.layout.active = 4; // 3D Sculpt
             let y = crate::tools::probe(&app.doc, first[0] as i32, first[1] as i32).map_or(80.0, |p| p.height);
             app.sculpt3d.camera = crate::view3d::Camera { target: [first[0] as f64 + 0.5, y as f64, first[1] as f64 + 0.5], yaw: first[2], pitch: first[3], distance: 20.0 };
-            app.tools.sculpt.player = true;
+            app.sculpt3d.play = true;
         }
         h.run_steps(5);
         let wait = |h: &mut egui_kittest::Harness<'_, MassifApp>| {
@@ -23228,7 +23237,7 @@ mod tests {
         }
         h.state_mut().dialog = None;
         h.state_mut().layout.active = 4; // 3D Sculpt
-        h.state_mut().tools.sculpt.player = false;
+        h.state_mut().sculpt3d.play = false;
         h.run_steps(5);
         let wait = |h: &mut egui_kittest::Harness<'_, MassifApp>| {
             let mut quiet = 0;
@@ -24199,7 +24208,7 @@ mod tests {
         // across it to the temples south of it (the camera set before the
         // player's view starts from it).
         h.state_mut().sculpt3d.camera = crate::view3d::Camera { target: [centre.0 as f64 - 9.5, plaza_y as f64 + 1.0, centre.1 as f64 - 25.5], yaw: (-21.0f32).atan2(-90.0), pitch: 0.12, distance: 20.0 };
-        h.state_mut().tools.sculpt.player = true;
+        h.state_mut().sculpt3d.play = true;
         h.run_steps(3);
         let mut frames = 0;
         while frames < 20 || h.state().sculpt3d.pending() > 0 {
@@ -24213,7 +24222,7 @@ mod tests {
             let (w, hgt, rgba) = h.state().sculpt3d.read_back().expect("the 3D view rendered");
             image::save_buffer(dir.join("conquest-player.png"), &rgba, w, hgt, image::ColorType::Rgba8).unwrap();
         }
-        h.state_mut().tools.sculpt.player = false;
+        h.state_mut().sculpt3d.play = false;
 
         // The export: for 1.20.1, into the instance's saves, no warning.
         h.state_mut().layout.active = 0;
