@@ -79,6 +79,16 @@ pub struct ExportOptions {
     /// Only export these region files, by their coordinates (`r.x.z.mca`),
     /// for testing whole regions.
     pub regions: Option<std::collections::BTreeSet<(i32, i32)>>,
+    /// Only export these tiles: what changed of a map, sent again to the
+    /// game it is linked with. Each is written as an export of the whole
+    /// map writes it, the objects of its neighbours included, when the
+    /// water is not settled.
+    pub tiles: Option<std::collections::BTreeSet<TilePos>>,
+    /// Settle the water so that the game leaves it as it is (see
+    /// [`massif_core::water::steady_of`]): off, it is written as the map
+    /// holds it, and a part of the map is written without reading the
+    /// tiles around it.
+    pub settle_water: bool,
     /// The version of Minecraft the world is written for.
     pub target: Target,
     /// The blocks of the mods read, by id, with the names of their
@@ -114,6 +124,8 @@ impl Default for ExportOptions {
             area: None,
             selection_only: false,
             regions: None,
+            tiles: None,
+            settle_water: true,
             target: Target::default(),
             mod_blocks: Default::default(),
             families: Default::default(),
@@ -149,6 +161,8 @@ pub struct ExportStats {
     pub chunks: usize,
     pub bytes: u64,
     pub elapsed: Duration,
+    /// The tiles written, by row.
+    pub tiles: Vec<TilePos>,
 }
 
 fn dir_is_empty(dir: &Path) -> io::Result<bool> {
@@ -198,7 +212,8 @@ pub(crate) fn tiles_by_region(dim: &Dimension, options: &ExportOptions) -> HashM
     let in_area = |p: TilePos| options.area.is_none_or(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.z >= lo.z && p.z <= hi.z);
     let selected = options.selection_only.then_some(dim.selection.as_deref()).flatten();
     let in_selection = |p: TilePos| selected.is_none_or(|s| s.tile(p).is_some());
-    for pos in dim.ground().positions().filter(|p| in_area(*p) && in_selection(*p)) {
+    let in_tiles = |p: TilePos| options.tiles.as_ref().is_none_or(|t| t.contains(&p));
+    for pos in dim.ground().positions().filter(|p| in_area(*p) && in_selection(*p) && in_tiles(*p)) {
         let key = (
             pos.x.div_euclid(TILES_PER_REGION),
             pos.z.div_euclid(TILES_PER_REGION),
@@ -252,9 +267,9 @@ pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, pr
     // or, for a part of it, of the tiles it writes and those around them
     // that their water depends on (a test of a few tiles of a huge map
     // starts at once, and writes them as the whole map's export would).
-    let steady = !world.meta.lava && std::env::var_os("MASSIF_NO_STEADY").is_none();
+    let steady = options.settle_water && !world.meta.lava && std::env::var_os("MASSIF_NO_STEADY").is_none();
     let selected = options.selection_only && dim.selection.is_some();
-    let part = options.area.is_some() || options.regions.is_some() || selected || sample.is_some();
+    let part = options.area.is_some() || options.regions.is_some() || selected || options.tiles.is_some() || sample.is_some();
     let around: Vec<TilePos> = if !steady {
         Vec::new()
     } else if sample.is_some() {
@@ -283,6 +298,8 @@ pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, pr
     let bytes = AtomicU64::new(0);
     let level = options.compression.clamp(1, 9);
 
+    let mut written: Vec<TilePos> = regions.values().flatten().copied().collect();
+    written.sort_unstable_by_key(|p| (p.z, p.x));
     let regions: Vec<((i32, i32), Vec<TilePos>)> = regions.into_iter().collect();
     let settled = if steady {
         let planner = if part { massif_core::water::Planner::within(dim, &around) } else { massif_core::water::Planner::new(dim) };
@@ -457,6 +474,7 @@ pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, pr
         chunks: chunks.load(Ordering::Relaxed),
         bytes: bytes.load(Ordering::Relaxed),
         elapsed: started.elapsed(),
+        tiles: written,
     })
 }
 

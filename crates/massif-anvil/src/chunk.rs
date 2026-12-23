@@ -60,6 +60,15 @@ const SKIP: u16 = u16::MAX;
 const EDGE_COLUMNS: [(usize, usize); 16] =
     [(12, 0), (8, 0), (4, 0), (0, 0), (0, 4), (0, 8), (0, 12), (0, 15), (4, 15), (8, 15), (12, 15), (15, 15), (15, 12), (15, 8), (15, 4), (15, 0)];
 
+/// How far, in blocks, the objects a map places reach from where they
+/// stand: what a change of a tile changes around it. At least 1 with
+/// objects: 0 means none, and an object one block wide reaches no further
+/// than its anchor.
+pub fn object_reach(reg: &Registry) -> i32 {
+    let placed = reg.object_layers.iter().any(|l| !l.removed && !l.objects.is_empty());
+    if placed { massif_core::objects::max_reach(reg).max(1) } else { 0 }
+}
+
 /// Everything that stays constant while a dimension is exported.
 pub struct ExportContext<'a> {
     reg: &'a Registry,
@@ -844,9 +853,7 @@ impl<'a> ExportContext<'a> {
         });
         let mut hosts: Vec<u8> = massif_core::ores::hosts(reg).into_iter().map(|h| h.map_or(0, |h| 1 + (h == massif_core::ores::Host::Deepslate) as u8)).collect();
         hosts.resize(states.len(), 0);
-        // At least 1 with objects: 0 means none, and an object one block wide
-        // reaches no further than its anchor.
-        let reach = if used.is_empty() { 0 } else { massif_core::objects::max_reach(reg).max(1) };
+        let reach = object_reach(reg);
         let soil = reg.blocks.iter().map(|b| is_soil(b.name())).collect();
         let biomes: Vec<String> = reg
             .biomes
