@@ -184,7 +184,7 @@ def whole():
             print("\n".join(l[:200] for l in lines if command[0] != "ps" or "assif" in l or "hdiu" in l or "diskimage" in l))
 
 
-def until(what, done, seconds=240):
+def until(what, done, seconds=480):
     end = time.time() + seconds
     while time.time() < end:
         if done():
