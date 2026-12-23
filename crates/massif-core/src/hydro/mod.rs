@@ -24,6 +24,7 @@ pub mod lay;
 pub mod network;
 pub mod shape;
 pub mod tool;
+pub mod whole;
 #[cfg(test)]
 mod tests;
 

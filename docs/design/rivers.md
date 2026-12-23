@@ -52,3 +52,7 @@ made before keep the engines they were made with (`river.rs`,
   away, its settings live, its blocks shown on the map and in the 3D view.
   Made, it stays an object of the map (points, settings, and the ground it
   replaced), so that it can be taken up again, changed or removed.
+- **Whole map.** Edit ▸ Whole map ▸ Rivers (`whole.rs`) reads the map at up to
+  eight million samples to find its rivers, then lays them tile by tile, each
+  on the land as it was before. Scripts and the command line keep the filter
+  of `graph/rivers.rs`.

@@ -2050,7 +2050,7 @@ water.
 
 The **Rivers** node of the terrain generator (version 2) is made by the
 same engine, over a whole relief. Graphs made before keep the first version
-and the rivers they had. **Edit ▸ Whole map ▸ Rivers** keeps its own.
+and the rivers they had. **Edit ▸ Whole map ▸ Rivers** uses it too.
 
 ## Paths
 
@@ -2352,8 +2352,8 @@ The whole story, with every setting, is in [Structures and villages](structures.
 
 ## The whole map at once
 
-**Edit ▸ Whole map** runs one of the terrain graph's filters over the whole
-map, without opening the graph:
+**Edit ▸ Whole map** runs one of the terrain graph's filters, or the River
+tool's engine, over the whole map, without opening the graph:
 
 ![Edit ▸ Whole map ▸ Erosion…: its settings and the map before and after](images/erosion-dialog.png)
 
@@ -2362,28 +2362,17 @@ map, without opening the graph:
   rain, erosion, deposition, capacity, evaporation, brush, seed).
 - **Thermal erosion**: loose rock slides wherever a slope is steeper than
   it can hold — scree at the feet of cliffs, softer ridges.
-- **Rivers**: traced where the water of the whole map runs, dug into the
-  bottoms of the valleys, wider downstream, with their lakes, keeping to
-  the water already on the map. They are shaped as the River tool's: down
-  steep valleys they fall from pool to pool, narrower and in a V; on gentle
-  ground they run wider over a flat bed; their width wanders a little; their
-  banks open out into a valley where they lie deep under the land; and into
-  the sea their channel goes on under the water, fading into the floor.
-  Under their water the bed is gravel, sand in the shallows (under one
-  block of water) and in the channels under the sea; the banks keep
-  their ground, and so does a bed the water leaves dry. Where a river runs
-  is set by how much land drains there: a share of the map's land, or on a
-  very large map, whose valleys each gather only a small share of it, a
-  catchment of some 900 blocks a side with the default setting (200 to
-  4,000 from many rivers to few). **Width** is the width of the greatest
-  river; the others are narrower as they gather less water, down to a
-  quarter of it, and a tributary that would be narrower still is left out.
-  The water holds as the game holds it, block by block: the bed under a
-  step stays under the water above it (no dam of land across a river), a
-  block of land left alone in the water goes under it, and a lake stands
-  at most a block over the water beside it. A lake covers a 64th of the
-  land at most (four times more with **Lakes** all the way up, four times
-  less near none): a wider hollow holds one in its bottom.
+- **Rivers**: found where the water of the whole map runs, with their lakes,
+  and laid by the engine of the [River tool](#rivers): a torrent with falls
+  and pools where the land is steep, bends, beaches and a valley where it is
+  gentle, arms before a low coast. They run into the water already on the
+  map, and never leak. **Width** and **Depth** are those of the greatest
+  river where it ends; the others are narrower as they gather less water.
+  **Threshold** sets how much land must drain to a place for a river to run
+  there: higher, fewer rivers. With a selection, they run through it alone,
+  banked at its edge. Their beds are gravel, sand, clay and rock, their water
+  has the river biome, and trees and plants in their way go. Scripts and
+  `massif-cli rivers` keep the first engine, so that they give what they gave.
 - **Lakes**: water fills the hollows up to where they spill, block by block:
   every lake stands at or under its rim on every side, in one level. No
   lake covers more than a 64th of the land (or 64 blocks a side): the

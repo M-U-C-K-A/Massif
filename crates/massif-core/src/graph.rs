@@ -43,6 +43,7 @@ pub use map::{GroundMap, MapSample, MapSource, SampledMap, reads_level, sample_m
 pub use tectonics::{Plate, scatter as scatter_plates};
 pub use templates::Template;
 pub use snowfall::{SNOW_MAX, Snow, Snowfall, lay_snow, snow_covers, snow_over};
+pub(crate) use whole::ground_on_top;
 pub use whole::{Reshape, WHOLE_MAX, reshape_ground, reshape_preview};
 
 /// The level of water where there is none: far under any ground.

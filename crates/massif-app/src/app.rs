@@ -8150,8 +8150,11 @@ impl MassifApp {
                 match choice {
                     Choice::Keep => {}
                     Choice::Close => keep = false,
-                    Choice::Apply(op) => {
+                    Choice::Apply(mut op) => {
                         keep = false;
+                        if let massif_core::graph::Reshape::Rivers { paint, .. } = &mut op {
+                            *paint = crate::tools::RiverSettings::default().paint(&self.doc.world.registry);
+                        }
                         let snapshot = self.doc.world.snapshot();
                         let bed = self.doc.world.registry.terrain_by_name("Gravel");
                         self.jobs.push(Job::reshape(ctx, snapshot, self.doc.dim, op, bed, self.doc.revision).on(self.doc.generation));
@@ -22777,6 +22780,14 @@ mod tests {
             let t = std::time::Instant::now();
             draft.plan(&big, &long, None);
             println!("let go: {:.1} ms", t.elapsed().as_secs_f32() * 1000.0);
+            let mut worst = 0.0f32;
+            while draft.settling() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let t = std::time::Instant::now();
+                draft.settle(&big, &long);
+                worst = worst.max(t.elapsed().as_secs_f32() * 1000.0);
+            }
+            println!("its fine way: {:.0} ms after, {worst:.1} ms of the interface", t.elapsed().as_secs_f32() * 1000.0);
             println!("a river of {:.0} blocks dragged: median {:.1} ms, worst {:.1} ms", massif_core::hydro::course::length(&draft.plan.course), took[6], took[11]);
         }
         dig_draft(&mut doc, &mut tools);
@@ -22976,7 +22987,7 @@ mod tests {
         {
             let app = h.state_mut();
             let mut draft = app.tools.river_draft.take().unwrap();
-            draft.plan(&app.doc, &app.tools.river, None);
+            draft.finish(&app.doc, &app.tools.river);
             app.tools.river_draft = Some(draft);
         }
         h.run_steps(10);

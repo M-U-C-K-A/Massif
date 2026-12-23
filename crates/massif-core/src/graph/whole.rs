@@ -41,6 +41,9 @@ pub enum Reshape {
     /// The relief scaled around the sea, `scale` times as high, then moved
     /// up (or down) by `shift` blocks.
     Relief { scale: f32, shift: f32 },
+    /// Rivers of the River tool's engine, and what their ground is painted
+    /// with. (Scripts and the command line keep the filter of that name.)
+    Rivers { set: crate::hydro::whole::Settings, paint: crate::hydro::tool::Paint },
 }
 
 impl Reshape {
@@ -64,6 +67,7 @@ impl Reshape {
         match self {
             Reshape::Filter(kind) => kind.label(),
             Reshape::Relief { .. } => "Relief",
+            Reshape::Rivers { .. } => "Rivers",
         }
     }
 }
@@ -147,6 +151,17 @@ fn change_of(dim: &Dimension, rect: BlockRect, op: &Reshape, sea: i32, n: usize,
     let sea_f = sea as f32;
     match op {
         &Reshape::Relief { scale, shift } => Some(Change::Columns(Box::new(move |h| sea_f + (h - sea_f) * scale + shift))),
+        Reshape::Rivers { set, .. } => {
+            // Found on the whole map, as they are dug; laid on its samples.
+            let net = crate::hydro::whole::trace(dim.ground(), set, sea, &|| cancel.load(Ordering::Relaxed))?;
+            let extent = extent_of(rect, n);
+            let (before, level) = read(dim, &extent, sea);
+            let (x0, z0) = extent.world(0, 0);
+            let land = crate::hydro::Relief { w: before.n, d: before.n, x0: x0 as f32, z0: z0 as f32, step: extent.spacing(), h: &before.data, water: &level.data };
+            let laid = crate::hydro::lay::lay(&crate::hydro::lay::Bed::new(&net), &land, (0, 0, before.n, before.n));
+            let after = Field::new(before.n, laid.iter().map(|c| c.h).collect());
+            Some(Change::Samples { extent, before: Arc::new(before), after: Arc::new(after), water: None, beds: None })
+        }
         Reshape::Filter(NodeKind::Terrace { steps, strength }) => {
             // Exact at every column: a function of its height alone.
             let extent = extent_of(rect, n.min(1024));
@@ -189,7 +204,7 @@ fn change_of(dim: &Dimension, rect: BlockRect, op: &Reshape, sea: i32, n: usize,
 
 /// The columns of a tile whose surface is the ground's — not covered by
 /// the rock of another level or by what was sculpted in 3D; `None`: all.
-pub(super) fn ground_on_top(pos: TilePos, tile: &Tile, others: &Others<'_>) -> Option<Vec<bool>> {
+pub(crate) fn ground_on_top(pos: TilePos, tile: &Tile, others: &Others<'_>) -> Option<Vec<bool>> {
     let stack = others.stack(pos, Some((LevelKind::Ground, tile)), |_, l| reads_level(l, &[]))?;
     if stack.is_ground_only() {
         return None;
@@ -210,6 +225,9 @@ pub(super) fn ground_on_top(pos: TilePos, tile: &Tile, others: &Others<'_>) -> O
 /// beds rivers dig. Writes the heights, water and terrains of the columns
 /// it changes; stops between tiles if `steps` is cancelled.
 pub fn reshape_ground(edit: &mut Edit, op: &Reshape, sea: i32, bed: Option<TerrainId>, shore: Option<TerrainId>, steps: &Steps) -> Changes {
+    if let Reshape::Rivers { set, paint } = op {
+        return crate::hydro::whole::over_map(edit, set, sea, paint, steps);
+    }
     // Only the tiles of the selection, when there is one.
     let selection = edit.dim().selection.clone();
     let positions: Vec<TilePos> = edit.level().positions().filter(|p| selection.as_ref().is_none_or(|s| s.tile(*p).is_some())).collect();
@@ -1152,6 +1170,31 @@ mod tests {
         assert_eq!(sand_on_land(&before, &after, sand), Vec::<(i32, i32)>::new());
         let gravel_on_land: Vec<(i32, i32)> = after.iter().filter(|(p, c)| c.2 == gravel && before[p].2 != gravel && !wet(c)).map(|(p, _)| *p).collect();
         assert_eq!(gravel_on_land, Vec::<(i32, i32)>::new());
+    }
+
+    /// The same of the rivers of the River tool's engine; with a selection,
+    /// nothing changes out of it, nor does their water run out of it.
+    #[test]
+    fn natural_rivers_on_hills_hold_their_water() {
+        for selected in [false, true] {
+            let mut w = hills();
+            if selected {
+                let r = w.dims[0].ground().bounds().map(|(lo, hi)| (lo.rect(), hi.rect())).unwrap();
+                let mid = (r.0.x0 + r.1.x1) / 2;
+                w.dims[0].selection = Some(Arc::new(crate::selection::Selection::rasterize(BlockRect::new(r.0.x0, r.0.z0, mid, r.1.z1), |_, _, row| row.fill(IN))));
+            }
+            let (before, check) = (columns(&w), crate::water::check(&w.dims[0]));
+            let id = |n: &str| w.registry.terrain_by_name(n).map(|t| t.0);
+            let paint = crate::hydro::tool::Paint { soils: [None, id("Gravel"), id("Sand"), id("Clay"), id("Stone"), id("Dirt")], water: true, ..Default::default() };
+            let op = Reshape::Rivers { set: crate::hydro::whole::Settings { width: 10.0, threshold: 0.3, ..Default::default() }, paint };
+            let changes = run_at_sea(&mut w, &op);
+            let (after, held) = (columns(&w), crate::water::check(&w.dims[0]));
+            assert!(!changes.cancelled && held.columns > check.columns + if selected { 100 } else { 1000 }, "{} columns of water, {} before", held.columns, check.columns);
+            assert_eq!((held.spills, held.floating), (check.spills, check.floating), "selected {selected}: {held:?}");
+            if let Some(s) = &w.dims[0].selection {
+                assert!(before.iter().all(|(p, c)| s.get(p.0, p.1) > 0 || after[p] == *c), "changed out of the selection");
+            }
+        }
     }
 
     #[test]

@@ -112,14 +112,8 @@ impl WholeOp {
                 seed: 5,
             },
             WholeOp::Lakes => NodeKind::Lakes { amount: 0.0, sea },
-            WholeOp::Rivers => NodeKind::Rivers {
-                threshold: 0.5,
-                depth: 4.0,
-                width: 10.0 * f.clamp(1.0, 2.5),
-                sea,
-                banks: 1.0,
-                lakes: 0.5,
-            },
+            // (What their ground is painted with: when it is applied.)
+            WholeOp::Rivers => return Reshape::Rivers { set: massif_core::hydro::whole::Settings { width: 14.0 * f.clamp(1.0, 2.5), ..Default::default() }, paint: Default::default() },
             WholeOp::Relief => return Reshape::Relief { scale: 1.0, shift: 0.0 },
         })
     }
@@ -204,6 +198,7 @@ impl ReshapeForm {
                     Reshape::Relief { scale, shift } => {
                         relief_settings(ui, scale, shift);
                     }
+                    Reshape::Rivers { set, .. } => rivers_settings(ui, set),
                 }
                 ui.add_space(8.0);
                 if ui.small_button(theme::with_icon(Icon::RotateCcw, tr!("Reset"))).clicked() {
@@ -323,6 +318,20 @@ impl ReshapeForm {
             }
         });
     }
+}
+
+/// The settings of [`Reshape::Rivers`].
+fn rivers_settings(ui: &mut Ui, set: &mut massif_core::hydro::whole::Settings) {
+    crate::widgets::well(ui, |ui| {
+        let blocks = |ui: &mut Ui, name: &str, v: &mut f32, most: f32| crate::widgets::row(ui, name, |ui| _ = ui.add(crate::widgets::Field::new(v, 1.0..=most).max_decimals(0).suffix(tr!(" blocks"))));
+        blocks(ui, tr!("Width"), &mut set.width, 200.0);
+        blocks(ui, tr!("Depth"), &mut set.depth, 30.0);
+        for (name, v) in [(tr!("Threshold"), &mut set.threshold), (tr!("Bends"), &mut set.bends), (tr!("Lakes"), &mut set.lakes), (tr!("Valley"), &mut set.valley), (tr!("Gravel bars"), &mut set.braids), (tr!("Delta"), &mut set.delta)] {
+            crate::widgets::row(ui, name, |ui| {
+                ui.add(crate::widgets::Field::new(v, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(crate::widgets::parse_percent));
+            });
+        }
+    });
 }
 
 /// The settings of [`Reshape::Relief`].
