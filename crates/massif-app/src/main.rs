@@ -141,6 +141,8 @@ mod view3d_cells;
 mod view3d_models;
 mod screens;
 mod view_image;
+#[cfg(windows)]
+mod whole_rows;
 mod widgets;
 mod app_icon;
 
