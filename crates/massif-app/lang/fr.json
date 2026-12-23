@@ -2105,6 +2105,7 @@
  "This map": "Cette carte",
  "This map has no ground yet.": "Cette carte n'a pas encore de sol.",
  "This noise over every column of the active level, in the background; one step to undo": "Ce bruit sur chaque colonne du niveau actif, en arrière-plan ; une étape à annuler",
+ "This computer is almost out of memory, and the system may close Massif: save your map, and close other programs.": "Cet ordinateur n'a presque plus de mémoire, et le système peut fermer Massif : enregistrez votre carte et fermez d'autres programmes.",
  "This save point is open read-only: Save As… makes it a map of its own": "Ce point de sauvegarde est ouvert en lecture seule : Enregistrer sous… en fait une carte à part",
  "This save point is open read-only: Save As… makes it a map of its own to change": "Ce point de sauvegarde est ouvert en lecture seule : Enregistrer sous… en fait une carte à part à modifier",
  "This tool edits a Solid or Carve level.": "Cet outil modifie un niveau Plein ou Creuser.",

@@ -813,6 +813,12 @@ pub struct MassifApp {
     analysis: Option<Box<crate::analysis::AnalysisView>>,
     /// When the memory limit was last applied (seconds).
     memory_checked: f64,
+    /// When memory was last given back for want of it, and the user told.
+    memory_relieved: f64,
+    memory_said: f64,
+    memory_generation: u64,
+    /// When what the terrain engine freed was last given back, as it works.
+    memory_working: Option<f64>,
     /// The first start's trial of the graphics card, running (see
     /// `graphics::suggest`): the card, and its frame time to come.
     graphics_probe: Option<(crate::graphics::Card, std::sync::mpsc::Receiver<f32>)>,
@@ -1517,6 +1523,10 @@ impl MassifApp {
             dialog_was_open: false,
             analysis: None,
             memory_checked: f64::NEG_INFINITY,
+            memory_relieved: f64::NEG_INFINITY,
+            memory_said: f64::NEG_INFINITY,
+            memory_generation: 0,
+            memory_working: None,
             graphics_probe: None,
             slow_frames: Default::default(),
             slow_note: None,
@@ -1670,11 +1680,36 @@ impl MassifApp {
     /// Keep within the memory the settings give: three fifths for decoded
     /// tiles (at the size they take now), a quarter for the column data of
     /// the map's images, the rest for their textures. Once a second.
-    fn apply_memory_limit(&mut self, now: f64) {
+    fn apply_memory_limit(&mut self, ctx: &egui::Context, now: f64) {
         if now - self.memory_checked < 1.0 {
             return;
         }
         self.memory_checked = now;
+        let left = crate::memory::available().zip(crate::report::ram_bytes());
+        // Another map opened: the one before it goes.
+        if self.memory_generation != self.doc.generation {
+            self.memory_generation = self.doc.generation;
+            crate::memory::freed();
+        }
+        // The terrain engine frees gigabytes of buffers as it works, under a
+        // node or an Apply: every few seconds, and once it is done.
+        let working = self.terrain_panel.as_ref().is_some_and(|p| p.applying.is_some() || p.status().busy);
+        match self.memory_working {
+            Some(at) if working && now - at >= 5.0 => {
+                crate::memory::give_back();
+                self.memory_working = Some(now);
+            }
+            None if working => self.memory_working = Some(now),
+            Some(_) if !working => {
+                self.memory_working = None;
+                crate::memory::freed();
+            }
+            _ => {}
+        }
+        crate::memory::give_back_if_asked(ctx);
+        let short = left.and_then(|(free, ram)| crate::memory::short_by(free, ram));
+        crate::memory::set_short(short.is_some());
+        self.keep_room(ctx, now, short);
         let mb = self.settings.memory_mb as usize;
         if mb == 0 {
             self.doc.max_hot_tiles = crate::doc::MAX_HOT_TILES;
@@ -1696,6 +1731,39 @@ impl MassifApp {
             let d = self.doc.dim;
             let max = self.doc.max_hot_tiles;
             self.doc.world.dims[d].trim(max);
+        }
+    }
+
+    /// The terrain engine's cache within what the other programs leave, and
+    /// when the computer is `short` of memory, all that can be made again
+    /// given back, and the user told once almost none is left: past that
+    /// point the system ends a program, most often the largest.
+    fn keep_room(&mut self, ctx: &egui::Context, now: f64, short: Option<crate::memory::Short>) {
+        let panel = self.terrain_panel.as_ref();
+        let applying = panel.is_some_and(|p| p.applying.is_some());
+        let engine = panel.and_then(|p| p.engine()).cloned();
+        let Some(short) = short else {
+            if let Some(e) = engine.filter(|_| !applying) {
+                e.set_cache_budget(crate::memory::idle_cache(massif_terrain::engine::Settings::default().cache_mb << 20, crate::memory::room()));
+            }
+            return;
+        };
+        if now - self.memory_relieved < 15.0 {
+            return;
+        }
+        self.memory_relieved = now;
+        if let Some(e) = engine {
+            // Apply goes on within half of what it holds, slower.
+            e.set_cache_budget((e.cache_bytes() / 2).max(if applying { crate::memory::LEAST_FOR_APPLY } else { crate::memory::LEAST_CACHE }));
+        }
+        for dim in &mut self.doc.world.dims {
+            dim.trim(256);
+        }
+        crate::memory::give_back();
+        log::warn!("the computer is short of memory: Massif, at {} MB, gave back what it could", crate::devtools::memory_in_use().unwrap_or(0) >> 20);
+        if short == crate::memory::Short::Almost && now - self.memory_said > 600.0 {
+            self.memory_said = now;
+            self.say(ctx, tr!("This computer is almost out of memory, and the system may close Massif: save your map, and close other programs."), true, None);
         }
     }
 
@@ -4702,6 +4770,7 @@ impl MassifApp {
         }
         let lib = self.tools.structure.rt.library();
         let Some(out) = p.tick_apply(ctx, &mut self.doc, &self.blocks, lib.as_deref()) else { return };
+        crate::memory::freed();
         self.map_cache.invalidate_all();
         self.view3d.invalidate_all();
         self.sculpt3d.invalidate_all();
@@ -9451,7 +9520,7 @@ impl MassifApp {
             self.say(&ctx, tr!("This save point is open read-only: Save As… makes it a map of its own to change"), true, None);
         }
         let now = ctx.input(|i| i.time);
-        self.apply_memory_limit(now);
+        self.apply_memory_limit(&ctx, now);
         crate::graphics::set_loading(crate::graphics::Loading { whole: self.settings.load_whole, distance: self.settings.view_distance });
         // Walking in 3D Sculpt held the mouse, and its view is gone.
         self.sculpt3d.release_if_hidden(&ctx);
@@ -9462,11 +9531,17 @@ impl MassifApp {
         for v in &mut self.extra3d {
             v.rest_if_hidden(&ctx);
         }
-        self.render_side.rest_if_hidden(&ctx);
+        self.render_side.rest_if_hidden(&ctx, self.recording.as_ref().is_some_and(|r| r.is_on()));
+        for d in std::iter::once(&mut self.diorama).chain(&mut self.extra_dioramas) {
+            d.rest_if_hidden(&ctx);
+        }
         let open = self.dialog.is_some();
         if open != self.dialog_was_open {
             crate::sounds::play(if open { Cue::Open } else { Cue::Close });
             self.dialog_was_open = open;
+            if !open {
+                crate::memory::freed();
+            }
         }
         step("the packages being installed");
         self.workshop.poll(&ctx);
@@ -11024,6 +11099,9 @@ mod grow_trees_tests;
 #[cfg(test)]
 #[path = "perf_tests.rs"]
 mod perf_tests;
+#[cfg(test)]
+#[path = "memory_use_tests.rs"]
+mod memory_use_tests;
 #[cfg(test)]
 #[path = "views_loading_tests.rs"]
 mod views_loading_tests;

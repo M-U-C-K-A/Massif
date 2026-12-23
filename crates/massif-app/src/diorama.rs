@@ -127,11 +127,16 @@ pub struct Diorama {
     pub hover: Option<(i32, Option<i32>, i32)>,
     /// How long the last frame's drawing took on this side, for tests.
     pub frame_time: Duration,
+    /// The pass and the interface's time it was last shown at; the map, the
+    /// dimension and the shape of the scene given back since (see
+    /// [`Diorama::rest_if_hidden`]).
+    shown: (u64, f64),
+    rested: Option<(u64, usize, Shape)>,
 }
 
 impl Default for Diorama {
     fn default() -> Self {
-        Self { center: None, zoom: 2.0, turn: 0, caves: false, slice: 40, relief: 1.0, scene: None, dirty: HashSet::new(), restarted: None, texture: None, texture_size: [0; 2], hover: None, frame_time: Duration::ZERO }
+        Self { center: None, zoom: 2.0, turn: 0, caves: false, slice: 40, relief: 1.0, scene: None, dirty: HashSet::new(), restarted: None, texture: None, texture_size: [0; 2], hover: None, frame_time: Duration::ZERO, shown: (0, 0.0), rested: None }
     }
 }
 
@@ -152,6 +157,21 @@ impl Diorama {
     pub fn invalidate(&mut self, tiles: &[TilePos]) {
         if self.scene.is_some() {
             self.dirty.extend(tiles.iter().copied());
+        }
+    }
+
+    /// Called every frame: out of sight for a while, it gives back its
+    /// tiles and what it holds on the graphics card, as the 3D views do;
+    /// built again, seen from where it was, when it is shown.
+    pub fn rest_if_hidden(&mut self, ctx: &egui::Context) {
+        if let Some(s) = self.scene.as_ref().filter(|_| self.shown.0 + 1 < ctx.cumulative_pass_nr())
+            && crate::view3d::rested(ctx, self.shown.1, crate::view3d::SCENE_RELEASE)
+        {
+            log::info!("Diorama out of sight: {} tiles given back", s.tiles.len());
+            self.rested = Some((s.generation, s.dim, s.shape));
+            self.scene = None;
+            self.dirty.clear();
+            crate::memory::freed();
         }
     }
 
@@ -223,6 +243,10 @@ impl Diorama {
         };
         let (device, queue) = (&render_state.device, &render_state.queue);
         let cat_key = catalogue.as_ref().map(|c| Arc::as_ptr(c) as usize);
+        self.shown = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
+        if self.rested.take().is_some_and(|r| r != (doc.generation, doc.dim, shape_of(doc))) {
+            self.center = None;
+        }
         if self.scene.as_ref().is_some_and(|s| s.generation != doc.generation || s.catalogue != cat_key || s.dim != doc.dim || s.shape != shape_of(doc)) {
             self.scene = None;
             self.center = None;

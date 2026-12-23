@@ -360,6 +360,11 @@ pub struct RenderSide {
     /// The area the view was drawn in, and in which pass: only one area
     /// draws it a pass, the others say where it is.
     drawn: Option<(u64, u64)>,
+    /// When it was last drawn (the interface's time); the map and the
+    /// dimension of the scene given back since (see `rest_if_hidden`): made
+    /// again as it was, camera and light, when the view comes back.
+    drawn_at: f64,
+    rested: Option<(u64, usize)>,
     playback: Playback,
     /// How fast W A S D walk, times the distance ahead (the wheel, while
     /// walking); the keys held, by their places; the point a drag turns
@@ -437,6 +442,8 @@ impl Default for RenderSide {
             view_px: [0; 2],
             drawn: None,
             playback: Playback::default(),
+            drawn_at: 0.0,
+            rested: None,
             steered: None,
             minimap: None,
             minimap_job: None,
@@ -707,6 +714,12 @@ impl RenderSide {
         }
     }
 
+    /// Give up the still being drawn (tests).
+    #[cfg(test)]
+    pub fn drop_still(&mut self) {
+        self.still = None;
+    }
+
     /// Whether a still is being drawn or written.
     #[cfg(test)]
     pub fn saving(&self) -> bool {
@@ -825,6 +838,13 @@ impl RenderSide {
         self.orbit = Some(Orbit { target, yaw, pitch, distance });
     }
 
+    /// The view's camera and the fog's height (tests).
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub fn camera_and_fog(&self) -> (Option<([f64; 3], f32, f32, f64)>, f32) {
+        (self.orbit.map(|o| (o.target, o.yaw, o.pitch, o.distance)), self.light.fog_height)
+    }
+
     /// Tiles the map changed in: built again when the side is shown.
     pub fn invalidate(&mut self, tiles: &[TilePos]) {
         if self.scene.is_some() {
@@ -889,9 +909,23 @@ impl RenderSide {
 
     /// The Preview no longer shown stops building, and after a while gives
     /// back its memory, as the other 3D views do.
-    pub fn rest_if_hidden(&mut self, ctx: &egui::Context) {
+    pub fn rest_if_hidden(&mut self, ctx: &egui::Context, recording: bool) {
         if let Some(p) = &mut self.preview {
             p.0.rest_if_hidden(ctx);
+        }
+        // The path tracer's scene too, unless an image or an animation is
+        // being drawn or written, the Timeline plays, or the app's
+        // performance is being recorded.
+        let shown = self.drawn.is_some_and(|(p, _)| p + 1 >= ctx.cumulative_pass_nr());
+        let busy = self.still.is_some() || self.movie.is_some() || self.writing.is_some() || self.playback.playing || recording;
+        if let Some(s) = self.scene.as_ref().filter(|_| !shown && !busy)
+            && crate::view3d::rested(ctx, self.drawn_at, crate::view3d::SCENE_RELEASE)
+        {
+            log::info!("render out of sight: its scene of {} tiles given back", s.built.len());
+            self.rested = Some((s.generation, s.dim));
+            (self.scene, self.next_scene) = (None, None);
+            self.dirty.clear();
+            crate::memory::freed();
         }
     }
 
@@ -949,6 +983,7 @@ impl RenderSide {
             return;
         }
         self.drawn = Some((pass, area));
+        self.drawn_at = ui.input(|i| i.time);
         let Some(render_state) = frame.wgpu_render_state() else {
             ui.painter().text(view.center(), Align2::CENTER_CENTER, tr!("Rendering needs the wgpu renderer"), FontId::proportional(13.0), pal.weak);
             return;
@@ -976,6 +1011,11 @@ impl RenderSide {
             self.scene = None;
             self.orbit = None;
             self.steered = None;
+            self.playback = Playback::default();
+        }
+        // The same after its scene was given back while it was out of sight.
+        if self.rested.is_some_and(|r| r != (doc.generation, doc.dim)) {
+            (self.rested, self.orbit, self.steered) = (None, None, None);
             self.playback = Playback::default();
         }
         // The camera where it was left in the project: its place, its way
@@ -1076,7 +1116,9 @@ impl RenderSide {
                 return;
             };
             // A map with a camera path opens where it starts.
-            if let Some(pose) = doc.world.meta.animation.as_ref().and_then(|a| a.sample(0.0)) {
+            let again = self.rested.take().is_some();
+            if !again
+                && let Some(pose) = doc.world.meta.animation.as_ref().and_then(|a| a.sample(0.0)) {
                 self.put(&pose);
                 self.playback.applied = Some(0.0);
             }
@@ -1098,9 +1140,11 @@ impl RenderSide {
             // A new renderer, a new image: shown from it even at the same size.
             self.texture_size = [0; 2];
             // The fog and the clouds where they belong on this map.
-            let sea = doc.world.meta.sea_level as f32;
-            self.light.fog_height = sea + 8.0;
-            self.light.cloud_height = sea + 1200.0;
+            if !again {
+                let sea = doc.world.meta.sea_level as f32;
+                self.light.fog_height = sea + 8.0;
+                self.light.cloud_height = sea + 1200.0;
+            }
         }
         let scene = self.scene.as_mut().expect("made above");
         scene.renderer.sea_level = doc.world.meta.sea_level as f64;

@@ -11,6 +11,7 @@ use super::{ColorField, Extent, Field};
 use crate::world::World;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -35,25 +36,33 @@ pub fn is_world(path: &Path) -> bool {
     )
 }
 
-/// The world in `path`, read once while the file stays as it is.
+/// Worlds kept by [`world`]: the last ones read, a large one taking
+/// hundreds of megabytes.
+const KEPT_WORLDS: usize = 4;
+
+/// The world in `path`, read once while the file stays as it is, of the
+/// last [`KEPT_WORLDS`].
 pub fn world(path: &Path) -> Result<Arc<World>, String> {
-    type Cache = Mutex<HashMap<PathBuf, (Option<SystemTime>, Arc<World>)>>;
+    type Cache = Mutex<HashMap<PathBuf, ((Option<SystemTime>, Arc<World>), u64)>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    let clock = CLOCK.fetch_add(1, Ordering::Relaxed);
     let modified = std::fs::metadata(path)
         .and_then(|m| m.modified())
         .map_err(|e| e.to_string())?;
     let cache = CACHE.get_or_init(Default::default);
-    if let Some((when, w)) = cache.lock().expect("not poisoned").get(path)
+    if let Some(((when, w), at)) = cache.lock().expect("not poisoned").get_mut(path)
         && *when == Some(modified)
     {
+        *at = clock;
         return Ok(w.clone());
     }
     let reader = READER.get().ok_or("worlds cannot be read here")?;
     let w = Arc::new(reader(path)?);
-    cache
-        .lock()
-        .expect("not poisoned")
-        .insert(path.to_path_buf(), (Some(modified), w.clone()));
+    let mut kept = cache.lock().expect("not poisoned");
+    kept.insert(path.to_path_buf(), ((Some(modified), w.clone()), clock));
+    crate::heightmap::let_go(&mut kept, |_| 1, KEPT_WORLDS);
+    drop(kept);
     Ok(w)
 }
 

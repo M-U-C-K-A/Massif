@@ -57,6 +57,7 @@ mod map_render;
 mod map_view;
 mod mc_import;
 mod measure;
+mod memory;
 mod paint_check;
 mod menu;
 mod menubar;

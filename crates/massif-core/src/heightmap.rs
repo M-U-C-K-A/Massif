@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -83,20 +84,42 @@ pub fn read(path: &Path) -> Result<Heightmap, String> {
     }
 }
 
+/// What the height maps kept by [`cached`] may hold together, in bytes, the
+/// last one read always kept: two of 8,192 × 8,192.
+const CACHED_BYTES: usize = 512 << 20;
+
+/// Lets the entries read the longest ago go until those left hold `most`
+/// bytes together; the one read last stays.
+pub(crate) fn let_go<K: Clone + Eq + std::hash::Hash, V>(kept: &mut HashMap<K, (V, u64)>, bytes: impl Fn(&V) -> usize, most: usize) {
+    let mut held: usize = kept.values().map(|(v, _)| bytes(v)).sum();
+    while held > most && kept.len() > 1 {
+        let Some(oldest) = kept.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone()) else { break };
+        if let Some((gone, _)) = kept.remove(&oldest) {
+            held -= bytes(&gone);
+        }
+    }
+}
+
 /// [`read`], kept while the file stays as it is: graphs read their height
-/// maps at every preview.
+/// maps at every preview. The least lately read go past [`CACHED_BYTES`].
 pub fn cached(path: &Path) -> Result<Arc<Heightmap>, String> {
-    type Cache = Mutex<HashMap<PathBuf, (Option<SystemTime>, Arc<Heightmap>)>>;
+    type Cache = Mutex<HashMap<PathBuf, ((Option<SystemTime>, Arc<Heightmap>), u64)>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    let clock = CLOCK.fetch_add(1, Ordering::Relaxed);
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some((when, map)) = cache.lock().expect("not poisoned").get(path)
+    if let Some(((when, map), at)) = cache.lock().expect("not poisoned").get_mut(path)
         && *when == modified
     {
+        *at = clock;
         return Ok(map.clone());
     }
     let map = Arc::new(read(path)?);
-    cache.lock().expect("not poisoned").insert(path.to_path_buf(), (modified, map.clone()));
+    let mut kept = cache.lock().expect("not poisoned");
+    kept.insert(path.to_path_buf(), ((modified, map.clone()), clock));
+    let_go(&mut kept, |(_, m)| m.data.len() * 4, CACHED_BYTES);
+    drop(kept);
     Ok(map)
 }
 
@@ -187,6 +210,19 @@ pub fn write_exr(path: &Path, width: usize, height: usize, samples: &[f32]) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many files read one after the other: only the last ones are kept.
+    #[test]
+    fn what_is_kept_has_a_limit() {
+        let mut kept: HashMap<i32, (Vec<u8>, u64)> = (0..10).map(|k| (k, (vec![0; 100], k as u64))).collect();
+        kept.get_mut(&0).unwrap().1 = 20;
+        let_go(&mut kept, Vec::len, 350);
+        let mut left: Vec<i32> = kept.keys().copied().collect();
+        left.sort();
+        assert_eq!(left, [0, 8, 9], "those read last");
+        let_go(&mut kept, Vec::len, 10);
+        assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [0], "the last one stays, whatever its size");
+    }
 
     #[test]
     fn height_maps_go_out_and_back() {

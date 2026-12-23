@@ -661,10 +661,13 @@ const REGIONS_GB: f64 = 0.7;
 const REFINED_PACE: f64 = 4.0;
 
 /// The memory the viewer may take: three quarters of this computer's,
-/// the rest for the system and the other apps. Past it the system
-/// swaps, freezes, and may stop.
+/// the rest for the system and the other apps, and nine tenths of what the
+/// other apps leave now (see [`crate::memory::room`]). Past it the system
+/// swaps, freezes, and may stop, or stops Massif.
 pub fn memory_allowed() -> Option<f64> {
-    crate::report::ram_bytes().map(|b| b as f64 / 1e9 * 0.75)
+    let has = crate::report::ram_bytes().map(|b| b as f64 / 1e9 * 0.75);
+    let left = crate::memory::room().map(|b| b as f64 / 1e9 * 0.9);
+    [has, left].into_iter().flatten().reduce(f64::min)
 }
 
 /// What resolution `r` costs over a terrain `size` blocks a side, with

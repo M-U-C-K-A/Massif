@@ -6496,6 +6496,22 @@ pub struct View3d {
 /// workspaces back and forth finds it as it was.
 const HIDDEN_RELEASE: f64 = 20.0;
 
+/// The same for the Render and the Diorama, whose scene of the whole map
+/// takes longer to build again.
+pub const SCENE_RELEASE: f64 = 180.0;
+
+/// Whether a view last shown at `shown_at` has been out of sight for `after`
+/// seconds, to give its memory back, at once when the computer is short of
+/// it. Before that, a frame is asked for when it will have been: an app left
+/// alone draws none by itself.
+pub fn rested(ctx: &egui::Context, shown_at: f64, after: f64) -> bool {
+    let left = after - (ctx.input(|i| i.time) - shown_at);
+    if left >= 0.0 {
+        ctx.request_repaint_after(Duration::from_secs_f64(left + 0.1));
+    }
+    left < 0.0 || crate::memory::short()
+}
+
 /// The studio's sky: one dark grey, the same in both themes.
 const STUDIO_SKY: [u8; 3] = [30, 31, 34];
 
@@ -7034,10 +7050,10 @@ impl View3d {
         if self.builder.take().is_some() {
             log::info!("3D view out of sight: its tile building stopped");
         }
-        let now = ctx.input(|i| i.time);
-        if self.renderer.is_some() && now - self.shown_at > HIDDEN_RELEASE {
+        if self.renderer.is_some() && rested(ctx, self.shown_at, HIDDEN_RELEASE) {
             log::info!("3D view out of sight for {HIDDEN_RELEASE} s: {} tiles and {} MB of the graphics card given back", self.tiles.len(), self.gpu_bytes() / 1_000_000);
             self.drop_renderer();
+            crate::memory::freed();
         }
     }
 

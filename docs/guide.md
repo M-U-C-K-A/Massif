@@ -4427,7 +4427,12 @@ their own:
 - **Memory**: a limit (automatic, 1, 2, 4 or 8 GB) for what is kept decoded
   — three fifths for the map's tiles, measured at the size they take, the
   rest for the column data and images of the map view —, beyond which what
-  was used least is put away, compressed; and what is in use now.
+  was used least is put away, compressed; and what is in use now. On Linux
+  and Windows, whatever the limit, the terrain generator goes by what the
+  other programs leave: Apply takes half of it at most (a gigabyte at
+  least) and the Generator Viewer nine tenths. With less than a tenth of the
+  computer's memory free (a gigabyte at most), Massif gives back what it can
+  make again, and says so when half of that is left.
 - **Autosave**: on or off, and how often: every 1, 2, 5 (the default), 10
   or 15 minutes of changes not saved (see [Autosave](#autosave)).
 - **Updates**: **Check for new versions**, on by default (see
@@ -4668,6 +4673,10 @@ The map and the 3D view are made to follow the hand:
   tile (a few columns a tile), then reads every column, the nearest first;
   a part not built yet is never drawn black. Its threads for the
   tiles are at most 16, below the interface's priority on Windows.
+- The Render and the Diorama give back what they hold after three minutes
+  out of sight, at once when the computer is short of memory, and never
+  while an image or an animation is drawn or written; shown again, they are
+  as they were left.
 - A drag of the map let go while moving glides on, slowing down within a
   quarter of a second (any click stops it); the zoom buttons and keys and
   **Fit the whole map** glide to where they go in about 150 ms, around the

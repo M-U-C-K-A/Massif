@@ -2084,6 +2084,7 @@
  "This map": "Эта карта",
  "This map has no ground yet.": "У этой карты пока нет грунта.",
  "This noise over every column of the active level, in the background; one step to undo": "Этот шум по каждому столбцу активного уровня, в фоне; один шаг для отмены",
+ "This computer is almost out of memory, and the system may close Massif: save your map, and close other programs.": "На этом компьютере почти закончилась память, и система может закрыть Massif: сохраните карту и закройте другие программы.",
  "This save point is open read-only: Save As… makes it a map of its own": "Эта точка сохранения открыта только для чтения: «Сохранить как…» делает из неё отдельную карту",
  "This save point is open read-only: Save As… makes it a map of its own to change": "Эта точка сохранения открыта только для чтения: «Сохранить как…» делает из неё отдельную карту, которую можно менять",
  "This tool edits a Solid or Carve level.": "Этот инструмент редактирует уровень «Сплошной» или «Выемка».",

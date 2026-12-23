@@ -14,10 +14,15 @@ use egui_kittest::Harness;
 type H = Harness<'static, MassifApp>;
 
 fn harness(world: World) -> H {
+    harness_at(world, 1.0 / 60.0)
+}
+
+/// The same, a frame taking `dt` seconds of the interface's time.
+fn harness_at(world: World, dt: f32) -> H {
     let mut h = Harness::builder()
         .with_size(vec2(1440.0, 900.0))
         .with_pixels_per_point(2.0)
-        .with_step_dt(1.0 / 60.0)
+        .with_step_dt(dt)
         .with_accessibility_check(false)
         .wgpu()
         .build_eframe(move |cc| {
@@ -507,4 +512,105 @@ fn a_map_still_loading_shows_no_unwritten_image() {
     for (frame, n) in early.iter().enumerate() {
         assert!(*n <= settled * 1.5 + 0.002, "frame {frame}: {:.4} of its pixels are noise, {settled:.4} once built", n);
     }
+}
+
+/// The Diorama and the Render, out of sight for a while, give back all they
+/// built, and come back as they were, camera and light; the map changed
+/// meanwhile, from the start. The Render keeps its scene while an image is
+/// drawn or the Timeline plays.
+#[test]
+fn the_diorama_and_the_render_out_of_sight_give_their_memory_back() {
+    let mut h = harness_at(generate(&GenParams { tiles_x: 3, tiles_z: 3, ..GenParams::default() }), 0.5);
+    let id = *h.state().maps.keys().next().expect("a map area");
+    let show = |h: &mut H, what: EditorKind| h.state_mut().layout.current_mut().root.set_editor(id, what);
+    // `seconds` of the interface's own time.
+    let pass = |h: &mut H, seconds: f64| {
+        let now = |h: &H| h.ctx.input(|i| i.time);
+        let from = now(h);
+        while now(h) - from < seconds {
+            h.step();
+        }
+    };
+    show(&mut h, EditorKind::Diorama);
+    until(&mut h, 120.0, &|app| app.diorama.settled());
+    h.state_mut().diorama.center = Some([40.0, 50.0]);
+    h.state_mut().diorama.zoom = 3.0;
+    h.run_steps(2);
+    show(&mut h, EditorKind::Map);
+    pass(&mut h, 160.0);
+    assert!(h.state().diorama.scene_map().is_some(), "kept for three minutes");
+    pass(&mut h, 25.0);
+    assert!(h.state().diorama.scene_map().is_none(), "given back");
+    show(&mut h, EditorKind::Diorama);
+    until(&mut h, 120.0, &|app| app.diorama.settled());
+    assert_eq!((h.state().diorama.center, h.state().diorama.zoom), (Some([40.0, 50.0]), 3.0), "seen from where it was");
+
+    show(&mut h, EditorKind::RenderView);
+    h.state_mut().doc.world.meta.render_traced = true;
+    until(&mut h, 120.0, &|app| !app.render_side.building());
+    assert!(h.state().render_side.tiles_built().0 > 0);
+    // A camera path in the map: the view came back at its start.
+    let mut anim = massif_core::animation::Animation { fps: 12, duration: 4.0, ..Default::default() };
+    let pose = h.state().render_side.pose_now().unwrap();
+    anim.set(0.0, pose);
+    anim.set(4.0, pose);
+    h.state_mut().doc.world.meta.animation = Some(anim);
+    h.state_mut().render_side.look_from([10.0, 70.0, 20.0], 0.5, -0.4, 90.0);
+    h.state_mut().render_side.light_mut().fog_height = 91.0;
+    h.state_mut().render_side.light_mut().cloud_height = 777.0;
+    h.run_steps(2);
+    let kept = |h: &H| {
+        let r = &h.state().render_side;
+        (r.camera_and_fog(), r.sky(), r.playhead())
+    };
+    let camera = kept(&h);
+    show(&mut h, EditorKind::Map);
+    pass(&mut h, 185.0);
+    assert_eq!(h.state().render_side.tiles_built(), (0, 0), "given back");
+    show(&mut h, EditorKind::RenderView);
+    until(&mut h, 120.0, &|app| !app.render_side.building());
+    assert!(h.state().render_side.tiles_built().0 > 0, "built again");
+    assert!(kept(&h) == camera, "seen from where it was, in its light");
+    // An image being drawn: its scene stays, and it goes on.
+    let still = std::env::temp_dir().join(format!("massif-rest-still-{}.png", std::process::id()));
+    h.state_mut().render_side.save_still(still, [640, 360], 1_000_000);
+    h.run_steps(3);
+    show(&mut h, EditorKind::Map);
+    pass(&mut h, 400.0);
+    assert!(h.state().render_side.saving() && h.state().render_side.tiles_built().0 > 0, "kept while an image is drawn");
+    show(&mut h, EditorKind::RenderView);
+    h.run_steps(3);
+    assert!(h.state().render_side.saving(), "still being drawn");
+    h.state_mut().render_side.drop_still();
+    // Another map opened while it is out of sight: framed afresh.
+    show(&mut h, EditorKind::Map);
+    pass(&mut h, 185.0);
+    let generation = h.state().doc.generation + 1;
+    h.state_mut().doc = Document::new(generate(&GenParams { tiles_x: 2, tiles_z: 2, ..GenParams::default() }), None, generation);
+    show(&mut h, EditorKind::RenderView);
+    until(&mut h, 120.0, &|app| !app.render_side.building());
+    assert!(kept(&h).0 != camera.0);
+}
+
+/// Short of memory, the tiles decoded are put away and the user is told,
+/// not at every second; the map stays as it is.
+#[test]
+fn short_of_memory_massif_gives_back_and_says_so() {
+    use crate::memory::Short;
+    let mut h = harness(generate(&GenParams { tiles_x: 20, tiles_z: 20, ..GenParams::default() }));
+    let positions: Vec<massif_core::TilePos> = h.state().doc.dimension().ground().positions().collect();
+    let app = h.state_mut();
+    for p in positions {
+        let _ = app.doc.world.dims[0].ground_mut().tile_mut(p);
+    }
+    assert_eq!(app.doc.dimension().ground().stats().hot_tiles, 400);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.keep_room(&ctx, 100.0, Some(Short::Little));
+    assert_eq!(app.doc.dimension().ground().stats().hot_tiles, 256);
+    assert!(app.memory_said < 0.0, "nothing to say yet");
+    app.keep_room(&ctx, 120.0, Some(Short::Almost));
+    assert_eq!(app.memory_said, 120.0);
+    app.keep_room(&ctx, 140.0, Some(Short::Almost));
+    assert_eq!(app.memory_said, 120.0, "said once");
 }

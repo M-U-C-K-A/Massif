@@ -390,7 +390,8 @@ impl Applying {
         // simulations' refinement windows around it, made again when the
         // cache let them go (a window of 2,304² of Caldera's erosion takes
         // 15 to 20 s): the cache holds as many as the computer can.
-        let budget = engine.set_cache_budget(apply_budget(engine.cache_budget()));
+        let budget = engine.cache_budget();
+        engine.set_cache_budget(apply_budget(budget, crate::report::ram_bytes(), crate::memory::room()));
         let making = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let gauge = Arc::new(Gauge::default());
         let refined = {
@@ -969,10 +970,23 @@ impl Drop for Applying {
 }
 
 /// The engine's cache budget while Apply runs, in bytes: half the
-/// computer's memory, never less than it had.
-fn apply_budget(had: usize) -> usize {
-    let ram = crate::report::ram_bytes().unwrap_or(0) as usize;
-    had.max(ram / 2)
+/// computer's memory (`ram`), never less than it had; and half of what the
+/// other programs leave now (`room`) when that is less.
+fn apply_budget(had: usize, ram: Option<u64>, room: Option<u64>) -> usize {
+    let most = had.max(ram.unwrap_or(0) as usize / 2);
+    room.map_or(most, |r| most.min((r as usize / 2).max(crate::memory::LEAST_FOR_APPLY)))
+}
+
+/// Apply's cache follows what the computer has left, not only what it has.
+#[test]
+fn apply_s_cache_leaves_the_others_their_memory() {
+    const GB: u64 = 1 << 30;
+    let of = |ram, room| apply_budget(2 << 30, Some(ram * GB), room) as u64;
+    assert_eq!(of(16, None), 8 * GB, "a Mac");
+    assert_eq!(of(16, Some(15 * GB)), 15 * GB / 2);
+    assert_eq!(of(16, Some(5 * GB)), 5 * GB / 2);
+    assert_eq!(of(8, Some(2 * GB)), GB, "less than it had before");
+    assert_eq!(of(8, Some(0)), crate::memory::LEAST_FOR_APPLY as u64);
 }
 
 /// A window Apply makes: its samples (a square, at `lod`) and the map's

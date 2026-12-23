@@ -93,3 +93,38 @@ fn cpu_seconds() -> f64 {
     let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     s.split(':').fold(0.0, |acc, p| acc * 60.0 + p.parse::<f64>().unwrap_or(0.0))
 }
+
+/// Apply writes the same terrain, to the byte, however little its cache may
+/// hold: what it lets go is made again. MASSIF_APPLY_SAME=<blocks a side>:
+/// another size; past 4,096, the simulations refine window by window.
+#[test]
+fn apply_writes_the_same_with_a_small_cache() {
+    let size = std::env::var("MASSIF_APPLY_SAME").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
+    let least = if size > 4096 { crate::memory::LEAST_FOR_APPLY } else { 4 << 20 };
+    let graph = Graph::from_json(RANGE).unwrap();
+    let blocks = crate::blocks::BlockLibrary::default();
+    let write = |budget: Option<usize>| {
+        let mut doc = crate::doc::Document::new(generate(&GenParams { tiles_x: size / 128, tiles_z: size / 128, landform: Landform::Flat, ..GenParams::default() }), None, 1);
+        let engine = Arc::new(Engine::new(Default::default()));
+        let env: Arc<dyn massif_terrain::kernel::Env> = Arc::new(massif_terrain::world::MapEnv::new(&doc.world, 0, 1, "."));
+        let t = std::time::Instant::now();
+        let mut a = crate::terrain::apply::Applying::start(engine.clone(), &graph, &mut doc, env, 1, false, None).unwrap();
+        if let Some(b) = budget {
+            engine.set_cache_budget(b);
+        }
+        let mut most = 0;
+        while a.step(&mut doc, &blocks, None).map(|r| r.unwrap()).is_none() {
+            most = most.max(engine.cache_bytes());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        drop(a);
+        println!("MEM same: {size} blocks, cache {:?}: {:.1} s, {} MB in the cache at most", budget.map(|b| b >> 20), t.elapsed().as_secs_f64(), most >> 20);
+        let ground = doc.world.dims[0].ground_mut();
+        let mut tiles: Vec<massif_core::TilePos> = ground.positions().collect();
+        tiles.sort_by_key(|p| (p.z, p.x));
+        tiles.into_iter().map(|p| (p, ground.blob(p))).collect::<Vec<_>>()
+    };
+    let (whole, small) = (write(None), write(Some(least)));
+    assert_eq!(whole.len(), (size / 128 * (size / 128)) as usize);
+    assert!(whole == small, "the same tiles");
+}
