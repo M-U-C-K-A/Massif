@@ -39,16 +39,17 @@ function Run([string]$name, [string]$api, [string[]]$open, [int]$secs, [scriptbl
 Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion
 "session: $([Environment]::UserInteractive) $((Get-Process -Id $PID).SessionId)"
 $maps = "C:\Users\runneradmin\Documents\Cartes d'été"
-Add-Type 'using System; using System.Runtime.InteropServices; public class M { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e); }'
+Add-Type 'using System; using System.Runtime.InteropServices; public class M { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }'
 function Down { [M]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero) }
 function Up { [M]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero) }
-function Move([int]$x, [int]$y) { [void][M]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 700 }
-function Click([int]$x, [int]$y) { Move $x $y; Down; Start-Sleep -Milliseconds 150; Up; Start-Sleep 1 }
+function Point([int]$x, [int]$y) { [void][M]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 700 }
+function Click([int]$x, [int]$y) { Point $x $y; Down; Start-Sleep -Milliseconds 150; Up; Start-Sleep 1 }
 function Keys([string]$k) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep 1 }
 # As on a first start: the same questions at the same places.
 function Fresh { Remove-Item "$env:APPDATA\massif", "$env:LOCALAPPDATA\Massif" -Recurse -Force -ErrorAction SilentlyContinue }
 function Welcomed($p) {
-  $w = New-Object -ComObject WScript.Shell; [void]$w.AppActivate($p.Id); Start-Sleep 1
+  $w = New-Object -ComObject WScript.Shell; [void]$w.AppActivate($p.Id)
+  [void][M]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 1); [void][M]::SetForegroundWindow($p.MainWindowHandle); Start-Sleep 2
   Click 478 491; Start-Sleep 2; Click 607 97; Start-Sleep 1
 }
 $render = {
@@ -74,7 +75,7 @@ Run 'edit-save-export' 'dx12' @("`"$maps\Village.massif`"") 40 {
   foreach ($n in 1, 2) {
     $before = (Get-FileHash "$maps\Village.massif").Hash; $when = (Get-Item "$maps\Village.massif").LastWriteTimeUtc
     # A stroke of the tool chosen at first, on the map.
-    Move (300 + 100 * $n) 600; Down; foreach ($k in 1..20) { [void][M]::SetCursorPos(300 + 100 * $n + 3 * $k, 600 - 3 * $k); Start-Sleep -Milliseconds 100 }; Up; Start-Sleep 2; Shot "edit-$n-stroke"
+    Point (300 + 100 * $n) 600; Down; foreach ($k in 1..20) { [void][M]::SetCursorPos(300 + 100 * $n + 3 * $k, 600 - 3 * $k); Start-Sleep -Milliseconds 100 }; Up; Start-Sleep 2; Shot "edit-$n-stroke"
     Keys '^s'; Start-Sleep 12; Shot "edit-$n-saved"
     $after = (Get-FileHash "$maps\Village.massif").Hash
     $said = & $cli info "$maps\Village.massif" 2>&1 | Out-String
