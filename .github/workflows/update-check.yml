@@ -1,0 +1,82 @@
+# From one release that is out to the next, with the files people download:
+# each kind of build is installed, finds the newer one on GitHub, puts it in
+# its place and opens again with its map (tools/update_check.py published).
+# By hand, once both are out:
+#
+#   gh workflow run update-check.yml -f from=1.6.0-beta.1 -f to=1.6.0-beta.2
+#
+# `to` must be the newest `from` may be offered. Nothing is built or published.
+name: Update check
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        required: true
+      to:
+        required: true
+permissions:
+  contents: read
+jobs:
+  map:
+    runs-on: ubuntu-22.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from }}
+        run: |
+          gh release download "v$FROM" -R "$GITHUB_REPOSITORY" -p "Massif-$FROM-linux-x86_64.tar.gz"
+          tar -xzf Massif-*.tar.gz
+          massif-*/massif-cli new start.massif --size 4x4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: map
+          path: start.massif
+          retention-days: 1
+  update:
+    needs: map
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS Apple silicon, os: macos-latest, files: "Massif-%s-macos.zip" }
+          - { name: macOS Intel, os: macos-15-intel, files: "Massif-%s-macos.zip" }
+          - { name: Windows, os: windows-latest, files: "Massif-%s-windows-x86_64.zip" }
+          - { name: Linux archive, os: ubuntu-22.04, files: "Massif-%s-linux-x86_64.tar.gz" }
+          - { name: Linux AppImage, os: ubuntu-22.04, files: "Massif-%s-x86_64.AppImage" }
+          - { name: Linux deb, os: ubuntu-22.04, files: "massif_%s_amd64.deb" }
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FROM: ${{ inputs.from }}
+      TO: ${{ inputs.to }}
+      FILES: ${{ matrix.files }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: map
+          path: map
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb libfuse2 mesa-vulkan-drivers libvulkan1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libx11-6 libxcursor1 libxrandr2 libxi6 libgl1 libasound2
+          Xvfb :9 -screen 0 1600x1000x24 &
+          echo DISPLAY=:9 >> "$GITHUB_ENV"
+      - run: |
+          args=()
+          for version in "$FROM" "$TO"; do
+            # GitHub writes a dot for the ~ of a beta's Debian package.
+            name=$(printf "$FILES" "$version")
+            [[ "$name" != *.deb ]] || name=${name/-beta/.beta}
+            gh release download "v$version" -R "$GITHUB_REPOSITORY" -p "$name" -D "from-github/$version"
+            args+=("$version=from-github/$version/$name")
+          done
+          python=$(command -v python3 || command -v python)
+          "$python" tools/update_check.py published map/start.massif "${args[@]}"
