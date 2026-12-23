@@ -1,0 +1,24 @@
+{
+	"schemaVersion": 1,
+	"id": "massif",
+	"version": "${version}",
+	"name": "Massif",
+	"description": "Beta. Links the world you play alone with Massif: press G, Massif opens on the land around you, and what you change there comes into the world as you make it, outlined in your colour. Undo takes it back.",
+	"authors": ["Archietect"],
+	"license": "GPL-3.0-or-later",
+	"contact": {
+		"sources": "https://github.com/M-U-C-K-A/Massif"
+	},
+	"environment": "client",
+	"mixins": ["massif.mixins.json"],
+	"entrypoints": {
+		"main": ["massif.mod.FabricMod"],
+		"client": ["massif.mod.FabricClient"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "${minecraft}",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

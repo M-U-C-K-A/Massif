@@ -1,0 +1,344 @@
+/*
+ * Massif Link: the live link between Minecraft and Massif.
+ * Copyright (C) 2026 Archietect
+ * Copyright (C) 2026 the Massif contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+package massif.mod;
+
+import net.minecraft.world.level.Level;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.SharedConstants;
+import java.nio.file.Path;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.Registry;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.ai.village.poi.PoiTypes;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainerRO;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.lighting.ChunkSkyLightSources;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+import net.minecraft.world.level.lighting.LightEngine;
+
+/** Massif's changes written into the world, and put back. Every method runs on the server thread. */
+public final class WorldBridge {
+	/**
+	 * Blocks written as terrain, without the side effects of a player placing them: no water flowing into
+	 * ground lowered beside it, no sand falling, no shape updates of the neighbours, no container spilling its
+	 * items. The world takes the blocks exactly as Massif has them.
+	 */
+	static final int FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS;
+	private static final int COLUMNS = 4096;
+
+	private WorldBridge() {}
+
+	/** What a block of data held: the block, and its data. */
+	record Held(BlockState state, CompoundTag holds) {}
+
+	/** A place where the world did not hold what Massif had there ({@code told}): what it held. */
+	record Back(BlockState told, BlockState was) {}
+
+	/** What a write replaced and what it wrote, to undo and redo it: blocks, the biomes of the sections it changed, and what the blocks of data held. */
+	public record Written(long[] pos, BlockState[] was, BlockState[] now, Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> biomesWere, Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> biomesNow, Map<Long, CompoundTag> heldWere, Map<Long, CompoundTag> heldNow) {
+		public int blocks() {
+			return pos.length;
+		}
+
+		/** A change written in parts, as one: the parts hold different blocks, and the biomes come with the last. */
+		static Written concat(List<Written> parts) {
+			if (parts.size() == 1) return parts.getFirst();
+			long[] pos = parts.stream().flatMapToLong(w -> Arrays.stream(w.pos)).toArray();
+			BlockState[] was = parts.stream().flatMap(w -> Arrays.stream(w.was)).toArray(BlockState[]::new), now = parts.stream().flatMap(w -> Arrays.stream(w.now)).toArray(BlockState[]::new);
+			Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> biomesWere = new HashMap<>(), biomesNow = new HashMap<>();
+			Map<Long, CompoundTag> heldWere = new HashMap<>(), heldNow = new HashMap<>();
+			for (Written w : parts) {
+				biomesWere.putAll(w.biomesWere);
+				biomesNow.putAll(w.biomesNow);
+				heldWere.putAll(w.heldWere);
+				heldNow.putAll(w.heldNow);
+			}
+			return new Written(pos, was, now, biomesWere, biomesNow, heldWere, heldNow);
+		}
+	}
+
+	/**
+	 * Writes a change: its blocks, each block of data with what it is to hold ({@code data}, by place), and biomes.
+	 * What the blocks of data written over held is kept in {@code held}; a block that comes back in the place of one
+	 * kept there takes back what it held (a chest whose ground was raised in Massif, then undone, has its items).
+	 *
+	 * <p>{@code told} is what Massif had in each place before. Where the world held something else, which Massif's import
+	 * rounded off or the player built since, that is kept in {@code backs}: once Massif gives back there what it had (an
+	 * undo), the world gets back what it held, not what Massif took it for.
+	 */
+	static Written write(ServerLevel level, long[] pos, BlockState[] told, BlockState[] state, Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> biomes, Map<Long, CompoundTag> data, Map<Long, Held> held, Map<Long, Back> backs) {
+		Map<Long, CompoundTag> heldWere = new HashMap<>(), heldNow = new HashMap<>();
+		List<Long> at = new ArrayList<>();
+		List<BlockState> was = new ArrayList<>(), now = new ArrayList<>();
+		Direct d = new Direct(level);
+		// Should a block fail, those written before it are still saved and sent.
+		try {
+			for (int k = 0; k < pos.length; k++) {
+				if (level.isOutsideBuildHeight(BlockPos.getY(pos[k]))) continue;
+				Back undone = backs.get(pos[k]);
+				boolean again = undone != null && undone.told == state[k];
+				BlockState to = again ? undone.was : state[k];
+				Held back = held.get(pos[k]);
+				boolean its = back != null && back.state == to;
+				CompoundTag holds = its ? back.holds : data.get(pos[k]);
+				BlockState old = d.set(pos[k], to, holds);
+				if (again) backs.remove(pos[k]);
+				else if (undone == null && told[k] != null && told[k] != old) backs.put(pos[k], new Back(told[k], old));
+				if (old == to) continue;
+				if (its) held.remove(pos[k]);
+				if (d.replaced != null) {
+					heldWere.put(pos[k], d.replaced);
+					// The player's own, not what an earlier change of Massif's put there.
+					held.putIfAbsent(pos[k], new Held(old, d.replaced));
+				}
+				if (holds != null && to.hasBlockEntity()) heldNow.put(pos[k], holds);
+				at.add(pos[k]);
+				was.add(old);
+				now.add(to);
+			}
+		} finally {
+			d.done();
+		}
+		Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> biomesWere = biomes(level, biomes), biomesNow = new HashMap<>();
+		biomesWere.forEach((chunk, sections) -> sections.keySet().forEach(y -> biomesNow.computeIfAbsent(chunk, c -> new HashMap<>()).put(y, biomes.get(chunk).get(y))));
+		return new Written(at.stream().mapToLong(Long::longValue).toArray(), was.toArray(BlockState[]::new), now.toArray(BlockState[]::new), biomesWere, biomesNow, heldWere, heldNow);
+	}
+
+	/**
+	 * Writes {@code to} where the world still holds {@code from}, the last block first, and gives the sections their
+	 * {@code biomes}: a change undone ({@code from} what it wrote, {@code to} what it replaced) or redone, without
+	 * touching what was changed since; blocks of data with what they held ({@code held}). Returns the blocks written.
+	 */
+	static int swap(ServerLevel level, long[] pos, BlockState[] from, BlockState[] to, Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> biomes, Map<Long, CompoundTag> held) {
+		int n = 0;
+		Direct d = new Direct(level);
+		try {
+			for (int k = pos.length - 1; k >= 0; k--) {
+				if (level.isOutsideBuildHeight(BlockPos.getY(pos[k])) || d.get(pos[k]) != from[k]) continue;
+				d.set(pos[k], to[k], held.get(pos[k]));
+				n++;
+			}
+		} finally {
+			d.done();
+		}
+		biomes(level, biomes);
+		return n;
+	}
+
+	/**
+	 * Boxes around what changed, {@code x0, y0, z0, x1, y1, z1} each: a column each, or a square of 16, 128 or 1,024
+	 * blocks each, the smallest that gives no more than {@link #COLUMNS} boxes, so that a large change stays quick to
+	 * send and to draw.
+	 */
+	static int[] boxes(long[] pos) {
+		Map<Long, int[]> columns = new HashMap<>();
+		for (long p : pos) span(columns, ChunkPos.pack(BlockPos.getX(p), BlockPos.getZ(p)), BlockPos.getY(p));
+		int shift = 0;
+		for (int by : new int[] {4, 7, 10}) {
+			if (columns.size() <= COLUMNS) break;
+			Map<Long, int[]> coarser = new HashMap<>();
+			int step = by - shift;
+			columns.forEach((cell, ys) -> {
+				long key = ChunkPos.pack(ChunkPos.getX(cell) >> step, ChunkPos.getZ(cell) >> step);
+				span(coarser, key, ys[0]);
+				span(coarser, key, ys[1]);
+			});
+			columns = coarser;
+			shift = by;
+		}
+		int[] out = new int[columns.size() * 6];
+		int size = 1 << shift, i = 0;
+		for (Map.Entry<Long, int[]> e : columns.entrySet()) {
+			long c = e.getKey();
+			int x = ChunkPos.getX(c) << shift, z = ChunkPos.getZ(c) << shift;
+			int[] ys = e.getValue();
+			System.arraycopy(new int[] {x, ys[0], z, x + size, ys[1] + 1, z + size}, 0, out, i, 6);
+			i += 6;
+		}
+		return out;
+	}
+
+	private static void span(Map<Long, int[]> m, long key, int y) {
+		int[] ys = m.computeIfAbsent(key, k -> new int[] {y, y});
+		ys[0] = Math.min(ys[0], y);
+		ys[1] = Math.max(ys[1], y);
+	}
+
+	/**
+	 * Blocks written straight into their chunks' sections, as FastAsyncWorldEdit does, rather than one by one through the
+	 * level: only what keeps the world whole is done for each (its heightmaps, a section turning empty or not, the light
+	 * where it changes), and the players get a chunk changed in many places whole, once, rather than block by block.
+	 * Blocks that hold data or are a point of interest (a chest, a bed, a portal) go through the level, which keeps those.
+	 */
+	static final class Direct {
+		/** Changed blocks past which a chunk is sent again whole. */
+		private static final int RESEND = 256;
+		private final ServerLevel level;
+		private final LevelLightEngine light;
+		private final BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+		private final Map<Long, List<Long>> changed = new HashMap<>();
+		private LevelChunk chunk;
+		private long at = Long.MIN_VALUE;
+
+		Direct(ServerLevel level) {
+			this.level = level;
+			this.light = level.getChunkSource().getLightEngine();
+		}
+
+		private LevelChunkSection section(long pos) {
+			p.set(pos);
+			long c = ChunkPos.pack(p.getX() >> 4, p.getZ() >> 4);
+			if (c != at) {
+				chunk = level.getChunk(p.getX() >> 4, p.getZ() >> 4);
+				at = c;
+			}
+			return chunk.getSection(chunk.getSectionIndex(p.getY()));
+		}
+
+		BlockState get(long pos) {
+			return section(pos).getBlockState(p.getX() & 15, p.getY() & 15, p.getZ() & 15);
+		}
+
+		/** What the block the last {@link #set} replaced held; null for a block without data. */
+		CompoundTag replaced;
+
+		/** Writes a block within the world's height, holding {@code holds} if it is one of data; returns what it replaced. */
+		BlockState set(long pos, BlockState to, CompoundTag holds) {
+			replaced = null;
+			LevelChunkSection s = section(pos);
+			int x = p.getX() & 15, y = p.getY(), z = p.getZ() & 15;
+			BlockState old = s.getBlockState(x, y & 15, z);
+			if (old == to) return old;
+			if (old.hasBlockEntity() || to.hasBlockEntity() || PoiTypes.hasPoi(old) || PoiTypes.hasPoi(to)) {
+				BlockEntity was = old.hasBlockEntity() ? chunk.getBlockEntity(p) : null;
+				if (was != null) replaced = was.saveWithFullMetadata(level.registryAccess());
+				level.setBlock(p, to, FLAGS);
+				if (holds != null && to.hasBlockEntity()) hold(holds);
+				return old;
+			}
+			boolean empty = s.hasOnlyAir();
+			// The server's thread only: no lock.
+			s.setBlockState(x, y & 15, z, to, false);
+			for (Map.Entry<Heightmap.Types, Heightmap> h : chunk.getHeightmaps()) h.getValue().update(x, y, z, to);
+			if (empty != s.hasOnlyAir()) {
+				light.updateSectionStatus(p, s.hasOnlyAir());
+				level.getChunkSource().onSectionEmptinessChanged(p.getX() >> 4, SectionPos.blockToSectionCoord(y), p.getZ() >> 4, s.hasOnlyAir());
+			}
+			changed.computeIfAbsent(at, c -> new ArrayList<>()).add(pos);
+			if (LightEngine.hasDifferentLightProperties(old, to)) {
+				// Null under a mod's light engine (ScalableLux, Starlight), which keeps its own sources and takes checkBlock.
+				ChunkSkyLightSources sky = chunk.getSkyLightSources();
+				if (sky != null) sky.update(chunk, x, y, z);
+				light.checkBlock(p);
+			}
+			return old;
+		}
+
+		/** Gives the block of data at {@link #p} what it holds, when it is of its kind and not one only an operator may set. */
+		private void hold(CompoundTag holds) {
+			BlockEntity now = chunk.getBlockEntity(p);
+			if (now == null || now.getType().onlyOpCanSetNbt() || !BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(now.getType()).toString().equals(holds.getStringOr("id", ""))) return;
+			now.loadWithComponents(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), holds));
+			now.setChanged();
+		}
+
+		/** The chunks changed saved, and shown to the players who see them. */
+		void done() {
+			ChunkMap map = level.getChunkSource().chunkMap;
+			changed.forEach((c, blocks) -> {
+				LevelChunk ch = level.getChunk(ChunkPos.getX(c), ChunkPos.getZ(c));
+				ch.markUnsaved();
+				// Written past LevelChunk.setBlockState: the Massifs kept in sync told here.
+				MassifServer.touched(level, c);
+				if (blocks.size() <= RESEND) {
+					for (long b : blocks) level.getChunkSource().blockChanged(p.set(b));
+					return;
+				}
+				List<ServerPlayer> players = map.getPlayers(ch.getPos(), false);
+				// Its light follows as the light engine works it out, as for any change.
+				if (!players.isEmpty()) {
+					ClientboundLevelChunkWithLightPacket packet = new ClientboundLevelChunkWithLightPacket(ch, light, null, null);
+					for (ServerPlayer q : players) q.connection.send(packet);
+				}
+			});
+			changed.clear();
+		}
+	}
+
+	/** Gives whole sections their biomes, and sends the chunks' biomes to the players; returns those replaced. */
+	static Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> biomes(ServerLevel level, Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> biomes) {
+		Map<Long, Map<Integer, PalettedContainerRO<Holder<Biome>>>> was = new HashMap<>();
+		List<ChunkAccess> changed = new ArrayList<>();
+		// Biomes kept from before the world was left and rejoined (an undo, a preview) are the old server's: sent as they are, the client reads id -1 and disconnects.
+		Registry<Biome> registry = level.registryAccess().lookupOrThrow(Registries.BIOME);
+		biomes.forEach((key, sections) -> {
+			LevelChunk chunk = level.getChunk(ChunkPos.getX(key), ChunkPos.getZ(key));
+			Map<Integer, PalettedContainerRO<Holder<Biome>>> old = new HashMap<>();
+			sections.keySet().forEach(y -> {
+				int i = chunk.getSectionIndexFromSectionY(y);
+				if (i >= 0 && i < chunk.getSections().length) old.put(y, chunk.getSection(i).getBiomes());
+			});
+			if (old.isEmpty()) return;
+			// Each section's biomes are made anew, so the containers kept in `old` stay as they were.
+			SectionBiomes.fill(registry, sections, chunk);
+			chunk.markUnsaved();
+			was.put(key, old);
+			changed.add(chunk);
+		});
+		if (!changed.isEmpty()) level.getChunkSource().chunkMap.resendBiomesForChunks(changed);
+		return was;
+	}
+
+	/** A section's biomes; for tests. */
+	static PalettedContainerRO<Holder<Biome>> biomesOf(ServerLevel level, BlockPos pos) {
+		LevelChunk chunk = level.getChunkAt(pos);
+		LevelChunkSection s = chunk.getSection(chunk.getSectionIndex(pos.getY()));
+		return s.getBiomes();
+	}
+
+	/** What Massif's import reads of a world's level.dat: its name, version, and the dimension's height as the game has it. */
+	static void levelDat(Path world, String name, ResourceKey<Level> dimension, int minY, int height) throws IOException {
+		CompoundTag type = new CompoundTag(), dim = new CompoundTag(), dims = new CompoundTag(), gen = new CompoundTag(), version = new CompoundTag(), data = new CompoundTag(), root = new CompoundTag();
+		type.putInt("min_y", minY);
+		type.putInt("height", height);
+		dim.put("type", type);
+		dims.put(dimension.identifier().toString(), dim);
+		gen.put("dimensions", dims);
+		version.putString("Name", SharedConstants.getCurrentVersion().name());
+		data.putString("LevelName", name);
+		data.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+		data.put("Version", version);
+		data.put("WorldGenSettings", gen);
+		root.put("Data", data);
+		NbtIo.writeCompressed(root, world.resolve("level.dat"));
+	}
+}
