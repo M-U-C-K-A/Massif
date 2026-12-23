@@ -320,8 +320,7 @@ fn see(hit: Hit, ro: vec3<f32>, rd: vec3<f32>) -> Seen {
         s.kind = LAND;
         s.leaf_up = hit.up;
     } else if (hit.axis >= 0) {
-        s.n = vec3<f32>(0.0);
-        s.n[hit.axis] = -sign(rd[hit.axis]);
+        s.n = select(vec3<f32>(0.0), -sign(rd), vec3<i32>(0, 1, 2) == vec3<i32>(hit.axis));
         let uvl = face_uv(m, s.p, hit.axis, rd);
         let top = hit.axis == 1 && rd.y < 0.0;
         texel_of(uvl, unpack_rgb(select(m.w, m.z, top)), lod, &s);
@@ -1063,8 +1062,7 @@ fn look_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 s.t = t;
                 s.p = ro + rd * t;
                 s.size = t * P.up.w;
-                s.n = vec3<f32>(0.0);
-                s.n[axis] = -sign(rd[axis]);
+                s.n = select(vec3<f32>(0.0), -sign(rd), vec3<i32>(0, 1, 2) == vec3<i32>(axis));
             }
             s.window = own || t > 0.0;
         }

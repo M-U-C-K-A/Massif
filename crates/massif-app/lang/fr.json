@@ -2941,6 +2941,7 @@
  "Night": "Nuit",
  "North": "Nord",
  "Nothing to render: the map is empty": "Rien à rendre : la carte est vide",
+ "Render is not available on this graphics card: it needs Vulkan, or DirectX 12 with shader model 6": "Le rendu n'est pas disponible avec cette carte graphique : il demande Vulkan, ou DirectX 12 avec Shader Model 6",
  "Rendering needs the wgpu renderer": "Le rendu a besoin du moteur graphique wgpu",
  "Samples a pixel": "Échantillons par pixel",
  "Samples a second": "Échantillons par seconde",

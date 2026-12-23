@@ -120,12 +120,29 @@ impl std::fmt::Debug for Gpu {
     }
 }
 
+/// What compiles the shaders for DirectX 12: Microsoft's newer compiler
+/// (DXC), the `dxcompiler.dll` a Windows build has beside it and nowhere
+/// else, or the one Windows comes with (FXC) without it, or when
+/// `WGPU_DX12_COMPILER` says `fxc`. FXC takes minutes over the Render side's
+/// shaders; DXC wants a card with shader model 6, and wgpu does not list the
+/// others with it.
+pub fn dx12_compiler() -> wgpu::Dx12Compiler {
+    let asked_old = std::env::var("WGPU_DX12_COMPILER").is_ok_and(|v| v.eq_ignore_ascii_case("fxc"));
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("dxcompiler.dll"))).filter(|p| cfg!(windows) && !asked_old && p.is_file());
+    match beside {
+        Some(path) => wgpu::Dx12Compiler::DynamicDxc { dxc_path: path.to_string_lossy().into_owned() },
+        None => wgpu::Dx12Compiler::Fxc,
+    }
+}
+
 impl Gpu {
     /// A device of its own on the best graphics card there is (the one
     /// `WGPU_BACKEND` and `WGPU_ADAPTER_NAME` name, when set), with all the
     /// card allows (simulations bind grids of 256 MB and more).
     pub fn headless() -> Option<Arc<Self>> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let mut instance = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        instance.backend_options.dx12.shader_compiler = dx12_compiler();
+        let instance = wgpu::Instance::new(instance);
         let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&options)).ok()?;
         let info = adapter.get_info();
@@ -181,7 +198,7 @@ impl Gpu {
         }
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let source = format!("{}\n{}", crate::nodes::WGSL_COMMON, source);
-        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(massif_core::shader_texts::made(name, source).into()) });
         let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(name),
             layout: None,

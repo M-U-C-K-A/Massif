@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, STILL_ACTIVE};
 use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, LPTOP_LEVEL_EXCEPTION_FILTER, SetUnhandledExceptionFilter};
-use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW, SetDllDirectoryW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, GetCurrentThreadStackLimits, GetExitCodeProcess, OpenProcess, OpenThread, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ResumeThread, SetThreadPriority, SuspendThread, THREAD_GET_CONTEXT, THREAD_PRIORITY_BELOW_NORMAL, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME, TerminateProcess};
 use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, SW_SHOW, ShowWindow};
 
@@ -135,6 +135,15 @@ static MAIN: AtomicUsize = AtomicUsize::new(0);
 static STACK: (AtomicUsize, AtomicUsize) = (AtomicUsize::new(0), AtomicUsize::new(0));
 /// A reading of its stack was given up: it stops where it is.
 static GIVEN_UP: AtomicBool = AtomicBool::new(false);
+
+/// Never load a library from the current folder: opened from Explorer, it is
+/// the map's, where a file named as one of the graphics' libraries
+/// (`dxil.dll`, which Microsoft's shader compiler looks for) may lie.
+pub fn no_libraries_from_the_current_folder() {
+    let none = [0u16];
+    // Safety: a string ending in 0, alive for the call.
+    unsafe { SetDllDirectoryW(none.as_ptr()) };
+}
 
 /// Remember the thread this is called on as the main thread.
 pub fn remember_main_thread() {

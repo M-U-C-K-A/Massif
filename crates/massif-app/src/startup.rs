@@ -262,6 +262,8 @@ pub fn begin() {
     }
     #[cfg(windows)]
     windows::remember_main_thread();
+    #[cfg(windows)]
+    windows::no_libraries_from_the_current_folder();
     step(&format!("Massif {} on {} {}", crate::update::RUNNING, std::env::consts::OS, std::env::consts::ARCH));
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if !args.is_empty() {
@@ -744,6 +746,53 @@ fn put_back_in(path: &std::path::Path, api: wgpu::Backend) {
     }
 }
 
+/// DirectX 12 compiles its shaders here with the compiler Windows comes
+/// with, not Microsoft's newer one (see [`massif_terrain::gpu::dx12_compiler`]).
+static OLD_COMPILER: AtomicBool = AtomicBool::new(false);
+
+/// What compiles DirectX 12's shaders, as [`backends`] found.
+pub fn dx12_compiler() -> wgpu::Dx12Compiler {
+    if OLD_COMPILER.load(Ordering::SeqCst) { wgpu::Dx12Compiler::Fxc } else { massif_terrain::gpu::dx12_compiler() }
+}
+
+/// Whether this card cannot have the Render side: it draws with DirectX 12,
+/// and Windows' older compiler takes minutes over the Render's shaders, the
+/// window frozen meanwhile.
+pub fn no_render() -> bool {
+    GRAPHICS.get().is_some_and(|g| g.api == wgpu::Backend::Dx12) && matches!(dx12_compiler(), wgpu::Dx12Compiler::Fxc)
+}
+
+/// The kinds of the cards `backends` offer, DirectX 12's shaders compiled
+/// by `compiler`.
+fn cards(backends: wgpu::Backends, compiler: wgpu::Dx12Compiler) -> Vec<wgpu::DeviceType> {
+    let mut desc = wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() };
+    desc.backend_options.dx12.shader_compiler = compiler;
+    pollster::block_on(wgpu::Instance::new(desc).enumerate_adapters(backends)).iter().map(|a| a.get_info().device_type).collect()
+}
+
+/// The kinds of the cards `backends` offer. A card that only DirectX 12
+/// draws with and that is too old for Microsoft's newer compiler is listed
+/// with Windows' own alone: that one is then used for the run.
+fn cards_found(backends: wgpu::Backends) -> Vec<wgpu::DeviceType> {
+    let kinds = cards(backends, dx12_compiler());
+    if !needs_gl(&kinds) || !backends.contains(wgpu::Backends::DX12) || matches!(dx12_compiler(), wgpu::Dx12Compiler::Fxc) {
+        return kinds;
+    }
+    let old = cards(backends, wgpu::Dx12Compiler::Fxc);
+    if !older_is_better(&kinds, &old) {
+        return kinds;
+    }
+    step("DirectX 12's shaders compiled by Windows' own compiler: the card has no shader model 6, or dxcompiler.dll does not load");
+    OLD_COMPILER.store(true, Ordering::SeqCst);
+    old
+}
+
+/// Whether the cards found with Windows' own compiler (`old`) are worth
+/// leaving the newer one, which found only software or nothing (`new`).
+fn older_is_better(new: &[wgpu::DeviceType], old: &[wgpu::DeviceType]) -> bool {
+    !needs_gl(old) || new.is_empty() && !old.is_empty()
+}
+
 /// The first API wgpu would try here among those not set aside.
 fn next_api() -> &'static str {
     let aside = set_aside_apis();
@@ -764,6 +813,9 @@ pub fn backends() -> wgpu::Backends {
         let named = named_backends(&asked);
         if !named.is_empty() {
             step(&format!("graphics API asked for: WGPU_BACKEND={asked}"));
+            if cfg!(windows) {
+                cards_found(named);
+            }
             return named;
         }
         step(&format!("WGPU_BACKEND={asked} names no graphics API (vulkan, dx12, gl or metal): left aside"));
@@ -810,8 +862,7 @@ fn with_gl_fallback(backends: wgpu::Backends) -> wgpu::Backends {
     if !cfg!(windows) || backends.contains(wgpu::Backends::GL) || set_aside_apis().contains(&wgpu::Backend::Gl) {
         return backends;
     }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
-    let kinds: Vec<wgpu::DeviceType> = pollster::block_on(instance.enumerate_adapters(backends)).iter().map(|a| a.get_info().device_type).collect();
+    let kinds = cards_found(backends);
     if !needs_gl(&kinds) {
         return backends;
     }
@@ -1380,6 +1431,18 @@ mod tests {
         assert_eq!(busy(), Some((Busy::WaitingForImage, 7, 1234)));
         BUSY_SINCE.store(0, Ordering::SeqCst);
         assert_eq!(busy(), None, "between frames the main thread waits for the system");
+    }
+
+    #[test]
+    fn windows_own_compiler_is_for_cards_the_newer_one_leaves_out() {
+        use wgpu::DeviceType::{Cpu, IntegratedGpu};
+        // An old Intel card: only the software renderer with the newer one.
+        assert!(older_is_better(&[Cpu], &[IntegratedGpu, Cpu]));
+        // The newer one's library missing or broken: nothing at all.
+        assert!(older_is_better(&[], &[Cpu]));
+        // No card either way, as on GitHub's machines.
+        assert!(!older_is_better(&[Cpu], &[Cpu]));
+        assert!(!older_is_better(&[], &[]));
     }
 
     #[test]
