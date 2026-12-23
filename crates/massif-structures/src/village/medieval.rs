@@ -490,6 +490,26 @@ mod tests {
         assert!(bad.is_empty(), "{} panes: {:#?}", bad.len(), &bad[..bad.len().min(12)]);
     }
 
+    /// A candle stands on the full top of a block: on a bottom slab, as the
+    /// altars were, the game breaks it.
+    #[test]
+    fn no_candle_stands_on_a_bottom_slab() {
+        let dir = std::env::temp_dir().join(format!("massif-candles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = write_medieval_pack(&dir).unwrap();
+        let mut candles = 0;
+        for (path, _) in FILES {
+            let blocks: std::collections::HashMap<[i32; 3], String> = crate::village::pack::plan_of(&root.join(path)).unwrap().blocks.into_iter().map(|b| (b.0, b.1)).collect();
+            for (p, _) in blocks.iter().filter(|(_, s)| s.starts_with("minecraft:candle")) {
+                let under = blocks.get(&[p[0], p[1] - 1, p[2]]).map_or("nothing", String::as_str);
+                assert!(under != "nothing" && !under.contains("type=bottom"), "{path}: a candle at {p:?} over {under}");
+                candles += 1;
+            }
+        }
+        assert!(candles >= 5, "{candles}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_medieval_pack_reads_with_its_rules_and_the_user_s_builds() {
         let dir = std::env::temp_dir().join(format!("massif-medieval-{}", std::process::id()));

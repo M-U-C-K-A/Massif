@@ -1942,7 +1942,7 @@ fn medieval_pack_root() -> std::path::PathBuf {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         massif_structures::village::medieval::house_variants().hash(&mut h);
-        format!("medieval-11-{:08x}", h.finish() as u32)
+        format!("medieval-12-{:08x}", h.finish() as u32)
     });
     builtin_packs().join(name).join("Medieval")
 }

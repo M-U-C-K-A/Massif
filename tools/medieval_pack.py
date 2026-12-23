@@ -89,6 +89,15 @@ def write_schem(path, grid):
     return W, H, L
 
 
+def raise_altar(path):
+    """The altars are bottom slabs, which hold no candle in the game: as top
+    slabs, they do. (The palette's entry alone: nothing else is of it.)"""
+    low, high = (struct.pack(">H", len(t)) + t for t in (b"minecraft:smooth_quartz_slab[type=bottom]", b"minecraft:smooth_quartz_slab[type=top]"))
+    body = gzip.decompress(path.read_bytes())
+    if low in body:
+        path.write_bytes(gzip.compress(body.replace(low, high), mtime=0))
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
@@ -100,6 +109,7 @@ def main():
         for name, folder in (("eglise_base", "church"), ("eglise_2_clochers", "church"), ("chapelle", "chapel"), ("mairie", "town_hall")):
             (OUT / folder).mkdir(parents=True, exist_ok=True)
             shutil.copy(work / f"{name}.schem", OUT / folder / f"{name}.schem")
+            raise_altar(OUT / folder / f"{name}.schem")
             print(f"{folder}/{name}.schem")
         # The stalls, cut out of market.py's row of them. Its json holds the
         # blocks from its lowest corner: market.py's coordinates less theirs.
