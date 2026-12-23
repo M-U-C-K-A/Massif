@@ -4658,6 +4658,9 @@ impl MassifApp {
             self.say(ctx, tr!("Undid a change to the graph"), false, None);
             return;
         }
+        if crate::path_draft::undo(&mut self.tools, &self.doc) {
+            return;
+        }
         if let Some(label) = self.doc.undo() {
             self.say(ctx, tr!("Undid {label}", label), false, None);
             self.map_cache.invalidate_all();
@@ -4674,6 +4677,9 @@ impl MassifApp {
         {
             p.commit(&mut self.doc);
             self.say(ctx, tr!("Redid a change to the graph"), false, None);
+            return;
+        }
+        if crate::path_draft::redo(&mut self.tools, &self.doc) {
             return;
         }
         if let Some(label) = self.doc.redo() {
@@ -5496,10 +5502,10 @@ impl MassifApp {
                 return;
             }
             ui.separator();
-            if icon(ui, Icon::Undo2, tr!("Undo (⌘Z)"), self.doc.history.can_undo()) {
+            if icon(ui, Icon::Undo2, tr!("Undo (⌘Z)"), self.doc.history.can_undo() || crate::path_draft::undoes(&self.tools, &self.doc).is_some()) {
                 self.undo(&ctx);
             }
-            if icon(ui, Icon::Redo2, tr!("Redo (⇧⌘Z)"), self.doc.history.can_redo()) {
+            if icon(ui, Icon::Redo2, tr!("Redo (⇧⌘Z)"), self.doc.history.can_redo() || crate::path_draft::redoes(&self.tools, &self.doc).is_some()) {
                 self.redo(&ctx);
             }
             ui.separator();
@@ -5685,8 +5691,8 @@ impl MassifApp {
             // Every dialog is modal, as is the wait for a map being opened
             // or made: the window's menus cannot be reached then.
             idle: self.dialog.is_none() && self.blocking_job().is_none(),
-            undo: self.doc.history.undo_label(),
-            redo: self.doc.history.redo_label(),
+            undo: crate::path_draft::undoes(&self.tools, &self.doc).or(self.doc.history.undo_label()),
+            redo: crate::path_draft::redoes(&self.tools, &self.doc).or(self.doc.history.redo_label()),
             recent: &self.settings.recent,
             theme: self.settings.theme,
             selected: self.doc.selection().is_some(),
@@ -10994,6 +11000,9 @@ mod path_shots;
 #[cfg(test)]
 #[path = "path_styles_tests.rs"]
 mod path_styles_tests;
+#[cfg(test)]
+#[path = "path_widths_tests.rs"]
+mod path_widths_tests;
 
 #[cfg(test)]
 #[path = "view3d_house_shots.rs"]

@@ -170,7 +170,7 @@ pub(super) fn key(h: &mut Harness<'_, MassifApp>, key: egui::Key) {
     h.step();
 }
 
-fn turn_wheel(h: &mut Harness<'_, MassifApp>, dy: f32) {
+pub(super) fn turn_wheel(h: &mut Harness<'_, MassifApp>, dy: f32) {
     h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE });
     h.run_steps(20);
 }
@@ -181,7 +181,7 @@ pub(super) fn laid(world: &massif_core::World) -> Vec<String> {
 }
 
 /// The 3D view of the large area.
-fn large(app: &MassifApp, kind: crate::layout::EditorKind, area: AreaId) -> &View3d {
+pub(super) fn large(app: &MassifApp, kind: crate::layout::EditorKind, area: AreaId) -> &View3d {
     match app.slots3d.get(&area).copied().unwrap_or(0) {
         _ if kind == crate::layout::EditorKind::Sculpt3d => &app.sculpt3d,
         0 => &app.view3d,

@@ -175,7 +175,7 @@ impl Preview {
             // Those near enough for its banks, or for the crown of a tree
             // it fells: not every neighbour of the tiles it changes, which
             // the 3D views would build again at every move of the hand.
-            let reach = (spec.width / 2.0 + spec.banks).ceil() as i32 + CROWN;
+            let reach = (plan.road.widest(spec.width) + spec.banks).ceil() as i32 + CROWN;
             let ground = d.ground();
             tiles.extend(plan.road.course.iter().flat_map(|&(x, z)| {
                 let (x, z) = (x.floor() as i32, z.floor() as i32);

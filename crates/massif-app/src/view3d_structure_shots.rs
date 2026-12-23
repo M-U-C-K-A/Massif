@@ -75,7 +75,7 @@ pub(super) fn shot_over(h: &mut Harness<'_, MassifApp>, dir: &std::path::Path, n
 /// upside-down stairs under its eaves and slabs along its ridge, windows of
 /// panes with open trapdoors for shutters, a door, a wall torch, a fence
 /// with a gate and a lantern, a low stone wall and a path to the door.
-fn shapes_house(dim: &massif_core::Dimension, x0: i32, z0: i32) -> massif_core::structures::Structure {
+pub(super) fn shapes_house(dim: &massif_core::Dimension, x0: i32, z0: i32) -> massif_core::structures::Structure {
     let ground = |x: i32, z: i32| dim.ground().view(TilePos::containing(x, z)).map_or(64, |v| v.top.get(massif_core::coords::local_index(x, z)).floor() as i32);
     let mut blocks: std::collections::BTreeMap<(i32, i32, i32), &str> = std::collections::BTreeMap::new();
     let (w, d) = (9, 7);

@@ -1797,7 +1797,7 @@ impl MapView {
                 if let Some(p) = pointer {
                     let screen = |q: (f32, f32), _: f32| Some(self.to_screen(canvas, q.0 as f64, q.1 as f64));
                     let width = tools.road.width * self.zoom;
-                    crate::path_draft::press(doc, tools, Some((x as f32, z as f32)), p, secondary, &screen, width, response.id);
+                    crate::path_draft::press(doc, tools, Some((x as f32, z as f32)), p, secondary, modifiers.shift, &screen, width, response.id);
                 }
             } else if tools.tool == Tool::River {
                 let at = (x as f32, z as f32);

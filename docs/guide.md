@@ -2125,6 +2125,14 @@ blocks it will be made of, and nothing is placed until you build it:
   the pointer. **Drag a point** to move it.
 - **Turn the wheel over a point** to bend the path rounder or sharper there;
   **Bend of the point**, in Tool Settings, does it by the number.
+- **Click a point** to pick it: two handles show at the edges of the path.
+  **Drag one** to make the path wider or narrower there; it goes smoothly from
+  one point's width to the next one's. **Alt and the wheel** over a point do it
+  too, a block at a time, and so does **Width** under **Point 2 of 5**, in Tool
+  Settings. **Shift + click** picks several points, set together. **As wide as
+  the path** gives them back the path's own **Width**, which goes on moving
+  every point without one of its own.
+- **Undo** and **Redo** go through the changes to the path one by one.
 - **Right-click** a point, or press **Delete** (the point last taken hold
   of), to take it off.
 - **Build path** (or Enter) builds it, one undoable step, just as shown;

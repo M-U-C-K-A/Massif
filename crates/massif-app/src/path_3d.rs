@@ -53,19 +53,21 @@ pub fn pointer(ui: &Ui, response: &Response, sight: Sight, doc: &mut Document, t
     let screen = |p: (f32, f32), y: f32| sight.screen(p, y);
     let at = |doc: &Document, p: Pos2| land(doc, p).map(|q| (q[0] as f32, q[2] as f32));
     let (pressed, down, plain) = ui.input(|i| (i.pointer.button_pressed(PointerButton::Primary), i.pointer.button_down(PointerButton::Primary), !i.modifiers.any()));
-    let held = |tools: &ToolState| tools.road_draft.as_ref().is_some_and(|d| d.grab.is_some());
+    let more = ui.input(|i| i.modifiers.shift_only());
+    let held = |tools: &ToolState| tools.road_draft.as_ref().is_some_and(|d| d.held());
     let over = |tools: &ToolState, p: Pos2| tools.road_draft.as_ref().is_some_and(|d| d.hit(&screen, 0.0, p).is_some());
     if let Some(p) = response.interact_pointer_pos().or(response.hover_pos()) {
         // On the path: taken hold of at once, the view stays. Elsewhere, a
         // click: a drag still turns the view.
-        if pressed && plain && response.is_pointer_button_down_on() && over(tools, p) {
-            crate::path_draft::press(doc, tools, None, p, false, &screen, 0.0, id);
+        if pressed && (plain || more) && response.is_pointer_button_down_on() && over(tools, p) {
+            let on = at(doc, p);
+            crate::path_draft::press(doc, tools, on, p, false, more, &screen, 0.0, id);
         } else if response.clicked() && plain && !held(tools) && !over(tools, p) {
             if let Some(q) = at(doc, p) {
-                crate::path_draft::press(doc, tools, Some(q), p, false, &screen, 0.0, id);
+                crate::path_draft::press(doc, tools, Some(q), p, false, false, &screen, 0.0, id);
             }
         } else if response.secondary_clicked() && over(tools, p) {
-            crate::path_draft::press(doc, tools, None, p, true, &screen, 0.0, id);
+            crate::path_draft::press(doc, tools, None, p, true, false, &screen, 0.0, id);
         }
     }
     let moved = response.dragged_by(PointerButton::Primary) && response.drag_delta() != egui::Vec2::ZERO;

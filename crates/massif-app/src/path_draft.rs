@@ -1,6 +1,8 @@
 //! The Path tool: points clicked on the map or in the 3D views, a path
 //! through them to edit (drag a point, pull the path itself to add one, the
-//! wheel over a point bends it, right-click or Delete takes one off), shown
+//! wheel over a point bends it, Alt and the wheel or the handles at the
+//! edges of the way make it wider there, right-click or Delete takes one
+//! off), each change a step to undo ([`RoadDraft::settle`]), shown
 //! as it will be built ([`crate::path_preview`]) and built with Enter
 //! ([`massif_core::path`]), dropped with Escape. Its settings, in Tool
 //! Settings. (It was the Road tool: a road graded and painted as it was
@@ -14,9 +16,20 @@ use massif_core::path::{CurveKind, PathPlan, PathPoint, PathSpec, Style};
 use massif_core::registry::{Registry, TerrainId};
 use massif_core::road::{RoadPlan, RoadSpec};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// How near a point of the path the pointer takes hold of it, in points.
 const HANDLE_REACH: f32 = 11.0;
+/// How far from its point a handle of the way's edge is at least, in points:
+/// both can be taken hold of however narrow the way shows.
+const EDGE_APART: f32 = 26.0;
+/// How wide a path is at most, in blocks.
+const WIDEST: f32 = 64.0;
+/// Points of scrolling a block of width, about a notch of the wheel.
+const WIDTH_STEP: f32 = 20.0;
+/// How long the points stay as they are before a change is a step to undo,
+/// in seconds: a turn of the wheel is one, not one for each frame of it.
+const SETTLED: f64 = 0.25;
 
 /// The style of a road graded into the land and painted with a terrain, as
 /// the Road tool built them.
@@ -240,10 +253,40 @@ pub struct RoadDraft {
     /// takes it off).
     pub grab: Option<usize>,
     pub picked: Option<usize>,
+    /// The points picked with it (Shift + click): their widths are set
+    /// together.
+    pub also: BTreeSet<usize>,
+    /// The edge of the way being dragged.
+    stretch: Option<Stretch>,
+    /// Where a point was pressed, until the pointer moves away: a click
+    /// picks it, and leaves it where it is.
+    pressed: Option<Pos2>,
+    /// The width it was worked out with, that of points without their own.
+    own: f32,
     /// The view a point was last taken hold of in: it is dragged there, and
     /// the bar shows there.
     held_in: Option<egui::Id>,
     planned: Option<u64>,
+    /// The points before each change, and after each one undone, with how
+    /// many steps the map had to undo then.
+    past: Vec<(usize, Vec<PathPoint>)>,
+    future: Vec<(usize, Vec<PathPoint>)>,
+    /// The points as of the last step; as of the last frame, and since when.
+    settled: Vec<PathPoint>,
+    seen: (f64, Vec<PathPoint>),
+}
+
+/// An edge of the way held: at a point, how far aside of it the pointer took
+/// hold (known once it is on the land), and the width there then.
+#[derive(Debug, Clone, Copy)]
+struct Stretch {
+    point: usize,
+    right: bool,
+    middle: (f32, f32),
+    /// Across the way, towards the edge held.
+    aside: (f32, f32),
+    from: Option<f32>,
+    width: f32,
 }
 
 impl PartialEq for RoadDraft {
@@ -256,6 +299,8 @@ impl PartialEq for RoadDraft {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RoadHit {
     Point(usize),
+    /// The edge of the way at a point picked, on its right or its left.
+    Edge(usize, bool),
     /// The path, at this point of its course.
     Course(usize),
 }
@@ -292,13 +337,15 @@ impl RoadDraft {
         let mut tops = Tops::default();
         self.feet = self.points.iter().map(|p| tops.at(doc, p.at)).collect();
         let (course, stops) = massif_core::path::course::course(&self.points, settings.curve, settings.width);
+        let widths = massif_core::path::course::widths(&self.points, &stops, course.len(), settings.width.max(1.0));
         self.stops = stops;
+        self.own = settings.width.max(1.0);
         self.graded = settings.path_style().is_none();
         self.plan = if self.graded {
-            massif_core::road::plan_course(doc.dimension(), course, &settings.spec(), &[])
+            massif_core::road::plan_course(doc.dimension(), course, widths, &settings.spec(), &[])
         } else {
             let profile = course.iter().map(|&c| tops.at(doc, c)).collect();
-            RoadPlan { bridge: vec![false; course.len()], profile, course, within: true, ..RoadPlan::default() }
+            RoadPlan { bridge: vec![false; course.len()], profile, course, widths, within: true, ..RoadPlan::default() }
         };
     }
 
@@ -337,10 +384,17 @@ impl RoadDraft {
                 return Some(RoadHit::Point(k));
             }
         }
-        let reach = (width / 2.0).max(8.0);
+        for k in self.selected() {
+            for right in [false, true] {
+                if self.edge(screen, k, right).is_some_and(|s| s.distance(p) <= HANDLE_REACH) {
+                    return Some(RoadHit::Edge(k, right));
+                }
+            }
+        }
         let mut best: Option<(usize, f32)> = None;
         for (i, (&c, &y)) in self.plan.course.iter().zip(&self.plan.profile).enumerate() {
             let Some(d) = screen(c, y).map(|s| s.distance(p)) else { continue };
+            let reach = (width * self.plan.half(i, self.own) / self.own.max(1.0)).max(8.0);
             if d <= reach && best.is_none_or(|b| d < b.1) {
                 best = Some((i, d));
             }
@@ -355,6 +409,78 @@ impl RoadDraft {
         }
         self.grab = None;
         self.picked = None;
+        self.also.clear();
+        self.stretch = None;
+    }
+
+    /// Whether a point or an edge is held.
+    pub fn held(&self) -> bool {
+        self.grab.is_some() || self.stretch.is_some()
+    }
+
+    /// The points picked, in order.
+    pub fn selected(&self) -> Vec<usize> {
+        let mut all = self.also.clone();
+        all.extend(self.picked);
+        all.into_iter().filter(|&k| k < self.points.len()).collect()
+    }
+
+    /// Pick point `k` too, or no longer.
+    fn toggle(&mut self, k: usize) {
+        if self.picked == Some(k) {
+            self.picked = self.also.pop_last();
+        } else if !self.also.remove(&k) {
+            self.also.extend(self.picked.replace(k));
+        }
+    }
+
+    /// How wide the way is at point `k`.
+    pub fn width_at(&self, k: usize, path: f32) -> f32 {
+        self.points.get(k).and_then(|p| p.width).unwrap_or(path)
+    }
+
+    /// Give the points picked `width` blocks, or the path's own.
+    pub fn widen(&mut self, width: Option<f32>) {
+        for k in self.selected() {
+            self.points[k].width = width.map(|w| w.round().clamp(1.0, WIDEST));
+        }
+    }
+
+    /// Across the way at point `k`, to its right or its left.
+    fn aside(&self, k: usize, right: bool) -> Option<(f32, f32)> {
+        let (c, i) = (&self.plan.course, *self.stops.get(k)?);
+        let (a, b) = (c.get(i.saturating_sub(2))?, c.get((i + 2).min(c.len().checked_sub(1)?))?);
+        let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+        let l = dx.hypot(dz) * if right { 1.0 } else { -1.0 };
+        (l != 0.0).then(|| (-dz / l, dx / l))
+    }
+
+    /// Where the handle of an edge at point `k` shows.
+    pub fn edge(&self, screen: Screen, k: usize, right: bool) -> Option<Pos2> {
+        let (i, n) = (*self.stops.get(k)?, self.aside(k, right)?);
+        let (&c, &y, o) = (self.plan.course.get(i)?, self.plan.profile.get(i)?, self.plan.half(i, self.own));
+        let (from, to) = (screen(c, y)?, screen((c.0 + n.0 * o, c.1 + n.1 * o), y)?);
+        let d = to - from;
+        Some(if d.length() >= EDGE_APART { to } else { from + d.normalized() * EDGE_APART })
+    }
+
+    /// The points were put back as they were.
+    fn changed(&mut self) {
+        self.settled.clone_from(&self.points);
+        (self.grab, self.stretch) = (None, None);
+        let n = self.points.len();
+        self.picked = self.picked.filter(|&k| k < n);
+        self.also.retain(|&k| k < n);
+    }
+
+    /// Note a change of the points as a step to undo, `depth` being how many
+    /// the map has.
+    fn settle(&mut self, depth: usize) {
+        if self.points != self.settled {
+            let was = std::mem::replace(&mut self.settled, self.points.clone());
+            self.past.push((depth, was));
+            self.future.clear();
+        }
     }
 
     /// Bend point `k` by `by` more (rounder) or less (sharper).
@@ -388,14 +514,28 @@ impl Tops {
 }
 
 /// A press of a button in view `id` at block `at`, the pointer at `p`.
-/// `width`: that of the way on the screen.
+/// `more` (Shift): a point is picked with those picked already. `width`: that
+/// of the way on the screen.
 #[allow(clippy::too_many_arguments)]
-pub fn press(doc: &Document, tools: &mut ToolState, at: Option<(f32, f32)>, p: Pos2, secondary: bool, screen: Screen, width: f32, id: egui::Id) {
+pub fn press(doc: &Document, tools: &mut ToolState, at: Option<(f32, f32)>, p: Pos2, secondary: bool, more: bool, screen: Screen, width: f32, id: egui::Id) {
     let draft = tools.road_draft.get_or_insert_with(RoadDraft::default);
     draft.plan(doc, &tools.road);
+    draft.settle(doc.history.undo_count());
     let mut held = None;
     match (draft.hit(screen, width, p), secondary, at) {
+        (Some(RoadHit::Point(k)), false, _) if more => {
+            draft.toggle(k);
+            draft.held_in = Some(id);
+        }
         (Some(RoadHit::Point(k)), false, _) => held = Some(k),
+        (Some(RoadHit::Edge(k, right)), false, at) => {
+            if let Some(aside) = draft.aside(k, right) {
+                let middle = draft.points[k].at;
+                let from = at.map(|a| (a.0 - middle.0) * aside.0 + (a.1 - middle.1) * aside.1);
+                draft.stretch = Some(Stretch { point: k, right, middle, aside, from, width: draft.width_at(k, tools.road.width) });
+                draft.held_in = Some(id);
+            }
+        }
         (Some(RoadHit::Point(k)), true, _) => draft.remove(k),
         // The path itself, held: a point it passes, to pull.
         (Some(RoadHit::Course(i)), false, _) => {
@@ -410,7 +550,8 @@ pub fn press(doc: &Document, tools: &mut ToolState, at: Option<(f32, f32)>, p: P
         _ => {}
     }
     if held.is_some() {
-        (draft.grab, draft.picked, draft.held_in) = (held, held, Some(id));
+        (draft.grab, draft.picked, draft.held_in, draft.pressed) = (held, held, Some(id), Some(p));
+        draft.also.clear();
     }
     if draft.points.is_empty() {
         tools.road_draft = None;
@@ -424,16 +565,49 @@ pub fn press(doc: &Document, tools: &mut ToolState, at: Option<(f32, f32)>, p: P
 /// takes off the point last taken hold of.
 pub fn follow(doc: &mut Document, tools: &mut ToolState, at: Option<(f32, f32)>, held: bool, ui: &Ui, id: egui::Id) -> Feedback {
     let draft = tools.road_draft.as_mut()?;
+    if draft.pressed.is_some_and(|p| ui.input(|i| i.pointer.latest_pos()).is_some_and(|q| q.distance(p) > 3.0)) {
+        draft.pressed = None;
+    }
+    if let Some(s) = draft.stretch
+        && draft.held_in == Some(id)
+    {
+        if !held {
+            draft.stretch = None;
+        } else if let Some(at) = at {
+            let far = (at.0 - s.middle.0) * s.aside.0 + (at.1 - s.middle.1) * s.aside.1;
+            let from = s.from.unwrap_or(far);
+            draft.stretch = Some(Stretch { from: Some(from), ..s });
+            let width = (s.width + 2.0 * (far - from)).round().clamp(1.0, WIDEST);
+            if width != draft.width_at(s.point, tools.road.width) {
+                draft.widen(Some(width));
+            }
+        }
+        ui.ctx().request_repaint();
+    }
     if let Some(k) = draft.grab
         && draft.held_in == Some(id)
     {
-        if held {
+        if held && draft.pressed.is_some() {
+            // Not moved yet: only picked.
+        } else if held {
             if let (Some(at), true) = (at, k < draft.points.len()) {
                 draft.points[k].at = at;
             }
             ui.ctx().request_repaint();
         } else {
             draft.grab = None;
+        }
+    }
+    // What changed, once it has stopped changing: a step to undo.
+    let (now, down) = ui.input(|i| (i.time, i.pointer.any_down()));
+    if draft.seen.1 != draft.points {
+        draft.seen = (now, draft.points.clone());
+    }
+    if draft.settled != draft.points && !down {
+        if now - draft.seen.0 >= SETTLED {
+            draft.settle(doc.history.undo_count());
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SETTLED));
         }
     }
     draft.plan(doc, &tools.road);
@@ -450,8 +624,11 @@ pub fn follow(doc: &mut Document, tools: &mut ToolState, at: Option<(f32, f32)>,
         Some(tr!("Path dropped").into())
     } else if take(ui.ctx(), Action::Delete).is_some() {
         // (Taken: once a press, whichever of the views on screen sees it first.)
-        let k = draft.picked.unwrap_or(draft.points.len().saturating_sub(1));
-        draft.remove(k);
+        let mut gone = draft.selected();
+        if gone.is_empty() {
+            gone.push(draft.points.len().saturating_sub(1));
+        }
+        gone.into_iter().rev().for_each(|k| draft.remove(k));
         if draft.points.is_empty() {
             tools.road_draft = None;
         } else {
@@ -464,19 +641,24 @@ pub fn follow(doc: &mut Document, tools: &mut ToolState, at: Option<(f32, f32)>,
 }
 
 /// The wheel in view `id`, the pointer at `p`: over a point of the path (or
-/// one held) it bends it, rounder up, sharper down. Whether it did, the
-/// view then left as it is. What a turn of the wheel does is settled as it
+/// one held) it bends it, rounder up, sharper down; with Alt, the way is
+/// wider or narrower there, at the points picked with it too. Whether it
+/// did, the view then left as it is. What a turn of the wheel does is settled as it
 /// begins: a view zooming does not stop on a point that comes by.
 pub fn wheel(doc: &Document, tools: &mut ToolState, p: Pos2, screen: Screen, width: f32, ui: &Ui, id: egui::Id) -> bool {
-    let (scroll, zoom, now, other) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.time, i.modifiers.any()));
+    let (scroll, zoom, now, keys) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.time, i.modifiers));
     if scroll == 0.0 && zoom == 1.0 {
         return false;
     }
     let slot = id.with("path wheel");
-    let last: Option<(f64, Option<usize>)> = ui.data(|d| d.get_temp(slot));
-    let on = match last.filter(|l| now - l.0 < 0.25) {
-        Some((_, on)) => on,
-        None if other || zoom != 1.0 => None,
+    // The point it is over, whether it widens it, and what it turned that
+    // makes no whole block yet.
+    let last: Option<(f64, Option<usize>, bool, f32)> = ui.data(|d| d.get_temp(slot));
+    let last = last.filter(|l| now - l.0 < 0.25);
+    let (widens, turned) = last.map_or((keys.alt, 0.0), |l| (l.2, l.3));
+    let on = match last {
+        Some(l) => l.1,
+        None if keys.any() && !keys.alt || keys.command || keys.shift || zoom != 1.0 => None,
         None => tools.road_draft.as_ref().and_then(|d| {
             d.grab.or(match d.hit(screen, width, p) {
                 Some(RoadHit::Point(k)) => Some(k),
@@ -484,12 +666,69 @@ pub fn wheel(doc: &Document, tools: &mut ToolState, p: Pos2, screen: Screen, wid
             })
         }),
     };
-    ui.data_mut(|d| d.insert_temp(slot, (now, on)));
+    let turned = turned + scroll;
+    let blocks = (turned / WIDTH_STEP).trunc();
+    ui.data_mut(|d| d.insert_temp(slot, (now, on, widens, turned - blocks * WIDTH_STEP)));
     let (Some(k), Some(draft)) = (on, &mut tools.road_draft) else { return false };
-    draft.bend(k, scroll * 0.004, tools.road.curve);
-    draft.picked = Some(k);
+    if !draft.selected().contains(&k) {
+        draft.also.clear();
+        draft.picked = Some(k);
+    }
+    if !widens {
+        draft.bend(k, scroll * 0.004, tools.road.curve);
+    } else if blocks != 0.0 {
+        for k in draft.selected() {
+            draft.points[k].width = Some((draft.width_at(k, tools.road.width) + blocks).round().clamp(1.0, WIDEST));
+        }
+    }
     draft.plan(doc, &tools.road);
     ui.ctx().request_repaint();
+    true
+}
+
+/// What Undo would undo of the path being laid out, if that is what comes
+/// next: a change of the map made since (a style of its own) comes first.
+pub fn undoes(tools: &ToolState, doc: &Document) -> Option<&'static str> {
+    let d = tools.road_draft.as_ref().filter(|_| tools.tool == crate::tools::Tool::Road)?;
+    let depth = doc.history.undo_count();
+    (d.points != d.settled || d.past.last().is_some_and(|p| p.0 >= depth)).then_some(tr!("Change to the path being laid out"))
+}
+
+/// The same of Redo.
+pub fn redoes(tools: &ToolState, doc: &Document) -> Option<&'static str> {
+    let d = tools.road_draft.as_ref().filter(|_| tools.tool == crate::tools::Tool::Road)?;
+    let depth = doc.history.undo_count();
+    (d.points == d.settled && d.future.last().is_some_and(|p| p.0 <= depth || !doc.history.can_redo())).then_some(tr!("Change to the path being laid out"))
+}
+
+/// Undo the last change of the points being laid out: whether there was one.
+/// The first of them undone, there is no path any more.
+pub fn undo(tools: &mut ToolState, doc: &Document) -> bool {
+    if undoes(tools, doc).is_none() {
+        return false;
+    }
+    let Some(d) = &mut tools.road_draft else { return false };
+    d.settle(doc.history.undo_count());
+    if let Some((depth, points)) = d.past.pop() {
+        d.future.push((depth, std::mem::replace(&mut d.points, points)));
+    }
+    d.changed();
+    if d.points.is_empty() {
+        tools.road_draft = None;
+    }
+    true
+}
+
+/// Redo it.
+pub fn redo(tools: &mut ToolState, doc: &Document) -> bool {
+    if redoes(tools, doc).is_none() {
+        return false;
+    }
+    let Some(d) = &mut tools.road_draft else { return false };
+    if let Some((depth, points)) = d.future.pop() {
+        d.past.push((depth, std::mem::replace(&mut d.points, points)));
+    }
+    d.changed();
     true
 }
 
@@ -561,7 +800,7 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
     if n >= 2 {
         // Points a pixel and a half apart at least, each with whether it is
         // on a bridge; in runs, broken where the eyes do not see it.
-        let mut runs: Vec<Vec<(Pos2, bool)>> = vec![Vec::new()];
+        let mut runs: Vec<Vec<(Pos2, bool, f32)>> = vec![Vec::new()];
         for (k, (&c, &y)) in plan.course.iter().zip(&plan.profile).enumerate() {
             let Some(p) = screen(c, y) else {
                 runs.push(Vec::new());
@@ -569,7 +808,7 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
             };
             let run = runs.last_mut().expect("a run");
             if k + 1 == n || run.last().is_none_or(|q| q.0.distance(p) >= 1.5) {
-                run.push((p, plan.bridge.get(k).copied().unwrap_or(false)));
+                run.push((p, plan.bridge.get(k).copied().unwrap_or(false), plan.half(k, settings.width) * scale.unwrap_or(0.0)));
             }
         }
         for pts in runs.iter().filter(|r| r.len() >= 2) {
@@ -581,13 +820,24 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
             }
             let road = Color32::from_rgb(226, 210, 168);
             let deck = Color32::from_rgb(176, 124, 70);
+            if !plan.widths.is_empty() {
+                // As wide as it is at each point.
+                let line: Vec<(Pos2, f32)> = pts.iter().map(|p| (p.0, p.2.max(1.25))).collect();
+                painter.add(ribbon(&line, settings.banks * scale.unwrap_or(0.0), Color32::from_white_alpha(26)));
+                painter.add(ribbon(&line, 1.0, Color32::from_black_alpha(150)));
+                painter.add(ribbon(&line, 0.0, road.gamma_multiply(0.92)));
+                for over in pts.chunk_by(|a, b| a.1 == b.1).filter(|r| r[0].1 && r.len() >= 2) {
+                    painter.add(ribbon(&over.iter().map(|p| (p.0, p.2.max(1.25))).collect::<Vec<_>>(), 0.0, deck));
+                }
+                continue;
+            }
             let banks = width + 2.0 * settings.banks * scale.unwrap_or(0.0);
             painter.add(egui::Shape::line(all.clone(), Line::new(banks, Color32::from_white_alpha(26))));
             painter.add(egui::Shape::line(all.clone(), Line::new(width.max(2.5) + 2.0, Color32::from_black_alpha(150))));
             painter.add(egui::Shape::line(all, Line::new(width.max(2.5), road.gamma_multiply(0.92))));
             // Bridges over it, in the colour of their deck.
             let mut run: Vec<Pos2> = Vec::new();
-            for (k, &(p, on)) in pts.iter().enumerate() {
+            for (k, &(p, on, _)) in pts.iter().enumerate() {
                 if on {
                     run.push(p);
                 }
@@ -599,17 +849,29 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
             }
         }
     }
-    let hit = match (draft.grab, hover) {
-        (None, Some(p)) => draft.hit(screen, width, p),
+    let hit = match (draft.held(), hover) {
+        (false, Some(p)) => draft.hit(screen, width, p),
         _ => None,
     };
     let accent = theme::accent();
+    // The handles of its edges, at the points picked: a grip along the way,
+    // on a line from its middle.
+    for k in draft.selected() {
+        for right in [false, true] {
+            let (Some(p), Some(o)) = (draft.edge(screen, k, right), draft.edge(screen, k, !right)) else { continue };
+            let lit = hit == Some(RoadHit::Edge(k, right)) || draft.stretch.is_some_and(|s| s.point == k && s.right == right);
+            let along = (p - o).normalized().rot90() * if lit { 9.0 } else { 7.0 };
+            painter.line_segment([o + (p - o) * 0.5, p], Line::new(1.5, accent.gamma_multiply(0.8)));
+            painter.line_segment([p - along, p + along], Line::new(8.0, Color32::from_black_alpha(110)));
+            painter.line_segment([p - along, p + along], Line::new(if lit { 6.0 } else { 5.0 }, if lit { accent } else { Color32::WHITE }));
+        }
+    }
     for (k, a) in draft.points.iter().enumerate() {
         let Some(p) = screen(a.at, draft.feet.get(k).copied().unwrap_or(0.0)) else { continue };
         let lit = hit == Some(RoadHit::Point(k)) || draft.grab == Some(k);
         let grow = if lit { 2.0 } else { 0.0 };
         painter.circle_filled(p + vec2(0.0, 1.0), 8.0 + grow, Color32::from_black_alpha(70));
-        if draft.picked == Some(k) {
+        if draft.picked == Some(k) || draft.also.contains(&k) {
             painter.circle(p, 6.0 + grow, accent, Line::new(2.0, Color32::WHITE));
         } else {
             painter.circle(p, 5.0 + grow, Color32::WHITE, Line::new(2.0, accent));
@@ -621,11 +883,42 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
     {
         painter.circle(p, 4.0, Color32::from_white_alpha(150), Line::new(1.5, accent));
     }
+    // How wide it is where it is being made wider, beside the pointer.
+    let edge = draft.stretch.map(|s| (s.point, s.right)).or(match hit {
+        Some(RoadHit::Edge(k, right)) => Some((k, right)),
+        _ => None,
+    });
+    let wide = edge.map(|e| e.0).or(match hit {
+        Some(RoadHit::Point(k)) if ui.input(|i| i.modifiers.alt) => Some(k),
+        _ => None,
+    });
+    if let (Some(k), Some(p)) = (wide, hover.or(edge.and_then(|(k, right)| draft.edge(screen, k, right)))) {
+        let blocks = draft.width_at(k, settings.width);
+        let text = trn!("{n} block", "{n} blocks", n = blocks.round() as usize);
+        let galley = painter.layout_no_wrap(text, FontId::proportional(12.5), Color32::from_gray(235));
+        let mut back = Rect::from_min_size(p + vec2(16.0, -30.0), galley.size() + vec2(16.0, 8.0));
+        back = back.translate(vec2((canvas.right() - 6.0 - back.right()).min(0.0), (canvas.top() + 6.0 - back.top()).max(0.0)));
+        painter.rect(back, theme::TILE_RADIUS, Color32::from_rgba_unmultiplied(20, 22, 27, 235), Line::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
+        painter.galley(back.min + vec2(8.0, 4.0), galley, Color32::from_gray(235));
+    }
     if hover.is_some() {
-        ui.ctx().set_cursor_icon(match (draft.grab, hit) {
-            (Some(_), _) => CursorIcon::Grabbing,
-            (None, Some(_)) => CursorIcon::Grab,
-            (None, None) => CursorIcon::Crosshair,
+        let across = edge.and_then(|(k, right)| Some(draft.edge(screen, k, right)? - draft.edge(screen, k, !right)?));
+        ui.ctx().set_cursor_icon(match (draft.grab, hit, across) {
+            (_, _, Some(d)) => {
+                let (x, y) = (d.x.abs(), d.y.abs());
+                if x > 2.4 * y {
+                    CursorIcon::ResizeHorizontal
+                } else if y > 2.4 * x {
+                    CursorIcon::ResizeVertical
+                } else if (d.x > 0.0) == (d.y > 0.0) {
+                    CursorIcon::ResizeNwSe
+                } else {
+                    CursorIcon::ResizeNeSw
+                }
+            }
+            (Some(_), _, _) => CursorIcon::Grabbing,
+            (None, Some(_), _) => CursorIcon::Grab,
+            (None, None, _) => CursorIcon::Crosshair,
         });
     }
     // One bar, in the view it was last laid out in.
@@ -640,6 +933,26 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
         }
         None => {}
     }
+}
+
+/// A band along `line`, as far to each side as each point says, and `more`.
+fn ribbon(line: &[(Pos2, f32)], more: f32, color: Color32) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    let mut across = vec2(0.0, 1.0);
+    for (k, &(p, half)) in line.iter().enumerate() {
+        let d = line[(k + 1).min(line.len() - 1)].0 - line[k.saturating_sub(1)].0;
+        if d.length() > 1e-3 {
+            across = d.normalized().rot90();
+        }
+        mesh.colored_vertex(p + across * (half + more), color);
+        mesh.colored_vertex(p - across * (half + more), color);
+        if k > 0 {
+            let i = 2 * k as u32;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
+        }
+    }
+    egui::Shape::mesh(mesh)
 }
 
 /// A hint at the foot of the map.
@@ -814,7 +1127,7 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
         ui.add(Field::new(v, range).suffix(unit).max_decimals(0).width((ui.available_width() * 0.55).min(120.0)));
     };
     well(ui, |ui| {
-        row(ui, tr!("Width"), |ui| field(ui, &mut r.width, 1.0..=64.0, tr!(" blocks")));
+        row(ui, tr!("Width"), |ui| field(ui, &mut r.width, 1.0..=WIDEST, tr!(" blocks")));
         row(ui, tr!("Banks"), |ui| field(ui, &mut r.banks, 0.0..=64.0, tr!(" blocks")));
         row(ui, tr!("Steepest slope"), |ui| field(ui, &mut r.slope, 1.0..=100.0, "%"));
         if painted {
@@ -845,6 +1158,45 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
             });
         }
     });
+    // The points picked on the map or in 3D: their own width, under the
+    // path's, and their bend.
+    let (curve, path) = (r.curve, r.width);
+    if let Some(draft) = &mut tools.road_draft {
+        let chosen = draft.selected();
+        if let Some(k) = draft.picked.filter(|k| chosen.contains(k)) {
+            let count = draft.points.len();
+            let name = match chosen.len() {
+                1 => tr!("Point {n} of {count}", n = k + 1, count),
+                n => tr!("{n} points of {count}", n, count),
+            };
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(name).size(12.0).color(pal.weak));
+            well(ui, |ui| {
+                row(ui, tr!("Width"), |ui| {
+                    let was = draft.width_at(k, path);
+                    let mut v = was;
+                    field(ui, &mut v, 1.0..=WIDEST, tr!(" blocks"));
+                    if v != was {
+                        draft.widen(Some(v));
+                    }
+                });
+                row(ui, tr!("Bend of the point"), |ui| {
+                    let was = draft.points[k].bend.unwrap_or(curve.bend()) * 100.0;
+                    let mut v = was;
+                    field(ui, &mut v, 0.0..=100.0, "%");
+                    if v != was {
+                        chosen.iter().for_each(|&k| draft.points[k].bend = Some(v / 100.0));
+                    }
+                });
+            });
+            if chosen.iter().any(|&k| draft.points[k].width.is_some()) {
+                ui.add_space(4.0);
+                if crate::widgets::button(ui, tr!("As wide as the path")).clicked() {
+                    draft.widen(None);
+                }
+            }
+        }
+    }
     ui.add_space(6.0);
     ui.label(egui::RichText::new(tr!("Curves")).size(12.0).color(pal.weak));
     let kinds = [CurveKind::RightAngles, CurveKind::Straight, CurveKind::Smooth];
@@ -903,24 +1255,11 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
     if let Some(draft) = &mut tools.road_draft {
         draft.plan(doc, &tools.road);
     }
-    let curve = tools.road.curve;
     match &mut tools.road_draft {
         None => hint(ui, tr!("Click where the path starts, then where it goes, on the map or in a 3D view.")),
         Some(draft) => {
             ui.label(egui::RichText::new(draft.summary()).strong().color(pal.text));
-            if let Some(p) = draft.picked.and_then(|k| draft.points.get_mut(k)) {
-                well(ui, |ui| {
-                    row(ui, tr!("Bend of the point"), |ui| {
-                        let was = p.bend.unwrap_or(curve.bend()) * 100.0;
-                        let mut v = was;
-                        field(ui, &mut v, 0.0..=100.0, "%");
-                        if v != was {
-                            p.bend = Some(v / 100.0);
-                        }
-                    });
-                });
-            }
-            hint(ui, tr!("Drag a point to move it, scroll over it to bend it rounder or sharper · pull the path anywhere to curve it · right-click or Delete: take a point off."));
+            hint(ui, tr!("Drag a point to move it, scroll over it to bend it rounder or sharper, with Alt to make the path wider or narrower there · Shift + click picks several · pull the path anywhere to curve it · right-click or Delete: take a point off."));
             let ready = draft.points.len() >= 2;
             ui.horizontal(|ui| {
                 if ui.add_enabled(ready, egui::Button::new(theme::with_icon(Icon::Signpost, tr!("Build path")))).on_hover_text(tr!("Enter")).clicked() {

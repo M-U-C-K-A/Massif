@@ -39,11 +39,19 @@ pub struct PathPoint {
     /// widest); `None`: as the kind of curve has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bend: Option<f32>,
+    /// How wide the path is there, in blocks; `None`: as wide as the path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
 }
 
 impl PathPoint {
     pub fn new(at: (f32, f32)) -> Self {
-        Self { at, bend: None }
+        Self { at, bend: None, width: None }
+    }
+
+    /// Its middle, by its own width or the path's (`width`).
+    fn middle(&self, width: f32) -> P {
+        snapped(self.at, self.width.unwrap_or(width))
     }
 }
 
@@ -131,6 +139,11 @@ fn smooth(points: &[P], bend: &dyn Fn(usize) -> f32) -> Vec<P> {
     out
 }
 
+/// How far aside two points may be, in right angles, and the way between them
+/// still be straight: the half block between the middles of an odd and an
+/// even width is no turn.
+const ASTRAY: f32 = 0.75;
+
 /// The corners of a path in right angles through `points`: each side goes
 /// along one axis then the other, on from the way the last one came, the
 /// longer way first at the start. Each corner with the point whose bend it
@@ -151,15 +164,15 @@ fn elbows(points: &[P]) -> (Vec<P>, Vec<usize>) {
             None => dx.abs() >= dz.abs(),
         };
         let corner = if along_x { (b.0, a.1) } else { (a.0, b.1) };
-        if dist(corner, a) > 0.25 && dist(corner, b) > 0.25 {
+        if dist(corner, a) > ASTRAY && dist(corner, b) > ASTRAY {
             // The turn before the last point bends as the one before it does.
             out.push(corner);
             of.push(if i + 2 == points.len() && i > 0 { i } else { i + 1 });
         }
         out.push(b);
         of.push(i + 1);
-        came = Some(if (corner.0 - b.0).abs() > 0.25 || (corner.1 == b.1 && along_x) { (true, dx.signum()) } else { (false, dz.signum()) });
-        if dist(corner, b) <= 0.25 {
+        came = Some(if (corner.0 - b.0).abs() > ASTRAY || (corner.1 == b.1 && along_x) { (true, dx.signum()) } else { (false, dz.signum()) });
+        if dist(corner, b) <= ASTRAY {
             came = Some(if along_x { (true, dx.signum()) } else { (false, dz.signum()) });
         }
     }
@@ -174,13 +187,16 @@ pub fn snapped(p: P, width: f32) -> P {
 }
 
 /// The course of a path `width` blocks wide through `points`: a point every
-/// [`STEP`] blocks, and where each of `points` lies on it.
+/// [`STEP`] blocks, and where each of `points` lies on it. A point with a
+/// width of its own lies in the middle that width has, up to half a block
+/// aside; the path eases over there while it widens by a block at least, so
+/// that one of its sides stays where it is and neither ever comes back.
 pub fn course(points: &[PathPoint], kind: CurveKind, width: f32) -> (Vec<P>, Vec<usize>) {
     // Points on top of each other add nothing.
     let mut kept: Vec<P> = Vec::with_capacity(points.len());
     let mut bends: Vec<f32> = Vec::with_capacity(points.len());
     for p in points {
-        let at = snapped(p.at, width);
+        let at = p.middle(width);
         if kept.last().is_none_or(|&q| dist(q, at) > 0.5) {
             kept.push(at);
             bends.push(p.bend.unwrap_or(kind.bend()));
@@ -203,7 +219,7 @@ pub fn course(points: &[PathPoint], kind: CurveKind, width: f32) -> (Vec<P>, Vec
     let stops = points
         .iter()
         .map(|p| {
-            let at = snapped(p.at, width);
+            let at = p.middle(width);
             let mut best = (from, f32::MAX);
             for (k, &c) in course.iter().enumerate().skip(from) {
                 let d = dist(c, at);
@@ -218,14 +234,33 @@ pub fn course(points: &[PathPoint], kind: CurveKind, width: f32) -> (Vec<P>, Vec
     (course, stops)
 }
 
+/// How wide the path is at each of the `n` points of its course, `points`
+/// lying at `stops`: from one's width smoothly to the next one's. Empty when
+/// it is `width` all along.
+pub fn widths(points: &[PathPoint], stops: &[usize], n: usize, width: f32) -> Vec<f32> {
+    let of = |p: &PathPoint| p.width.unwrap_or(width).max(1.0);
+    if n == 0 || stops.len() != points.len() || points.iter().all(|p| of(p) == width.max(1.0)) {
+        return Vec::new();
+    }
+    let mut out = vec![of(&points[0]); n];
+    for (p, s) in points.windows(2).zip(stops.windows(2)) {
+        let (a, b) = (of(&p[0]), of(&p[1]));
+        for (k, w) in out.iter_mut().enumerate().skip(s[0]) {
+            let t = ((k - s[0]) as f32 / (s[1] - s[0]).max(1) as f32).min(1.0);
+            *w = if k >= s[1] { b } else { a + (b - a) * t * t * (3.0 - 2.0 * t) };
+        }
+    }
+    out
+}
+
 /// How far aside a path goes round a tree at most, in blocks.
 const ASIDE: i32 = 14;
 
 /// `course` led round `trees` (the middle of each trunk and how thick it
-/// is), keeping `room` blocks between its middle and a trunk's edge where it
-/// can: of all the ways that stay beside it, the one that strays least,
+/// is), keeping `room` blocks (at each point of the course) between its middle
+/// and a trunk's edge where it can: of all the ways that stay beside it, the one that strays least,
 /// turns least and meets no tree. Its ends stay where they are.
-pub fn round_trees(course: &[P], trees: &[(P, f32)], room: f32) -> Vec<P> {
+pub fn round_trees(course: &[P], trees: &[(P, f32)], room: &dyn Fn(usize) -> f32) -> Vec<P> {
     let n = course.len();
     if n < 8 || trees.is_empty() {
         return course.to_vec();
@@ -247,7 +282,7 @@ pub fn round_trees(course: &[P], trees: &[(P, f32)], room: f32) -> Vec<P> {
     for t in trees {
         near.entry(((t.0.0 / cell).floor() as i32, (t.0.1 / cell).floor() as i32)).or_default().push(*t);
     }
-    let blocked = |p: P| -> f32 {
+    let blocked = |p: P, room: f32| -> f32 {
         let (cx, cz) = ((p.0 / cell).floor() as i32, (p.1 / cell).floor() as i32);
         let mut worst = 0.0f32;
         for dz in -1..=1 {
@@ -263,13 +298,13 @@ pub fn round_trees(course: &[P], trees: &[(P, f32)], room: f32) -> Vec<P> {
     cost[ASIDE as usize] = 0.0;
     let mut from: Vec<Vec<u8>> = Vec::with_capacity(at.len());
     for &k in at.iter().skip(1) {
-        let s = side(k);
+        let (s, room) = (side(k), room(k));
         let mut next = vec![f32::INFINITY; places];
         let mut way = vec![0u8; places];
         for (j, slot) in next.iter_mut().enumerate() {
             let o = j as f32 - ASIDE as f32;
             let p = (course[k].0 + s.0 * o, course[k].1 + s.1 * o);
-            let hit = blocked(p);
+            let hit = blocked(p, room);
             let here = 0.02 * o * o + if hit > 0.0 { 40.0 + 30.0 * hit } else { 0.0 };
             for (i, was) in cost.iter().enumerate().take(j + 2).skip(j.saturating_sub(1)) {
                 let c = was + here + if i != j { 1.2 } else { 0.0 };
@@ -377,7 +412,7 @@ mod tests {
     fn a_path_goes_round_the_trees_in_its_way() {
         let (c, _) = course(&points(&[(0.5, 0.5), (100.5, 0.5)]), CurveKind::Smooth, 3.0);
         let trees = [((30.5, 0.5), 0.5), ((33.5, 5.5), 0.5), ((70.5, -1.5), 0.5)];
-        let r = round_trees(&c, &trees, 2.5);
+        let r = round_trees(&c, &trees, &|_| 2.5);
         assert_eq!((r[0], *r.last().unwrap()), (c[0], *c.last().unwrap()));
         for (t, _) in trees {
             let d = r.iter().map(|&p| dist(p, t)).fold(f32::MAX, f32::min);
@@ -385,6 +420,16 @@ mod tests {
         }
         // Where there is none, it runs as drawn.
         assert!(r.iter().filter(|p| (50.0..55.0).contains(&p.0)).all(|p| p.1.abs() < 6.0));
-        assert_eq!(round_trees(&c, &[((50.0, 40.0), 0.5)], 2.5), c);
+        assert_eq!(round_trees(&c, &[((50.0, 40.0), 0.5)], &|_| 2.5), c);
+    }
+
+    /// Points saved before they had a width read as they were, and are
+    /// written as they were.
+    #[test]
+    fn points_of_before_have_no_width() {
+        let p: PathPoint = serde_json::from_str(r#"{"at":[1.0,2.0],"bend":0.25}"#).unwrap();
+        assert_eq!(p, PathPoint { bend: Some(0.25), ..PathPoint::new((1.0, 2.0)) });
+        assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"at":[1.0,2.0],"bend":0.25}"#);
+        assert!(widths(&[p, p], &[0, 9], 10, 4.0).is_empty());
     }
 }

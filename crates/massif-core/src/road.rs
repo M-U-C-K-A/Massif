@@ -66,6 +66,8 @@ impl Default for RoadSpec {
 pub struct RoadPlan {
     /// Its course, a point every [`STEP`] blocks.
     pub course: Vec<(f32, f32)>,
+    /// How wide it is at each point; empty: as its spec says all along.
+    pub widths: Vec<f32>,
     /// The height of the road at each point: one stands at this height.
     pub profile: Vec<f32>,
     /// The level of the water each point crosses (`None`: dry land).
@@ -83,6 +85,26 @@ impl RoadPlan {
     /// Its length in blocks.
     pub fn length(&self) -> f32 {
         self.course.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum()
+    }
+
+    /// Half its width at point `k`, `width` being its spec's.
+    pub fn half(&self, k: usize, width: f32) -> f32 {
+        self.widths.get(k).copied().unwrap_or(width).max(1.0) / 2.0
+    }
+
+    /// Half its width where it is the widest.
+    pub fn widest(&self, width: f32) -> f32 {
+        if self.widths.is_empty() { width.max(1.0) / 2.0 } else { self.widths.iter().fold(1.0f32, |a, b| a.max(*b)) / 2.0 }
+    }
+
+    /// Whether point `k` is the nearest of its stretch of the way to a place:
+    /// the place is right beside it, neither before nor after. Where the way
+    /// widens, the stretch of it whose edge is nearest has a place, not
+    /// always the one whose middle is.
+    pub(crate) fn beside(&self, k: usize, p: (f32, f32)) -> bool {
+        let (a, b, c) = (self.course[k.saturating_sub(1)], self.course[(k + 1).min(self.course.len() - 1)], self.course[k]);
+        let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+        ((p.0 - c.0) * dx + (p.1 - c.1) * dz).abs() <= 0.75 * STEP * dx.hypot(dz)
     }
 
     /// The blocks of it on bridges.
@@ -158,13 +180,13 @@ pub(crate) fn even(line: &[(f32, f32)]) -> Vec<(f32, f32)> {
 /// Work out the road through `points` (block coordinates) over the ground
 /// of `dim`.
 pub fn plan_road(dim: &Dimension, points: &[(f32, f32)], spec: &RoadSpec) -> RoadPlan {
-    plan_course(dim, even(&smooth_course(points)), spec, &[])
+    plan_course(dim, even(&smooth_course(points)), Vec::new(), spec, &[])
 }
 
 /// [`plan_road`] along a course of its own, a point every [`STEP`] blocks,
 /// kept to the heights `held` gives some of its points (where it meets
-/// another way).
-pub fn plan_course(dim: &Dimension, course: Vec<(f32, f32)>, spec: &RoadSpec, held: &[Option<f32>]) -> RoadPlan {
+/// another way), as wide as `widths` says at each (empty: as `spec` does).
+pub fn plan_course(dim: &Dimension, course: Vec<(f32, f32)>, widths: Vec<f32>, spec: &RoadSpec, held: &[Option<f32>]) -> RoadPlan {
     let n = course.len();
     if n < 2 {
         return RoadPlan {
@@ -174,7 +196,6 @@ pub fn plan_course(dim: &Dimension, course: Vec<(f32, f32)>, spec: &RoadSpec, he
         };
     }
     let lo = dim.min_y as f32;
-    let hw = spec.width.max(1.0) / 2.0;
     let mut ground = Ground::new(dim.ground());
     // Across the road at each point: the mean of the dry land under it (the
     // water's surface where it is wet), and the water under its middle.
@@ -186,6 +207,7 @@ pub fn plan_course(dim: &Dimension, course: Vec<(f32, f32)>, spec: &RoadSpec, he
         let len = dx.hypot(dz).max(1e-6);
         let side = (-dz / len, dx / len);
         let (x, z) = course[k];
+        let hw = widths.get(k).copied().unwrap_or(spec.width).max(1.0) / 2.0;
         let (mut sum, mut count) = (0.0, 0);
         for t in [-1.0, -0.5, 0.0, 0.5, 1.0] {
             let (sx, sz) = (x + side.0 * hw * t, z + side.1 * hw * t);
@@ -236,6 +258,7 @@ pub fn plan_course(dim: &Dimension, course: Vec<(f32, f32)>, spec: &RoadSpec, he
     let steepest = profile.windows(2).map(|w| (w[1] - w[0]).abs() / STEP).fold(0.0f32, f32::max);
     RoadPlan {
         course,
+        widths,
         profile,
         water,
         bridge,
@@ -262,9 +285,8 @@ pub fn build_road(
     if course.len() < 2 || plan.profile.len() != course.len() {
         return RoadReport::default();
     }
-    let hw = spec.width.max(1.0) / 2.0;
     let banks = spec.banks.max(0.0);
-    let reach = hw + banks + 1.0;
+    let reach = plan.widest(spec.width) + banks + 1.0;
 
     // The course in buckets, to find the nearest point of it fast.
     let cell = reach.max(4.0);
@@ -282,6 +304,19 @@ pub fn build_road(
                     let d = (course[k].0 - x).hypot(course[k].1 - z);
                     if best.is_none_or(|b| d < b.1) {
                         best = Some((k, d));
+                    }
+                }
+            }
+        }
+        if !plan.widths.is_empty() {
+            let past = |b: (usize, f32)| b.1 - plan.half(b.0, spec.width);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    for &k in buckets.get(&(cx + dx, cz + dz)).into_iter().flatten() {
+                        let d = (course[k].0 - x).hypot(course[k].1 - z);
+                        if best.is_some_and(|b| past((k, d)) < past(b)) && plan.beside(k, (x, z)) {
+                            best = Some((k, d));
+                        }
                     }
                 }
             }
@@ -324,6 +359,7 @@ pub fn build_road(
         for z in clip.z0..clip.z1 {
             for x in clip.x0..clip.x1 {
                 let Some((k, d)) = nearest(x as f32 + 0.5, z as f32 + 0.5) else { continue };
+                let hw = plan.half(k, spec.width);
                 if d > hw + banks {
                     continue;
                 }
