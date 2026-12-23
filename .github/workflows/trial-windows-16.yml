@@ -1,0 +1,262 @@
+# A throwaway trial of the Windows and Linux builds (branch windows-16).
+name: Trial windows build
+on:
+  push:
+    branches: ["ci/trial-windows-16"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-w16-build
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    if: contains(github.event.head_commit.message, '[app]')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            # A beta's builds know their version (build.rs of massif-app
+            # checks its numbers are Cargo.toml's).
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              echo "MASSIF_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "VERSION=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Rust
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Winit and wgpu open these libraries when Massif runs; the headers
+      # only help some crates' build scripts. A mirror being down must not
+      # stop the build.
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+              pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev desktop-file-utils && break
+            sleep 20
+          done
+
+      - name: Build (macOS, both architectures)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin -p massif-app -p massif-cli
+          cargo build --release --locked --target x86_64-apple-darwin -p massif-app -p massif-cli
+
+      - name: Build
+        if: runner.os != 'macOS'
+        run: cargo build --release --locked -p massif-app -p massif-cli -p massif-thumbnails
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=dist/Massif.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          lipo -create -output "$app/Contents/MacOS/massif" \
+            target/aarch64-apple-darwin/release/massif target/x86_64-apple-darwin/release/massif
+          lipo -create -output dist/massif-cli \
+            target/aarch64-apple-darwin/release/massif-cli target/x86_64-apple-darwin/release/massif-cli
+          cp crates/massif-app/assets/icon.icns "$app/Contents/Resources/Massif.icns"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Massif</string>
+            <key>CFBundleDisplayName</key><string>Massif</string>
+            <key>CFBundleIdentifier</key><string>io.github.m-u-c-k-a.massif</string>
+            <key>CFBundleExecutable</key><string>massif</string>
+            <key>CFBundleIconFile</key><string>Massif</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          # Open Image Denoise, the Render side's denoiser (Apache-2.0): its
+          # pinned release, checked, in Contents/Frameworks, signed.
+          tools/oidn.sh macos "$app"
+          # The .massif and .massifpack file types and the Quick Look extension that shows
+          # a map as its file's icon. Not notarized: signed ad hoc so that
+          # Apple silicon runs it.
+          tools/macos/finish-app.sh "$app" "${VERSION}"
+          codesign --force --sign - dist/massif-cli
+          (cd dist && ditto -c -k --keepParent Massif.app "Massif-${VERSION}-macos.zip")
+          # hdiutil sizes the image from the folder and can fall short of
+          # it ("No space left on device"): twice the app, and some.
+          size=$(( $(du -sm "$app" | cut -f1) * 2 + 32 ))
+          hdiutil create -volname Massif -srcfolder "$app" -ov -format UDZO -size "${size}m" "dist/Massif-${VERSION}-macos.dmg"
+          (cd dist && zip -q "massif-cli-${VERSION}-macos.zip" massif-cli)
+          mkdir -p out && mv dist/*.zip dist/*.dmg out/
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/Massif | Out-Null
+          Copy-Item target/release/massif.exe dist/Massif/Massif.exe
+          Copy-Item target/release/massif-cli.exe dist/Massif/massif-cli.exe
+          # Explorer's thumbnails of .massif files: Massif registers it when it starts.
+          Copy-Item target/release/massif_thumbnails.dll dist/Massif/MassifThumbnails.dll
+          Copy-Item README.md dist/Massif/README.md
+          # Open Image Denoise, the Render side's denoiser (Apache-2.0).
+          bash tools/oidn.sh windows dist/Massif
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Microsoft's shader compiler, for DirectX 12.
+          bash tools/dxc.sh dist/Massif
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # A fresh Windows has no Visual C++ Redistributable: Massif's own
+          # files link the C runtime statically (.cargo/config.toml), and the
+          # runtime DLLs Open Image Denoise needs are shipped beside it.
+          # Fails if any file still needs one that is not in the folder.
+          ./tools/windows-imports.ps1 dist/Massif -Deploy
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Not released if it does not start.
+          dist/Massif/massif-cli.exe new start.massif --size 4x4
+          ./tools/windows-start.ps1 dist/Massif/Massif.exe start.massif
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # And as a card without shader model 6 draws it.
+          $env:WGPU_DX12_COMPILER = 'fxc'
+          ./tools/windows-start.ps1 dist/Massif/Massif.exe start.massif
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item Env:WGPU_DX12_COMPILER
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path dist/Massif -DestinationPath "out/Massif-$env:VERSION-windows-x86_64.zip"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dir=dist/massif-${VERSION}
+          mkdir -p "$dir"
+          cp target/release/massif target/release/massif-cli README.md "$dir/"
+          cp crates/massif-app/assets/icon.png "$dir/massif.png"
+          cat > "$dir/massif.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Massif
+          Comment=A map editor for Minecraft worlds
+          Exec=massif %f
+          Icon=massif
+          Categories=Graphics;Game;
+          EOF
+          # Open Image Denoise, the Render side's denoiser (Apache-2.0).
+          tools/oidn.sh linux "$dir"
+          mkdir -p out
+          tar -C dist -czf "out/Massif-${VERSION}-linux-x86_64.tar.gz" "massif-${VERSION}"
+
+      # The same files as an AppImage: one file that runs on its own. The
+      # updater replaces it in place ($APPIMAGE names it when it runs).
+      - name: AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          app=dist/Massif.AppDir
+          mkdir -p "$app"
+          cp -a "dist/massif-${VERSION}/." "$app/"
+          cp crates/massif-app/assets/icon.png "$app/.DirIcon"
+          printf '%s\n' '#!/bin/sh' 'here=$(dirname "$(readlink -f "$0")")' 'exec "$here/massif" "$@"' > "$app/AppRun"
+          chmod +x "$app/AppRun"
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+          echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  appimagetool" | sha256sum -c -
+          chmod +x appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 ./appimagetool --no-appstream "$app" "out/Massif-${VERSION}-x86_64.AppImage"
+
+      # A Debian package: /opt/massif, /usr/bin/massif, a menu entry and an
+      # icon. The updater cannot write /opt: it downloads the new .deb and
+      # opens it for the system to install.
+      - name: Debian package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # 1.6.0-beta.1 sorts before 1.6.0 in Debian only as 1.6.0~beta.1.
+          debversion=${VERSION/-/\~}
+          [[ "$debversion" =~ ^[0-9] ]] || debversion="0~${debversion}"
+          root=dist/deb
+          mkdir -p "$root/DEBIAN" "$root/opt" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/icons/hicolor/512x512/apps"
+          cp -a "dist/massif-${VERSION}" "$root/opt/massif"
+          ln -s /opt/massif/massif "$root/usr/bin/massif"
+          ln -s /opt/massif/massif-cli "$root/usr/bin/massif-cli"
+          cp "$root/opt/massif/massif.desktop" "$root/usr/share/applications/massif.desktop"
+          cp crates/massif-app/assets/icon.png "$root/usr/share/icons/hicolor/512x512/apps/massif.png"
+          # What the binaries link, as packages; plus what winit and wgpu
+          # open at run time (Vulkan, xkb, Wayland, X11, GL, ALSA).
+          echo "Linked:"; ldd target/release/massif
+          linked=$(ldd target/release/massif target/release/massif-cli | awk '/=> \//{print $3}' | sort -u \
+            | xargs -r -n1 dpkg -S 2>/dev/null | cut -d: -f1 | sort -u | grep -v -E '^(libc6|libgcc-s1)$' | paste -sd, - || true)
+          depends="libc6, libgcc-s1, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcursor1, libxrandr2, libxi6, libgl1, libasound2${linked:+, $linked}"
+          echo "Depends: $depends"
+          size=$(du -sk "$root/opt" | cut -f1)
+          cat > "$root/DEBIAN/control" <<EOF
+          Package: massif
+          Version: ${debversion}
+          Architecture: amd64
+          Maintainer: Massif <https://github.com/${GITHUB_REPOSITORY}>
+          Installed-Size: ${size}
+          Depends: ${depends}
+          Section: graphics
+          Priority: optional
+          Homepage: https://github.com/${GITHUB_REPOSITORY}
+          Description: A map editor for Minecraft worlds
+           Paint terrain, layers and structures, and export Minecraft Java worlds.
+          EOF
+          sed -i 's/^ *//; s/^Paint/ Paint/' "$root/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$root" "out/massif_${debversion}_amd64.deb"
+          dpkg-deb --info "out/massif_${debversion}_amd64.deb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: massif-${{ matrix.name }}
+          path: out/*
+
+      # The symbols of the Windows build, not published: they turn the
+      # places startup.log gives (massif.exe+0x…) into function names.
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: symbols-windows
+          path: target/release/massif.pdb
+          if-no-files-found: warn
+
+  smoke:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: massif-windows, path: pkg }
+      - name: Files and exports
+        shell: pwsh
+        run: ./.github/trial/files.ps1
+      - name: App
+        if: always()
+        shell: pwsh
+        run: ./.github/trial/app.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: seen-windows, path: seen, retention-days: 3 }
