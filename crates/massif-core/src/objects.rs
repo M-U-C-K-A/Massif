@@ -1124,6 +1124,22 @@ fn turn_side(side: &str, turn: u8, mirror: bool) -> &str {
     SIDES[(k + turn as usize) % 4]
 }
 
+/// Conquest Reforged's pieces whose `facing` names a corner of the block, not
+/// a side: the branches laid cornerwise (north is their north-west), quarter
+/// logs, corner posts and eighth slabs (theirs, or the one across from it).
+const CORNERS: [&str; 8] = ["_vertical_quarter", "_vertical_corner", "_eighth_slab", "_22_corner", "_45_corner", "_67_corner", "_tip_45", "_tip_2_45"];
+
+fn faces_corner(name: &str) -> bool {
+    name.strip_prefix("conquest:").is_some_and(|n| CORNERS.iter().any(|c| n.ends_with(c)) || n.contains("diagonal_") && n.contains("pine_") && !n.contains("_branch_"))
+}
+
+/// The corner a facing names turned like [`turn_side`]: mirrored, the
+/// north-west is the north-east's, and the south-east the south-west's.
+fn turn_corner(facing: &str, turn: u8, mirror: bool) -> &str {
+    let Some(k) = SIDES.iter().position(|s| *s == facing) else { return facing };
+    SIDES[((k ^ usize::from(mirror)) + turn as usize) % 4]
+}
+
 /// A rail's shape (`north_east`, `ascending_west`…) turned.
 fn turn_rail(shape: &str, turn: u8, mirror: bool) -> String {
     if let Some(side) = shape.strip_prefix("ascending_") {
@@ -1160,6 +1176,7 @@ pub fn transform_state(state: &str, turn: u8, mirror: bool) -> String {
     let mut out = Vec::with_capacity(props.len());
     for &(k, v) in &props {
         let value: String = match k {
+            "facing" if mirror && faces_corner(name) => turn_corner(v, turn, mirror).to_owned(),
             "facing" | "horizontal_facing" => turn_side(v, turn, mirror).to_owned(),
             "axis" if turn % 2 == 1 => match v {
                 "x" => "z".into(),
@@ -1895,6 +1912,21 @@ mod tests {
         assert_eq!(transform_state("conquest:oak_beam[shape=two_l]", 1, false), "conquest:oak_beam[shape=two_l]");
         assert_eq!(transform_state("conquest:oak_beam[shape=two_l]", 0, true), "conquest:oak_beam[shape=two_r]");
         assert_eq!(transform_state("conquest:wall[north=low,east=true,south=false,west=false]", 1, false), "conquest:wall[north=false,east=low,south=true,west=false]");
+        // Its pieces that face a corner: a branch that rises to the
+        // north-west rises to the north-east once mirrored, where one that
+        // rises to the north still does.
+        for piece in ["diagonal_oak_branch_45_corner", "thick_diagonal_oak_branch_67_corner", "oak_branch_tip_2_45", "oak_log_vertical_quarter", "oak_log_eighth_slab", "diagonal_pine_underbranches"] {
+            for (facing, mirrored, turned) in [("north", "east", "south"), ("east", "north", "east"), ("south", "west", "north"), ("west", "south", "west")] {
+                let of = |f: &str| format!("conquest:{piece}[facing={f},toggle=1]");
+                assert_eq!(transform_state(&of(facing), 0, true), of(mirrored));
+                assert_eq!(transform_state(&of(facing), 1, true), of(turned), "mirrored, then turned");
+            }
+            assert_eq!(transform_state(&format!("conquest:{piece}[facing=north]"), 1, false), format!("conquest:{piece}[facing=east]"));
+        }
+        for piece in ["diagonal_oak_branch_45", "diagonal_orange_pine_branch_67", "oak_log_vertical_slab", "oak_branch_tip"] {
+            assert_eq!(transform_state(&format!("conquest:{piece}[facing=north]"), 0, true), format!("conquest:{piece}[facing=north]"));
+            assert_eq!(transform_state(&format!("conquest:{piece}[facing=east]"), 0, true), format!("conquest:{piece}[facing=west]"));
+        }
         // Four turns, or two mirrors, give the block back.
         let s = "minecraft:vine[east=true,north=false,south=true,up=false,west=false]";
         let mut t = s.to_owned();
