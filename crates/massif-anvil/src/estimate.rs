@@ -74,7 +74,7 @@ pub fn estimate(world: &World, options: &ExportOptions, scratch: &Path, progress
         let (ta, tb) = (a.elapsed.as_secs_f64(), b.elapsed.as_secs_f64());
         let each = if tb > ta { (tb - ta) / (more.len() - few.len()) as f64 } else { tb / more.len() as f64 };
         let start = (ta - each * few.len() as f64).max(0.0);
-        let stats = ExportStats { regions: a.regions + b.regions, chunks: a.chunks + b.chunks, bytes: a.bytes + b.bytes, elapsed: a.elapsed + b.elapsed };
+        let stats = ExportStats { regions: a.regions + b.regions, chunks: a.chunks + b.chunks, bytes: a.bytes + b.bytes, elapsed: a.elapsed + b.elapsed, tiles: Vec::new() };
         (start + each * total as f64, stats, few.len() + more.len())
     };
     let chunk = stats.bytes.saturating_sub(REGION_HEADER * stats.regions as u64) as f64 / stats.chunks.max(1) as f64;
