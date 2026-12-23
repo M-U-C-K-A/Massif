@@ -83,6 +83,17 @@ enum FrameData {
 /// caught up.
 const FRAMES_WAITING: u32 = 3;
 
+/// The memory those frames may take. A frame of 3840 × 2160 is 330 MB of
+/// samples and one of 7680 × 4320 1.3 GB: they wait one at a time, the next
+/// still drawn while it is written.
+const WAITING_BYTES: u64 = 512 << 20;
+
+/// How many frames of `size` may wait for the writer.
+fn frames_waiting(size: [u32; 2]) -> u32 {
+    let frame = size[0] as u64 * size[1] as u64 * massif_render::gpu::Samples::PIXEL;
+    (WAITING_BYTES / frame.max(1)).clamp(1, FRAMES_WAITING as u64) as u32
+}
+
 /// An animation being drawn along the Timeline's camera path, a still a
 /// frame, each written (MP4 or PNG images) on a thread of its own.
 struct Movie {
@@ -123,9 +134,9 @@ impl Movie {
     }
 
     /// Whether the writer has room for another frame: at most
-    /// [`FRAMES_WAITING`] wait for it, each as large as the image.
+    /// [`frames_waiting`] wait for it, each as large as the image.
     fn room(&self) -> bool {
-        self.frame - self.first < self.written.load(std::sync::atomic::Ordering::Relaxed) + FRAMES_WAITING
+        self.frame - self.first < self.written.load(std::sync::atomic::Ordering::Relaxed) + frames_waiting(self.size)
     }
 
     /// Frames drawn and written so far, of those to draw this time.
@@ -933,6 +944,18 @@ impl RenderSide {
     #[cfg(test)]
     pub fn preview_bytes(&self) -> u64 {
         self.preview.as_ref().map_or(0, |p| p.0.gpu_bytes())
+    }
+
+    /// What the scene shown holds on the graphics card (tests).
+    #[cfg(test)]
+    pub fn memory(&self) -> Option<massif_render::Memory> {
+        self.scene.as_ref().map(|s| s.renderer.memory())
+    }
+
+    /// Whether the graphics card can draw an image of `size` (tests).
+    #[cfg(test)]
+    pub fn fits(&self, size: [u32; 2]) -> bool {
+        self.scene.as_ref().is_some_and(|s| s.renderer.fits(size[0], size[1]))
     }
 
     /// The row the still being drawn is at (tests).
@@ -2852,4 +2875,16 @@ mod nav_tests {
         assert!((near.distance - 1.6).abs() < 1e-9);
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frames of an animation waiting to be written fit in half a
+    /// gigabyte, a larger one waiting alone.
+    #[test]
+    fn large_frames_wait_one_at_a_time() {
+        assert_eq!([[160, 96], [1920, 1080], [2560, 1440], [3840, 2160], [7680, 4320]].map(frames_waiting), [3, 3, 3, 1, 1]);
+    }
 }

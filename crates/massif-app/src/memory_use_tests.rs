@@ -10,7 +10,10 @@
 //! - `maps`: ten maps opened one after the other;
 //! - `viewer`: the Generator Viewer from 1K to 8K, then left;
 //! - `idle`: an hour, a frame a second, the map changed and not saved;
-//! - `trees`: Grow trees, each kind drawn.
+//! - `trees`: Grow trees, each kind drawn;
+//! - `render`: the Render side on a map of MASSIF_MEMORY_TILES with trees,
+//!   water and caves: its scene built (around the view, then whole), stills
+//!   up to 8K (as large as the card binds), animations, its looks, 60 edits, the map opened again.
 //!
 //! After each step: resident and proportional memory (the footprint on a
 //! Mac), the most since the step before, what the allocator has in use and
@@ -146,6 +149,154 @@ const RANGE: &str = r#"{ "nodes": {
     "e": { "type": "erosion.stream@3", "inputs": { "height": "m.height" } },
     "c": { "type": "color.satmap", "inputs": { "height": "e.height", "flow": "e.flow", "wear": "e.wear" } },
     "out": { "type": "output.map", "inputs": { "height": "e.height", "albedo": "c.color" } } } }"#;
+
+/// A map with trees over its hills, a sea, and caves as the game's.
+fn wooded(tiles: i32) -> massif_core::World {
+    use massif_core::treepack::TreeKind;
+    let mut world = generate(&GenParams { tiles_x: tiles, tiles_z: tiles, landform: Landform::Hills, ..GenParams::default() });
+    let sea = world.meta.sea_level as f32;
+    let kinds = [TreeKind::TallSpruce.install(&mut world.registry), TreeKind::BigOak.install(&mut world.registry)];
+    let positions: Vec<massif_core::TilePos> = world.dims[0].ground().positions().collect();
+    for pos in positions {
+        let (ox, oz) = pos.origin();
+        let tile = world.dims[0].ground_mut().tile_mut(pos).unwrap();
+        for i in 0..massif_core::TILE_AREA {
+            let (x, z) = (ox + (i % 128) as i32, oz + (i / 128) as i32);
+            let wood = ((x as f32 * 0.021).sin() + (z as f32 * 0.017).cos() + ((x + z) as f32 * 0.009).sin()) / 3.0;
+            if tile.top.get(i) > sea + 1.0 && wood > -0.2 {
+                tile.objects.set(i, kinds[(wood > 0.4) as usize]);
+            }
+        }
+    }
+    let (min_y, max_y) = (world.dims[0].min_y, world.dims[0].max_y);
+    let caves = massif_core::caves::CaveDef::vanilla("Caves", 1, min_y, max_y, world.meta.sea_level);
+    let mut history = massif_core::History::new(1);
+    history.begin("Caves", 0);
+    {
+        let mut edit = history.edit(&mut world, 0);
+        edit.set_caves(massif_core::caves::CaveLayers::new(vec![caves]));
+        massif_core::ops::fill_caves(&mut edit, 1);
+    }
+    history.commit();
+    world.meta.render_traced = true;
+    world
+}
+
+/// The resident memory every half a second, said with what is done.
+#[cfg(target_os = "linux")]
+fn watch() {
+    let t = std::time::Instant::now();
+    std::thread::spawn(move || {
+        loop {
+            let text = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+            let rss = text.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) / 1024;
+            println!("RSS {:.1} {rss}", t.elapsed().as_secs_f32());
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
+}
+
+fn render(h: &mut H, tiles: i32, dir: &std::path::Path) {
+    #[cfg(target_os = "linux")]
+    watch();
+    let path = dir.join(format!("wooded-{tiles}.massif"));
+    if !path.exists() {
+        std::fs::create_dir_all(dir).unwrap();
+        massif_format::save(&wooded(tiles).snapshot(), &path).unwrap();
+    }
+    say("the map made");
+    open(h, path.clone());
+    until(h, 120.0, &|a| !a.map_cache.busy());
+    say("opened");
+    let some = |h: &mut H, n: u32| {
+        for _ in 0..n {
+            h.step();
+            let _ = h.render();
+        }
+    };
+    let built = |a: &MassifApp| !a.render_side.building();
+    let scene = |h: &H| format!("{:?}", h.state().render_side.memory().map(|m| (m.scene >> 20, m.textures >> 20, m.image >> 20)));
+    h.state_mut().layout.show_side(crate::layout::Side::Render);
+    until(h, 900.0, &built);
+    some(h, 5);
+    say(&format!("Render around the view {}", scene(h)));
+    set_whole(h, true);
+    h.run_steps(3);
+    until(h, 1800.0, &built);
+    some(h, 5);
+    say(&format!("Render, whole map {}", scene(h)));
+    say_trimmed("the same, trimmed");
+    let still = |h: &mut H, size: [u32; 2], samples: u32, ext: &str| {
+        let out = dir.join(format!("still-{}.{ext}", size[0]));
+        let t = std::time::Instant::now();
+        h.state_mut().render_side.save_still(out, size, samples);
+        while h.state().render_side.saving() && t.elapsed().as_secs() < 1500 {
+            h.step();
+        }
+        println!("    {:?} in {:.0} s", h.state().render_side.saved(), t.elapsed().as_secs_f32());
+        say(&format!("still {}x{}, {samples} samples, {ext}", size[0], size[1]));
+    };
+    for k in 0..3 {
+        still(h, [1920, 1080], 2 << (2 * k), "png");
+    }
+    // (Mesa's software card binds 128 MB, 2560 × 1440 at most.)
+    let sizes: Vec<[u32; 2]> = [[1920, 1080], [2560, 1440], [3840, 2160], [7680, 4320]].into_iter().filter(|s| h.state().render_side.fits(*s)).collect();
+    for &size in &sizes[1..] {
+        still(h, size, 1, "png");
+        still(h, size, 1, "exr");
+    }
+    some(h, 5);
+    say("back to the view");
+    let pose = h.state().render_side.pose_now().unwrap();
+    let mut anim = massif_core::animation::Animation { fps: 12, duration: 1.0, ..Default::default() };
+    let mut end = pose;
+    end.eye[0] += 60.0;
+    anim.keys.push(massif_core::animation::Key { time: 0.0, pose });
+    anim.keys.push(massif_core::animation::Key { time: 1.0, pose: end });
+    for size in sizes {
+        let frames = dir.join(format!("frames-{}", size[0]));
+        let _ = std::fs::create_dir_all(&frames);
+        if size[0] > 4000 {
+            anim.fps = 6;
+        }
+        let t = std::time::Instant::now();
+        h.state_mut().render_side.render_movie(anim.clone(), frames.clone(), true, size, 1);
+        while h.state().render_side.movie_state().0 && t.elapsed().as_secs() < 1500 {
+            h.step();
+        }
+        println!("    {:?} in {:.0} s", h.state().render_side.movie_state().1, t.elapsed().as_secs_f32());
+        say(&format!("animation {}x{}, {} frames", size[0], size[1], anim.frames()));
+        let _ = std::fs::remove_dir_all(&frames);
+    }
+    for style in [3, 4, 5, 6, 7, 0] {
+        let app = h.state_mut();
+        app.render_side.set_style(&mut app.doc, style);
+        some(h, 20);
+    }
+    say("each look drawn");
+    let lo = h.state().doc.dimension().bounds().unwrap().0;
+    for k in 0..60 {
+        let w = tiles * 128;
+        stroke(h, (lo.x * 128 + (k * 7919) % w) as f32, (lo.z * 128 + (k * 104_729) % w) as f32, 300.0);
+        let t = std::time::Instant::now();
+        while t.elapsed().as_millis() < 300 {
+            h.step();
+        }
+    }
+    say(&format!("60 edits, one each 0.3 s (undo: {} MB)", h.state().doc.history.bytes() >> 20));
+    until(h, 900.0, &built);
+    say(&format!("built again {}", scene(h)));
+    for k in 0..6 {
+        open(h, path.clone());
+        let t = std::time::Instant::now();
+        while t.elapsed().as_secs() < 3 {
+            h.step();
+        }
+        say(&format!("the map opened again, {}", k + 1));
+    }
+    until(h, 900.0, &built);
+    say(&format!("built again {}", scene(h)));
+}
 
 #[test]
 fn memory_through_a_session() {
@@ -301,6 +452,7 @@ fn memory_through_a_session() {
             pass(&mut h, 25.0);
             say("closed");
         }
+        "render" => render(&mut h, tiles, &dir),
         "start" => {}
         other => panic!("{other}?"),
     }

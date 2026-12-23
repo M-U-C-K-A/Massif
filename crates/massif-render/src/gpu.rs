@@ -216,6 +216,12 @@ pub struct Samples {
     pub depth: Vec<f32>,
 }
 
+impl Samples {
+    /// What a pixel takes, in bytes: three colours, three of albedo, a
+    /// normal and a depth, all floats.
+    pub const PIXEL: u64 = 40;
+}
+
 /// The samples of an image on their way back (see
 /// [`Renderer::ask_samples`]).
 pub struct Reading {
