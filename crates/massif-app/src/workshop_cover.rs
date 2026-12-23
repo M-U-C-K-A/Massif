@@ -744,15 +744,27 @@ fn pack_file(spec: &Spec) -> Option<massif_core::pack_file::Pack> {
 
 /// Every tree of a tree pack, in its order: its name, the layer it is in
 /// (empty when none), its picture.
-pub fn trees(spec: &Spec) -> Vec<(String, String, egui::ColorImage)> {
+pub fn trees(spec: &Spec) -> Vec<PackTree> {
     let Some(pack) = pack_file(spec) else { return Vec::new() };
     let layers = &pack.content.object_layers;
-    pack.content.objects.iter().enumerate().map(|(i, o)| {
+    let sizes = other_sizes(&pack.content.objects.iter().map(|o| o.name.as_str()).collect::<Vec<_>>());
+    pack.content.objects.iter().zip(sizes).enumerate().map(|(i, (o, size))| {
         let layer = layers.iter().find(|l| l.objects.iter().any(|c| c.object as usize == i)).map(|l| l.name.clone()).unwrap_or_default();
         let mut def = massif_core::objects::ObjectDef::new(&o.name, o.size, o.palette.clone(), o.blocks.clone());
         def.colors = o.colors.clone();
-        (o.name.clone(), layer, crate::panels::object_picture(&def))
+        (o.name.clone(), layer, size, crate::panels::object_picture(&def))
     }).collect()
+}
+
+/// A tree of a pack: its name, its layer, whether it is another's other size,
+/// its picture.
+pub type PackTree = (String, String, bool, ColorImage);
+
+/// Which of a pack's objects are another's other size: `Old fir 3 (small)`
+/// beside `Old fir 3`, as the species name the sizes they grow.
+fn other_sizes(names: &[&str]) -> Vec<bool> {
+    let all: std::collections::HashSet<&str> = names.iter().copied().collect();
+    names.iter().map(|n| n.strip_suffix(')').and_then(|n| n.rsplit_once(" (")).is_some_and(|(tree, _)| all.contains(tree))).collect()
 }
 
 /// The structure a structures package's cover shows: the one picked, the
@@ -1332,6 +1344,13 @@ mod tests {
         assert_eq!(colours.len(), Kind::ALL.len());
         assert!(Kind::ALL.iter().all(|&k| !label(k).is_empty()));
         assert_eq!(accent(Kind::Map), Color32::from_rgb(0x58, 0xB3, 0x9A));
+    }
+
+    /// A tree and its small one are one tree, as a card's facts count them; a
+    /// name in brackets alone is a tree.
+    #[test]
+    fn a_trees_other_sizes_are_not_counted_as_trees() {
+        assert_eq!(other_sizes(&["Old fir 1", "Old fir 3", "Old fir 1 (bush)", "Old fir 3 (small)", "Oak (old)", "Old fir 3 (small"]), [false, false, true, true, false, false]);
     }
 
     #[test]

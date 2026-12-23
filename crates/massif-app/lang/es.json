@@ -4646,6 +4646,10 @@
  "Massif {range}": "Massif {range}",
  "Local": "Local",
  "Installed": "Instalado",
+ "and {n} other sizes of them": {
+  "one": "y {n} tamaño más",
+  "other": "y {n} tamaños más"
+ },
  "Change path style": "Cambiar el estilo de camino",
  "My path": "Mi camino",
  "New path style": "Nuevo estilo de camino",

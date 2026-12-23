@@ -4610,6 +4610,12 @@
  "Massif {range}": "Massif {range}",
  "Local": "Локально",
  "Installed": "Установлено",
+ "and {n} other sizes of them": {
+  "one": "и ещё {n} размер",
+  "few": "и ещё {n} размера",
+  "many": "и ещё {n} размеров",
+  "other": "и ещё {n} размера"
+ },
  "Change path style": "Изменить стиль дороги",
  "My path": "Моя дорога",
  "New path style": "Новый стиль дороги",

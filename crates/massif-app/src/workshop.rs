@@ -542,10 +542,14 @@ enum Picture {
     Failed,
 }
 
-/// A tree pack's trees, for its page: name, layer, picture.
+/// A tree of a pack on its page: its name, its layer, whether it is another's
+/// other size, its picture.
+type PageTree = (String, String, bool, TextureHandle);
+
+/// A tree pack's trees, for its page.
 enum Trees {
-    Loading(Receiver<Vec<(String, String, ColorImage)>>),
-    Ready(Vec<(String, String, TextureHandle)>),
+    Loading(Receiver<Vec<crate::workshop_cover::PackTree>>),
+    Ready(Vec<PageTree>),
 }
 
 enum Readme {
@@ -931,7 +935,7 @@ impl Workshop {
 
 impl Workshop {
     /// The trees of the tree pack `p` (none yet: read in the background).
-    fn trees(&mut self, ctx: &egui::Context, p: &IndexPackage) -> Option<&[(String, String, TextureHandle)]> {
+    fn trees(&mut self, ctx: &egui::Context, p: &IndexPackage) -> Option<&[PageTree]> {
         let spec = self.cover_spec(p);
         let entry = self.trees.entry(spec.key.clone()).or_insert_with(|| {
             let (tx, rx) = channel();
@@ -944,7 +948,7 @@ impl Workshop {
         });
         if let Trees::Loading(rx) = entry {
             match rx.try_recv() {
-                Ok(list) => *entry = Trees::Ready(list.into_iter().enumerate().map(|(i, (n, l, img))| (n, l, ctx.load_texture(format!("workshop-tree-{i}"), img, egui::TextureOptions::NEAREST))).collect()),
+                Ok(list) => *entry = Trees::Ready(list.into_iter().enumerate().map(|(i, (n, l, size, img))| (n, l, size, ctx.load_texture(format!("workshop-tree-{i}"), img, egui::TextureOptions::NEAREST))).collect()),
                 Err(TryRecvError::Disconnected) => *entry = Trees::Ready(Vec::new()),
                 Err(TryRecvError::Empty) => {}
             }
@@ -1031,7 +1035,14 @@ fn trees_ui(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage) {
     if list.is_empty() {
         return;
     }
-    ui.label(RichText::new(format!("{} · {}", tr!("Trees"), list.len())).size(13.0).strong());
+    // Its trees, as its card counts them, and the other sizes of them apart.
+    let sizes = list.iter().filter(|t| t.2).count();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{} · {}", tr!("Trees"), list.len() - sizes)).size(13.0).strong());
+        if sizes > 0 {
+            ui.label(RichText::new(trn!("and {n} other size of them", "and {n} other sizes of them", n = sizes)).size(12.0).color(pal.weak));
+        }
+    });
     ui.add_space(6.0);
     let width = ui.available_width();
     let view = width - 2.0 * (ARROW + GAP);
@@ -1062,7 +1073,7 @@ fn trees_ui(ui: &mut Ui, w: &mut Workshop, p: &IndexPackage) {
     }
     let out = area.show(&mut child, |ui| {
         let (all, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
-        for (i, (name, layer, tex)) in list.iter().enumerate() {
+        for (i, (name, layer, _, tex)) in list.iter().enumerate() {
             let rect = Rect::from_min_size(all.min + vec2(i as f32 * step, 0.0), vec2(card, height));
             if !ui.clip_rect().intersects(rect) {
                 continue;
