@@ -2,6 +2,24 @@ Massif is a map editor for Minecraft Java worlds in the spirit of WorldPainter, 
 
 ## New in 1.6.0
 
+**The last version to download by hand.** From 1.6.0 on, Massif updates itself on Windows, macOS and Linux: it tells you when a version is out, downloads it while you work, and restarts with your map open. A .deb is downloaded, then installed by the system.
+
+**Villages.** Place a rallying point, draw roads or paint an area, and a village grows there, following hills, water and forest. Two packs come with Massif, Medieval and Japanese, and a pack of your own buildings works too. Districts have their own pack and density, walls open in gates where roads pass, and any house or the whole village can be moved, turned or swapped. The Building Designer builds on the house itself, in 3D.
+
+**Paths.** Pull a line on the map or in 3D and see its blocks before it is built. Ten styles, and your own to keep and share; a width for each point; slabs, stairs, bridges and lamps that place themselves.
+
+**Render.** Five styles that redraw your map: Comic, Neon, Old Map, Paper Cut and Ukiyo-e. New clouds and skies, a truer daylight, texture packs, and a window that stays usable while an image is drawn.
+
+**3D View.** Villages, plants and lanterns are drawn as in the game, those of Conquest Reforged as the mod draws them. The 3D View and the Render move alike, at a speed you set, and the camera stays out of the ground and of buildings.
+
+**Terrain Generator.** Graphs that lay themselves out, a search that forgives typing faults, two nodes connected in one go, and cliffs and overhangs sculpted by hand with meshes (experimental).
+
+**Saving and export.** Saving a large map writes a few megabytes instead of the whole file. Export profiles, the instances of your launchers, the size and time of an export before it starts, and an old world left whole until the new one is complete.
+
+**WorldPainter maps.** Layers, rivers, streams and forests come out much closer to WorldPainter's own export. Import a map again to get all of it.
+
+**Windows and Linux.** Render works with DirectX 12. Linux has an AppImage and a .deb, and Massif goes by the memory that is free.
+
 ## New in 1.5.2
 
 **Ground covers that float on the water**
