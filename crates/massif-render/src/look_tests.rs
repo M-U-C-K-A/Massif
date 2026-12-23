@@ -243,7 +243,8 @@ fn what_a_look_costs() {
 /// (MASSIF_LOOK_SHOTS, a file; into MASSIF_SNAPSHOT_DIR): a line for each,
 /// `name style hour samples x y z yaw pitch distance fov clouds size exposure north`, the
 /// style by its number, y above the ground at x z (`@` before it: the world's own), the sun's north turned, the yaw from the sun's,
-/// angles in degrees and the size of the image as 1600x900. Read again for
+/// angles in degrees and the size of the image as 1600x900, then as many
+/// `name=value` as wanted of the light's own (haze, fog, sea…). Read again for
 /// every run, as the shaders are, so that no change asks for a build.
 #[test]
 fn a_map_as_the_shots_ask() {
@@ -275,6 +276,27 @@ fn a_map_as_the_shots_ask() {
         light.cloud_cover = n(11) as f32;
         light.exposure = n(13) as f32;
         light.set_time(n(2) as f32, 172.0, 45.0, n(14) as f32);
+        for (name, v) in w[15..].iter().filter_map(|a| a.split_once('=')) {
+            let v: f32 = v.parse().unwrap();
+            match name {
+                "elevation" => light.sun_elevation = v.to_radians(),
+                "sun" => light.sun_strength = v,
+                "sky" => light.sky_strength = v,
+                "haze" => light.haze = v,
+                "fog" => light.fog = v,
+                "fog_height" => light.fog_height = v,
+                "fog_falloff" => light.fog_falloff = v,
+                "sea" => light.sea = v > 0.0,
+                "clarity" => light.water_clarity = v,
+                "waves" => light.waves = v,
+                "cloud_height" => light.cloud_height = v,
+                "cloud_size" => light.cloud_size = v,
+                "aperture" => light.aperture = v,
+                "focus" => light.focus = v,
+                "look" => light.look = v as u32,
+                _ => panic!("{name}: no such thing of the light"),
+            }
+        }
         let y = w[5].strip_prefix('@').map_or_else(|| r.surface(n(4), n(6)).unwrap_or(sea) + n(5), |y| y.parse().unwrap());
         let camera = Camera::orbit([n(4), y, n(6)], light.sun_azimuth + (n(7) as f32).to_radians(), (n(8) as f32).to_radians(), n(9), (n(10) as f32).to_radians());
         let (width, height) = w[12].split_once('x').map(|(a, b)| (a.parse::<u32>().unwrap(), b.parse::<u32>().unwrap())).unwrap();
