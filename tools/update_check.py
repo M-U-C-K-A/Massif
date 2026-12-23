@@ -477,8 +477,11 @@ else:
         if str(root) not in known or ".Massif-update" in known:
             fail("Launch Services does not know it, or knows the one replaced")
     if windows:
-        said = subprocess.run(["reg", "query", r"HKCU\Software\Classes\Massif.Map\shell\open\command", "/ve"], capture_output=True, text=True).stdout
-        print("Explorer opens maps with:", said.strip().splitlines()[-1].strip())
+        # Read as it is: `reg` writes accents in the console's own letters.
+        import winreg
+
+        said = winreg.QueryValue(winreg.HKEY_CURRENT_USER, r"Software\Classes\Massif.Map\shell\open\command")
+        print("Explorer opens maps with:", said)
         if str(program).lower() not in said.lower():
             fail("the file type is not its own")
 print(read("update.log"))
