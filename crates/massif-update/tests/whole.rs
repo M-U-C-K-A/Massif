@@ -23,7 +23,10 @@ struct Place {
 
 /// The files of a version, as the release has them on this system.
 fn release(version: &str, manner: &str) -> Vec<(String, Vec<u8>, u32)> {
-    let program = std::fs::read(STAND_IN).unwrap();
+    // Beside the tests where they run on another machine than the one they
+    // were built on (tools/tests.py).
+    let beside = std::env::current_exe().unwrap().with_file_name(Path::new(STAND_IN).file_name().unwrap());
+    let program = std::fs::read(if beside.is_file() { &beside } else { Path::new(STAND_IN) }).unwrap();
     let about = format!("{version} {manner}").into_bytes();
     let (file, exe) = (0o100644, 0o100755);
     let own = |list: Vec<(&str, Vec<u8>, u32)>| list.into_iter().map(|(p, b, m)| (p.to_owned(), b, m)).collect::<Vec<_>>();

@@ -29,7 +29,12 @@ def pack(folder):
         if not line.startswith("{"):
             continue
         m = json.loads(line)
-        if m.get("reason") != "compiler-artifact" or not m.get("executable") or not m["profile"]["test"]:
+        if m.get("reason") != "compiler-artifact" or not m.get("executable"):
+            continue
+        if not m["profile"]["test"]:
+            # A program made for the tests, which look for it beside them.
+            if m["target"]["name"].endswith("-stand-in"):
+                shutil.copy(m["executable"], folder)
             continue
         crate = os.path.dirname(os.path.relpath(m["manifest_path"], ROOT))
         name = f"{os.path.basename(crate)}.{m['target']['name']}"
