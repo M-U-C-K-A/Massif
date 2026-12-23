@@ -112,4 +112,46 @@ jobs:
         env:
           # A test that finds no graphics card would pass without a word.
           MASSIF_NEEDS_GPU: 1
-        run: tools/checks.sh run "$RUNNER_TEMP/tests" ${{ matrix.share }} 3
+          MASSIF_SHADERS_DIR: ${{ runner.temp }}/shaders
+        run: |
+          mkdir "$MASSIF_SHADERS_DIR"
+          tools/checks.sh run "$RUNNER_TEMP/tests" ${{ matrix.share }} 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shaders-${{ matrix.share }}-${{ github.sha }}
+          path: ${{ runner.temp }}/shaders
+          retention-days: 1
+          if-no-files-found: ignore
+  # What the tests made, through the compiler of a user's Windows (DirectX 12),
+  # which no other check sees: one shader it could not take closed the app when
+  # a map opened. Microsoft's compiler runs in Wine: a Windows machine can keep
+  # a landing waiting for an hour.
+  shaders:
+    name: check shaders
+    needs: tests
+    # Even with a test that fails: the shaders say what they say.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shaders-*-${{ github.sha }}
+          path: ${{ runner.temp }}/shaders
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends wine64 wine
+          version=$(awk '/^name = "naga"$/ { getline; gsub(/"/, ""); print $3 }' Cargo.lock)
+          (cd "$RUNNER_TEMP" && cargo +stable install naga-cli --version "=$version" --locked --root ~/naga)
+          # fxc.exe and its d3dcompiler_47.dll, from Microsoft's own package.
+          package=microsoft.windows.sdk.cpp version=10.0.28000.3231
+          curl -sSfL -o "$RUNNER_TEMP/sdk.zip" "https://api.nuget.org/v3-flatcontainer/$package/$version/$package.$version.nupkg"
+          echo "bd4d044d4ebde9841fcb89572f803ecf617f13740c433a87a5c1bab6e275fece  $RUNNER_TEMP/sdk.zip" | sha256sum -c
+          unzip -qoj "$RUNNER_TEMP/sdk.zip" 'c/bin/*/x64/fxc.exe' 'c/bin/*/x64/d3dcompiler_47.dll' -d ~/fxc
+          tools/dxc.sh ~/dxc dxc.exe
+          # Wine makes its folder once, before several start together.
+          WINEDEBUG=-all timeout 120 wineboot -i < /dev/null
+      - run: python3 tools/shaders.py "$RUNNER_TEMP/shaders" ~/naga/bin/naga ~/fxc/fxc.exe ~/dxc/dxc.exe

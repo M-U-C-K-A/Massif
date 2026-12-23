@@ -1538,7 +1538,7 @@ impl TerrainRenderer {
     pub fn with_samples(device: &wgpu::Device, queue: &wgpu::Queue, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("massif graph view"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SHADER)),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(massif_core::shader_texts::made("massif graph view", SHADER))),
         });
         let texture = |binding: u32, filterable: bool| wgpu::BindGroupLayoutEntry {
             binding,

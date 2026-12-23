@@ -203,7 +203,7 @@ wait_checks() {
     while :; do
         [ -n "$run" ] || run=$(gh api "repos/$repo/actions/workflows/checks.yml/runs?head_sha=$1&event=push&per_page=5" --jq "[.workflow_runs[] | select(.created_at >= \"$since\")][0].id // empty" 2>/dev/null) || run=""
         state=""
-        [ -z "$run" ] || state=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("check "))] | if any(.status == "completed" and .conclusion != "success") then "failed" elif any(.name | startswith("check tests")) and all(.status == "completed") then "all" else "\(map(select(.status == "completed")) | length) of \(length) checks passed" end' 2>/dev/null) || state=""
+        [ -z "$run" ] || state=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("check "))] | if any(.status == "completed" and .conclusion != "success") then "failed" elif any(.name == "check shaders") and all(.status == "completed") then "all" else "\(map(select(.status == "completed")) | length) of \(length) checks passed" end' 2>/dev/null) || state=""
         if [ "$state" = all ]; then state=$(gh api "repos/$repo/actions/runs/$run" --jq 'if .status == "completed" and .conclusion == "success" then "passed" else "ending" end' 2>/dev/null) || state=""; fi
         case "$state" in
         passed) echo "GitHub's checks passed."; return 0 ;;

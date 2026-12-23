@@ -621,14 +621,16 @@ fn turned_uv(m0: u32, p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     return uv;
 }
 
-/// What multiplies the colour of material `m0`'s face at `p`, normal `n`:
-/// natural ground's top shaded in wide patches (as the Render does).
-fn ground_shade(m0: u32, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+/// What multiplies the colour of the top of material `m0` at `p`: natural
+/// ground's shaded in wide patches (as the Render does). For tops only
+/// (`n.y > 0.5`): testing that here again as well made Windows' shader
+/// compiler (DirectX 12) call itself without end, and closed the app.
+fn ground_shade(m0: u32, p: vec3<f32>) -> vec3<f32> {
     var m = m0;
     if (m == ROCK) {
         m = u32(select(g.rock.x, g.rock.y, p.y < 0.0));
     }
-    if (n.y < 0.5 || m == 0u || f32(m) >= g.look.w) {
+    if (m == 0u || f32(m) >= g.look.w) {
         return vec3<f32>(1.0);
     }
     let w = textureLoad(mats, vec2<i32>(i32(m & 1023u), i32(m >> 10u)), 0).w;

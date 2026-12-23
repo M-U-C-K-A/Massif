@@ -422,7 +422,7 @@ struct Pipes {
 impl Pipes {
     fn new(rs: &egui_wgpu::RenderState) -> Pipes {
         let (device, queue) = (&rs.device, &rs.queue);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tree preview"), source: wgpu::ShaderSource::Wgsl(include_str!("tree_gpu.wgsl").into()) });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tree preview"), source: wgpu::ShaderSource::Wgsl(massif_core::shader_texts::made("tree preview", include_str!("tree_gpu.wgsl")).into()) });
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
