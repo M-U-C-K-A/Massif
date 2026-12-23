@@ -70,6 +70,25 @@ Two environment variables enable the heavier tests:
   a map of as many blocks; `MASSIF_GRAPH_TEMPLATE=<word>` times a template
   instead (`floating`, `karst`…).
 
+### Shaders on Windows
+
+On Windows, DirectX 12 compiles the shaders on the user's computer, with
+Microsoft's DXC (`dxcompiler.dll`, put beside the app by `tools/dxc.sh`) or, on
+cards without shader model 6, with FXC, which Windows comes with. What one of
+them refuses, or never finishes, is seen neither on a Mac nor on Linux. So
+GitHub's "check shaders" compiles with both every shader the tests made
+(`tools/shaders.py`; the Render side's with DXC alone):
+
+- the code that makes a shader module passes its text through
+  `massif_core::shader_texts::made`, which keeps it when `MASSIF_SHADERS_DIR`
+  names a folder;
+- FXC refuses to write a vector at an index known only as it runs
+  (`n[axis] = …`): use `select`. It takes minutes over long loops it unrolls,
+  and may call itself without end on a test the caller has made already.
+
+A release's Windows build is also started, with each compiler, before it is
+published (`tools/windows-start.ps1`).
+
 ## Massif Preview
 
 `tools/task.sh preview [<branch>…]` merges branches on `main` and makes an app of them to look at before any check, `Massif Preview.app`, next to Massif. `.github/workflows/preview.yml` compiles it on Linux for Apple silicon (`tools/macos/cross.sh`: Zig for the C code, Rust's own `lld` for the link) with the `preview` profile, `release` without link-time optimisation; the Mac fetches it, checks its commit and SHA-256, and signs it ad hoc. `--local` compiles it on the Mac.

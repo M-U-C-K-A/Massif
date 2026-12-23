@@ -613,7 +613,7 @@ impl DioramaGpu {
     /// For a map whose tiles lie in `tiles` (min and max, inclusive),
     /// `count` of them, worlds from height `min_y`.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, lo: TilePos, hi: TilePos, count: usize, min_y: i32) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif diorama"), source: wgpu::ShaderSource::Wgsl(include_str!("diorama.wgsl").into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif diorama"), source: wgpu::ShaderSource::Wgsl(massif_core::shader_texts::made("massif diorama", include_str!("diorama.wgsl")).into()) });
         let tex = |binding: u32, sample_type: wgpu::TextureSampleType, dim: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,

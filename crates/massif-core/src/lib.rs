@@ -77,6 +77,7 @@ pub mod road;
 pub mod rules;
 pub mod selection;
 pub mod block_families;
+pub mod shader_texts;
 pub mod shapes;
 pub mod soil;
 pub mod species;

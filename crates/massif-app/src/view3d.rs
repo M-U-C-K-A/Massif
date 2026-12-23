@@ -2710,7 +2710,7 @@ fn game_fragment(in: VertexOut, n: vec3<f32>, d: f32) -> vec4<f32> {
     if (layer != 0u) {
         base = texel(layer, uv, lod).rgb;
         if (n.y > 0.5) {
-            base *= top_tint(in.mat, in.color.rgb) * ground_shade(in.mat, in.world, n);
+            base *= top_tint(in.mat, in.color.rgb) * ground_shade(in.mat, in.world);
         }
     }
     var c = game_light(base, select(n, vec3<f32>(0.0, 1.0, 0.0), leaves), select(1.0, pow(leaves_light(n, in.color.a), 1.0 / 2.2), leaves), d);
@@ -2789,7 +2789,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             let view = normalize(in.world - g.eye.xyz);
             var base = texel(layer, turned_uv(in.mat, in.world, n), tex_lod(d, abs(dot(n, view)))).rgb;
             if (n.y > 0.5) {
-                base *= top_tint(in.mat, in.color.rgb) * ground_shade(in.mat, in.world, n);
+                base *= top_tint(in.mat, in.color.rgb) * ground_shade(in.mat, in.world);
             }
             return vec4<f32>(shade_lit(base, lit_n, d, light), in.color.a);
         }
@@ -3182,7 +3182,7 @@ fn column_base(col: u32, p: vec3<f32>, world: vec3<f32>, n: vec3<f32>, t: f32, v
     }
     var base = texel(layer, turned_uv(mat, world, n), tex_lod(t, abs(dot(n, view_d)))).rgb;
     if (up) {
-        base *= cover_tint(pair) * ground_shade(mat, world, n);
+        base *= cover_tint(pair) * ground_shade(mat, world);
     }
     return base;
 }
@@ -3201,7 +3201,7 @@ fn far_top(col: u32, xz: vec2<f32>) -> vec3<f32> {
     if (layer == 0u) {
         return top;
     }
-    let shade = ground_shade(mat, vec3<f32>(xz.x, 0.0, xz.y), vec3<f32>(0.0, 1.0, 0.0));
+    let shade = ground_shade(mat, vec3<f32>(xz.x, 0.0, xz.y));
     return pow(texel(layer, vec2<f32>(0.5), 4.0).rgb * cover_tint(pair) * shade, vec3<f32>(1.0 / 2.2));
 }
 
@@ -3912,7 +3912,7 @@ impl Renderer3d {
             let (game, textured) = (look == Look::Game, look != Look::Flat);
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(Cow::Owned(format!("const GAME_LOOK: bool = {game};\nconst TEXTURED: bool = {textured};\n{GLOBALS_WGSL}{}{}{body}", massif_render::GROUND_WGSL, crate::textures::LOOK_WGSL))),
+                source: wgpu::ShaderSource::Wgsl(Cow::Owned(massif_core::shader_texts::made(label, format!("const GAME_LOOK: bool = {game};\nconst TEXTURED: bool = {textured};\n{GLOBALS_WGSL}{}{}{body}", massif_render::GROUND_WGSL, crate::textures::LOOK_WGSL)))),
             })
         };
         // The meshes twice more: solid, and water (its surface a little
@@ -11071,13 +11071,7 @@ mod perf {
         let style = Style { mode: MapMode::TrueColour, water: true, lava: false, notes: None, caves: massif_core::compose::Caves::Openings, xray: false, objects: true, density: false };
         let dim = &world.dims[0];
         let tiles: Vec<TilePos> = dim.ground().positions().collect();
-        let cpu = || {
-            let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-            // SAFETY: getrusage only fills the struct it is given.
-            unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-            let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
-            t(usage.ru_utime) + t(usage.ru_stime)
-        };
+        let cpu = || crate::devtools::cpu_time().map_or(0.0, |t| t.as_secs_f64());
         let (mut wall, mut cpu_best) = (f64::MAX, f64::MAX);
         let mut built = Vec::new();
         for _ in 0..3 {

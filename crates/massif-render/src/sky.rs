@@ -69,7 +69,7 @@ pub struct Sky {
 
 impl Sky {
     pub fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render sky"), source: wgpu::ShaderSource::Wgsl(crate::shaders::source(&[("atmosphere.wgsl", ATMOSPHERE), ("sky.wgsl", PASSES)]).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("massif render sky"), source: wgpu::ShaderSource::Wgsl(massif_core::shader_texts::made("massif render sky", crate::shaders::source(&[("atmosphere.wgsl", ATMOSPHERE), ("sky.wgsl", PASSES)])).into()) });
         let pipeline = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: None, module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
         };
