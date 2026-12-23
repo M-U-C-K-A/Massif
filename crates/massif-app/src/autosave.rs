@@ -521,14 +521,16 @@ impl Autosave {
                 self.drop_spare();
             }
         }
+        // While one is written: soon, to know what became of it.
+        let writing = self.running.is_some().then_some(Duration::from_secs(1));
         if !doc.is_modified() || doc.revision == self.covered {
             self.since = None;
-            return None;
+            return writing;
         }
         let since = *self.since.get_or_insert_with(Instant::now);
         let dir = self.dir.clone()?;
         if !on || self.running.is_some() {
-            return None;
+            return writing;
         }
         let waited = since.elapsed();
         if waited < every {
@@ -555,7 +557,7 @@ impl Autosave {
         self.last = Some((Duration::ZERO, copied));
         self.covered = doc.revision;
         self.since = None;
-        None
+        Some(Duration::from_secs(1))
     }
 
     /// Take the backup written, if it is done.
@@ -833,7 +835,7 @@ mod tests {
         let mut doc = Document::new(small_world(), None, 1);
         // Edited and left so: the changed tile is not encoded yet.
         edit(&mut doc);
-        assert!(a.tick(&doc, true, Duration::ZERO, false).is_none());
+        assert!(a.tick(&doc, true, Duration::ZERO, false).is_some() && a.writing(), "looked at again while it is written");
         a.finish();
         let b = a.current().expect("a backup").clone();
         let read = massif_format::load(&b.file).unwrap();
@@ -842,6 +844,33 @@ mod tests {
         assert_eq!(std::fs::read(&b.file).unwrap(), bytes, "the backup is the file a save would write");
         assert_eq!(read.meta.name, doc.world.meta.name);
         assert_eq!(b.info.name, doc.world.meta.name);
+        a.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A backup that could not be written (its disk full, its folder gone)
+    /// is tried again, with no change made to the map meanwhile.
+    #[test]
+    fn a_backup_that_fails_is_tried_again() {
+        let dir = temp_dir("again");
+        let mut a = Autosave::open(dir.clone());
+        let mut doc = Document::new(small_world(), None, 1);
+        edit(&mut doc);
+        // A file where the folder was: nothing can be written in it.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"").unwrap();
+        a.tick(&doc, true, Duration::ZERO, false);
+        assert!(a.writing());
+        a.finish();
+        assert!(a.current().is_none(), "it could not be written");
+        let later = a.tick(&doc, true, Duration::from_secs(300), false).expect("tried again later");
+        assert!(later > Duration::from_secs(200) && !a.writing(), "not at once: {later:?}");
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        a.tick(&doc, true, Duration::ZERO, false);
+        a.finish();
+        assert_eq!(a.current().map(|b| b.info.revision), Some(doc.revision));
+        assert!(a.tick(&doc, true, Duration::ZERO, false).is_none(), "nothing more to do");
         a.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -856,7 +885,7 @@ mod tests {
         let point = massif_core::versions::SavePoint::new(&mut doc.world, "before", 5);
         doc.world.points.push(point);
         edit(&mut doc);
-        assert!(a.tick(&doc, true, Duration::ZERO, false).is_none());
+        assert!(a.tick(&doc, true, Duration::ZERO, false).is_some() && a.writing(), "looked at again while it is written");
         a.finish();
         let b = a.current().expect("a backup").clone();
         let read = massif_format::load(&b.file).unwrap();
