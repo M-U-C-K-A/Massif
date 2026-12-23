@@ -257,10 +257,11 @@ impl Store {
         let result = self.unpack_and_check(id, v, bytes, &partial).and_then(|files| {
             let dest = self.root.join(id.as_str()).join(&v.version);
             if dest.exists() {
-                std::fs::remove_dir_all(&dest).map_err(|e| io(e, &dest))?;
+                massif_core::atomic::remove_dir_all(&dest).map_err(|e| io(e, &dest))?;
             }
             std::fs::create_dir_all(dest.parent().expect("a version's folder has a parent")).map_err(|e| io(e, &dest))?;
-            std::fs::rename(&partial, &dest).map_err(|e| io(e, &dest))?;
+            // An antivirus reads the files just written: waited for.
+            massif_core::atomic::replace(&partial, &dest).map_err(|e| io(e, &dest))?;
             let manifest = Manifest::parse(&std::fs::read(dest.join(package::MANIFEST)).map_err(|e| io(e, &dest))?)?;
             let record = Record { version: v.version.clone(), origin: Origin::Index { url: v.url.clone(), sha256: sha.clone() }, permissions: manifest.permissions().to_vec(), installed: crate::now_secs(), files };
             let old = self.entries.insert(id.clone(), Entry { manifest, dir: dest, record });

@@ -105,7 +105,7 @@ impl Session {
         if path.is_file() {
             // As WorldPainter keeps backups of what it overwrites.
             let backup = path.with_extension(format!("{}.bak", massif_format::EXTENSION));
-            std::fs::rename(&path, &backup).map_err(|e| format!("Could not move {} to {}: {e}", path.display(), backup.display()))?;
+            massif_core::atomic::replace(&path, &backup).map_err(|e| format!("Could not move {} to {}: {e}", path.display(), backup.display()))?;
         }
         self.io.progress.set(0.0, "Saving");
         let slot = self.settle(w)?;
@@ -129,11 +129,11 @@ impl Session {
         }
         let slot = self.settle(w)?;
         let name = slot.world.meta.name.clone();
-        let clean: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '\0') { '_' } else { c }).collect();
-        let to = base.join(clean.trim());
+        let folder = massif_anvil::folder_name(&name);
+        let to = base.join(&folder);
         if to.exists() {
-            let aside = massif_anvil::export::unique_dir(&base, &format!("{} backup", clean.trim()));
-            std::fs::rename(&to, &aside).map_err(|e| format!("I/O error while exporting world: could not move {} aside: {e}", to.display()))?;
+            let aside = massif_anvil::export::unique_dir(&base, &format!("{folder} backup"));
+            massif_core::atomic::replace(&to, &aside).map_err(|e| format!("I/O error while exporting world: could not move {} aside: {e}", to.display()))?;
             self.print(Line::Warn(format!("The map already in {} was moved to {}", to.display(), aside.display())));
         }
         let io = self.io.clone();

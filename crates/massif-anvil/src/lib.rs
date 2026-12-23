@@ -18,7 +18,7 @@ mod replace;
 pub mod version;
 
 pub use export::{
-    ExportError, ExportOptions, ExportStats, Progress, default_saves_dir, export, unique_dir,
+    ExportError, ExportOptions, ExportStats, Progress, default_saves_dir, export, folder_name, unique_dir,
 };
 pub use level_dat::{Difficulty, GameMode, Surroundings, WorldBorder};
 pub use version::{Era, Target};
