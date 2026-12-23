@@ -1416,7 +1416,7 @@ impl<'a> Ctx<'a> {
             {
                 let top = y1.min(floor);
                 for y in y0..top {
-                    let b = if self.mat.substrate(x, y, z) == self.bedrock { self.bedrock } else { block(y) };
+                    let b = if self.mat.floor_shows(span, x, y, z) { self.bedrock } else { block(y) };
                     self.add(t, b, y, y + 1);
                 }
                 y0 = top;

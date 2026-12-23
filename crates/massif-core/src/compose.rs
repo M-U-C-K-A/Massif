@@ -932,6 +932,15 @@ impl<'a> Materializer<'a> {
         total
     }
 
+    /// Whether the floor of the world takes the place of `span`'s terrain at
+    /// `y`: its bottom layer always, the ragged bedrock over it only deeper
+    /// than the six blocks an import keeps as the column's terrain. In them,
+    /// it came up through the ground of a flat world.
+    #[inline]
+    pub fn floor_shows(&self, span: &Span, x: i32, y: i32, z: i32) -> bool {
+        y - self.min_y < 5 && span.y0 == self.min_y && (y <= self.min_y || span.y1 - y > 6) && self.substrate(x, y, z) == self.reg.well_known.bedrock
+    }
+
     /// [`Materializer::block`] at every height of `span` from `lo` up to
     /// `hi` (both within the span), handed to `put`: the column's hash and
     /// strata worked out once rather than for every block.
@@ -944,7 +953,6 @@ impl<'a> Materializer<'a> {
         let def = self.reg.terrain(span.terrain);
         let h = hash2(x, z, self.seed);
         let column = hash3_column(x, z, self.seed);
-        let bedrock = self.reg.well_known.bedrock;
         let last = def.strata.iter().enumerate().next_back();
         let mut strata = def.strata.iter().enumerate();
         let blobs = def.strata.first().and_then(|s| self.reg.wp_blobs(span.terrain, s));
@@ -977,8 +985,8 @@ impl<'a> Materializer<'a> {
                         && let Some(b) = def.submerged_top
                     {
                         b
-                    } else if y - self.min_y < 5 && span.y0 == self.min_y && self.substrate(x, y, z) == bedrock {
-                        bedrock
+                    } else if self.floor_shows(span, x, y, z) {
+                        self.reg.well_known.bedrock
                     } else if s.blocks.len() == 1 {
                         s.blocks[0].0
                     } else if s.mix.is_grain() {
@@ -1013,11 +1021,8 @@ impl<'a> Materializer<'a> {
                     return b;
                 }
                 // Bedrock still wins at the very bottom of the world.
-                if y - self.min_y < 5 && span.y0 == self.min_y {
-                    let b = self.substrate(x, y, z);
-                    if b == self.reg.well_known.bedrock {
-                        return b;
-                    }
+                if self.floor_shows(span, x, y, z) {
+                    return self.reg.well_known.bedrock;
                 }
                 return match self.reg.wp_blobs(span.terrain, s).filter(|_| i == 0) {
                     Some(blobs) => blobs.at(x, y, z, (depth == 0).then_some(span.top)),
@@ -1372,6 +1377,25 @@ mod tests {
         stack.spans(c, &mut spans);
         stack.fluids(c, &spans, &mut fluids);
         assert_eq!(fluids, vec![(10, 15), (50, 55), (58, 63)]);
+    }
+
+    /// Ground lying a few blocks over the floor of the world (a flat world's
+    /// grass at -61) is its terrain, not the floor's ragged bedrock; deep
+    /// ground still ends in it.
+    #[test]
+    fn bedrock_does_not_come_up_through_low_ground() {
+        let reg = Registry::vanilla();
+        let m = Materializer::new(&reg, 42, -64);
+        let stone = reg.terrain_by_name("Stone").unwrap();
+        let bedrock = |y1: i32, y: i32| {
+            let span = Span { y0: -64, y1, terrain: stone, top: y1 as f32 };
+            (0..400).filter(|&i| m.block(&span, i % 20, y, i / 20, false) == reg.well_known.bedrock).count()
+        };
+        for y1 in -62..=-59 {
+            assert_eq!(bedrock(y1, y1 - 1), 0, "bedrock on ground {y1}");
+            assert_eq!(bedrock(y1, -64), 400, "the floor under ground {y1}");
+        }
+        assert!((1..400).contains(&bedrock(64, -62)), "the ragged floor under deep ground");
     }
 
     #[test]
