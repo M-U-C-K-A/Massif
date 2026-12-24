@@ -4,7 +4,7 @@
 
 use fastanvil::biome::Biome;
 use fastanvil::{Chunk, JavaChunk, Region};
-use massif_anvil::{Era, ExportError, ExportOptions, Progress, Target, export};
+use massif_anvil::{Era, ExportError, ExportOptions, Progress, Surroundings, Target, export};
 use massif_core::compose::{Materializer, TileStack};
 use massif_core::coords::local_index;
 use massif_core::generate::{GenParams, Landform, generate};
@@ -4349,4 +4349,60 @@ fn smooth_snow_keeps_clear_of_the_water() {
     }
     assert!(dry > 3, "{dry} layers of snow left");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The surroundings joined to the map ([`ExportOptions::blend_surroundings`]):
+/// every chunk carries the sections the game reads, those of the map's edge
+/// the heights of its ground, and nothing else of a chunk changes; none does
+/// without the option, over a void, or before 1.18.
+#[test]
+fn blended_surroundings_mark_every_chunk_and_change_nothing_else() {
+    let world = build_world().snapshot();
+    let chunks = |name: &str, version: &str, surroundings: Surroundings, blend: bool| -> Vec<fastnbt::Value> {
+        let dir = temp_dir(name);
+        let target = Target::release(version).unwrap();
+        let options = ExportOptions { blend_surroundings: blend, surroundings, target: target.clone(), ..ExportOptions::default() };
+        export(&world, &dir, &options, &Progress::default()).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(dir.join(target.region_dir())).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        let mut out = Vec::new();
+        for file in files {
+            let mut region = fastanvil::Region::from_stream(std::fs::File::open(file).unwrap()).unwrap();
+            for chunk in region.iter() {
+                out.push(fastnbt::from_bytes(&chunk.unwrap().data).unwrap());
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!out.is_empty());
+        out
+    };
+    for version in ["1.18.2", "1.21.11", "26.3", "26.4"] {
+        let plain = chunks("blend-off", version, Surroundings::Vanilla, false);
+        assert!(plain == chunks("blend-void", version, Surroundings::Void, true), "{version}: over a void");
+        let blended = chunks("blend-on", version, Surroundings::Vanilla, true);
+        assert_eq!(plain.len(), blended.len());
+        for (a, mut b) in plain.into_iter().zip(blended) {
+            let fastnbt::Value::Compound(root) = &mut b else { panic!() };
+            let Some(fastnbt::Value::Compound(data)) = root.remove("blending_data") else { panic!("{version}: no blending data") };
+            let at = |key: &str| root[key].as_i64().unwrap() as i32;
+            let (cx, cz) = (at("xPos"), at("zPos"));
+            // The map is square: tiles −1 and 0, chunks −8 to 7.
+            let sides = [cz == -8, cx == -8, cz == 7, cx == 7];
+            assert_eq!(data.contains_key("heights"), sides.contains(&true), "{version}: chunk {cx}, {cz}");
+            if let Some(fastnbt::Value::List(heights)) = data.get("heights") {
+                let heights: Vec<f64> = heights.iter().map(|h| h.as_f64().unwrap()).collect();
+                assert_eq!(heights.len(), 16);
+                // One column of each side, and a corner.
+                for (i, x, z) in [(1, 8, 0), (5, 0, 8), (9, 8, 15), (13, 15, 8), (15, 15, 0)] {
+                    let (x, z) = (cx * 16 + x, cz * 16 + z);
+                    let tile = world.dims[0].ground().view(TilePos::containing(x, z)).unwrap();
+                    let top = massif_core::compose::block_top(tile.top.get(local_index(x, z))) - 1;
+                    assert_eq!(heights[i], top as f64, "{version}: {x}, {z}");
+                }
+            }
+            assert_eq!((&data["min_section"], &data["max_section"]), (&fastnbt::Value::Int(-4), &fastnbt::Value::Int(20)));
+            assert!(a == b, "{version}: the rest of a chunk changed");
+        }
+    }
+    assert!(chunks("blend-old", "1.16.5", Surroundings::Vanilla, false) == chunks("blend-old-on", "1.16.5", Surroundings::Vanilla, true));
 }

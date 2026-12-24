@@ -4336,7 +4336,7 @@ The dialog of Run Script… shows the script's parameters (from its descriptor),
 | `massif-cli new <out.massif> [--size WxD] [--landform NAME] [--seed N] [--name TEXT] [--limits MIN..MAX] [--relief BLOCKS]` | A new map (size in tiles of 128 blocks, 8x8 by default; landform flat, plains, hills, mountains or islands). |
 | `massif-cli info <world.massif>` | What the map holds. |
 | `massif-cli verify <world.massif>` | Checks the file. |
-| `massif-cli export <world.massif> <folder> [--version V] [--void] [--survival] [--no-ores] [--overwrite] [--rules frozen\|survival-safe\|vanilla\|map] [--regions x,z:x,z]` | Exports to Minecraft (1.18.2 by default). |
+| `massif-cli export <world.massif> <folder> [--version V] [--void \| --blend] [--survival] [--no-ores] [--overwrite] [--rules frozen\|survival-safe\|vanilla\|map] [--regions x,z:x,z]` | Exports to Minecraft (1.18.2 by default). |
 | `massif-cli rules <preset> [--version V]` | Prints the game rules a preset writes. |
 | `massif-cli import <old.world> <out.massif>` | Imports a WorldPainter world. |
 | `massif-cli import-minecraft <world folder> <out.massif> [--above keep\|trees\|drop] [--area X0,Z0,X1,Z1] [--nether\|--end] [--mixes] [--caves] [--no-covers]` | Imports a Minecraft world. |

@@ -120,7 +120,20 @@ keeps the shape of 1.18.2 for every later version, which bring it up to
 date when they open the world; 1.13 is left out (it lights chunks in a way
 of its own). Regions are built in parallel (4,096 chunks in 0.15 s).
 Around the map, Minecraft generates either vanilla terrain from the world
-seed or nothing. A map taller (or deeper) than the game's −64 to 320 gets
+seed or nothing. That terrain ignores the map and can meet it at a cliff.
+With `blend_surroundings` (`massif-cli export --blend`, 1.18 and later, off by
+default), every chunk is marked as one of an older world (`blending_data`),
+and the game bends the terrain it generates to the map's edge, over about
+seven chunks, as it does round the old chunks of a world it upgrades. The
+map's own ground stays as it is, but for the ores, trees and springs the
+game's neighbouring chunks spill over the edge in any export. In the land
+around, the heights, the biomes (the map's carry on outward) and the caves
+near the edge change; chunks generated already do not. The heights of the edge
+are written with it: the game would look for them itself, and misses a ground
+it does not know, such as moss or calcite, where it digs a trench down to the
+bottom of the world. It drops the heights written when it upgrades the world
+(1.21.11 to 26.4, say) and looks for them itself: over such a ground, export
+for the version played. A map taller (or deeper) than the game's −64 to 320 gets
 its sections up to its top and a data pack, `massif_build_limits`, enabled
 in `level.dat`, that gives the overworld that height (Minecraft allows −2032
 to 2032; the data pack's format follows the version). The tests read every era's regions back with an

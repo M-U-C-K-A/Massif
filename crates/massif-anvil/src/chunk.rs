@@ -19,6 +19,16 @@
 //! `primeHeightmaps` does for any a chunk lacks), the light and the lists of
 //! blocks to update after loading. Blending data and the `UpgradeData` are
 //! only for chunks of older versions, and are left out as the game does.
+//!
+//! But for a map whose surroundings are to join it
+//! ([`crate::ExportOptions::blend_surroundings`]): its chunks then carry the
+//! `blending_data` the game's servers write themselves in a chunk of a world
+//! of an older version they open: `min_section` and `max_section`, the lowest
+//! and highest section (excluded) the old land holds, and, on the map's edge,
+//! `heights` (see [`EDGE_COLUMNS`]). The game works missing heights out from
+//! the blocks, but finds the ground by a list of its own: over moss, mud or a
+//! mod's blocks it takes the edge for bottomless and digs down to it. The
+//! map's own heights are written instead.
 
 use crate::nbt::{NbtWriter, TagType};
 use std::collections::HashMap;
@@ -38,6 +48,17 @@ pub const ENTITY_FILES: i32 = 2724;
 const UNSET: u16 = u16::MAX;
 /// A block of an object the version has nothing like: left out.
 const SKIP: u16 = u16::MAX;
+
+/// The columns of a chunk whose heights its `blending_data` holds, in order,
+/// as `(x, z)`: round its north side and its west one, then its south and its
+/// east. Found by comparing the heights Minecraft's servers wrote with the
+/// ground of the same chunks.
+///
+/// A server leaves those of the sides inside the map unknown, by the largest
+/// number there is: of 64 bits up to 1.21.11, of 32 bits in 26.3, which would
+/// take the other for a height. All sixteen are known here, so none is.
+const EDGE_COLUMNS: [(usize, usize); 16] =
+    [(12, 0), (8, 0), (4, 0), (0, 0), (0, 4), (0, 8), (0, 12), (0, 15), (4, 15), (8, 15), (12, 15), (15, 15), (15, 12), (15, 8), (15, 4), (15, 0)];
 
 /// Everything that stays constant while a dimension is exported.
 pub struct ExportContext<'a> {
@@ -79,6 +100,11 @@ pub struct ExportContext<'a> {
     /// export hook that writes the eighths for a mod (see
     /// [`crate::hooks::ChunkHook::round_water_up`]).
     pub round_water_up: bool,
+    /// The chunks are marked for the game to blend its own with them (see
+    /// the top of this file).
+    pub blended: bool,
+    /// The tiles written: a side of a chunk without one beyond is the edge.
+    pub written: std::collections::HashSet<TilePos>,
     /// Ice, for the water under a frost cover; `None` without one (or in a
     /// world of lava).
     ice: Option<u16>,
@@ -906,6 +932,8 @@ impl<'a> ExportContext<'a> {
             lava: world.meta.lava,
             cave_fluids: [wk.water.0, wk.lava.0],
             round_water_up: false,
+            blended: false,
+            written: Default::default(),
             ice,
             flowing,
             waterlogged: {
@@ -2537,6 +2565,25 @@ fn fill_chunk(
     w.compound("starts");
     w.end();
     w.end();
+    if ctx.blended {
+        // Of the game's own heights: what a map holds past them has no
+        // counterpart in the land around.
+        w.compound("blending_data");
+        w.int("min_section", min_y.max(-64) >> 4);
+        w.int("max_section", max_y.min(320) >> 4);
+        // On the map's edge, with no chunk of it beyond: the ground's top
+        // block. The game leaves the chunks inside without, and so do we.
+        let last = massif_core::TILE_SIZE as usize / 16 - 1;
+        let out = |at_side: bool, dx: i32, dz: i32| at_side && !ctx.written.contains(&tile.offset(dx, dz));
+        if out(cz == 0, 0, -1) || out(cx == 0, -1, 0) || out(cz == last, 0, 1) || out(cx == last, 1, 0) {
+            w.list("heights", TagType::Double, EDGE_COLUMNS.len());
+            for (x, z) in EDGE_COLUMNS {
+                let top = stack.ground().top.get(massif_core::coords::local_index(bx0 + x as i32, bz0 + z as i32));
+                w.item_double((massif_core::compose::block_top(top).clamp(min_y, max_y) - 1).clamp(-64, 319) as f64);
+            }
+        }
+        w.end();
+    }
     w.finish()
 }
 

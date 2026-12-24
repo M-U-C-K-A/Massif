@@ -20,7 +20,7 @@ USAGE
   massif-cli new <out.massif> [--size WxD] [--landform NAME] [--seed N] [--name TEXT] [--limits MIN..MAX] [--relief BLOCKS]
   massif-cli info <world.massif>
   massif-cli verify <world.massif>
-  massif-cli export <world.massif> <folder> [--version V] [--void] [--survival] [--no-ores] [--overwrite] [--rules frozen|survival-safe|vanilla|map] [--regions x,z:x,z]
+  massif-cli export <world.massif> <folder> [--version V] [--void | --blend] [--survival] [--no-ores] [--overwrite] [--rules frozen|survival-safe|vanilla|map] [--regions x,z:x,z]
   massif-cli rules <frozen|survival-safe|vanilla> [--version V]
   massif-cli import <old.world> <out.massif>
   massif-cli import-minecraft <world folder> <out.massif> [--above keep|trees|drop] [--area X0,Z0,X1,Z1 (chunks)] [--nether|--end] [--mixes] [--caves] [--no-covers]
@@ -67,6 +67,8 @@ USAGE
   --version   the Minecraft version to export for, 1.7.10 to 26.4 (default 1.18.2,
               which every later version opens)
   --void      nothing generates around the exported map (default: vanilla terrain)
+  --blend     the terrain generated around the map rises or sinks to its edge
+              (1.18 and later)
   --no-ores   lay no ores in the rock (default: the map's own, see Edit ▸ Ores)
 
   probe prints, for each column, what the export writes there, one JSON object a
@@ -314,6 +316,7 @@ fn cmd_export(mut args: Args) -> Res<()> {
         } else {
             Surroundings::Vanilla
         },
+        blend_surroundings: args.flag("--blend"),
         game_mode: if args.flag("--survival") {
             GameMode::Survival
         } else {

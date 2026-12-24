@@ -48,6 +48,12 @@ pub struct ExportOptions {
     pub game_mode: GameMode,
     pub allow_commands: bool,
     pub surroundings: Surroundings,
+    /// Have the land the game generates around the map rise or sink to the
+    /// map's edge, over about seven chunks, instead of meeting it at a cliff:
+    /// every chunk is marked as one of an older world, which the game blends
+    /// its new chunks with (see [`crate::chunk`]). Only for 1.18 and later,
+    /// with [`Surroundings::Vanilla`]; without effect otherwise.
+    pub blend_surroundings: bool,
     pub generate_structures: bool,
     /// Replace an existing export in the target folder: its region files go,
     /// everything else is left alone. The world there stays as it is until
@@ -95,6 +101,7 @@ impl Default for ExportOptions {
             game_mode: GameMode::Creative,
             allow_commands: true,
             surroundings: Surroundings::Vanilla,
+            blend_surroundings: false,
             generate_structures: true,
             overwrite: false,
             compression: 3,
@@ -225,6 +232,7 @@ pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, pr
     let mut ctx = ExportContext::with_mods(world, dim, &options.target, &options.mod_blocks, &options.families).map_err(ExportError::Unsupported)?;
     let hooks = !options.hooks.is_empty() && options.target.era() == Era::Modern;
     ctx.round_water_up = hooks && options.hooks.round_water_up();
+    ctx.blended = options.blend_surroundings && options.surroundings == Surroundings::Vanilla;
 
     // The map's tiles by region file.
     let mut regions = tiles_by_region(dim, options);
@@ -234,6 +242,9 @@ pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, pr
     }
     if regions.is_empty() {
         return Err(ExportError::Empty);
+    }
+    if ctx.blended {
+        ctx.written = regions.values().flatten().copied().collect();
     }
     let total: usize = regions.values().map(Vec::len).sum();
     // The water of the tiles that need it settled, so that the game leaves

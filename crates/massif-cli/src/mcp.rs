@@ -141,6 +141,7 @@ static TOOLS: &[Tool] = &[
             pos("folder", Str, "The Minecraft world folder to write."),
             opt("version", Str, "--version", "Minecraft version, 1.7.10 to 26.4 (default 1.18.2, which later versions open)."),
             opt("void", Bool, "--void", "Nothing generates around the map (default: vanilla terrain)."),
+            opt("blend", Bool, "--blend", "The terrain generated around the map rises or sinks to its edge (1.18 and later)."),
             opt("survival", Bool, "--survival", "Survival mode."),
             opt("no_ores", Bool, "--no-ores", "Lay no ores."),
             opt("overwrite", Bool, "--overwrite", "Replace a folder that exists."),
