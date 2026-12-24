@@ -117,7 +117,7 @@ fn trunks_of(dim: &Dimension, reg: &massif_core::registry::Registry, mat: &Mater
         }
         let solid = solids.entry(p.object).or_insert_with(|| def.palette.iter().map(|s| stops(s)).collect());
         // (A grown tree's roots, under its foot, are in the ground.)
-        let foot = if def.source == massif_core::treegen::SOURCE { def.anchor[1] as usize } else { 0 };
+        let foot = if massif_core::treegen::is_grown(&def.source) { def.anchor[1] as usize } else { 0 };
         let [w, h, l] = def.size.map(usize::from);
         for bz in 0..l {
             for bx in 0..w {

@@ -2,11 +2,13 @@
 //! block: every preset at both scales, Survival and Detailed, over a few
 //! seeds and woods, against fingerprints taken before the generator laid
 //! roles rather than blocks. Maps saved before grow the trees they had.
-//! `MASSIF_BLESS=1` writes the fingerprints anew (only for a change meant
-//! to alter the trees).
+//! The same for the trees it laid in Conquest Reforged's blocks before
+//! species had habits. `MASSIF_BLESS=1` writes the fingerprints anew (only
+//! for a change meant to alter the trees).
 
+use massif_core::blockset::BlockSet;
 use massif_core::objects::ObjectDef;
-use massif_core::treegen::{TreePreset, TreeScale, grow};
+use massif_core::treegen::{Engine, Form, TreePreset, TreeScale, grow};
 
 /// FNV-1a over the box, the anchor and every block's state.
 fn fingerprint(def: &ObjectDef) -> u64 {
@@ -57,17 +59,61 @@ fn cases() -> Vec<(String, u64)> {
     out
 }
 
+/// The trees of a map played with Conquest Reforged: every preset by both
+/// engines, in the mod's woods and leaves.
+fn modded() -> Vec<(String, u64)> {
+    let set: BlockSet = serde_json::from_str(include_str!("../../massif-app/assets/workshop/conquest_trees.json")).unwrap();
+    let blocks = [
+        ("oak", "oak"),
+        ("beech", "conquest:beech_tree_leaves"),
+        ("horse_chestnut", "conquest:horse_chestnut_leaves"),
+        ("norway_spruce", "conquest:dark_spruce_needles"),
+        ("aspen", "conquest:aspen_leaves"),
+        ("olive", "conquest:cypress_leaves"),
+        ("willow", "conquest:weeping_willow_leaves"),
+        ("orange_pine", "conquest:pine_needles"),
+        ("birch", "birch"),
+        ("larch", "conquest:larch_needles"),
+        ("palm", "conquest:palm_leaves"),
+    ];
+    let mut out = Vec::new();
+    for (i, preset) in TreePreset::ALL.into_iter().enumerate() {
+        for (j, engine) in [Engine::Rules, Engine::Growth].into_iter().enumerate() {
+            for (k, scale) in TreeScale::ALL.into_iter().enumerate() {
+                for seed in 0..2 {
+                    let (wood, leaves) = blocks[(i + 3 * j + 5 * k + 7 * seed) % blocks.len()];
+                    let mut p = preset.params_at(scale);
+                    (p.engine, p.seed, p.wood, p.leaves, p.survival) = (engine, seed as u64, wood.into(), leaves.into(), false);
+                    p.block_set = Some(set.clone().into());
+                    (p.moss, p.form) = (0.4 * seed as f32, if i % 5 == 4 && seed == 1 { Form::Dead } else { p.form });
+                    let name = format!("{} {engine:?} {} {wood}/{leaves} {seed}", preset.name(), scale.name());
+                    out.push((name, fingerprint(&grow(&p, "t"))));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn vanilla_trees_are_the_same_block_for_block() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/treegen_fingerprints.txt");
-    let now = cases();
+    the_same("treegen_fingerprints.txt", cases());
+}
+
+#[test]
+fn trees_of_before_habits_are_the_same_in_conquest_reforgeds_blocks() {
+    the_same("treegen_fingerprints_conquest.txt", modded());
+}
+
+fn the_same(file: &str, now: Vec<(String, u64)>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(file);
     let text: String = now.iter().map(|(n, h)| format!("{n}\t{h:016x}\n")).collect();
     if std::env::var("MASSIF_BLESS").is_ok() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
         return;
     }
-    let before = std::fs::read_to_string(&path).expect("tests/data/treegen_fingerprints.txt");
+    let before = std::fs::read_to_string(&path).expect(file);
     let wrong: Vec<String> = before.lines().zip(text.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("{a}  →  {b}")).collect();
     assert_eq!(before.lines().count(), text.lines().count());
     assert!(wrong.is_empty(), "{} of {} trees changed:\n{}", wrong.len(), now.len(), wrong.join("\n"));

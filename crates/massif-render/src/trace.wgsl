@@ -397,6 +397,19 @@ struct ShapedHit {
     cell: vec3<i32>,
 }
 
+// What a block at `cell` shows of its state's looks (a mod's leaves turned
+// every way, in a few textures), as the game picks it by place: its first
+// face, counted from the state's, and how many it has. The same as in the 3D
+// View (`look_of_place` in models.rs).
+fn look_of_place(w: vec4<u32>, cell: vec3<i32>) -> vec2<u32> {
+    let count = w.z & 0xffffu;
+    let looks = w.z >> 16u;
+    if (looks < 2u) {
+        return vec2<u32>(0u, count);
+    }
+    return vec2<u32>((turn_hash(cell + P.place.xyz) % looks) * count, count);
+}
+
 // The nearest face a ray from ro along rd crosses in the cell at `cell`,
 // of material mat, between t0 and t1: of its own model, or of the models
 // of the neighbours that reach into it.
@@ -418,10 +431,11 @@ fn shaped_hit(mat: u32, ro: vec3<f32>, rd: vec3<f32>, cell: vec3<i32>, t0: f32, 
     let near = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z));
     let far = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
     if (w.z > 0u && far >= max(near, 0.0) && near <= t1) {
-        let own = faces_hit(w.y, w.z, ro, rd, cell, t0, t1, cell);
+        let look = look_of_place(w, cell);
+        let own = faces_hit(w.y + look.x, look.y, ro, rd, cell, t0, t1, cell);
         if (own.y >= 0.0) {
             best.t = own.x;
-            best.quad = i32(own.y);
+            best.quad = i32(look.x) + i32(own.y);
         }
     }
     var ghosts = materials[mat * 3u + 2u].w;
@@ -434,10 +448,11 @@ fn shaped_hit(mat: u32, ro: vec3<f32>, rd: vec3<f32>, cell: vec3<i32>, t0: f32, 
             continue;
         }
         let nw = materials[nm * 3u + 1u];
-        let g = faces_hit(nw.y, nw.z, ro, rd, n, t0, best.t, cell);
+        let look = look_of_place(nw, n);
+        let g = faces_hit(nw.y + look.x, look.y, ro, rd, n, t0, best.t, cell);
         if (g.y >= 0.0) {
             best.t = g.x;
-            best.quad = i32(g.y);
+            best.quad = i32(look.x) + i32(g.y);
             best.mat = nm;
             best.cell = n;
         }

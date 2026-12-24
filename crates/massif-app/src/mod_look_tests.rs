@@ -21,6 +21,215 @@ fn settle(h: &mut Harness<'_, MassifApp>) {
     h.run_steps(3);
 }
 
+/// The first of the map's areas as a 3D View, in the blocks' own textures.
+fn in_3d(h: &mut Harness<'_, MassifApp>) {
+    if let Some(&id) = h.state().maps.keys().next() {
+        h.state_mut().layout.current_mut().root.set_editor(id, crate::layout::EditorKind::View3d);
+    }
+    h.run_steps(5);
+    {
+        let app = h.state_mut();
+        let areas: Vec<_> = app.slots3d.keys().copied().collect();
+        for id in areas {
+            app.slot3d(id).mode = crate::map_render::MapMode::TrueColour;
+            app.layout.view3d.insert(id, crate::layout::View3dLook { mode: crate::map_render::MapMode::TrueColour, water: true });
+        }
+        app.view3d.mode = crate::map_render::MapMode::TrueColour;
+    }
+    h.run_steps(5);
+}
+
+/// The views asked for by hand in the variable `var`, `name:n,n,…;…`.
+fn asked(var: &str) -> Vec<(String, Vec<f64>)> {
+    let all = std::env::var(var).unwrap_or_default();
+    all.split(';').filter_map(|v| v.split_once(':')).map(|(name, v)| (name.to_owned(), v.split(',').filter_map(|n| n.trim().parse().ok()).collect())).collect()
+}
+
+/// The map as it stands from the views asked for: MASSIF_LOOK for the 3D
+/// View (`name:x,z,over the ground,yaw,pitch,distance`), MASSIF_LOOK_RENDER
+/// for the Render (`name:` the eye's x, z and height over its ground, then
+/// those of the point looked at), under MASSIF_LOOK_SKY (the number of a
+/// ready-made look, the hour, the field in degrees, and by how many stops it
+/// is exposed more). `tag` ends their files' names.
+fn look_round(h: &mut Harness<'_, MassifApp>, out: &std::path::Path, tag: &str) {
+    for (name, v) in asked("MASSIF_LOOK") {
+        let [x, z, lift, yaw, pitch, far] = v[..] else { panic!("{name}: six numbers") };
+        super::view3d_structure_shots::shot_over(h, out, &format!("{name}{tag}"), (x, z), lift, yaw as f32, pitch as f32, far as f32);
+    }
+    let views = asked("MASSIF_LOOK_RENDER");
+    if views.is_empty() {
+        return;
+    }
+    let shown = h.state().layout.side();
+    h.state_mut().layout.show_side(crate::layout::Side::Render);
+    h.state_mut().doc.world.meta.render_traced = true;
+    h.run_steps(3);
+    let sky: Vec<f32> = std::env::var("MASSIF_LOOK_SKY").unwrap_or_default().split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    if let [preset, hour, fov, ref stops @ ..] = sky[..] {
+        let brighter = 2f32.powf(stops.first().copied().unwrap_or(0.0));
+        h.state_mut().render_side.set_look(
+            |l| {
+                *l = massif_render::camera::sky_preset(preset as usize, l, 62.0, 62.0).1;
+                l.exposure *= brighter;
+            },
+            hour,
+            fov,
+        );
+    }
+    for (name, v) in views {
+        let [ex, ez, eh, x, z, y] = v[..] else { panic!("{name}: six numbers") };
+        let over = |h: &Harness<'_, MassifApp>, x: f64, z: f64| massif_core::ops::height_at(h.state().doc.dimension(), 0, x as i32, z as i32, massif_core::ops::Surface::Top).unwrap_or(64.0) as f64;
+        let (eye, at) = ([ex, over(h, ex, ez) + eh, ez], [x, over(h, x, z) + y, z]);
+        eprintln!("{name}: from {eye:?} at {at:?}");
+        for _ in 0..2 {
+            h.state_mut().render_side.set_view(eye, at);
+            h.run_steps(3);
+            let started = std::time::Instant::now();
+            while h.state().render_side.building() && started.elapsed().as_secs() < 300 {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        h.state_mut().render_side.save_still(out.join(format!("{name}{tag}-render.png")), [1920, 1080], 48);
+        let started = std::time::Instant::now();
+        while h.state().render_side.saving() && started.elapsed().as_secs() < 900 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    h.state_mut().layout.show_side(shown);
+    h.run_steps(3);
+}
+
+/// Where the trees of the map stand the thickest, of the most kinds: the
+/// middles of squares of 64 blocks, how many trees and of which layers.
+fn say_woods(app: &MassifApp) {
+    let dim = app.doc.dimension();
+    let mut woods: std::collections::BTreeMap<(i32, i32), std::collections::BTreeMap<u16, usize>> = Default::default();
+    for p in dim.ground().positions() {
+        let t = dim.ground().view(p).unwrap();
+        for i in 0..massif_core::coords::TILE_AREA {
+            let k = t.objects.get(i);
+            if k != 0 {
+                let (x, z) = (p.x * 128 + (i % 128) as i32, p.z * 128 + (i / 128) as i32);
+                *woods.entry((x.div_euclid(64) * 64 + 32, z.div_euclid(64) * 64 + 32)).or_default().entry(k).or_default() += 1;
+            }
+        }
+    }
+    let mut woods: Vec<_> = woods.into_iter().collect();
+    woods.sort_by_key(|(_, l)| std::cmp::Reverse(l.values().sum::<usize>() * l.len()));
+    for ((x, z), l) in woods.into_iter().take(40) {
+        let named: Vec<_> = l.iter().map(|(&k, n)| format!("{} {n}", app.doc.world.registry.object_layers.get(k as usize - 1).map_or("?", |l| l.name.as_str()))).collect();
+        let ground = (-28..=28).step_by(4).flat_map(|i| (-28..=28).step_by(4).map(move |j| (x + i, z + j)));
+        let ground: Vec<f32> = ground.filter_map(|(x, z)| massif_core::ops::height_at(dim, 0, x, z, massif_core::ops::Surface::Top)).collect();
+        let (low, high) = (ground.iter().copied().fold(f32::MAX, f32::min), ground.iter().copied().fold(f32::MIN, f32::max));
+        eprintln!("wood at {x},{z}, {low:.0} to {high:.0} blocks high: {}", named.join(", "));
+    }
+}
+
+/// A map of one's own (MASSIF_LOOK_WORLD, a .massif, with
+/// MASSIF_CONQUEST_DIR) from the views asked for (see [`look_round`]), as it
+/// is, then with the trees that grew before grown anew, where they stand.
+#[test]
+fn a_maps_trees_before_and_after() {
+    let (Some(path), Some(dir)) = (std::env::var_os("MASSIF_LOOK_WORLD").map(PathBuf::from), std::env::var_os("MASSIF_CONQUEST_DIR").map(PathBuf::from)) else { return };
+    let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) else { return };
+    std::fs::create_dir_all(&out).unwrap();
+    let instance = massif_assets::instance::with_mod_in(&dir, "conquest").into_iter().next().expect("an instance of the mod");
+    let mut h = harness_with(ThemeChoice::Dark, 1.0);
+    h.set_size(egui::vec2(1600.0, 900.0));
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().jobs.push(Job::open(&ctx, path));
+    settle(&mut h);
+    h.state_mut().dialog = None;
+    h.state_mut().settings.mod_jars = instance.files();
+    h.state_mut().blocks.load(&ctx, None, instance.files());
+    let started = std::time::Instant::now();
+    while h.state().blocks.is_loading() || h.state().blocks.catalogue.is_none() {
+        assert!(started.elapsed().as_secs() < 180, "the blocks did not load: {:?}", h.state().blocks.error);
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    crate::view3d_models::read(&h.state().blocks.catalogue.clone().unwrap(), None);
+    h.state_mut().layout.show_side(crate::layout::Side::World);
+    h.run_steps(3);
+    // (Populated first where it has no tree.)
+    if h.state().doc.world.registry.object_layers.iter().all(|l| l.removed) {
+        h.state_mut().command(&ctx, Command::Populate);
+        h.run_steps(3);
+        let Some(Dialog::Populate(form)) = &mut h.state_mut().dialog else { panic!("the dialog opens") };
+        form.settings.villages.on = false;
+        h.run_steps(10);
+        h.get_by_label("Populate").click();
+        h.run_steps(2);
+        settle(&mut h);
+    }
+    in_3d(&mut h);
+    say_woods(h.state());
+    look_round(&mut h, &out, "-before");
+    let reg = &h.state().doc.world.registry;
+    let old: Vec<usize> = (0..reg.object_layers.len()).filter(|&k| crate::populate_ui::old_trees(reg, k)).collect();
+    for k in old {
+        let n = crate::populate_ui::conquest_layer(&mut h.state_mut().doc, k);
+        eprintln!("{}: {n} trees grown anew", h.state().doc.world.registry.object_layers[k].name);
+    }
+    h.run_steps(5);
+    look_round(&mut h, &out, "-after");
+}
+
+/// Gentle hills in the biomes of MASSIF_LOOK_WOOD ("forest,birch_forest", in
+/// bands from the west to the east) with the mod's blocks read
+/// (MASSIF_CONQUEST_DIR), populated from the menu's dialog: a wood from the
+/// views asked for (see [`look_round`]).
+#[test]
+fn a_wood_on_gentle_hills() {
+    let (Some(biomes), Some(dir)) = (std::env::var("MASSIF_LOOK_WOOD").ok(), std::env::var_os("MASSIF_CONQUEST_DIR").map(PathBuf::from)) else { return };
+    let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) else { return };
+    std::fs::create_dir_all(&out).unwrap();
+    let instance = massif_assets::instance::with_mod_in(&dir, "conquest").into_iter().next().expect("an instance of the mod");
+    let mut world = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: massif_core::generate::Landform::Hills, relief: 45.0, level: Some(74.0), ..GenParams::default() });
+    let biomes: Vec<_> = biomes.split(',').map(|b| world.registry.biome_by_id(&format!("minecraft:{b}")).expect("a biome of the game")).collect();
+    let mut history = massif_core::history::History::new(1);
+    history.begin("biomes", 0);
+    let wide = 512.0 / biomes.len() as f32;
+    let brush = massif_core::Brush { radius: wide.max(48.0), profile: massif_core::Profile::Constant, strength: 1.0, ..Default::default() };
+    for (i, &biome) in biomes.iter().enumerate() {
+        for z in (-256..=256).step_by(32) {
+            massif_core::ops::paint_biome(&mut history.edit(&mut world, 0), &brush, -256.0 + wide * (i as f32 + 1.0), z as f32, biome, 1);
+        }
+    }
+    history.commit();
+    let mut h: Harness<'static, MassifApp> = Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(move |cc| {
+        theme::install(&cc.egui_ctx);
+        MassifApp::for_tests(world)
+    });
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().settings.mod_jars = instance.files();
+    h.state_mut().blocks.load(&ctx, None, instance.files());
+    let started = std::time::Instant::now();
+    while h.state().blocks.is_loading() || h.state().blocks.catalogue.is_none() {
+        assert!(started.elapsed().as_secs() < 180, "the blocks did not load: {:?}", h.state().blocks.error);
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    crate::view3d_models::read(&h.state().blocks.catalogue.clone().unwrap(), None);
+    h.state_mut().layout.show_side(crate::layout::Side::World);
+    h.run_steps(3);
+    h.state_mut().command(&ctx, Command::Populate);
+    h.run_steps(3);
+    let Some(Dialog::Populate(form)) = &mut h.state_mut().dialog else { panic!("the dialog opens") };
+    form.settings.villages.on = false;
+    h.run_steps(10);
+    h.get_by_label("Populate").click();
+    h.run_steps(2);
+    settle(&mut h);
+    in_3d(&mut h);
+    say_woods(h.state());
+    look_round(&mut h, &out, "");
+}
+
 /// The Alpine range sample with Conquest Reforged's blocks read
 /// (MASSIF_CONQUEST_DIR, its instance), populated from the menu's dialog:
 /// every tree is the mod's. With MASSIF_SNAPSHOT_DIR, the 3D View over a
@@ -45,7 +254,8 @@ fn a_populated_sample_shows_the_mods_blocks() {
     h.state_mut().has_map = false;
     h.state_mut().open_home(crate::home::Page::NewMap);
     h.run_steps(3);
-    h.get_by_label("Alpine range").click();
+    // (Another one with MASSIF_LOOK_SAMPLE, its name on the page.)
+    h.get_by_label(&std::env::var("MASSIF_LOOK_SAMPLE").unwrap_or_else(|_| "Alpine range".to_owned())).click();
     h.run_steps(2);
     settle(&mut h);
     let started = std::time::Instant::now();
@@ -82,7 +292,11 @@ fn a_populated_sample_shows_the_mods_blocks() {
     }
     eprintln!("blocks of the trees: {kinds:?}");
     assert!(!kinds.is_empty(), "trees");
-    let game: Vec<_> = kinds.iter().filter(|(k, _)| k.starts_with("minecraft:") && (k.ends_with("_log") || k.ends_with("_leaves"))).collect();
+    // (The mod draws some of the game's leaves and its whole logs its own
+    // way: those its trees are said to have, and the jungle log, which is its
+    // palm's.)
+    let own = |k: &str| k == "minecraft:jungle_log" || crate::grow_trees::conquest_set().looks.values().any(|l| k == format!("minecraft:{}_log", l.wood) || [&l.leaves, &l.second].into_iter().chain(&l.sprays).any(|b| b == k));
+    let game: Vec<_> = kinds.iter().filter(|(k, _)| k.starts_with("minecraft:") && (k.ends_with("_log") || k.ends_with("_leaves")) && !own(k)).collect();
     assert!(game.is_empty(), "the game's own: {game:?}");
     let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) else { return };
     std::fs::create_dir_all(&out).unwrap();
@@ -96,20 +310,12 @@ fn a_populated_sample_shows_the_mods_blocks() {
         all.sort_by_key(|&(x, z)| (x - 40) * (x - 40) + (z - 150) * (z - 150));
         *all.first().expect("a tree")
     };
-    if let Some(&id) = h.state().maps.keys().next() {
-        h.state_mut().layout.current_mut().root.set_editor(id, crate::layout::EditorKind::View3d);
+    in_3d(&mut h);
+    say_woods(h.state());
+    if std::env::var_os("MASSIF_LOOK").is_some() || std::env::var_os("MASSIF_LOOK_RENDER").is_some() {
+        look_round(&mut h, &out, "");
+        return;
     }
-    h.run_steps(5);
-    {
-        let app = h.state_mut();
-        let areas: Vec<_> = app.slots3d.keys().copied().collect();
-        for id in areas {
-            app.slot3d(id).mode = crate::map_render::MapMode::TrueColour;
-            app.layout.view3d.insert(id, crate::layout::View3dLook { mode: crate::map_render::MapMode::TrueColour, water: true });
-        }
-        app.view3d.mode = crate::map_render::MapMode::TrueColour;
-    }
-    h.run_steps(5);
     let (x, z) = (at.0 as f64, at.1 as f64);
     super::view3d_structure_shots::shot_over(&mut h, &out, "mod-look-3d-near", (x, z), 5.0, 0.7, 0.18, 26.0);
     super::view3d_structure_shots::shot_over(&mut h, &out, "mod-look-3d-wood", (x, z), 6.0, 0.7, 0.4, 70.0);
@@ -170,16 +376,17 @@ fn a_layer_of_the_games_trees_takes_the_mods_blocks() {
     let (oaks, spruces) = (install(reg, "big_oaks"), install(reg, "spruce"));
     let before = reg.objects.clone();
     let layer = reg.object_layers[oaks].clone();
-    assert!(crate::populate_ui::in_game_blocks(reg, oaks) && crate::populate_ui::in_game_blocks(reg, spruces));
+    assert!(crate::populate_ui::old_trees(reg, oaks) && crate::populate_ui::old_trees(reg, spruces));
     let n = crate::populate_ui::conquest_layer(doc, oaks);
     let reg = &doc.world.registry;
     assert_eq!(n, layer.objects.len());
-    assert!(!crate::populate_ui::in_game_blocks(reg, oaks), "the oaks are the mod's");
-    assert!(crate::populate_ui::in_game_blocks(reg, spruces), "the others stay the game's");
+    assert!(!crate::populate_ui::old_trees(reg, oaks), "the oaks are the mod's");
+    assert!(crate::populate_ui::old_trees(reg, spruces), "the others stay the game's");
     // The same objects, so that what is painted stands where it did.
     assert_eq!((reg.object_layers[oaks].objects.clone(), reg.objects.len()), (layer.objects.clone(), before.len()));
-    let log = |k: u32| reg.objects[k as usize].palette.iter().any(|b| b.starts_with("minecraft:oak_"));
-    assert!(layer.objects.iter().all(|o| !log(o.0)), "none of the game's oak");
+    // (The mod's whole oak log is the game's own, which it draws anew.)
+    let own = |k: u32| reg.objects[k as usize].palette.iter().any(|b| b.starts_with("conquest:"));
+    assert!(layer.objects.iter().all(|o| own(o.0)), "none of the game's oaks");
     let doc = &mut h.state_mut().doc;
     doc.history.undo(&mut doc.world);
     assert_eq!(doc.world.registry.objects[layer.objects[0].0 as usize].palette, before[layer.objects[0].0 as usize].palette);

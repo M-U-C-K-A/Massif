@@ -689,6 +689,86 @@ fn pbr_and_metals() {
     }
 }
 
+/// A block whose state has several models (a mod's leaves, turned every way)
+/// shows the one of its place in the map, as in the 3D View: here a field of
+/// plates, red or blue, each of the colour `look_of_place` says. The scene does not
+/// start at the map's origin.
+#[test]
+fn a_block_shows_the_look_of_its_place() {
+    use crate::chunk::{Chunk, Section, VOLUME};
+    use crate::models::{Library, look_of_place};
+    use crate::scene::Patch;
+    let Some((device, queue)) = device() else { return };
+    let plate = |colour: &str| format!(r##"{{"textures":{{"all":"mod:block/{colour}"}},"elements":[{{"from":[0,0,0],"to":[16,8,16],"faces":{{"up":{{"texture":"#all"}},"down":{{"texture":"#all"}}}}}}]}}"##).into_bytes();
+    let zip = stored_zip(&[
+        ("assets/mod/blockstates/plate.json", br#"{"variants":{"":[{"model":"mod:block/red"},{"model":"mod:block/blue","y":90}]}}"#.to_vec()),
+        ("assets/mod/models/block/red.json", plate("red")),
+        ("assets/mod/models/block/blue.json", plate("blue")),
+        ("assets/mod/textures/block/red.png", png(16, 16, |_, _| [220, 30, 30, 255])),
+        ("assets/mod/textures/block/blue.png", png(16, 16, |_, _| [30, 30, 220, 255])),
+    ]);
+    let library = Library::of_archives(vec![massif_assets::zip::Archive::from_bytes(zip).unwrap()]);
+    let block = massif_assets::Block {
+        id: "mod:plate".into(),
+        name: "Plate".into(),
+        top: None,
+        side: None,
+        bottom: None,
+        top_tint: massif_assets::Tint::None,
+        side_tint: massif_assets::Tint::None,
+        full_cube: false,
+        translucent: false,
+        tall: false,
+        color: [128; 3],
+        side_color: [128; 3],
+        category: massif_assets::Category::Plants,
+        cross: false,
+        properties: Vec::new(),
+    };
+    let cat = massif_assets::Catalogue { version: "1.21.1".into(), source: PathBuf::new(), blocks: vec![block], textures: Default::default(), mods: Vec::new(), skipped: Vec::new(), definitions: Default::default(), registered: Default::default(), biomes: Vec::new(), colors: Default::default(), connected: Default::default(), stonecutting: Vec::new(), state_properties: Default::default(), turns: Default::default() };
+    let materials = Materials::with_library(Some(Arc::new(cat)), Some(library), device.limits().max_texture_array_layers as usize);
+    let m = materials.id("mod:plate", &[]);
+    let (x0, z0, min_y) = (3, -5, -64);
+    let mut blocks = Box::new([crate::materials::AIR; VOLUME]);
+    blocks[..256].fill(m);
+    let mut patch = Patch::new(x0, z0, 1, 1, 1);
+    patch.put(Chunk { x: x0, z: z0, sections: vec![Section::Mixed(blocks)] });
+    let built = patch.build(&materials.classes(), &materials.lights());
+    let mut r = Renderer::new(&device, &queue, Extent { x0, z0, width: 1, depth: 1, min_y, sections: 1 });
+    r.sea_level = min_y as f64;
+    r.sync_materials(&materials);
+    assert!(r.put(built));
+    r.flush();
+    let (w, h) = (256u32, 256u32);
+    r.resize(w, h);
+    let mut light = Light::default();
+    light.set_time(12.0, 172.0, 45.0, 0.0);
+    let corner = [x0 as f64 * 16.0, min_y as f64, z0 as f64 * 16.0];
+    let camera = Camera::orbit([corner[0] + 8.0, corner[1] + 0.5, corner[2] + 8.0], 0.0, -1.5, 60.0, 20f32.to_radians());
+    while r.samples < 8 {
+        let cmd = r.render(&camera, &light, false).unwrap();
+        queue.submit([cmd]);
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let (_, _, rgba) = r.read_image().unwrap();
+    let (basis, tan) = (camera.basis(), (camera.fov_y * 0.5).tan());
+    let mut seen = [0; 2];
+    for z in 0..16 {
+        for x in 0..16 {
+            let at = [x as f64 + 0.5, 0.5, z as f64 + 0.5];
+            let d = glam::Vec3::from_array(std::array::from_fn(|k| (corner[k] + at[k] - camera.eye[k]) as f32));
+            let far = d.dot(basis.forward) * tan;
+            let px = ((0.5 + 0.5 * d.dot(basis.right) / far) * w as f32) as usize;
+            let py = ((0.5 - 0.5 * d.dot(basis.up) / far) * h as f32) as usize;
+            let p = &rgba[(py * w as usize + px) * 4..][..4];
+            let look = look_of_place(corner[0] as i32 + x, min_y, corner[2] as i32 + z, 2);
+            assert_eq!((p[2] > p[0]) as usize, look, "the plate at {x}, {z}: {p:?}");
+            seen[look] += 1;
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 80), "both looks, about as often: {seen:?}");
+}
+
 /// The Diorama of the sample village, drawn straight from the floors
 /// (MASSIF_SNAPSHOT_DIR: the images at several zooms, the surface and the
 /// caves; MASSIF_PERF: the times to build and draw).

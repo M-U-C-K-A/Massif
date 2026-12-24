@@ -1600,7 +1600,11 @@ pub fn button_rows(ui: &mut Ui, id: &str, labels: &[&str], on: &[bool]) -> Optio
     let widths: Vec<f32> = labels.iter().map(|t| ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), Color32::WHITE).size().x + 26.0).collect();
     let room = ui.available_width() - 6.0;
     // The most per row such that every row fits.
-    let per_row = (1..=labels.len()).rev().find(|n| widths.chunks(*n).all(|c| c.iter().sum::<f32>() <= room)).unwrap_or(1);
+    let fits = |n: usize| widths.chunks(n).all(|c| c.iter().sum::<f32>() <= room);
+    let per_row = (1..=labels.len()).rev().find(|&n| fits(n)).unwrap_or(1);
+    // As even as they go: none left alone on the last row.
+    let even = labels.len().div_ceil(labels.len().div_ceil(per_row).max(1)).max(1);
+    let per_row = if fits(even) { even } else { per_row };
     let mut clicked = None;
     for (r, (names, ons)) in labels.chunks(per_row).zip(on.chunks(per_row)).enumerate() {
         if r > 0 {

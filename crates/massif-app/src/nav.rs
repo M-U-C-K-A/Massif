@@ -53,6 +53,13 @@ pub trait Land: Blocks {
     fn top(&mut self, x: i32, z: i32) -> Option<f64>;
     /// Over this, only air.
     fn roof(&self) -> f64;
+    /// A thing that stands on its own rather than a land (a tree): the point
+    /// of it that a drag starting along `d` (a unit vector) from `o` holds.
+    /// Turning goes about it, and moving takes it across the view, up and
+    /// down too.
+    fn held(&mut self, _o: V3, _d: V3) -> Option<V3> {
+        None
+    }
 }
 
 /// A frame's gestures.
@@ -155,7 +162,7 @@ fn ray(e: &Eyes, hand: &Hand, p: Pos2) -> V3 {
 }
 
 /// Whether the eyes at `eye` are in a block, or under the world.
-fn inside(land: &mut impl Blocks, eye: V3) -> bool {
+pub fn inside(land: &mut impl Blocks, eye: V3) -> bool {
     eye[1] - EYE_RADIUS < land.bottom() as f64 - SAME || crate::player::eyes_in_blocks(land, eye, EYE_RADIUS)
 }
 
@@ -233,6 +240,8 @@ enum Grab {
     /// Seen too flat, or too near, to be held: moved as fast as what is this
     /// far.
     Far(f64),
+    /// A thing held this far, moved across the view.
+    Thing(f64),
 }
 
 /// Where a view glides.
@@ -287,6 +296,12 @@ impl Nav {
     /// them gently.
     pub fn rest_at(&mut self, camera: Camera) {
         *self = Self { last: Some(camera), ..Self::default() };
+    }
+
+    /// The camera kept at `camera`, a little off where `step` put it: what
+    /// moves it goes on.
+    pub fn keep(&mut self, camera: Camera) {
+        self.last = Some(camera);
     }
 
     /// How high the eyes are over the ground, at least a little.
@@ -426,7 +441,8 @@ impl Nav {
                 self.grab = Some(Grab::Turn(None));
             } else if !matches!(self.grab, Some(Grab::Turn(Some(_)))) {
                 let dir = ray(e, hand, p - d);
-                self.grab = Some(Grab::Turn(Some(along(e.at, dir, self.depth(e, dir, 6.0, hand, land)))));
+                let held = land.held(e.at, dir).unwrap_or_else(|| along(e.at, dir, self.depth(e, dir, 6.0, hand, land)));
+                self.grab = Some(Grab::Turn(Some(held)));
             }
             let Some(Grab::Turn(pivot)) = self.grab else { return };
             let by = [-d.x as f64 * TURN, d.y as f64 * TURN];
@@ -437,7 +453,7 @@ impl Nav {
                 self.spin.0 = [0.0; 2];
             }
         } else if let (Some(d), Some(p)) = (hand.slide, hand.pointer) {
-            if !matches!(self.grab, Some(Grab::Land(_) | Grab::Far(_))) {
+            if !matches!(self.grab, Some(Grab::Land(_) | Grab::Far(_) | Grab::Thing(_))) {
                 self.grab = Some(self.take_land(e, hand, land, p - d));
             }
             let from = e.at;
@@ -450,7 +466,8 @@ impl Nav {
                 }
             }
             self.drift = std::array::from_fn(|i| self.drift[i] + ((e.at[i * 2] - from[i * 2]) / hand.dt - self.drift[i]) * measured);
-            if self.drift[0].hypot(self.drift[1]) < 0.02 * self.height(land, e.at).max(2.0) {
+            // (Only a land drifts on.)
+            if matches!(self.grab, Some(Grab::Thing(_))) || self.drift[0].hypot(self.drift[1]) < 0.02 * self.height(land, e.at).max(2.0) {
                 self.drift = [0.0; 2];
             }
         } else {
@@ -479,6 +496,9 @@ impl Nav {
     /// Take hold of the land under the point `p`.
     fn take_land(&mut self, e: &Eyes, hand: &Hand, land: &mut impl Land, p: Pos2) -> Grab {
         let dir = ray(e, hand, p);
+        if let Some(held) = land.held(e.at, dir) {
+            return Grab::Thing(dot(sub(held, e.at), basis(e.yaw, e.pitch)[0]).max(1.0));
+        }
         let far = self.depth(e, dir, 20.0, hand, land);
         // (Against a wall, the hand still gets somewhere.)
         const LEAST: f64 = 6.0;
@@ -501,6 +521,11 @@ impl Nav {
                 // Up and down the view: over the land, the more the flatter it is seen.
                 let (x, z) = (d.x as f64 * k, d.y as f64 * k / (e.pitch as f64).sin().abs().max(0.35));
                 [e.at[0] - x * c - z * s, e.at[1], e.at[2] + x * s - z * c]
+            }
+            Some(Grab::Thing(far)) => {
+                let k = far * 2.0 * (hand.fov as f64 * 0.5).tan() / hand.rect.height().max(1.0) as f64;
+                let [_, right, up] = basis(e.yaw, e.pitch);
+                along(along(e.at, right, -d.x as f64 * k), up, d.y as f64 * k)
             }
             _ => e.at,
         }

@@ -86,6 +86,9 @@ pub struct Options {
     pub world: Option<(massif_core::World, usize)>,
     /// Its file, if it has one.
     pub world_path: Option<PathBuf>,
+    /// The mod's blocks that the trees a script asks for are laid in, where
+    /// they are loaded: the game's without.
+    pub trees: Option<Arc<massif_core::blockset::BlockSet>>,
     pub out: Arc<dyn Fn(Line) + Send + Sync>,
     pub progress: Arc<Progress>,
     pub cancel: Arc<AtomicBool>,
@@ -128,6 +131,7 @@ pub fn run(script: &Script, options: Options) -> Outcome {
         }
     }
     let mut session = session::Session::new(io, access);
+    session.trees = options.trees.clone();
     let mut open = None;
     if let Some((world, dim)) = options.world {
         let kind = world.dims.get(dim).map_or(0, |d| d.kind as i32);

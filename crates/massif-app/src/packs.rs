@@ -103,6 +103,10 @@ pub fn apply(item: Item, tools: &mut ToolState, doc: &mut Document, catalogue: O
     let reg = &mut doc.world.registry;
     match item {
         Item::Tree(kind) => {
+            // (On a map of Conquest Reforged, in the mod's blocks.)
+            if crate::grow_trees::conquest_loaded(catalogue) {
+                crate::populate_ui::conquest_species(reg);
+            }
             let first = reg.objects.len();
             tools.object_layer = kind.install(reg);
             // The game's colours for their blocks, as for imported objects.

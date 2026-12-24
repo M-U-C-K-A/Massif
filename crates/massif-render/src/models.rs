@@ -210,6 +210,29 @@ impl Library {
             .collect()
     }
 
+    /// [`Self::variants`], each with the texture it takes of those `cat` picks
+    /// among by place too (OptiFine's random ones, which Conquest Reforged's
+    /// leaves have), named `key#which`: what a block shows at each place, the
+    /// one [`look_of_place`] tells. At most [`MOST_LOOKS`].
+    pub fn looks(&self, cat: Option<&Catalogue>, name: &str, properties: &[(&str, &str)]) -> Vec<Vec<Quad>> {
+        let mut looks = self.variants(name, properties, MOST_LOOKS);
+        let tiles = |q: &Quad| cat.and_then(|c| random_tiles(c, &q.texture)).map_or(1, <[_]>::len);
+        let most = looks.iter().flatten().map(tiles).max().unwrap_or(1).min(MOST_LOOKS);
+        let own = looks.len();
+        for k in own..most * (own > 0) as usize {
+            looks.push(looks[k % own].clone());
+        }
+        for (k, quads) in looks.iter_mut().enumerate() {
+            for q in quads {
+                let n = tiles(q);
+                if n > 1 {
+                    q.texture = Arc::from(format!("{}#{}", q.texture, k % n));
+                }
+            }
+        }
+        looks
+    }
+
     fn model_quads(&self, model: &str, x: i32, y: i32, out: &mut Vec<Quad>) {
         // The model and its parents, the model first.
         let mut chain: Vec<Arc<Value>> = Vec::new();
@@ -457,6 +480,34 @@ fn turn_any(q: &mut Quad, axis: usize, degrees: f32) {
     q.v = turn(q.v, 0.0);
 }
 
+/// The most looks a state is picked among by the block's place.
+pub const MOST_LOOKS: usize = 8;
+
+/// Which of its `n` looks a block at `(x, y, z)` takes: the same in the 3D
+/// View, the Render (`model_at` in trace.wgsl) and Grow trees.
+pub fn look_of_place(x: i32, y: i32, z: i32, n: usize) -> usize {
+    let mut h = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663) ^ (z as u32).wrapping_mul(83_492_791);
+    h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
+    ((h ^ (h >> 15)) % n.max(1) as u32) as usize
+}
+
+/// The tiles texture `key` is picked among by place, if it is.
+fn random_tiles<'a>(cat: &'a Catalogue, key: &str) -> Option<&'a [(Arc<Texture>, u32)]> {
+    match &cat.connected.get(key)?.kind {
+        massif_assets::connected::Kind::Random(t) if !t.is_empty() => Some(t),
+        _ => None,
+    }
+}
+
+/// The texture a face of a look names in `cat`: its own, or the one of those
+/// picked among by place (see [`Library::looks`]).
+pub fn texture_of<'a>(cat: &'a Catalogue, key: &str) -> Option<&'a Arc<Texture>> {
+    match key.split_once('#') {
+        Some((key, tile)) => random_tiles(cat, key)?.get(tile.parse::<usize>().ok()?).map(|t| &t.0),
+        None => cat.texture(key),
+    }
+}
+
 /// The variant a state's file has for `properties`, if it has variants.
 fn variant_of<'a>(state: &'a Value, properties: &[(&str, &str)]) -> Option<&'a Value> {
     let prop = |k: &str| properties.iter().find(|(p, _)| *p == k).map(|(_, v)| *v);
@@ -648,6 +699,21 @@ mod tests {
         let stairs: Value = serde_json::from_str(r#"{"variants":{"facing=east,half=bottom,shape=inner_left":{"model":"block/stairs_inner","y":270},"facing=east,half=bottom,shape=straight":{"model":"block/stairs"},"facing=east,half=top,shape=straight":{"model":"block/stairs","x":180}}}"#).unwrap();
         assert_eq!(models_of(&stairs, props(&[("facing", "east"), ("half", "bottom")])), vec![("block/stairs".to_owned(), 0, 0)]);
         assert_eq!(models_of(&stairs, props(&[("facing", "east"), ("half", "bottom"), ("shape", "inner_left")])), vec![("block/stairs_inner".to_owned(), 0, 270)]);
+    }
+
+    /// The blocks of a wood take each of their state's looks about as often.
+    #[test]
+    fn places_share_the_looks_of_a_state() {
+        let mut got = [0; 6];
+        for y in 60..84 {
+            for z in -20..20 {
+                for x in -20..20 {
+                    got[look_of_place(x, y, z, 6)] += 1;
+                }
+            }
+        }
+        let all: usize = got.iter().sum();
+        assert!(got.iter().all(|&n| n * 8 > all && n * 5 < all), "{got:?}");
     }
 
     /// A model turned by any angle turns as the game's by quarters.

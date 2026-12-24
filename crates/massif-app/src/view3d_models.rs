@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use massif_assets::Catalogue;
 use massif_render::materials::{FINE, make_fine};
-use massif_render::models::{Library, Quad};
+use massif_render::models::{Library, Quad, look_of_place, texture_of};
 
 /// Tiles nearer than this many blocks from the eyes show the models.
 pub const NEAR: f32 = 176.0;
@@ -44,15 +44,10 @@ pub struct Model {
     pub far: Option<[u8; 3]>,
 }
 
-/// The most models of a state picked among.
-const MOST_VARIANTS: usize = 8;
-
 impl Model {
     /// The first face of its model for a block at `(x, y, z)`.
     pub fn first_at(&self, x: i32, y: i32, z: i32) -> u32 {
-        let mut h = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663) ^ (z as u32).wrapping_mul(83_492_791);
-        h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
-        self.first + (h ^ (h >> 15)) % self.variants.max(1) as u32 * self.count as u32
+        self.first + look_of_place(x, y, z, self.variants as usize) as u32 * self.count as u32
     }
 
     /// The class of its number of faces (see [`CLASSES`]).
@@ -107,27 +102,7 @@ impl Models {
     fn variants(&self, state: &str) -> Vec<Vec<Quad>> {
         let (name, rest) = state.split_once('[').unwrap_or((state, ""));
         let props: Vec<(&str, &str)> = rest.trim_end_matches(']').split(',').filter_map(|p| p.trim().split_once('=')).collect();
-        self.tiled(self.lib.variants(name, &props, MOST_VARIANTS))
-    }
-
-    /// The tiles a texture is picked among by place (OptiFine's random
-    /// ones, which Conquest Reforged's leaves have), one a variant.
-    fn tiled(&self, mut variants: Vec<Vec<Quad>>) -> Vec<Vec<Quad>> {
-        let tiles = |q: &Quad| random_tiles(&self.cat, &q.texture).map_or(1, <[_]>::len);
-        let most = variants.iter().flatten().map(tiles).max().unwrap_or(1).min(MOST_VARIANTS);
-        let own = variants.len();
-        for k in own..most * (own > 0) as usize {
-            variants.push(variants[k % own].clone());
-        }
-        for (k, quads) in variants.iter_mut().enumerate() {
-            for q in quads {
-                let n = tiles(q);
-                if n > 1 {
-                    q.texture = Arc::from(format!("{}#{}", q.texture, k % n));
-                }
-            }
-        }
-        variants
+        self.lib.looks(Some(&self.cat), name, &props)
     }
 
     fn add(&self, t: &mut Table, state: &str, variants: &[Vec<Quad>]) -> Option<Model> {
@@ -163,7 +138,7 @@ impl Models {
             return k;
         }
         let k = (t.layers.len() < MOST_LAYERS)
-            .then(|| match key.split_once('#').map_or_else(|| self.cat.texture(key), |(k, tile)| random_tiles(&self.cat, k)?.get(tile.parse::<usize>().ok()?).map(|t| &t.0)) {
+            .then(|| match texture_of(&self.cat, key) {
                 Some(tex) => Some(make_fine(tex)),
                 None => self.lib.texture(key).map(|tex| make_fine(&tex)),
             })
@@ -181,14 +156,6 @@ impl Models {
     pub fn len(&self) -> (usize, usize) {
         let t = self.table.read().unwrap_or_else(|e| e.into_inner());
         (t.quads.len(), t.layers.len())
-    }
-}
-
-/// The tiles texture `key` is picked among by place, if it is.
-pub fn random_tiles<'a>(cat: &'a Catalogue, key: &str) -> Option<&'a [(Arc<massif_assets::Texture>, u32)]> {
-    match &cat.connected.get(key)?.kind {
-        massif_assets::connected::Kind::Random(t) if !t.is_empty() => Some(t),
-        _ => None,
     }
 }
 

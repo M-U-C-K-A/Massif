@@ -24,6 +24,7 @@ struct Params {
     history: vec4<u32>,  // x: the samples a running mean keeps (0: the mean of all); y: where the fine layer of each layer starts among the materials (0: none); z: the first ray's row, for its seed (0 when a still's band has a seed of its own); w: the light is the moon's (1)
     level_off: array<vec4<u32>, 4>,
     level_w: array<vec4<u32>, 4>,
+    place: vec4<i32>,    // where the scene's first block stands in the map (x, y, z)
 }
 
 // Light to the display's values, as Blender's Color Management does it:
