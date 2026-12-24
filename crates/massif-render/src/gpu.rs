@@ -1438,6 +1438,13 @@ impl Renderer {
         self.live.with(|r| r.working()).unwrap_or(false)
     }
 
+    /// The view is still shown: what is being drawn goes on, and nothing new
+    /// is asked for.
+    #[cfg(test)]
+    pub(crate) fn still_shown(&self) {
+        self.live.with(|r| r.lease = crate::live::lease());
+    }
+
     /// Draw the image anew from the samples, as [`Self::denoise`] and
     /// [`Self::hold`] now ask: with the next one, or alone if none is to come.
     pub fn redraw(&mut self) {

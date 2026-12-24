@@ -238,9 +238,9 @@ fn a_path_is_drawn_and_pulled_on_the_map_and_in_3d() {
             }
         }
         // The game's blocks as read before anything is shown: another test
-        // may read another version of the game at any time from here on.
-        let read = || crate::true_color::catalogue().map(|c| std::sync::Arc::as_ptr(&c) as usize);
-        let blocks = read();
+        // may read another version of the game at any time from here on, and
+        // this one's be noted again: they are counted, not compared.
+        let noted = crate::true_color::noted();
         settle(&mut h);
         let screen = |h: &Harness<'_, MassifApp>, p: (f32, f32)| {
             let app = h.state();
@@ -337,7 +337,7 @@ fn a_path_is_drawn_and_pulled_on_the_map_and_in_3d() {
         settle(&mut h);
         assert!(h.state().tools.road_draft.is_none() && !h.state().tools.path_preview.shows());
         // (Unless another test has read another version of the game since.)
-        assert!(shown == laid(&h.state().doc.world) || read() != blocks, "{kind:?}: built as shown");
+        assert!(shown == laid(&h.state().doc.world) || crate::true_color::noted() != noted, "{kind:?}: built as shown");
         assert_eq!(h.state().doc.history.undo_label(), Some("Path"));
         save(&mut h, "5-built");
         h.state_mut().doc.undo();

@@ -4,7 +4,7 @@
 //! (MASSIF_SNAPSHOT_DIR: look-<scene>-<style>.png).
 
 use super::*;
-use crate::smooth_tests::{mountains, settle, sunset};
+use crate::smooth_tests::{finish, mountains, settle, sunset};
 use crate::style::{COMIC, NATURAL, NEON, OLD_MAP, PAPER_CUT, UKIYO_E, in_ink, ink, name};
 use crate::tests::device;
 use std::path::PathBuf;
@@ -152,9 +152,7 @@ fn a_look_is_the_same_every_time_and_leaves_the_light_as_it_was() {
         let first = draw(&mut r, &queue, &camera, &light, 1);
         r.restart();
         r.live(&camera, &light, true, 1, 1);
-        while r.working() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        finish(&r);
         assert!(r.read_image().unwrap().2 == first, "{}: moving, another image", tag(style));
         images.push(whole);
     }
