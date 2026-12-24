@@ -369,6 +369,10 @@ enum Pending {
     OpenPoint { world: std::sync::Arc<massif_core::World>, name: String, read_only: bool },
     /// A Minecraft world imported as the options say.
     ImportMinecraft(Box<(massif_legacy::minecraft::McWorld, massif_legacy::minecraft::Options)>),
+    /// Join a shared map: the invitation, agreed to.
+    Join(massif_team::Invite),
+    /// Open the shared map that has come.
+    OpenShared,
     Quit,
     /// Quit, the update ready put in place, and Massif opened again.
     Update,
@@ -828,6 +832,8 @@ pub struct MassifApp {
     memory_relieved: f64,
     memory_said: f64,
     memory_generation: u64,
+    /// The map worked on with others.
+    team: team_ui::TeamUi,
     /// When what the terrain engine freed was last given back, as it works.
     memory_working: Option<f64>,
     /// The first start's trial of the graphics card, running (see
@@ -1541,6 +1547,7 @@ impl MassifApp {
             memory_relieved: f64::NEG_INFINITY,
             memory_said: f64::NEG_INFINITY,
             memory_generation: 0,
+            team: team_ui::TeamUi::default(),
             memory_working: None,
             graphics_probe: None,
             slow_frames: Default::default(),
@@ -4426,6 +4433,8 @@ impl MassifApp {
                 let how = if read_only { "read-only" } else { tr!("as a copy: save it to keep it") };
                 self.say(ctx, tr!("Opened the save point “{name}” {how}", name, how), false, None);
             }
+            Pending::Join(invite) => self.join_team(ctx, invite),
+            Pending::OpenShared => self.open_shared(ctx),
             Pending::Recover => {
                 if !self.autosave.found.is_empty() {
                     let b = self.autosave.found.remove(0);
@@ -4814,6 +4823,9 @@ impl MassifApp {
         if crate::path_draft::undo(&mut self.tools, &self.doc) {
             return;
         }
+        if self.team.is_live() {
+            return self.team_undo(ctx, false);
+        }
         if let Some(label) = self.doc.undo() {
             self.say(ctx, tr!("Undid {label}", label), false, None);
             self.map_cache.invalidate_all();
@@ -4834,6 +4846,9 @@ impl MassifApp {
         }
         if crate::path_draft::redo(&mut self.tools, &self.doc) {
             return;
+        }
+        if self.team.is_live() {
+            return self.team_undo(ctx, true);
         }
         if let Some(label) = self.doc.redo() {
             self.say(ctx, tr!("Redid {label}", label), false, None);
@@ -5662,10 +5677,10 @@ impl MassifApp {
                 return;
             }
             ui.separator();
-            if icon(ui, Icon::Undo2, tr!("Undo (⌘Z)"), self.doc.history.can_undo() || crate::path_draft::undoes(&self.tools, &self.doc).is_some()) {
+            if icon(ui, Icon::Undo2, tr!("Undo (⌘Z)"), (if self.team.is_live() { self.team.can_undo() } else { self.doc.history.can_undo() }) || crate::path_draft::undoes(&self.tools, &self.doc).is_some()) {
                 self.undo(&ctx);
             }
-            if icon(ui, Icon::Redo2, tr!("Redo (⇧⌘Z)"), self.doc.history.can_redo() || crate::path_draft::redoes(&self.tools, &self.doc).is_some()) {
+            if icon(ui, Icon::Redo2, tr!("Redo (⇧⌘Z)"), (if self.team.is_live() { self.team.can_redo() } else { self.doc.history.can_redo() }) || crate::path_draft::redoes(&self.tools, &self.doc).is_some()) {
                 self.redo(&ctx);
             }
             ui.separator();
@@ -5851,8 +5866,8 @@ impl MassifApp {
             // Every dialog is modal, as is the wait for a map being opened
             // or made: the window's menus cannot be reached then.
             idle: self.dialog.is_none() && self.blocking_job().is_none(),
-            undo: crate::path_draft::undoes(&self.tools, &self.doc).or(self.doc.history.undo_label()),
-            redo: crate::path_draft::redoes(&self.tools, &self.doc).or(self.doc.history.redo_label()),
+            undo: crate::path_draft::undoes(&self.tools, &self.doc).or(if self.team.is_live() { self.team.can_undo().then_some(tr!("Your last change")) } else { self.doc.history.undo_label() }),
+            redo: crate::path_draft::redoes(&self.tools, &self.doc).or(if self.team.is_live() { self.team.can_redo().then_some(tr!("Your last change")) } else { self.doc.history.redo_label() }),
             recent: &self.settings.recent,
             theme: self.settings.theme,
             selected: self.doc.selection().is_some(),
@@ -5895,6 +5910,7 @@ impl MassifApp {
                 self.dialog = Some(Dialog::Workshop);
             }
             Command::MergeMap => self.merge_map(ctx),
+            Command::WorkTogether => self.team.open = true,
             Command::ExportPack => {
                 let name = self.doc.world.meta.name.clone();
                 self.pack_dialog = Some(crate::pack_share::PackDialog::Export(Box::new(crate::pack_share::ExportForm::new(&self.doc.world.registry, &self.settings.pack_author, &name).with_gradients(&self.doc.world.meta.gradients))));
@@ -6939,6 +6955,11 @@ impl MassifApp {
                         overlays: self.settings.overlays,
                     },
                 );
+                // Where the others are, on a map worked on with them.
+                let painter = cui.painter_at(view.canvas());
+                for (name, x, z) in self.team.pointers(self.doc.dimension().kind) {
+                    team_ui::draw_pointer(&painter, &pal, view.screen_of(x, z), &name);
+                }
                 if self.map_center.is_none() {
                     self.map_center = Some(view.center);
                 }
@@ -7305,6 +7326,7 @@ impl MassifApp {
     // ------------------------------------------------------------ dialogs --
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.team_window(ctx);
         if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(crate::select::EXPORT_SCHEMATIC))).unwrap_or(false) && self.dialog.is_none() {
             self.command(ctx, crate::menu::Command::ExportSchematic);
         }
@@ -9585,6 +9607,7 @@ impl MassifApp {
             p.view3d.camera = Default::default();
         }
         self.poll_terrain_apply(&ctx);
+        self.follow_team(&ctx);
         if let Some(p) = &mut self.terrain_panel {
             p.unseen(&ctx);
         }
@@ -11088,6 +11111,8 @@ fn covers_key(reg: &massif_core::Registry) -> u64 {
 
 #[path = "export_ui.rs"]
 mod export_ui;
+#[path = "team_ui.rs"]
+mod team_ui;
 
 #[cfg(test)]
 #[path = "water_ux_tests.rs"]

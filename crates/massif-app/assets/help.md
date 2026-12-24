@@ -80,6 +80,15 @@ One person, the **owner**, keeps the map; **contributors** start from a version 
 - **A shared folder** (Google Drive, Dropbox, iCloud, Git): **Shared folder ▸ Choose…**, then **Publish** puts the map in it for contributors to start from. Contributors open it from there (their work is saved as a map of their own) and **Send my changes…** into it; the owner sees the contributions waiting, with **Review** and **Set aside**.
 - More in the guide: `docs/versioning.md`.
 
+## Working at the same time
+**File ▸ Work Together…** puts several people on one map at once, each in their own Massif. The map goes from the **host**'s computer to the others', encrypted, with no server in between.
+- **Share this map**, then copy a link for the others: **To change the map**, or **To look only**. Whoever has the link can come in: give it to people you know. The window lists who is there, with **Editor** / **Viewer** and **Remove**; **New links** closes the ones given before.
+- To join, paste the link and say **Join…**: Massif says where it leads, and asks about your unsaved changes before the shared map opens in place of yours. Links are pasted here, not opened by the system.
+- **Reaching each other**: on the same network, the links work as they are (allow Massif in the computer's firewall if it asks). From elsewhere, either everybody joins one VPN (Tailscale, ZeroTier…) and the host puts their address on it in **Your address**, or the host forwards the port (47150, TCP) on their router and puts its public address.
+- Everything the map holds is shared, villages, caves and settings included, and the others' pointers show on the 2D map. What cannot be shared is said. Images named by a terrain graph are not sent.
+- **Undo** takes back your own last change and leaves the others'. When the host stops, the map stays open on each computer: save it to keep it.
+- More in the guide: `docs/working-live.md`.
+
 ## Survival check
 **Edit ▸ Analyse the map…** checks the whole map for a survival game, every block counted as the export writes it: the layers of the terrains, the rock and the bedrock under them, the water, the water and lava of the caves, what the covers grow and the objects. In red, what breaks survival: riches lying around (diamond blocks, ores at the surface, far more ore than Minecraft makes), bedrock above the floor, blocks no player can break, holes into the void, no wood. In amber, what is missing: ores (turned off, or no rock at their heights: **Set up the ores** opens Edit ▸ Ores), lava for a Nether portal, water, grass for animals, trees near the spawn. Then the way through a game, from wood to the Nether, what holds up, and **How to fix it**.
 - **Relief**: the heights players stand at on dry land (the share under water said apart), the steps between columns (walked, climbed, falls that hurt, falls that kill), the water, overhangs and caves.

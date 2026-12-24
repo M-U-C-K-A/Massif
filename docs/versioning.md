@@ -9,6 +9,9 @@ settles the places where both changed the same land. Nothing changes in the
 map until the owner applies what they accepted, and applying it is one step
 to undo and a new version, so the map can always go back.
 
+To work on the map at the same moment instead, each seeing what the others
+do, see [Working on one map at the same time](working-live.md).
+
 The same review brings back a **zone edited in another tool**: a part of the
 map sent to World Machine or Gaea as a heightmap and masks, and brought back
 in its place.

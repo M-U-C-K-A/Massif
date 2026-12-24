@@ -20,6 +20,7 @@ massif-legacy.workspace = true
 massif-script.workspace = true
 massif-packages = { path = "../massif-packages" }
 massif-update = { path = "../massif-update" }
+massif-team = { path = "../massif-team" }
 massif-assets.workspace = true
 massif-objects.workspace = true
 massif-structures.workspace = true

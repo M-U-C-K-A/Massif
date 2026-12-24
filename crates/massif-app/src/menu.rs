@@ -20,6 +20,8 @@ pub enum Command {
     /// Another `.massif` (a part of the map sent to someone, or a copy of
     /// it) merged into the map, reviewed first (see `collab`).
     MergeMap,
+    /// The map worked on by several people at once (see `team_ui`).
+    WorkTogether,
     ImportPack,
     Workshop,
     ExportPack,
@@ -297,6 +299,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
         item(Command::ImportWorld, Icon::Import, tr!("Import WorldPainter World…"), free),
         tipped(Command::ImportMinecraft, Icon::Import, tr!("Import Minecraft World…"), free, tr!("A Minecraft Java world: its land, water, biomes and plants, and what stands on it")),
         tipped(Command::MergeMap, Icon::GitMerge, tr!("Merge Massif Map…"), map, tr!("Bring in the work done on a copy or a region of this map, reviewed on the map before anything changes")),
+        tipped(Command::WorkTogether, Icon::Users, tr!("Work Together…"), free, tr!("Share the map with others who change it at the same time, or join theirs")),
         item(Command::FromHeightMap, Icon::ImageUp, tr!("New World from Height Map…"), free),
         item(Command::FromRealPlace, Icon::Earth, tr!("New World from a Real Place…"), free),
         Entry::Submenu {
@@ -634,6 +637,7 @@ mod tests {
                 "Import WorldPainter World…",
                 "Import Minecraft World…",
                 "Merge Massif Map…",
+                "Work Together…",
                 "New World from Height Map…",
                 "New World from a Real Place…",
                 "Alps.massif",

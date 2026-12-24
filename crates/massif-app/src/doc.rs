@@ -149,6 +149,13 @@ fn sample_heights(dim: &Dimension, revision: u64, generation: u64) -> Heights {
     heights
 }
 
+/// A dimension and a level of the map (see [`Document::place`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    dim: massif_core::world::DimensionKind,
+    level: massif_core::level::LevelId,
+}
+
 pub struct Document {
     pub world: World,
     pub history: History,
@@ -450,6 +457,20 @@ impl Document {
     fn after_history(&mut self) {
         self.dim = self.dim.min(self.world.dims.len() - 1);
         self.clamp_active_level();
+        self.mark_changed();
+    }
+
+    /// Where one works: the dimension and the level, to find them again.
+    pub fn place(&self) -> Place {
+        Place { dim: self.dimension().kind, level: self.dimension().levels[self.active_level.min(self.dimension().levels.len() - 1)].id }
+    }
+
+    /// Others changed the map: one still works where one did (`place`), and
+    /// the steps of the history, made of the map before, are no more.
+    pub fn changed_by_others(&mut self, place: Place) {
+        self.dim = self.world.dims.iter().position(|d| d.kind == place.dim).unwrap_or(0);
+        self.active_level = self.dimension().levels.iter().position(|l| l.id == place.level).unwrap_or(0);
+        self.history.clear();
         self.mark_changed();
     }
 

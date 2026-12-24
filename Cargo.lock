@@ -2485,6 +2485,7 @@ dependencies = [
  "massif-render",
  "massif-script",
  "massif-structures",
+ "massif-team",
  "massif-terrain",
  "massif-thumbnails",
  "massif-update",

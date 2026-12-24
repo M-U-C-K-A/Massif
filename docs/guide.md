@@ -11,6 +11,7 @@ This guide follows the app area by area, one page each, in the order you meet th
 - [Structures and villages](structures.md), and [making a village pack](village-packs.md).
 - [Importing a Minecraft world](import-minecraft.md).
 - [Working on one map together](versioning.md).
+- [Working on one map at the same time](working-live.md).
 - [Scripting](scripting.md): WorldPainter's JavaScript scripts and Massif's Lua API.
 - [MassifScript](massifscript.md), the terrain graph written as text, and [its reference](massifscript-reference.md).
 - [Every node of the Terrain Generator](terrain-nodes.md).
