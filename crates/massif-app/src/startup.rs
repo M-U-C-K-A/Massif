@@ -639,9 +639,15 @@ fn crashed_api(code: u32, module: &str, in_use: Option<wgpu::Backend>) -> Option
     if driver { in_use } else { None }
 }
 
-/// A message box of the system, waited on.
+/// A message box of the system, waited on. In the tests it is printed: a
+/// box would open on the desktop of whoever runs them, as if their own
+/// Massif had stopped, and hold the test until it is closed.
 pub fn tell(text: &str) {
     flush();
+    if cfg!(test) {
+        eprintln!("{text}");
+        return;
+    }
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("Massif")
