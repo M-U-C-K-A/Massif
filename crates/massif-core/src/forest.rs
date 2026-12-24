@@ -56,6 +56,20 @@ impl Forest {
         self.tiles.get(&pos).map_or(&[], Vec::as_slice)
     }
 
+    /// The tiles trees stand in, in order.
+    pub(crate) fn tiles(&self) -> impl Iterator<Item = TilePos> + '_ {
+        self.tiles.keys().copied()
+    }
+
+    /// The trees standing in tile `pos` are `trees`, whose columns are its.
+    pub(crate) fn set_tile(&mut self, pos: TilePos, trees: Vec<Tree>) {
+        if trees.is_empty() {
+            self.tiles.remove(&pos);
+        } else {
+            self.tiles.insert(pos, trees);
+        }
+    }
+
     /// Every tree, tile after tile.
     pub fn trees(&self) -> impl Iterator<Item = &Tree> {
         self.tiles.values().flatten()

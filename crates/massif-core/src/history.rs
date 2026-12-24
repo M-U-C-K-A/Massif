@@ -203,6 +203,7 @@ impl Whole {
             for level in &mut dim.levels {
                 level.mark_all_dirty();
             }
+            dim.voxels.touched.stop();
         }
         std::mem::replace(&mut world.dims, dims)
     }
@@ -713,6 +714,7 @@ impl History {
         let now_in = edit.dim().structures.iter().any(|s| within(s, &gone));
         let then_in: Vec<_> = then.structures.iter().filter(|s| within(s, &back)).cloned().collect();
         if now_in || !then_in.is_empty() {
+            let span = edit.dim().span;
             let placed = edit.structures_mut();
             placed.retain(|s| !within(s, &gone));
             for mut s in then_in {
@@ -722,7 +724,7 @@ impl History {
                     if (&other.kind, &other.name, other.seed, other.owner) == (&s.kind, &s.name, s.seed, s.owner) {
                         continue;
                     }
-                    Arc::make_mut(&mut s).id = placed.iter().map(|p| p.id + 1).max().unwrap_or(1);
+                    Arc::make_mut(&mut s).id = span.next(placed.iter().map(|p| p.id), || crate::structures::next_id(placed));
                 }
                 placed.push(s);
             }

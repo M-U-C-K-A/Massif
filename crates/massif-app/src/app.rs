@@ -5303,7 +5303,7 @@ impl MassifApp {
                     } else {
                         let mut built = *built;
                         crate::structure_tool::colors_of(&mut built.structure, self.blocks.catalogue.as_deref());
-                        built.structure.id = massif_core::structures::next_id(&self.doc.world.dims[dim].structures);
+                        built.structure.id = self.doc.world.dims[dim].next_structure_id();
                         built.structure.recipe = Some(recipe.to_json());
                         let id = built.structure.id;
                         built.structure.owner = owner.map(massif_core::settlements::Item::Village);
@@ -5334,7 +5334,7 @@ impl MassifApp {
                                         continue;
                                     }
                                     crate::structure_tool::colors_of(&mut part.structure, catalogue.as_deref());
-                                    part.structure.id = massif_core::structures::next_id(&edit.dim().structures);
+                                    part.structure.id = edit.dim().next_structure_id();
                                     part.structure.recipe = Some(recipe.to_json());
                                     part.structure.owner = Some(massif_core::settlements::Item::District(d));
                                     part.structure.name = s.district(d).map(|(_, d)| d.name.clone()).unwrap_or_default();
@@ -7409,7 +7409,7 @@ impl MassifApp {
                         if let Some(job) = self.tools.village.rt.take_pending() {
                             let snapshot = self.doc.world.snapshot();
                             let list = &self.doc.dimension().structures;
-                            let id = massif_core::structures::next_id(list);
+                            let id = self.doc.dimension().next_structure_id();
                             let replaced: Vec<u32> = job.replace.into_iter().chain(job.parts.iter().filter_map(|p| p.replace)).collect();
                             let old: Vec<(i32, i32, f32)> = (0..list.len()).filter(|&k| replaced.contains(&list[k].id)).flat_map(|k| massif_core::structures::ground_back(list, k)).collect();
                             self.jobs.push(Job::village(ctx, snapshot, self.doc.dim, lib, t, job, old, id).on(self.doc.generation));

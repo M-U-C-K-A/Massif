@@ -511,13 +511,13 @@ pub fn populate(world: &mut massif_core::world::World, dim: usize, settings: &Se
         let inside = move |x: i32, z: i32| sel.as_ref().is_none_or(|s| massif_core::selection::lets(s.get(x, z), x, z));
         let built = {
             let map = massif_structures::ground::MapGround::new(world, dim);
-            let id = massif_core::structures::next_id(&world.dims[dim].structures);
+            let id = world.dims[dim].next_structure_id();
             let req = massif_structures::village::Request { theme, rect, inside: &inside, seed, params, id };
             massif_structures::village::build(lib, &map, &req)
         };
         let Ok(mut built) = built else { continue };
         crate::structure_tool::colors_of(&mut built.structure, catalogue);
-        built.structure.id = massif_core::structures::next_id(&world.dims[dim].structures);
+        built.structure.id = world.dims[dim].next_structure_id();
         built.structure.recipe = Some(recipe.to_json());
         crate::structure_tool::apply_placed(&mut history.edit(world, 0), &mut built, None);
         let c = crate::structure_tool::footprint(&built.structure);

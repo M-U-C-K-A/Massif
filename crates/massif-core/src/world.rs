@@ -230,7 +230,7 @@ impl Default for WorldMeta {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DimensionKind {
     Overworld,
@@ -245,6 +245,34 @@ impl DimensionKind {
             DimensionKind::Nether => "Nether",
             DimensionKind::End => "End",
         }
+    }
+}
+
+/// The numbers this copy of a map gives to what it adds (levels,
+/// structures, villages, areas…) while it is worked on with others (see
+/// [`crate::live`]): each person's are apart from the others'. None, on a
+/// map worked on alone, gives the numbers as ever: one past the last. It is
+/// no part of the map: never saved, never compared.
+#[derive(Debug, Clone, Copy, Default, Eq)]
+pub struct Span(pub(crate) Option<(u32, u32)>);
+
+impl PartialEq for Span {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Span {
+    /// How many numbers one person has.
+    pub(crate) const SIZE: u32 = 1 << 16;
+
+    /// The number after those `used`, within the span; `alone` when there is
+    /// no span. (A span used up to its end takes the first number free.)
+    pub(crate) fn next(self, used: impl Iterator<Item = u32>, alone: impl FnOnce() -> u32) -> u32 {
+        let Some((first, end)) = self.0 else { return alone() };
+        let mine: HashSet<u32> = used.filter(|n| (first..end).contains(n)).collect();
+        let after = mine.iter().max().map_or(first, |m| m + 1);
+        if after < end { after } else { (first..end).find(|n| !mine.contains(n)).unwrap_or_else(alone) }
     }
 }
 
@@ -280,7 +308,8 @@ pub struct Dimension {
     /// The trees terrain graphs' Forest nodes stood on it (see
     /// [`crate::forest`]).
     pub forest: std::sync::Arc<crate::forest::Forest>,
-    next_level_id: u32,
+    pub(crate) next_level_id: u32,
+    pub(crate) span: Span,
 }
 
 impl Dimension {
@@ -299,6 +328,7 @@ impl Dimension {
             settlements: Default::default(),
             forest: Default::default(),
             next_level_id: 1,
+            span: Span::default(),
         }
     }
 
@@ -319,6 +349,7 @@ impl Dimension {
             settlements: self.settlements.clone(),
             forest: self.forest.clone(),
             next_level_id: self.next_level_id,
+            span: self.span,
         }
     }
 
@@ -342,6 +373,7 @@ impl Dimension {
             settlements: Default::default(),
             forest: Default::default(),
             next_level_id,
+            span: Span::default(),
         }
     }
 
@@ -356,8 +388,10 @@ impl Dimension {
     /// Append a slab level on top of the stack and return its index.
     pub fn add_level(&mut self, name: impl Into<String>, kind: LevelKind) -> usize {
         assert!(kind.has_bottom(), "a dimension has exactly one ground level");
-        let id = LevelId(self.next_level_id);
-        self.next_level_id += 1;
+        let next = self.next_level_id;
+        // (Nor the number of a level taken away: others may be painting it.)
+        let id = LevelId(self.span.next(self.levels.iter().map(|l| l.id.0).chain(next.checked_sub(1)), || next));
+        self.next_level_id = next.max(id.0 + 1);
         self.levels.push(Level::new(id, name, kind));
         self.levels.len() - 1
     }
@@ -372,6 +406,16 @@ impl Dimension {
         self.levels.len() - 1
     }
 
+    /// The number the next structure placed takes.
+    pub fn next_structure_id(&self) -> u32 {
+        self.span.next(self.structures.iter().map(|s| s.id), || crate::structures::next_id(&self.structures))
+    }
+
+    /// The number the next graph area takes.
+    pub fn next_area_id(&self) -> u32 {
+        self.span.next(self.areas.iter().map(|a| a.id), || crate::areas::next_id(&self.areas))
+    }
+
     /// Remove a slab level. The ground cannot be removed.
     pub fn remove_level(&mut self, index: usize) -> Option<Level> {
         if index == 0 || index >= self.levels.len() {
@@ -382,6 +426,12 @@ impl Dimension {
 
     pub fn level_index(&self, id: LevelId) -> Option<usize> {
         self.levels.iter().position(|l| l.id == id)
+    }
+
+    /// Levels were put in the stack by hand: those added next are numbered
+    /// after them.
+    pub(crate) fn levels_changed(&mut self) {
+        self.next_level_id = self.next_level_id.max(self.levels.iter().map(|l| l.id.0 + 1).max().unwrap_or(1));
     }
 
     /// Replace the whole level stack (used by structural undo).
@@ -416,6 +466,7 @@ impl Dimension {
             settlements: self.settlements.clone(),
             forest: self.forest.clone(),
             next_level_id: self.next_level_id,
+            span: self.span,
         }
     }
 
@@ -434,6 +485,7 @@ impl Dimension {
             settlements: self.settlements.clone(),
             forest: self.forest.clone(),
             next_level_id: self.next_level_id,
+            span: self.span,
         }
     }
 

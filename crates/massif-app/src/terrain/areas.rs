@@ -8,7 +8,7 @@ use crate::doc::Document;
 use crate::theme::Palette;
 use crate::widgets;
 use massif_core::BlockRect;
-use massif_core::areas::{AreaKind, AreaShape, Falloff, GraphArea, next_id};
+use massif_core::areas::{AreaKind, AreaShape, Falloff, GraphArea};
 use std::sync::Arc;
 
 /// What the panel did to the areas, for the document to take (the panel
@@ -50,7 +50,9 @@ pub fn run(doc: &mut Document, op: Op, shown: &massif_terrain::model::Graph) -> 
             None
         }
         Op::New(kind) => {
-            let id = next_id(&areas);
+            let id = doc.dimension().next_area_id();
+            // (Its number says who gave it, while others work on the map.)
+            let nth = if (id as usize) < 1 << 16 { id } else { areas.len() as u32 + 1 };
             let shape = match doc.dimension().selection.as_deref() {
                 Some(sel) => match sel.column_bounds() {
                     Some(r) if is_rect(sel, r) => AreaShape::Rect(r),
@@ -60,8 +62,8 @@ pub fn run(doc: &mut Document, op: Op, shown: &massif_terrain::model::Graph) -> 
                 None => AreaShape::Rect(middle(doc)),
             };
             let name = match kind {
-                AreaKind::Graph => t!("Area {n}", n = id),
-                AreaKind::Protected => t!("Protected {n}", n = id),
+                AreaKind::Graph => t!("Area {n}", n = nth),
+                AreaKind::Protected => t!("Protected {n}", n = nth),
             };
             let area = GraphArea { kind, ..GraphArea::new(id, name, shape) };
             areas.push(Arc::new(area));

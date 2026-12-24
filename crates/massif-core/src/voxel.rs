@@ -298,6 +298,9 @@ pub struct VoxelLayer {
     by_tile: HashMap<TilePos, BTreeSet<ChunkPos>>,
     /// Tiles whose columns changed since the last [`VoxelLayer::take_dirty`].
     dirty: HashSet<TilePos>,
+    /// The chunks changed since working together last asked (see
+    /// [`crate::live`]).
+    pub(crate) touched: crate::level::Touched<ChunkPos>,
 }
 
 impl VoxelLayer {
@@ -322,6 +325,7 @@ impl VoxelLayer {
     pub fn get_mut(&mut self, pos: ChunkPos) -> Option<&mut VoxelChunk> {
         let chunk = self.chunks.get_mut(&pos)?;
         self.dirty.insert(pos.tile());
+        self.touched.add(pos);
         Some(Arc::make_mut(chunk))
     }
 
@@ -329,6 +333,7 @@ impl VoxelLayer {
         self.chunks.insert(pos, chunk);
         self.by_tile.entry(pos.tile()).or_default().insert(pos);
         self.dirty.insert(pos.tile());
+        self.touched.add(pos);
     }
 
     pub fn remove(&mut self, pos: ChunkPos) -> Option<Arc<VoxelChunk>> {
@@ -341,6 +346,7 @@ impl VoxelLayer {
             }
         }
         self.dirty.insert(tile);
+        self.touched.add(pos);
         Some(removed)
     }
 
@@ -383,6 +389,7 @@ impl VoxelLayer {
     /// Take chunks out to edit them in parallel; give them back with
     /// [`VoxelLayer::put_back`]. Missing positions are skipped.
     pub(crate) fn take_out(&mut self, positions: &[ChunkPos]) -> Vec<(ChunkPos, Arc<VoxelChunk>)> {
+        positions.iter().for_each(|&p| self.touched.add(p));
         positions
             .iter()
             .filter_map(|p| self.chunks.remove(p).map(|c| (*p, c)))

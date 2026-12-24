@@ -1189,7 +1189,7 @@ fn cmd_structure(mut args: Args) -> Res<()> {
         _ => 0,
     };
     let started = Instant::now();
-    let id = massif_core::structures::next_id(&world.dims[0].structures);
+    let id = world.dims[0].next_structure_id();
     let req = massif_structures::vanilla::Request { kind, at: [x, y, z], turn, seed, flatten: kind.flattens && !keep, id };
     let built = {
         let ground = massif_structures::ground::MapGround::new(&world, 0);
@@ -1302,7 +1302,7 @@ fn cmd_village(mut args: Args) -> Res<()> {
     let rect = massif_core::BlockRect::new(x0.min(x1), z0.min(z1), x0.max(x1), z0.max(z1));
     let inside = |x: i32, z: i32| rect.contains(x, z);
     let started = Instant::now();
-    let id = massif_core::structures::next_id(&world.dims[0].structures);
+    let id = world.dims[0].next_structure_id();
     let built = {
         let ground = massif_structures::ground::MapGround::new(&world, 0);
         let req = massif_structures::village::Request { theme: &theme, rect, inside: &inside, seed, params, id };

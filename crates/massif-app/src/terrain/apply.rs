@@ -732,7 +732,7 @@ impl Applying {
             .collect();
         let (themes, unread) = massif_structures::village::graph::themes_of(&packs);
         self.notes.extend(unread);
-        let first = massif_core::structures::next_id(&doc.dimension().structures);
+        let first = doc.dimension().next_structure_id();
         let seed = doc.world.meta.seed as u64;
         let laid = {
             let ground = massif_structures::ground::MapGround::new(&doc.world, doc.dim);

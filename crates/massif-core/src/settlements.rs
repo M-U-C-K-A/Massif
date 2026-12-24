@@ -32,6 +32,9 @@ pub struct Settlements {
     /// The next number to give.
     #[serde(default)]
     pub next_id: Id,
+    /// The numbers it gives while the map is worked on with others.
+    #[serde(skip)]
+    pub(crate) span: crate::world::Span,
 }
 
 /// A village: an outline on the map, its districts, and the Village Pack
@@ -1028,9 +1031,9 @@ impl Settlements {
 
     /// A new number.
     pub fn take_id(&mut self) -> Id {
-        let used = self.villages.iter().map(|v| v.id).chain(self.villages.iter().flat_map(|v| v.districts.iter().map(|d| d.id))).chain(self.buildings.iter().map(|b| b.id)).chain(self.walls.iter().map(|w| w.id)).max().map_or(0, |m| m + 1);
-        let id = self.next_id.max(used).max(1);
-        self.next_id = id + 1;
+        let used = || self.villages.iter().map(|v| v.id).chain(self.villages.iter().flat_map(|v| v.districts.iter().map(|d| d.id))).chain(self.buildings.iter().map(|b| b.id)).chain(self.walls.iter().map(|w| w.id));
+        let id = self.span.next(used(), || self.next_id.max(used().max().map_or(0, |m| m + 1)).max(1));
+        self.next_id = self.next_id.max(id + 1);
         id
     }
 
@@ -1468,7 +1471,14 @@ impl Settlements {
 /// built again, the others kept. A village's own structure (its roads and
 /// buildings built from its Village Pack) is kept too: it is built on
 /// another thread, and goes only with its village.
+///
+/// While the map is worked on with others, a building's structure keeps its
+/// number and its place, so that a change to one building is a change to its
+/// structure alone.
 pub fn rebuild(structures: &mut Vec<std::sync::Arc<Structure>>, settlements: &Settlements) {
+    if settlements.span.0.is_some() {
+        return rebuild_in_place(structures, settlements);
+    }
     structures.retain(|s| match s.owner {
         None => true,
         Some(Item::Village(v)) => settlements.village(v).is_some(),
@@ -1477,6 +1487,27 @@ pub fn rebuild(structures: &mut Vec<std::sync::Arc<Structure>>, settlements: &Se
     });
     let first = structures.iter().map(|s| s.id + 1).max().unwrap_or(1).max(1);
     structures.extend(settlements.structures(first).into_iter().map(std::sync::Arc::new));
+}
+
+fn rebuild_in_place(structures: &mut Vec<std::sync::Arc<Structure>>, settlements: &Settlements) {
+    let mut built: Vec<Option<Structure>> = settlements.structures(1).into_iter().map(Some).collect();
+    structures.retain_mut(|s| match s.owner {
+        None => true,
+        Some(Item::Village(v)) => settlements.village(v).is_some(),
+        Some(Item::District(d)) => settlements.district(d).is_some(),
+        owner => {
+            let Some(mut new) = built.iter_mut().find(|b| b.as_ref().is_some_and(|b| b.owner == owner)).and_then(Option::take) else { return false };
+            new.id = s.id;
+            if new != **s {
+                *s = std::sync::Arc::new(new);
+            }
+            true
+        }
+    });
+    for mut new in built.into_iter().flatten() {
+        new.id = settlements.span.next(structures.iter().map(|s| s.id), || crate::structures::next_id(structures));
+        structures.push(std::sync::Arc::new(new));
+    }
 }
 
 #[cfg(test)]

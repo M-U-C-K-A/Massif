@@ -85,6 +85,49 @@ pub struct LevelStats {
     pub cold_bytes: usize,
 }
 
+/// The places changed since they were last asked for, kept for working on a
+/// map together (see [`crate::live`]) while something watches them: a
+/// change is found without comparing the whole map. A copy watches nothing,
+/// nor does what an undo puts back: what is asked of it is `None`, and all
+/// of it is compared once.
+#[derive(Debug)]
+pub(crate) struct Touched<T>(Option<HashSet<T>>);
+
+impl<T> Default for Touched<T> {
+    fn default() -> Self {
+        Touched(None)
+    }
+}
+
+impl<T> Clone for Touched<T> {
+    fn clone(&self) -> Self {
+        Touched(None)
+    }
+}
+
+impl<T: Eq + std::hash::Hash> Touched<T> {
+    pub(crate) fn add(&mut self, at: T) {
+        if let Some(set) = &mut self.0 {
+            set.insert(at);
+        }
+    }
+
+    /// Those changed since the last call, from now on kept again; `None`
+    /// when nothing was watching.
+    pub(crate) fn take(&mut self) -> Option<HashSet<T>> {
+        self.0.replace(HashSet::new())
+    }
+
+    /// Whether there is nothing to look at.
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.0.as_ref().is_some_and(HashSet::is_empty)
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.0 = None;
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Level {
     pub id: LevelId,
@@ -95,6 +138,7 @@ pub struct Level {
     hot: usize,
     clock: u64,
     dirty: HashSet<TilePos>,
+    pub(crate) touched: Touched<TilePos>,
     /// [`Level::bounds`], kept: worked out from every tile when asked
     /// after a tile on its edge went, grown as tiles come. (Asked many times
     /// a frame, it went through all the tiles of a map each time.)
@@ -156,6 +200,7 @@ impl Level {
             hot: 0,
             clock: 0,
             dirty: HashSet::new(),
+            touched: Touched::default(),
             bounds: std::sync::OnceLock::new(),
         }
     }
@@ -253,6 +298,7 @@ impl Level {
             self.hot += 1;
         }
         self.dirty.insert(pos);
+        self.touched.add(pos);
         match slot {
             Slot::Hot { tile, blob, stamp } => {
                 *blob = None;
@@ -276,6 +322,7 @@ impl Level {
     /// blank tile is made where the level has none. Decoding a cold tile is
     /// left to [`CheckedOut::into_tile`], so that it can run in parallel.
     pub fn check_out(&mut self, pos: TilePos, create: bool) -> Option<CheckedOut> {
+        self.touched.add(pos);
         let taken = match self.take(pos) {
             Some(Slot::Hot { tile, .. }) => {
                 self.hot -= 1;
@@ -327,6 +374,7 @@ impl Level {
         }
         self.hot += 1;
         self.dirty.insert(pos);
+        self.touched.add(pos);
     }
 
     /// Insert or replace a tile (hot).
@@ -342,6 +390,7 @@ impl Level {
             _ => self.hot += 1,
         }
         self.dirty.insert(pos);
+        self.touched.add(pos);
     }
 
     /// Insert or replace a tile from its compressed form (cold).
@@ -350,6 +399,7 @@ impl Level {
             self.hot -= 1;
         }
         self.dirty.insert(pos);
+        self.touched.add(pos);
     }
 
     pub fn remove(&mut self, pos: TilePos) -> bool {
@@ -357,10 +407,12 @@ impl Level {
             Some(Slot::Hot { .. }) => {
                 self.hot -= 1;
                 self.dirty.insert(pos);
+                self.touched.add(pos);
                 true
             }
             Some(Slot::Cold(_)) => {
                 self.dirty.insert(pos);
+                self.touched.add(pos);
                 true
             }
             None => false,
@@ -455,6 +507,7 @@ impl Level {
             hot: 0,
             clock: 0,
             dirty: HashSet::new(),
+            touched: Touched::default(),
             bounds: self.bounds.clone(),
         }
     }
@@ -495,6 +548,7 @@ impl Level {
             hot,
             clock: self.clock,
             dirty: HashSet::new(),
+            touched: Touched::default(),
             bounds: self.bounds.clone(),
         }
     }
@@ -622,6 +676,8 @@ impl Level {
     /// Mark every tile dirty (after a wholesale replacement such as undo of a
     /// structural change).
     pub fn mark_all_dirty(&mut self) {
+        // What it was asked about before it was set aside is no longer so.
+        self.touched.stop();
         self.dirty.extend(self.tiles.keys().copied());
     }
 

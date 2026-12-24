@@ -572,6 +572,11 @@ mod packed {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(u16, u16)>, D::Error> {
         let text = String::deserialize(d)?;
         let packed = crate::objects::base64::decode(&text).ok_or_else(|| serde::de::Error::custom("the blocks of a structure are not in base 64"))?;
+        // A section holds 4096 blocks: a frame that says it holds a
+        // thousand times that is not one.
+        if crate::codec::zstd_content_size(&packed).is_some_and(|n| n > 16 << 20) {
+            return Err(serde::de::Error::custom("the blocks of a structure's section are implausibly many"));
+        }
         let bytes = crate::codec::zstd_decompress_section(&packed).map_err(serde::de::Error::custom)?;
         let mut out: Vec<(u16, u16)> = bytes.as_chunks::<4>().0.iter().map(|c| (u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]]))).collect();
         // Sorted and once each, whatever the file says: lookups search them.
