@@ -399,11 +399,17 @@ function viewStickers() {
 
 const VIEWS = { avatar: viewAvatar, pose: viewPose, states: viewStates, clips: viewClips, faces: viewFaces, stickers: viewStickers, export: viewExport };
 
+let renderedView = '';
 function render() {
   const view = $('#view');
   const top = view.scrollTop;
+  // The grids of faces and avatars scroll in boxes of their own: keep where each one was, as the view's own scroll is kept, when the same view is drawn again.
+  const key = ui.photo ? 'photo' : ui.tab;
+  const inner = key === renderedView ? [...view.querySelectorAll('.scroller')].map((el) => el.scrollTop) : [];
   view.innerHTML = ui.photo ? viewPhoto() : VIEWS[ui.tab]();
+  view.querySelectorAll('.scroller').forEach((el, i) => { if (inner[i]) el.scrollTop = inner[i]; });
   view.scrollTop = top;
+  renderedView = key;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', !ui.photo && b.dataset.tab === ui.tab));
   if (ui.tab === 'pose' && !ui.photo) bindScrubs();
 }
