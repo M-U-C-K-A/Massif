@@ -438,6 +438,7 @@ struct Stood {
     /// The models of the blocks that have one of their own, by [`MODEL`]
     /// number, and those blocks.
     looks: Vec<crate::view3d_models::Model>,
+    numbers: HashMap<crate::view3d_models::Model, u32>,
     models: Vec<Modelled>,
 }
 
@@ -493,17 +494,23 @@ fn structure_look(st: &massif_core::structures::Structure, k: u16, s: &Standing,
 impl Stood {
     /// What a block with model `m` is (see [`MODEL`]).
     fn look(&mut self, m: crate::view3d_models::Model) -> u32 {
-        let k = self.looks.iter().position(|x| *x == m).unwrap_or_else(|| {
+        let next = self.looks.len() as u32;
+        let k = *self.numbers.entry(m).or_insert(next);
+        if k == next {
             self.looks.push(m);
-            self.looks.len() - 1
-        });
-        MODEL | k as u32
+        }
+        MODEL | k
     }
 }
 
 /// The blocks of the objects standing over the `w` × `d` rectangle at
 /// `(x0, z0)`.
 fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usize) -> Stood {
+    runs_with(dim, s, crate::view3d_models::current().as_deref(), x0, z0, w, d)
+}
+
+/// The same with the models of the blocks that have one of their own.
+fn runs_with(dim: &Dimension, s: Standing, models: Option<&crate::view3d_models::Models>, x0: i32, z0: i32, w: usize, d: usize) -> Stood {
     use massif_core::objects::{max_reach, tile_placements};
     let mut out = Stood { runs: vec![Vec::new(); w * d], ..Stood::default() };
     let reg = s.reg;
@@ -534,9 +541,10 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
     let cat = crate::true_color::catalogue();
     // The objects' plants (a patch of flowers, a sapling): crossed faces,
     // as the game draws them, by object.
-    // And those with a model of their own (a mod's leaves, branches…).
-    let mut kinds: HashMap<u32, Vec<u32>> = HashMap::new();
-    let models = crate::view3d_models::current();
+    // And those with a model of their own (a mod's leaves, branches…),
+    // turned and mirrored with it: the pieces of a limb lie towards one
+    // side, and those of a tree that stood turned did not meet.
+    let mut kinds: HashMap<(u32, u8, bool), Vec<u32>> = HashMap::new();
     for p in &placed {
         let def = &reg.objects[p.object as usize];
         let base = bases.get(p.object as usize).copied().unwrap_or(0);
@@ -548,8 +556,8 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         let posts = def.source == massif_core::treegen::STANDING;
         // Its fallen leaves and petals, which the view would draw as whole
         // blocks, are left to the game.
-        let kinds = kinds.entry(p.object).or_insert_with(|| {
-            let kind = |s: &String| match models.as_ref().and_then(|m| m.of(s)) {
+        let kinds = kinds.entry((p.object, p.turn & 3, p.mirror)).or_insert_with(|| {
+            let kind = |s: &String| match models.and_then(|m| m.placed(s, p)) {
                 Some(m) => out.look(m),
                 None if crate::block_shapes::crossed(s, cat.as_deref()) => SHAPED as u32 + CROSSED,
                 None => OBJECT as u32,
@@ -626,7 +634,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                     continue;
                 }
                 let Some(look) = looks.get_mut(k as usize) else { continue };
-                let (color, mat, kind) = *look.get_or_insert_with(|| structure_look(st, k, &s, structure_base, biome, &mut out, cat.as_deref(), models.as_deref()));
+                let (color, mat, kind) = *look.get_or_insert_with(|| structure_look(st, k, &s, structure_base, biome, &mut out, cat.as_deref(), models));
                 blocks[c].push((y, color, mat, kind));
             }
         }
@@ -9549,6 +9557,46 @@ mod tests {
                 assert!(cat.block(id).is_some_and(|b| b.cross), "{id}'s model is the game's cross");
             }
         }
+    }
+
+    /// A mod's blocks are drawn as they stand: those of an object that is
+    /// turned or mirrored on the map as the export writes them, so that a
+    /// limb's pieces, which lie towards one side, meet there too.
+    #[test]
+    fn an_objects_blocks_turn_with_it() {
+        let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Flat, seed: 3, ..GenParams::default() });
+        let sides = ["north", "east", "south", "west"];
+        let limb = |side: &str| format!("looktest:limb[facing={side}]");
+        let k = w.registry.objects.len() as u32;
+        w.registry.objects.push(massif_core::objects::ObjectDef::new("Limb", [1, 1, 1], vec!["minecraft:air".to_owned(), limb("north")], vec![1]));
+        let mut def = massif_core::objects::ObjectLayerDef::new("Limbs", &[k], &w.registry);
+        def.spacing = 4;
+        def.density = 1.0;
+        def.soil_only = false;
+        let layer = w.registry.add_object_layer(def);
+        let corner = w.dims[0].bounds().expect("a tile").0;
+        let (x0, z0) = (corner.x * TILE_SIZE, corner.z * TILE_SIZE);
+        let brush = Brush { shape: BrushShape::Circle, radius: 40.0, profile: Profile::Constant, strength: 1.0, rotation: 0.0, mask: None, filter: None, repeat: 1.0 };
+        let mut h = History::default();
+        h.begin("limbs", 0);
+        ops::paint_objects(&mut h.edit(&mut w, 0), &brush, (x0 + 64) as f32, (z0 + 64) as f32, layer, 1);
+        h.commit();
+        let model = |k: usize| crate::view3d_models::Model { first: k as u32, count: 1, variants: 1, tint: [255; 3], far: None };
+        let states = sides.map(limb);
+        let models = crate::view3d_models::Models::known(&[0, 1, 2, 3].map(|k| (states[k].as_str(), model(k))));
+        let stood = runs_with(&w.dims[0], Standing { reg: &w.registry, seed: w.meta.seed, lava: false, objects: true, structures: true, truth: None }, Some(&models), x0, z0, 128, 128);
+        // Each as the export has it there.
+        let mat = Materializer::new(&w.registry, w.meta.seed, w.dims[0].min_y).with_smooth(&smooth_settings());
+        let stack = TileStack::from_above(&w.dims[0], corner, false).expect("the corner's tile");
+        let placed = massif_core::objects::tile_placements(&w.registry, &mat, w.meta.seed as u64, false, &stack, corner);
+        let mut ways = HashSet::new();
+        for p in &placed {
+            let here = stood.models.iter().find(|m| (m.x, m.z) == (p.x, p.z)).expect("each is drawn");
+            let state = p.state(&limb("north"));
+            assert_eq!(limb(sides[here.model.first as usize]), state, "{p:?}");
+            ways.insert(state);
+        }
+        assert!(placed.len() > 30 && ways.len() == 4, "{} limbs, {} ways", placed.len(), ways.len());
     }
 
     /// Where the water of MASSIF_WATER_WORLD (a .massif) stands over what

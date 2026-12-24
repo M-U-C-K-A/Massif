@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use massif_assets::Catalogue;
+use massif_core::objects::Placement;
 use massif_render::materials::{FINE, make_fine};
 use massif_render::models::{Library, Quad, look_of_place, texture_of};
 
@@ -30,7 +31,7 @@ const ROW: usize = 256;
 pub const CLASSES: [u8; 12] = [2, 4, 6, 8, 12, 16, 24, 32, 48, 72, 120, 254];
 
 /// A state's model in the table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Model {
     pub first: u32,
     pub count: u8,
@@ -59,6 +60,9 @@ impl Model {
 #[derive(Default)]
 struct Table {
     of: HashMap<String, Option<Model>>,
+    /// The same of the blocks of objects, by the way these stand and the
+    /// state the object has (see [`Models::placed`]).
+    placed: [HashMap<String, Option<Model>>; 8],
     quads: Vec<[f32; TEXELS * 4]>,
     /// Each texture and its smaller levels, made as it is met (away from
     /// the frames).
@@ -97,6 +101,30 @@ impl Models {
         let m = self.add(&mut t, state, &variants);
         t.of.insert(state.to_owned(), m);
         m
+    }
+
+    /// The model of a block of the object that stands as `p`: `state`, the
+    /// object's own, turned and mirrored with it as the export writes it.
+    pub fn placed(&self, state: &str, p: &Placement) -> Option<Model> {
+        let way = (p.turn & 3) as usize + 4 * p.mirror as usize;
+        if way == 0 {
+            return self.of(state);
+        }
+        if let Some(&m) = self.table.read().unwrap_or_else(|e| e.into_inner()).placed[way].get(state) {
+            return m;
+        }
+        let m = self.of(&p.state(state));
+        self.table.write().unwrap_or_else(|e| e.into_inner()).placed[way].insert(state.to_owned(), m);
+        m
+    }
+
+    /// Models of nothing but these states, for the tests.
+    #[cfg(test)]
+    pub fn known(states: &[(&str, Model)]) -> Self {
+        let cat = Catalogue { version: "1.21.1".into(), source: Default::default(), blocks: Vec::new(), textures: Default::default(), mods: Vec::new(), skipped: Vec::new(), definitions: Default::default(), registered: Default::default(), biomes: Vec::new(), colors: Default::default(), connected: Default::default(), stonecutting: Vec::new(), state_properties: Default::default(), turns: Default::default() };
+        let models = Self::new(Arc::new(cat));
+        models.table.write().unwrap().of.extend(states.iter().map(|(s, m)| (s.to_string(), Some(*m))));
+        models
     }
 
     fn variants(&self, state: &str) -> Vec<Vec<Quad>> {
