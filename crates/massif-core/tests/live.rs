@@ -143,6 +143,67 @@ fn undo_leaves_what_others_did() {
     assert_eq!(ids, vec![3]);
 }
 
+/// A river is an object of everyone's map: another can take it away, with
+/// the land put back as it was before it; its author's undo takes it off
+/// where nobody changed it since, and leaves it whole when another dug it
+/// anew. Numbers given by two people are apart.
+#[test]
+fn a_river_is_everyones() {
+    use massif_core::hydro::tool;
+    let mut room = Room::new(small_map(), 3);
+    let start = room.0[0].world.snapshot();
+    let edit = |room: &mut Room, i: usize, f: &mut dyn FnMut(&mut massif_core::history::Edit)| {
+        let p = &mut room.0[i];
+        p.history.begin("River", 0);
+        f(&mut p.history.edit(&mut p.world, 0));
+        p.history.commit();
+    };
+    let soils = [None, Some(2), Some(2), Some(1), Some(2), Some(1)];
+    let rivers = |room: &Room, i: usize| room.0[i].world.dims[0].rivers.iter().map(|r| r.id).collect::<Vec<_>>();
+    // Two at once, apart.
+    edit(&mut room, 1, &mut |e| assert!(dig(e, (20.0, 60.0), 90, 6.0, soils, 1).is_some()));
+    edit(&mut room, 2, &mut |e| assert!(dig(e, (20.0, 300.0), 90, 6.0, soils, 1).is_some()));
+    room.quiet();
+    room.same().unwrap();
+    let ids = rivers(&room, 0);
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0] >> 16, ids[1] >> 16, "{ids:?}");
+    // The first is taken away by the host, the second by its author's undo.
+    let theirs = room.0[1].world.dims[0].rivers.iter().find(|r| r.points[0].1 < 100.0).unwrap().id;
+    edit(&mut room, 0, &mut |e| assert!(tool::remove(e, theirs)));
+    room.quiet();
+    room.undo(2, false);
+    room.quiet();
+    room.same().unwrap();
+    assert_eq!(differ(&start, &room.0[1].world), None, "the land as it was before both");
+    // The author's undo of a river that is gone does nothing, and says so.
+    room.undo(1, false);
+    room.quiet();
+    room.same().unwrap();
+    assert_eq!(differ(&start, &room.0[1].world), None);
+    assert!(room.0[1].notes.iter().any(|n| n.why == DropReason::Changed));
+    // Dug anew by another: it stays when its first author undoes.
+    edit(&mut room, 1, &mut |e| assert!(dig(e, (20.0, 60.0), 90, 6.0, soils, 1).is_some()));
+    room.quiet();
+    let first = rivers(&room, 2)[0];
+    edit(&mut room, 2, &mut |e| assert!(tool::remove(e, first) && dig(e, (20.0, 60.0), 90, 8.0, soils, 1).is_some()));
+    room.quiet();
+    let there = room.0[0].world.snapshot();
+    room.undo(1, false);
+    room.quiet();
+    room.same().unwrap();
+    assert_eq!(differ(&there, &room.0[0].world), None);
+    // And the second author's undo gives the first river back.
+    room.undo(2, false);
+    room.quiet();
+    room.same().unwrap();
+    assert_eq!(rivers(&room, 0), [first]);
+    edit(&mut room, 0, &mut |e| assert!(tool::remove(e, first)));
+    room.quiet();
+    room.same().unwrap();
+    assert_eq!(differ(&start, &room.0[2].world), None);
+}
+
 /// Who only looks on changes nothing, on their own copy either.
 #[test]
 fn a_viewer_changes_nothing() {

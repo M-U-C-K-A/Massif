@@ -7,6 +7,7 @@
 use massif_core::areas::{AreaShape, GraphArea};
 use massif_core::caves::{CaveDef, CaveLayers};
 use massif_core::forest::{Forest, Tree};
+use massif_core::hydro::tool;
 use massif_core::live::{Dropped, Joining, List, Message, Session};
 use massif_core::registry::{BlockId, TerrainId};
 use massif_core::settlements::{structure_of, Building, BuildingSource, Cell, CellKind, District, Item, Village, Wall};
@@ -211,7 +212,7 @@ pub fn differ(a: &World, b: &World) -> Option<String> {
     // all of it.)
     fn told(v: &mut serde_json::Value) {
         match v {
-            serde_json::Value::Number(n) if n.is_f64() => *v = format!("{:.13e}", n.as_f64().unwrap()).into(),
+            serde_json::Value::Number(n) if n.is_f64() => *v = format!("{:.14e}", n.as_f64().unwrap()).into(),
             serde_json::Value::Array(a) => a.iter_mut().for_each(told),
             serde_json::Value::Object(o) => o.values_mut().for_each(told),
             _ => {}
@@ -271,6 +272,15 @@ pub fn differ(a: &World, b: &World) -> Option<String> {
         if a.areas != b.areas {
             return Some("areas".into());
         }
+        let rivers = |d: &Dimension| {
+            let mut rivers: Vec<tool::Made> = d.rivers.iter().map(|r| (**r).clone()).collect();
+            rivers.iter_mut().for_each(|r| told(&mut r.settings));
+            rivers
+        };
+        if rivers(a) != rivers(b) {
+            let ids = |d: &Dimension| d.rivers.iter().map(|r| (r.id, r.points.clone())).collect::<Vec<_>>();
+            return Some(format!("rivers {:?} {:?}", ids(a), ids(b)));
+        }
         if a.forest != b.forest {
             return Some("forest".into());
         }
@@ -279,7 +289,19 @@ pub fn differ(a: &World, b: &World) -> Option<String> {
 }
 
 /// The kinds of step [`step`] draws from.
-pub const KINDS: usize = 22;
+pub const KINDS: usize = 24;
+
+/// A river dug from `from`, `long` blocks to the east, on the ground, as
+/// the River tool does; its number.
+pub fn dig(e: &mut massif_core::history::Edit, from: (f32, f32), long: usize, width: f32, soils: [Option<u16>; 6], biome: u16) -> Option<u32> {
+    let found: Vec<(f32, f32)> = (0..long).map(|k| (from.0 + k as f32, from.1 + (k as f32 / 9.0).sin() * 4.0)).collect();
+    let set = tool::Settings { source: width / 2.0, width, ..tool::Settings::default() };
+    let course = tool::Course { found: found.clone(), ..tool::Course::default() };
+    let net = tool::plan(e.level(), &course, 62.0, &set, &|| false)?;
+    let paint = tool::Paint { soils, biome: Some(biome), water: true, ..tool::Paint::default() };
+    let settings = serde_json::json!({ "wide": [width], "settings": { "width": width / 3.0, "bed": "Gravel" } });
+    Some(tool::build(e, &net, vec![found[0], found[long - 1]], false, settings, &paint)?.id)
+}
 
 /// One step of a user at random, of kind `kind`, through the undo history as
 /// the app does it.
@@ -483,6 +505,26 @@ pub fn step(p: &mut Person, d: &mut Draw, kind: usize, tag: usize) {
                 }
             }
             h.set_settings(w, Some(m), None);
+        }
+        22 | 23 => {
+            // A river dug, taken away, or dug anew in the place of another.
+            let (terrains, biomes) = (w.registry.terrains.len(), w.registry.biomes.len());
+            let old = w.dims[dim].rivers.len();
+            let mut e = h.edit(w, 0);
+            let from = match old {
+                0 => None,
+                n if d.one_in(2) => Some(e.dim().rivers[d.below(n)].clone()),
+                _ => None,
+            };
+            if let Some(r) = &from {
+                assert!(tool::remove(&mut e, r.id));
+            }
+            if from.is_none() || d.one_in(2) {
+                let at = from.map_or_else(|| (d.below(300) as f32, d.below(300) as f32), |r| r.points[0]);
+                let mut soil = || Some(d.below(terrains) as u16);
+                let soils = [None, soil(), soil(), soil(), soil(), soil()];
+                dig(&mut e, at, 40 + d.below(60), 4.0 + d.below(5) as f32 / 3.0, soils, d.below(biomes) as u16);
+            }
         }
         _ => {
             // A dimension more, or a map put back whole.

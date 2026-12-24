@@ -54,7 +54,7 @@ Massif listens on IPv4 only.
 
 Everything the map holds: heights, water, terrains and layers, levels,
 dimensions, caves, sculpted chunks, objects, areas and their graphs,
-villages, buildings, walls and paths, the terrains and layers' definitions,
+villages, buildings, walls, paths and rivers, the terrains and layers' definitions,
 and the map's settings. Where the others point shows on the 2D map, with
 their name. Your view, your selection and your tools stay yours, as do the
 map's save points.

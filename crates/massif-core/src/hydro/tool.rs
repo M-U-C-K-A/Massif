@@ -273,6 +273,9 @@ impl Was {
     }
 }
 
+/// The most bytes of the ground a river replaced: nine million columns.
+const MOST_BEFORE: usize = 256 << 20;
+
 /// The ground a river replaced, packed, tile by tile.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Before(Vec<u8>);
@@ -291,11 +294,20 @@ impl Before {
         Self(zstd::encode_all(&raw[..], 6).unwrap_or_default())
     }
 
+    /// What it unpacks to; `None` past [`MOST_BEFORE`], however little it
+    /// takes packed.
+    fn raw(&self) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut raw = Vec::new();
+        zstd::stream::read::Decoder::with_buffer(&self.0[..]).ok()?.take(MOST_BEFORE as u64 + 1).read_to_end(&mut raw).ok()?;
+        (raw.len() <= MOST_BEFORE).then_some(raw)
+    }
+
     fn unpack(&self) -> Option<HashMap<TilePos, Vec<Was>>> {
         if self.0.is_empty() {
             return Some(HashMap::new());
         }
-        let raw = zstd::decode_all(&self.0[..]).ok()?;
+        let raw = self.raw()?;
         let mut out = HashMap::new();
         let mut k = 0;
         while k + 12 <= raw.len() {
@@ -379,7 +391,63 @@ mod packed {
 /// The rivers of a dimension.
 pub type Rivers = Vec<Arc<Made>>;
 
+/// A list whose numbers the ground a river replaced holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plane {
+    Terrain,
+    Biome,
+    Cover,
+    /// Those of trees and plants.
+    Objects,
+}
+
 impl Made {
+    /// How many bytes the ground it replaced takes, packed.
+    pub(crate) fn weight(&self) -> usize {
+        self.before.0.len()
+    }
+
+    /// Whether the ground it replaced reads, whole, each tile and height
+    /// being one `tile` and `height` take.
+    pub(crate) fn sound(&self, tile: impl Fn(TilePos) -> bool, height: impl Fn(f32) -> bool) -> bool {
+        if self.before.0.is_empty() {
+            return true;
+        }
+        let Some(raw) = self.before.raw() else { return false };
+        let mut rest = &raw[..];
+        while let Some((head, after)) = rest.split_first_chunk::<12>() {
+            let i = |k: usize| i32::from_le_bytes([head[k], head[k + 1], head[k + 2], head[k + 3]]);
+            let part = usize::try_from(i(8)).ok().and_then(|n| after.split_at_checked(n.checked_mul(WAS_BYTES)?));
+            let Some((part, after)) = part else { return false };
+            if !tile(TilePos::new(i(0), i(4))) || !part.as_chunks::<WAS_BYTES>().0.iter().map(|b| Was::read(b)).all(|w| (w.at as usize) < (TILE_SIZE * TILE_SIZE) as usize && w.top.iter().all(|&h| height(h))) {
+                return false;
+            }
+            rest = after;
+        }
+        rest.is_empty()
+    }
+
+    /// The same river with the numbers `to` gives for those its ground
+    /// holds; `None` when they are all the same.
+    pub(crate) fn renumbered(&self, to: impl Fn(Plane, u16) -> u16) -> Option<Made> {
+        let mut other = false;
+        let mut tiles: Vec<(TilePos, Vec<Was>)> = self.before.unpack()?.into_iter().collect();
+        for w in tiles.iter_mut().flat_map(|t| &mut t.1) {
+            let [a, b] = &mut w.terrain;
+            let [c, d] = &mut w.biome;
+            for (plane, v) in [(Plane::Terrain, a), (Plane::Terrain, b), (Plane::Biome, c), (Plane::Biome, d), (Plane::Cover, &mut w.cover), (Plane::Objects, &mut w.objects), (Plane::Objects, &mut w.understory)] {
+                let new = to(plane, *v);
+                other |= new != *v;
+                *v = new;
+            }
+        }
+        if !other {
+            return None;
+        }
+        tiles.sort_unstable_by_key(|t| (t.0.z, t.0.x));
+        Some(Made { before: Before::pack(&tiles), ..self.clone() })
+    }
+
     /// How far a place is from its course, in blocks.
     pub fn distance(&self, p: P) -> f32 {
         self.course
@@ -444,7 +512,7 @@ pub fn build(edit: &mut Edit, net: &Net, points: Vec<P>, open: bool, settings: s
     });
     let mut kept = kept.into_inner().unwrap_or_else(|e| e.into_inner());
     kept.sort_unstable_by_key(|t| (t.0.z, t.0.x));
-    let id = edit.dim().rivers.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+    let id = edit.dim().next_river_id();
     let course = main.knots.iter().step_by(3).chain(main.knots.last()).map(|k| (k.x, k.z)).collect();
     let made = Arc::new(Made { id, points, open, settings, course, width: 2.0 * widest, before: Before::pack(&kept) });
     edit.rivers_mut().push(made.clone());

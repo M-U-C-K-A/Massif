@@ -1211,6 +1211,17 @@ impl Default for RiverSettings {
 }
 
 impl RiverSettings {
+    /// Within what the panel lets one choose: those of a river another made
+    /// are what they sent.
+    fn bound(&mut self) {
+        self.width = self.width.clamp(2.0, 200.0);
+        self.depth = self.depth.clamp(1.0, 30.0);
+        self.range = self.range.clamp(16.0, SPRING_REACH as f32);
+        for v in [&mut self.flow, &mut self.erosion, &mut self.lakes, &mut self.bends, &mut self.tributaries, &mut self.braids, &mut self.delta] {
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
+
     /// The least depth of a hollow a river from a spring fills with a lake.
     pub fn lake_depth(&self) -> f32 {
         if self.lakes <= 0.001 { f32::MAX } else { 1.0 + (1.0 - self.lakes.min(1.0)) * 24.0 }
@@ -1414,7 +1425,9 @@ impl RiverDraft {
             wide: Vec<f32>,
             settings: RiverSettings,
         }
-        let kept: Kept = serde_json::from_value(made.settings.clone()).unwrap_or_default();
+        let mut kept: Kept = serde_json::from_value(made.settings.clone()).unwrap_or_default();
+        kept.settings.bound();
+        kept.wide.iter_mut().for_each(|w| *w = w.clamp(0.4, 3.0));
         let draft = Self { layout: RiverLayout { source, through, end, wide: kept.wide }, editing: Some(id), ..Self::default() };
         Some((draft, kept.settings))
     }

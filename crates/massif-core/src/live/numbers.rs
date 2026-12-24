@@ -385,6 +385,20 @@ impl Table {
         if new == **chunk { chunk.clone() } else { std::sync::Arc::new(new) }
     }
 
+    pub(super) fn river(&self, river: &std::sync::Arc<crate::hydro::tool::Made>) -> std::sync::Arc<crate::hydro::tool::Made> {
+        use crate::hydro::tool::Plane;
+        let read = |plane: Plane, n: u16| match plane {
+            Plane::Terrain => self.zero(List::Terrains, n),
+            Plane::Biome => self.zero(List::Biomes, n),
+            Plane::Cover => self.one(List::Covers, n),
+            Plane::Objects => self.one(List::ObjectLayers, n),
+        };
+        if self.tail.iter().all(Vec::is_empty) {
+            return river.clone();
+        }
+        river.renumbered(read).map_or_else(|| river.clone(), std::sync::Arc::new)
+    }
+
     pub(super) fn tree(&self, mut t: crate::forest::Tree) -> Option<crate::forest::Tree> {
         t.object = self.at(List::Objects, t.object)?;
         t.layer = if t.layer == 0 { 0 } else { self.at(List::ObjectLayers, t.layer as u32 - 1)? as u16 + 1 };

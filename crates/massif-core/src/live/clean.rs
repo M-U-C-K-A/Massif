@@ -10,6 +10,7 @@
 //! file name, before it leaves and again as it comes in. One's own map keeps
 //! the path it had.
 
+use crate::hydro::tool::Made;
 use crate::settlements::{Building, BuildingSource, Village};
 use crate::structures::Structure;
 use serde_json::Value;
@@ -111,6 +112,19 @@ pub(super) fn structure(s: &Arc<Structure>) -> Arc<Structure> {
         new.recipe = recipe;
     }
     new.entities.iter_mut().flat_map(|e| &mut e.pos).for_each(|p| *p = digits_of(*p));
+    Arc::new(new)
+}
+
+/// A river: the tool's settings kept with it.
+pub(super) fn river(r: &Arc<Made>) -> Arc<Made> {
+    let mut settings = r.settings.clone();
+    paths(&mut settings);
+    digits(&mut settings);
+    if settings == r.settings {
+        return r.clone();
+    }
+    let mut new = (**r).clone();
+    new.settings = settings;
     Arc::new(new)
 }
 

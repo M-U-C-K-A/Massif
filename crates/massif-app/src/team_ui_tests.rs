@@ -24,6 +24,18 @@ fn harness(world: World) -> Harness<'static, MassifApp> {
     h
 }
 
+impl MassifApp {
+    /// Share the open map on this computer alone: a link to change it.
+    pub(crate) fn host_here(&mut self, ctx: &egui::Context) -> Invite {
+        (self.team.address, self.team.port) = ("127.0.0.1".into(), 0);
+        self.host_team(ctx);
+        match &self.team.side {
+            Some(Side::Host(host)) => host.invite(Role::Editor, "127.0.0.1"),
+            _ => panic!("hosting: {:?}", self.team.ended),
+        }
+    }
+}
+
 fn world(name: &str) -> World {
     let mut w = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: Landform::Hills, ..GenParams::default() });
     w.meta.name = name.into();

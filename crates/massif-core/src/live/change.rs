@@ -14,6 +14,7 @@ use crate::areas::GraphArea;
 use crate::caves::{CaveDef, CaveLayers};
 use crate::coords::TilePos;
 use crate::forest::Tree;
+use crate::hydro::tool::Made;
 use crate::level::{Blob, Level, LevelId, LevelKind};
 use crate::settlements::{Building, Village, Wall};
 use crate::structures::Structure;
@@ -80,6 +81,8 @@ pub enum Op {
     Building { dim: DimensionKind, put: Put<Building> },
     Wall { dim: DimensionKind, put: Put<Wall> },
     Area { dim: DimensionKind, put: Put<GraphArea> },
+    /// A river made with the River tool; its ground is in the tiles.
+    River { dim: DimensionKind, put: Put<Made> },
     /// The trees of Forest nodes standing in a tile.
     Forest { dim: DimensionKind, pos: TilePos, trees: Vec<Tree> },
 }
@@ -88,7 +91,7 @@ impl Op {
     /// The dimension it is in.
     pub fn dimension(&self) -> Option<DimensionKind> {
         match self {
-            Op::Dimension { dim, .. } | Op::Level { dim, .. } | Op::Tile { dim, .. } | Op::Voxels { dim, .. } | Op::Structure { dim, .. } | Op::Village { dim, .. } | Op::Building { dim, .. } | Op::Wall { dim, .. } | Op::Area { dim, .. } | Op::Forest { dim, .. } => Some(*dim),
+            Op::Dimension { dim, .. } | Op::Level { dim, .. } | Op::Tile { dim, .. } | Op::Voxels { dim, .. } | Op::Structure { dim, .. } | Op::Village { dim, .. } | Op::Building { dim, .. } | Op::Wall { dim, .. } | Op::Area { dim, .. } | Op::River { dim, .. } | Op::Forest { dim, .. } => Some(*dim),
             Op::Entry { list, .. } => list.dimension(),
             Op::Field { .. } | Op::Setting { .. } => None,
         }
@@ -116,6 +119,7 @@ pub enum Spot {
     Structures(DimensionKind),
     Settlements(DimensionKind),
     Areas(DimensionKind),
+    Rivers(DimensionKind),
     Forest(DimensionKind, TilePos),
 }
 
@@ -126,7 +130,7 @@ impl Spot {
             Spot::Dimensions | Spot::Field(_) | Spot::Settings => None,
             // Its cave layers are a list of its own.
             Spot::Entry(list, _) => list.dimension(),
-            Spot::Levels(d) | Spot::Tile(d, ..) | Spot::Voxels(d, _) | Spot::Structures(d) | Spot::Settlements(d) | Spot::Areas(d) | Spot::Forest(d, _) => Some(*d),
+            Spot::Levels(d) | Spot::Tile(d, ..) | Spot::Voxels(d, _) | Spot::Structures(d) | Spot::Settlements(d) | Spot::Areas(d) | Spot::Rivers(d) | Spot::Forest(d, _) => Some(*d),
         }
     }
 }
@@ -205,6 +209,12 @@ impl Named for Wall {
 impl Named for GraphArea {
     fn named(&self) -> String {
         format!("the area “{}”", self.name)
+    }
+}
+
+impl Named for Made {
+    fn named(&self) -> String {
+        "a river".into()
     }
 }
 
@@ -357,6 +367,7 @@ pub(super) struct Seen {
     kind: DimensionKind,
     structures: Vec<Arc<Structure>>,
     areas: Vec<Arc<GraphArea>>,
+    rivers: Vec<Arc<Made>>,
     settlements: Arc<crate::settlements::Settlements>,
     forest: Arc<crate::forest::Forest>,
     levels: Vec<(LevelId, String, bool)>,
@@ -368,7 +379,7 @@ fn all_same<T>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
 
 impl Seen {
     pub(super) fn of(d: &Dimension) -> Seen {
-        Seen { kind: d.kind, structures: d.structures.clone(), areas: d.areas.clone(), settlements: d.settlements.clone(), forest: d.forest.clone(), levels: d.levels.iter().map(|l| (l.id, l.name.clone(), l.visible)).collect() }
+        Seen { kind: d.kind, structures: d.structures.clone(), areas: d.areas.clone(), rivers: d.rivers.clone(), settlements: d.settlements.clone(), forest: d.forest.clone(), levels: d.levels.iter().map(|l| (l.id, l.name.clone(), l.visible)).collect() }
     }
 
     /// Whether `d` holds the very same.
@@ -376,6 +387,7 @@ impl Seen {
         self.kind == d.kind
             && all_same(&self.structures, &d.structures)
             && all_same(&self.areas, &d.areas)
+            && all_same(&self.rivers, &d.rivers)
             && Arc::ptr_eq(&self.settlements, &d.settlements)
             && Arc::ptr_eq(&self.forest, &d.forest)
             && self.levels.len() == d.levels.len()
@@ -456,7 +468,7 @@ fn removed(list: List, value: &Value) -> Option<Value> {
 fn dimension_diff(was: &Dimension, now: &Dimension, new: bool, hints: &Hints, out: &mut Both) {
     // Every part of a dimension is named: one added later does not compile
     // until it is carried. The part of the map one selects is one's own.
-    let Dimension { kind, min_y: _, max_y: _, levels, voxels, selection: _, caves: _, structures, areas, settlements, forest, next_level_id: _, span: _ } = now;
+    let Dimension { kind, min_y: _, max_y: _, levels, voxels, selection: _, caves: _, structures, areas, rivers, settlements, forest, next_level_id: _, span: _ } = now;
     let dim = *kind;
     fn puts<T: PartialEq>(before: &[(u32, Arc<T>)], after: &[(u32, Arc<T>)], op: impl Fn(Put<T>) -> Op, out: &mut Both) {
         let (there, back) = list(before, after);
@@ -516,6 +528,13 @@ fn dimension_diff(was: &Dimension, now: &Dimension, new: bool, hints: &Hints, ou
     if !all_same(&was.areas, areas) && !seen.is_some_and(|s| all_same(&s.areas, areas)) {
         let ids = |l: &[Arc<GraphArea>]| l.iter().map(|a| (a.id, a.clone())).collect::<Vec<_>>();
         puts(&ids(&was.areas), &ids(areas), |put| Op::Area { dim, put }, out);
+    }
+    if !seen.is_some_and(|s| all_same(&s.rivers, rivers)) {
+        let known: HashSet<*const Made> = seen.iter().flat_map(|s| &s.rivers).map(Arc::as_ptr).collect();
+        let before: HashMap<u32, &Arc<Made>> = was.rivers.iter().map(|r| (r.id, r)).collect();
+        let old: Vec<_> = was.rivers.iter().map(|r| (r.id, r.clone())).collect();
+        let is: Vec<_> = rivers.iter().map(|r| (r.id, before.get(&r.id).filter(|_| known.contains(&Arc::as_ptr(r))).map_or_else(|| clean::river(r), |b| (*b).clone()))).collect();
+        puts(&old, &is, |put| Op::River { dim, put }, out);
     }
     if !Arc::ptr_eq(&was.forest, forest) && !seen.is_some_and(|s| Arc::ptr_eq(&s.forest, forest)) {
         let mut tiles: Vec<TilePos> = was.forest.tiles().chain(forest.tiles()).collect();
@@ -646,6 +665,7 @@ pub(super) fn apply(world: &mut World, ring: &mut Ring, change: &Change, only: O
                 Ok(value) => dimension(world, *dim).ok_or(DropReason::Gone).and_then(|d| put_in(&mut d.areas, &Put { value, ..put.clone() }, |a| a.id)),
                 Err(why) => Err(why),
             },
+            Op::River { dim, put } => dimension(world, *dim).ok_or(DropReason::Gone).and_then(|d| put_in(&mut d.rivers, &Put { value: put.value.as_ref().map(|r| table.river(r)), ..put.clone() }, |r| r.id)),
             Op::Village { dim, put } => settlements(world, &mut settled, *dim).and_then(|s| put_value(&mut s.villages, put, |v| v.id)),
             Op::Building { dim, put } => settlements(world, &mut settled, *dim).and_then(|s| put_value(&mut s.buildings, put, |v| v.id)),
             Op::Wall { dim, put } => settlements(world, &mut settled, *dim).and_then(|s| put_value(&mut s.walls, put, |v| v.id)),
@@ -697,6 +717,7 @@ pub(super) fn name_of(op: &Op) -> String {
         Op::Building { put, .. } => put.named(),
         Op::Wall { put, .. } => put.named(),
         Op::Area { put, .. } => put.named(),
+        Op::River { put, .. } => put.value.as_ref().map_or_else(|| "a river".into(), |r| r.named()),
         Op::Forest { .. } => "the trees of a forest".into(),
     }
 }
@@ -717,6 +738,7 @@ fn spot_of(op: &Op, table: &Table, change: &Change, ring: &Ring) -> Option<Spot>
         Op::Structure { dim, .. } => Spot::Structures(*dim),
         Op::Village { dim, .. } | Op::Building { dim, .. } | Op::Wall { dim, .. } => Spot::Settlements(*dim),
         Op::Area { dim, .. } => Spot::Areas(*dim),
+        Op::River { dim, .. } => Spot::Rivers(*dim),
         Op::Forest { dim, pos, .. } => Spot::Forest(*dim, *pos),
     })
 }
@@ -938,7 +960,7 @@ pub(super) fn copy(from: &World, to: &mut World, spot: Spot) {
 
 fn copy_in_dimension(from: &World, to: &mut World, spot: Spot) {
     let kind = match spot {
-        Spot::Levels(k) | Spot::Structures(k) | Spot::Settlements(k) | Spot::Areas(k) => k,
+        Spot::Levels(k) | Spot::Structures(k) | Spot::Settlements(k) | Spot::Areas(k) | Spot::Rivers(k) => k,
         Spot::Tile(k, ..) => k,
         Spot::Voxels(k, _) => k,
         Spot::Forest(k, _) => k,
@@ -998,6 +1020,10 @@ fn copy_in_dimension(from: &World, to: &mut World, spot: Spot) {
             dst.settlements = Arc::new(s);
         }
         Spot::Areas(_) => dst.areas = src.areas.clone(),
+        Spot::Rivers(_) => {
+            let mine: HashMap<u32, Arc<Made>> = std::mem::take(&mut dst.rivers).into_iter().map(|r| (r.id, r)).collect();
+            dst.rivers = src.rivers.iter().map(|r| mine.get(&r.id).filter(|m| Arc::ptr_eq(m, r) || clean::river(m) == *r).unwrap_or(r).clone()).collect();
+        }
         Spot::Forest(_, pos) => Arc::make_mut(&mut dst.forest).set_tile(pos, src.forest.in_tile(pos).to_vec()),
         _ => {}
     }
@@ -1019,6 +1045,7 @@ pub(super) fn differing(last: &World, now: &World) -> HashSet<Spot> {
             Op::Structure { dim, .. } => Spot::Structures(*dim),
             Op::Village { dim, .. } | Op::Building { dim, .. } | Op::Wall { dim, .. } => Spot::Settlements(*dim),
             Op::Area { dim, .. } => Spot::Areas(*dim),
+            Op::River { dim, .. } => Spot::Rivers(*dim),
             Op::Forest { dim, pos, .. } => Spot::Forest(*dim, *pos),
         });
     }
@@ -1079,6 +1106,7 @@ pub(super) fn stands(world: &World, meta: &Value, table: &Table, op: &Op) -> Sta
             let then = put.value.as_ref().and_then(|a| area_read(a, table).ok());
             say(now.map(|a| &**a) == then.as_deref())
         }
+        Op::River { dim, put } => say(dim_of(*dim).and_then(|d| d.rivers.iter().find(|r| r.id == put.id)).map(clean::river) == put.value.as_ref().map(|r| table.river(r))),
         Op::Forest { dim, pos, trees } => say(dim_of(*dim).is_some_and(|d| d.forest.in_tile(*pos) == trees.iter().filter_map(|t| table.tree(*t)).collect::<Vec<_>>())),
     }
 }

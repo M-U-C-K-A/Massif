@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "massif-team"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "getrandom 0.3.4",
  "massif-core",

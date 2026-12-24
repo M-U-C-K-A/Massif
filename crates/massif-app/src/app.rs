@@ -16278,6 +16278,35 @@ mod tests {
         std::fs::write(dir.join("history.json"), r#"{"seq": 9, "back": 1}"#).unwrap();
         until(&mut h, "the game's Undo is sent back", &|_| dir.join("sent-9-2/send.json").exists());
         assert_eq!(top_at(h.state()), was);
+        // Worked on with others (see `team_ui`): what a guest does goes to
+        // the game too, and its Undo takes back one's own change alone.
+        until(&mut h, "that is taken", &|app| app.linked_game().is_some_and(|l| !l.sending));
+        let invite = h.state_mut().host_here(&ctx);
+        let mut g = massif_team::Guest::join(invite, "Bo", std::sync::Arc::new(|| {}));
+        until(&mut h, "the guest has the map", &|_| g.stage() == massif_team::Stage::Ready);
+        let (mut session, mut theirs) = g.take().unwrap();
+        let at = massif_core::coords::local_index(100, 100);
+        theirs.dims[0].ground_mut().tile_mut(TilePos::containing(100, 100)).unwrap().top.set(at, 140.0);
+        let started = std::time::Instant::now();
+        while !dir.join("sent-9-3/send.json").exists() {
+            assert!(started.elapsed().as_secs() < 180, "the guest's change is sent");
+            g.turn(&mut theirs, &mut session, true, std::time::Duration::from_millis(16));
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let guests = |app: &MassifApp| app.doc.world.dims[0].ground().view(TilePos::containing(100, 100)).unwrap().top.get(at);
+        assert_eq!(guests(h.state()), 140.0);
+        {
+            let app = h.state_mut();
+            app.doc.history.begin("Raise", 0);
+            massif_core::ops::raise(&mut app.doc.history.edit(&mut app.doc.world, 0), &massif_core::brush::Brush { radius: 14.0, ..Default::default() }, 14.0, 14.0, 12.0, massif_core::ops::Surface::Top);
+            app.doc.commit();
+        }
+        until(&mut h, "one's own change is sent", &|_| dir.join("sent-9-4/send.json").exists());
+        assert_ne!(top_at(h.state()), was);
+        std::fs::write(dir.join("history.json"), r#"{"seq": 9, "back": 2}"#).unwrap();
+        until(&mut h, "the game's Undo is sent back", &|_| dir.join("sent-9-5/send.json").exists());
+        assert_eq!((top_at(h.state()), guests(h.state())), (was, 140.0), "one's own is back, the guest's stays");
         if let Some(out) = &shots {
             h.state_mut().dialog = Some(Dialog::Preferences(PrefsSection::MinecraftSync));
             for _ in 0..20 {

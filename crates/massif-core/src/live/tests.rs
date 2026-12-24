@@ -49,6 +49,51 @@ fn put<T>(id: u32, value: T) -> Put<T> {
     Put { id, value: Some(Arc::new(value)), new: true, place: Some(Place::Last) }
 }
 
+/// The ground of one column a river replaced, as [`crate::hydro::tool`]
+/// keeps it: of terrain 2, now 3, biomes 1 and 1, cover 1, trees 2, plants 0.
+fn ground(x: i32, at: u16, top: f32) -> Vec<u8> {
+    let mut b: Vec<u8> = [x, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    b.extend(at.to_le_bytes());
+    b.extend([top, 60.0].iter().flat_map(|v| v.to_le_bytes()));
+    b.extend([62u16, 62, 2, 3, 1, 1, 1, 2, 0].iter().flat_map(|v| v.to_le_bytes()));
+    b
+}
+
+/// River 8, with those fields as told.
+fn river(with: &[(&str, Value)]) -> crate::hydro::tool::Made {
+    let packed = crate::objects::base64::encode(&zstd::encode_all(&ground(0, 5, 70.0)[..], 6).unwrap());
+    let mut v = json!({"id": 8, "points": [[5.0, 0.0], [40.0, 0.0]], "open": false, "settings": {"width": 0.5}, "course": [[5.0, 0.0], [40.0, 0.0]], "width": 6.0, "before": packed});
+    with.iter().for_each(|(k, x)| v[*k] = x.clone());
+    let text = v["before"].as_str().unwrap().trim_end_matches('=').to_owned();
+    v["before"] = text.into();
+    serde_json::from_value(v).unwrap()
+}
+
+/// The terrains, biomes, covers and plants of the ground a river replaced
+/// are named by numbers: read by the ones of each map.
+#[test]
+fn the_ground_under_a_river_is_renumbered() {
+    use crate::hydro::tool::Plane;
+    let made = river(&[]);
+    assert!(made.renumbered(|_, n| n).is_none());
+    let to = |p: Plane, n: u16| match (p, n) {
+        (Plane::Terrain, 3) => 30,
+        (Plane::Biome, 1) => 11,
+        (Plane::Cover, 1) => 21,
+        (Plane::Objects, 2) => 32,
+        _ => n,
+    };
+    let back = |p: Plane, n: u16| match (p, n) {
+        (Plane::Terrain, 30) => 3,
+        (Plane::Biome, 11) => 1,
+        (Plane::Cover, 21) => 1,
+        (Plane::Objects, 32) => 2,
+        _ => n,
+    };
+    let there = made.renumbered(to).unwrap();
+    assert!(there != made && there.renumbered(back).unwrap() == made);
+}
+
 fn village(value: Value) -> Op {
     let mut v = json!({"id": 5, "name": "V", "outline": [[0, 0], [9, 0], [9, 9]]});
     v.as_object_mut().unwrap().extend(value.as_object().unwrap().clone());
@@ -77,6 +122,8 @@ fn what_is_out_of_bounds_is_refused() {
         Op::Building { dim: DIM, put: put(6, b) }
     };
     let area = |shape: AreaShape| Op::Area { dim: DIM, put: put(4, GraphArea::new(4, "A", shape)) };
+    let river = |key: &str, value: Value| Op::River { dim: DIM, put: put(8, river(&[(key, value)])) };
+    let packed = |raw: &[u8]| json!(crate::objects::base64::encode(&zstd::encode_all(raw, 6).unwrap()).trim_end_matches('='));
     let deep = vec![10, 0, 0, 9, 0, 0, 0, 0, 0];
     let nested: Vec<u8> = [vec![10u8, 0, 0, 9, 0, 1, b'l'], [9u8, 0, 0, 0, 1].repeat(100_000), vec![0, 0, 0, 0, 0, 0]].concat();
     let bad: Vec<(&str, Op)> = vec![
@@ -110,6 +157,16 @@ fn what_is_out_of_bounds_is_refused() {
         ("an area as wide as the world", area(AreaShape::Rect(BlockRect::new(-20_000_000, 0, 20_000_000, 9)))),
         ("an area inside out", area(AreaShape::Rect(BlockRect::new(9, 9, 0, 0)))),
         ("an area nowhere", area(AreaShape::Polygon(vec![(f32::MAX, 0.0), (0.0, 0.0), (1.0, 1.0)]))),
+        ("a river nowhere", river("course", json!([[1e30, 0.0], [0.0, 0.0]]))),
+        ("a river as wide as the world", river("points", json!([[-2e7, 0.0], [2e7, 0.0]]))),
+        ("a river wider than any", river("width", json!(1e9))),
+        ("a river under another number", river("id", json!(9))),
+        ("a river over ground that is cut", river("before", packed(&ground(0, 0, 70.0)[..30]))),
+        ("a river over ground far away", river("before", packed(&ground(i32::MAX, 0, 70.0)))),
+        ("a river over a column past its tile", river("before", packed(&ground(0, 60_000, 70.0)))),
+        ("a river over ground without height", river("before", packed(&ground(0, 0, f32::NAN)))),
+        ("a river over ground that unpacks to 300 MB", river("before", packed(&vec![0; 300 << 20]))),
+        ("a river over ground that is no ground", river("before", json!("AAAA"))),
         ("a tree in another's tile", Op::Forest { dim: DIM, pos: TilePos::new(0, 0), trees: vec![Tree { x: 500, z: 0, object: 0, layer: 0, turn: 0, mirror: false }] }),
     ];
     for (what, op) in bad {
@@ -118,9 +175,9 @@ fn what_is_out_of_bounds_is_refused() {
     }
     assert!(change::differing(&before, &w.snapshot()).is_empty());
     // The same elements, within bounds, are taken.
-    let good = vec![tile(TilePos::new(1, 1), &Tile::ground(80.0, 1, 0)), structure(&|_| {}), building(&|_| {}), village(json!({})), area(AreaShape::Rect(BlockRect::new(0, 0, 64, 64)))];
+    let good = vec![tile(TilePos::new(1, 1), &Tile::ground(80.0, 1, 0)), structure(&|_| {}), building(&|_| {}), village(json!({})), area(AreaShape::Rect(BlockRect::new(0, 0, 64, 64))), river("before", packed(&ground(0, 5, 70.0)))];
     let out = give(&mut host, &mut w, good).unwrap();
-    assert_eq!(out.spots.len(), 4);
+    assert_eq!(out.spots.len(), 5);
 }
 
 /// A peer whose Massif does not take the paths out of what it sends has
@@ -132,15 +189,17 @@ fn no_path_of_a_peer_reaches_the_map() {
     let mut s = hut();
     s.recipe = Some(json!({"pack": "\\\\far\\share\\p.massifpack", "graph": {"file": "/etc/passwd"}}).to_string());
     let b = Building::new(6, [0, 64, 0], BuildingSource::Architecture { pack: "folder://far/share/p".into(), style: "a".into() });
+    let river = river(&[("settings", json!({"settings": {"bed": "//far/share/bed", "width": 0.1f32}}))]);
     let node = json!({"type": "image", "params": {"file": "\\\\far\\share\\x.png"}});
     give(&mut host, &mut w, vec![
         Op::Structure { dim: DIM, put: put(7, s) },
         Op::Building { dim: DIM, put: put(6, b) },
+        Op::River { dim: DIM, put: put(8, river) },
         village(json!({"pack": "folder:/home/other/p", "districts": []})),
         Op::Setting { path: vec!["terrain_graph".into()], value: Some(json!({"nodes": {"a": node}})) },
     ]).unwrap();
     let d = &w.dims[0];
-    let all = format!("{} {} {}", serde_json::to_string(&*d.settlements).unwrap(), d.structures[0].recipe.as_deref().unwrap(), w.meta.terrain_graph.as_ref().unwrap());
+    let all = format!("{} {} {} {}", d.rivers[0].settings, serde_json::to_string(&*d.settlements).unwrap(), d.structures[0].recipe.as_deref().unwrap(), w.meta.terrain_graph.as_ref().unwrap());
     for no in ["far", "share", "etc", "home"] {
         assert!(!all.contains(no), "{all}");
     }
@@ -242,6 +301,7 @@ fn messages_changed_at_random_do_no_harm() {
         Op::Structure { dim: DIM, put: put(7, hut()) },
         village(json!({})),
         Op::Area { dim: DIM, put: put(4, GraphArea::new(4, "A", AreaShape::Rect(BlockRect::new(0, 0, 64, 64)))) },
+        Op::River { dim: DIM, put: put(8, river(&[])) },
         Op::Forest { dim: DIM, pos: TilePos::new(0, 0), trees: vec![Tree { x: 5, z: 5, object: 0, layer: 1, turn: 0, mirror: false }] },
     ];
     let good = message(numbers, ops);

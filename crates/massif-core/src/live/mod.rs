@@ -22,7 +22,7 @@
 //! Everything a step of the undo history can hold ([`crate::history`]) is
 //! carried: the ground of every level, by cells of 4 × 4 columns; the
 //! levels themselves, sculpted ground, caves, structures and paths, graph
-//! areas, villages, buildings and walls, forests, the settings and graphs
+//! areas, rivers, villages, buildings and walls, forests, the settings and graphs
 //! of the map, and its lists of terrains, covers, layers and the rest. What
 //! is each person's own is said in [`settings`]: how they look at the map,
 //! where files are on their disk, their selection and their save points.
@@ -203,6 +203,7 @@ fn stripped(world: &mut World) -> World {
         d.selection = None;
         d.span = Span::default();
         d.structures.iter_mut().for_each(|s| *s = clean::structure(s));
+        d.rivers.iter_mut().for_each(|r| *r = clean::river(r));
         let mut s = (*d.settlements).clone();
         s.span = Span::default();
         s.villages.iter_mut().for_each(|v| *v = clean::village(v));
@@ -239,7 +240,7 @@ impl Session {
         use rayon::prelude::*;
         let first = map.dims.iter().flat_map(|d| {
             let s = &d.settlements;
-            d.levels.iter().map(|l| l.id.0).chain(d.structures.iter().map(|s| s.id)).chain(d.areas.iter().map(|a| a.id)).chain(s.villages.iter().flat_map(|v| std::iter::once(v.id).chain(v.districts.iter().map(|d| d.id)))).chain(s.buildings.iter().map(|b| b.id)).chain(s.walls.iter().map(|w| w.id)).collect::<Vec<_>>()
+            d.levels.iter().map(|l| l.id.0).chain(d.structures.iter().map(|s| s.id)).chain(d.areas.iter().map(|a| a.id)).chain(d.rivers.iter().map(|r| r.id)).chain(s.villages.iter().flat_map(|v| std::iter::once(v.id).chain(v.districts.iter().map(|d| d.id)))).chain(s.buildings.iter().map(|b| b.id)).chain(s.walls.iter().map(|w| w.id)).collect::<Vec<_>>()
         }).max().unwrap_or(0);
         let first = (first / Span::SIZE).saturating_add(1).saturating_mul(Span::SIZE);
         let shared = stripped(map);

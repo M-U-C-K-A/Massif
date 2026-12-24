@@ -1,7 +1,7 @@
 //! Changes as bytes, and what of them is taken from another computer.
 //!
 //! A message is `MLIV`, the version of this format, a manifest (JSON,
-//! compressed) and the blobs it names (tiles, sculpted chunks, areas,
+//! compressed) and the blobs it names (tiles, sculpted chunks, areas, rivers,
 //! trees). Everything read is bounded before room is made for it, and
 //! checked ([`check`]) before it goes near a map: a message that does not
 //! pass is refused whole, so that no two copies take a part of it each.
@@ -14,6 +14,7 @@ use crate::areas::{AreaShape, GraphArea};
 use crate::codec;
 use crate::coords::{TilePos, TILE_SIZE};
 use crate::forest::Tree;
+use crate::hydro::tool::Made;
 use crate::level::{Blob, LevelId};
 use crate::settlements::{Building, Shape, Village, Wall};
 use crate::structures::Structure;
@@ -45,6 +46,8 @@ const MOST_TILES: usize = 512 << 20;
 /// The most bytes of an object's blocks, and of an area's mask.
 const MOST_OBJECT: usize = 64 << 20;
 const MOST_MASK: usize = 256 << 20;
+/// The most bytes of a river once read, the ground it replaced packed still.
+const MOST_RIVER: usize = 128 << 20;
 
 /// The farthest from the middle a block can be, in blocks (the game's own
 /// border), and the highest.
@@ -96,6 +99,7 @@ enum WOp {
     Building { dim: DimensionKind, put: WPut<Box<Building>> },
     Wall { dim: DimensionKind, put: WPut<Box<Wall>> },
     Area { dim: DimensionKind, put: WPut<u32> },
+    River { dim: DimensionKind, put: WPut<u32> },
     Forest { dim: DimensionKind, at: (i32, i32), trees: u32 },
 }
 
@@ -186,6 +190,7 @@ impl Iterator for Parts {
                 Op::Building { dim, put: p } => WOp::Building { dim: *dim, put: put(p) },
                 Op::Wall { dim, put: p } => WOp::Wall { dim: *dim, put: put(p) },
                 Op::Area { dim, put: p } => WOp::Area { dim: *dim, put: WPut { id: p.id, value: p.value.as_ref().map(|a| blob(crate::areas::encode(std::slice::from_ref(a)).into())), new: p.new, place: p.place } },
+                Op::River { dim, put: p } => WOp::River { dim: *dim, put: WPut { id: p.id, value: p.value.as_ref().map(|r| blob(codec::zstd_compress(&serde_json::to_vec(&**r).unwrap_or_default()).into())), new: p.new, place: p.place } },
                 Op::Forest { dim, pos, trees } => WOp::Forest { dim: *dim, at: (pos.x, pos.z), trees: blob(trees_to_bytes(trees).into()) },
             };
             size += weight(&op);
@@ -286,6 +291,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Change, Refused> {
             WOp::Building { dim, put } => Op::Building { dim, put: clean_as(unput(put), |b| Arc::new(clean::building(b))) },
             WOp::Wall { dim, put } => Op::Wall { dim, put: unput(put) },
             WOp::Area { dim, put } => Op::Area { dim, put: Put { id: put.id, value: put.value.map(|i| area(blob(i)?)).transpose()?, new: put.new, place: put.place } },
+            WOp::River { dim, put } => Op::River { dim, put: Put { id: put.id, value: put.value.map(|i| river(blob(i)?)).transpose()?, new: put.new, place: put.place } },
             WOp::Forest { dim, at, trees } => {
                 let raw = unpack(blob(trees)?, 15 << 14)?;
                 let (records, rest) = raw.as_chunks::<15>();
@@ -322,6 +328,11 @@ fn area(raw: &[u8]) -> Result<Arc<GraphArea>, Refused> {
     }
     let mut areas = crate::areas::decode(raw).map_err(|_| Refused::Damaged)?;
     if areas.len() != 1 { Err(Refused::Damaged) } else { areas.pop().ok_or(Refused::Damaged) }
+}
+
+fn river(raw: &[u8]) -> Result<Arc<Made>, Refused> {
+    let river: Made = serde_json::from_slice(&unpack(raw, MOST_RIVER)?).map_err(|_| Refused::Damaged)?;
+    Ok(super::clean::river(&Arc::new(river)))
 }
 
 type Checked = Result<(), DropReason>;
@@ -509,6 +520,17 @@ fn graph_area(a: &GraphArea) -> Checked {
     a.base.values().flatten().try_for_each(tile)
 }
 
+fn made(r: &Made) -> Checked {
+    for line in [&r.points, &r.course] {
+        that(line.iter().all(|p| p.0.is_finite() && p.1.is_finite()))?;
+        columns(line.iter().map(|p| [p.0 as i32, p.1 as i32]))?;
+    }
+    that((0.0..=4096.0).contains(&r.width))?;
+    // Another message would have to hold it whole.
+    at_most(r.weight(), MOST_BYTES * 3 / 4)?;
+    that(r.sound(tile_near, |h| h.is_finite() && h.abs() <= HIGH as f32))
+}
+
 /// Whether an entry of a list reads as one and can be used without harm.
 fn entry(list: List, value: &Value) -> Checked {
     if list == List::Objects {
@@ -563,6 +585,7 @@ pub(super) fn check(op: &Op) -> Checked {
             })
         }),
         Op::Area { put, .. } => own(put.id, put.value.as_deref().map(|s| s.id)).and_then(|_| put.value.as_deref().map_or(Ok(()), graph_area)),
+        Op::River { put, .. } => own(put.id, put.value.as_deref().map(|s| s.id)).and_then(|_| put.value.as_deref().map_or(Ok(()), made)),
         Op::Forest { pos, trees, .. } => {
             at_most(trees.len(), 1 << 14)?;
             that(tile_near(*pos) && trees.iter().all(|t| TilePos::containing(t.x, t.z) == *pos))

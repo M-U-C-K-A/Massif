@@ -422,6 +422,12 @@ impl Dimension {
         self.span.next(self.areas.iter().map(|a| a.id), || crate::areas::next_id(&self.areas))
     }
 
+    /// The number the next river made takes.
+    pub fn next_river_id(&self) -> u32 {
+        let used = || self.rivers.iter().map(|r| r.id);
+        self.span.next(used(), || used().max().unwrap_or(0) + 1)
+    }
+
     /// Remove a slab level. The ground cannot be removed.
     pub fn remove_level(&mut self, index: usize) -> Option<Level> {
         if index == 0 || index >= self.levels.len() {
