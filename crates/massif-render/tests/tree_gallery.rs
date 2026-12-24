@@ -131,7 +131,7 @@ fn trees(set: Option<&massif_core::blockset::BlockSet>) -> Vec<(String, TreePara
                 p.leaves = l.to_owned();
             }
             if let Some(set) = set {
-                p.block_set = Some(Box::new(set.clone()));
+                p.block_set = Some(std::sync::Arc::new(set.clone()));
                 p.survival = false;
             }
             (key.replace(['@', '+'], "-"), p)
@@ -287,7 +287,7 @@ fn every_species_in_both_sets() {
             p.seed = seed;
             if let Some(set) = &set {
                 (p.wood, p.leaves) = (wood.to_owned(), leaves.to_owned());
-                p.block_set = Some(Box::new(set.clone()));
+                p.block_set = Some(std::sync::Arc::new(set.clone()));
                 p.survival = false;
             }
             p

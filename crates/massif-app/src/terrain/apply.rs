@@ -560,7 +560,7 @@ impl Applying {
                 }
                 self.timings.villages = t.elapsed().as_secs_f64();
                 let t = Instant::now();
-                let trees = self.write_forest(doc);
+                let trees = self.write_forest(doc, crate::grow_trees::conquest_loaded(blocks.catalogue.as_deref()));
                 self.timings.forest = t.elapsed().as_secs_f64();
                 let t = Instant::now();
                 doc.commit();
@@ -758,8 +758,14 @@ impl Applying {
     /// Output grown with the tree generator (its variants become objects
     /// of an object layer of its own, made again each time), then stood at
     /// their trunks, replacing the trees the graph stood before over the
-    /// part of the map written. Gives how many.
-    fn write_forest(&mut self, doc: &mut Document) -> usize {
+    /// part of the map written; with `conquest`, in the mod's blocks. Gives
+    /// how many.
+    fn write_forest(&mut self, doc: &mut Document, conquest: bool) -> usize {
+        if conquest && self.trees.is_some() {
+            let mut reg = doc.world.registry.clone();
+            crate::populate_ui::conquest_species(&mut reg);
+            doc.history.set_settings(&mut doc.world, None, Some(reg));
+        }
         let points = self.trees.take().map(|p| on_its_ground(&self.compiled, p, &doc.world, doc.dim));
         let made = points.as_ref().map(|p| forest_trees(&self.compiled, p, &doc.world.registry, doc.world.meta.seed as u64));
         let mut forest = (*doc.dimension().forest).clone();
@@ -917,7 +923,7 @@ pub fn forest_trees(c: &Compiled, points: &Points, reg: &massif_core::registry::
         let found = reg.object_layers.iter().position(|l| l.name == label && !l.removed);
         // Its objects: those it had, given the new trees, then more.
         let mut had: Vec<u32> = found.map(|k| reg.object_layers[k].objects.iter().map(|o| o.0).collect()).unwrap_or_default();
-        had.retain(|&o| reg.objects.get(o as usize).is_some_and(|d| d.origin.is_some() || d.source == massif_core::treegen::SOURCE));
+        had.retain(|&o| reg.objects.get(o as usize).is_some_and(|d| d.origin.is_some() || massif_core::treegen::is_grown(&d.source)));
         let mut objects = Vec::with_capacity(defs.len());
         for (k, def) in defs.into_iter().enumerate() {
             match had.get(k) {
@@ -1180,6 +1186,12 @@ impl TerrainPanel {
     /// What Apply has to do this frame, from the app: started when asked,
     /// written as it comes, said once done. Whether the map changed.
     pub fn tick_apply(&mut self, ctx: &egui::Context, doc: &mut Document, blocks: &crate::blocks::BlockLibrary, lib: Option<&massif_structures::Library>) -> Option<Result<Done, String>> {
+        let conquest = crate::grow_trees::conquest_loaded(blocks.catalogue.as_deref());
+        if self.conquest != conquest {
+            // (Its graph's trees are others, their crowns too.)
+            self.conquest = conquest;
+            self.env_key = None;
+        }
         if self.apply_asked && self.applying.is_none() {
             self.apply_asked = false;
             let graph = self.document();

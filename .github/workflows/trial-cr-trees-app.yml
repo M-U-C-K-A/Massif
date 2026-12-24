@@ -1,0 +1,92 @@
+# Temporary: the trees of the species in the app, checked and built for the Mac
+# (this branch only). Reads the caches the checks leave.
+name: Trial trees in the app
+on:
+  push:
+    branches: ["ci/trial-cr-trees-app"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-cr-trees-app
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  one:
+    name: ${{ matrix.part }}
+    if: github.repository == 'M-U-C-K-A/Massif'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: lint, cache: lint }
+          - { part: core, cache: build }
+          - { part: app, cache: build }
+          - { part: mac, cache: build-mac }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Libraries
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          [ "$PART" = lint ] || [ "$PART" = mac ] || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev libvulkan1 mesa-vulkan-drivers; }
+          [ "$PART" != mac ] || pip install --break-system-packages ziglang==0.13.0
+          # Now and then an install stops halfway: once more from nothing.
+          rustup show active-toolchain || { rustup toolchain uninstall "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"; rustup toolchain install; }
+          echo "DAY=$(date +%F)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: check-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-${{ env.DAY }}
+          restore-keys: check-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-
+      - name: Check
+        env:
+          PART: ${{ matrix.part }}
+          MASSIF_NEEDS_GPU: 1
+        run: |
+          tools/fresh.sh target
+          case "$PART" in
+            lint) tools/checks.sh lint ;;
+            core)
+              # The trees of before habits, as main lays them: the branch's must be the same.
+              git worktree add -q ../main HEAD^
+              cp crates/massif-core/tests/treegen_fingerprints.rs ../main/crates/massif-core/tests/
+              (cd ../main && MASSIF_BLESS=1 CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo test --locked -p massif-core --test treegen_fingerprints && git diff --exit-code --stat -- crates/massif-core/tests/data)
+              cp ../main/crates/massif-core/tests/data/treegen_fingerprints_conquest.txt crates/massif-core/tests/data/
+              cargo test --locked --no-fail-fast -p massif-core -p massif-terrain
+              cargo test --locked -p massif-anvil --test export -- tree object
+              cargo test --locked -p massif-script ;;
+            app)
+              cargo test --locked --no-fail-fast -p massif-render -- a_block_shows places_share models:: materials::
+              cargo test --locked -p massif-app -- grow_trees mod_look populate species i18n tree_view view3d_models ;;
+            mac)
+              export CROSS_DIR="$HOME/cross"
+              tools/macos/cross.sh test -p massif-app -p massif-render --no-run --message-format=json-render-diagnostics > tests.json
+              python3 tools/tests.py pack "$RUNNER_TEMP/tests" < tests.json
+              { tools/macos/cross.sh build -p massif-core --example bc_look && cp target/aarch64-apple-darwin/debug/examples/bc_look "$RUNNER_TEMP/tests/"; } || echo "no bc_look"
+              { tools/macos/cross.sh build -p massif-render --example voxels && cp target/aarch64-apple-darwin/debug/examples/voxels "$RUNNER_TEMP/tests/"; } || echo "no voxels"
+              cd "$RUNNER_TEMP/tests" && echo "$GITHUB_SHA" > commit && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && ls -l ;;
+          esac
+      - if: matrix.part == 'mac'
+        uses: actions/upload-artifact@v4
+        with:
+          name: apptests
+          path: ${{ runner.temp }}/tests
+          retention-days: 1
+          if-no-files-found: error
+      - if: matrix.part == 'core' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fingerprints
+          path: crates/massif-core/tests/data/treegen_fingerprints_conquest.txt
+          retention-days: 1
+          if-no-files-found: ignore

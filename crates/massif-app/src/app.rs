@@ -5498,9 +5498,14 @@ impl MassifApp {
                 self.layout.toggle_maximize(id);
             }
         }
-        // The whole map in view (Home).
+        // The whole map in view (Home): the 3D View's under the pointer,
+        // else the map's.
         if pressed(Action::MapFit) {
-            self.fit_map();
+            let over = ctx.input(|i| i.pointer.hover_pos()).and_then(|p| self.area_at(ctx, p));
+            match over.filter(|&id| self.layout.current().root.editor_of(id) == Some(EditorKind::View3d)) {
+                Some(id) => self.slot3d(id).show_all(),
+                None => self.fit_map(),
+            }
         }
         if pressed(Action::ShowWater) {
             self.show_water(!self.water_shown());
@@ -7457,7 +7462,7 @@ impl MassifApp {
             _ => None,
         };
         if std::mem::take(&mut self.tools.grow_trees) {
-            self.dialog = Some(Dialog::GrowTrees(Box::new(crate::grow_trees::GrowForm::new())));
+            self.dialog = Some(Dialog::GrowTrees(Box::new(crate::grow_trees::GrowForm::new(crate::grow_trees::conquest_loaded(self.blocks.catalogue.as_deref())))));
         }
         if let Some(biomes) = self.tools.run_auto.take() {
             let snapshot = self.doc.world.snapshot();
@@ -7955,7 +7960,7 @@ impl MassifApp {
                 let layer = n.checked_sub(1).and_then(|k| self.doc.world.registry.object_layers.get(k as usize)).filter(|l| !l.removed).map(|l| l.name.clone());
                 let catalogue = self.blocks.catalogue.clone();
                 let response = modal(ctx, "grow trees").show(ctx, |ui| {
-                    choice = form.ui(ui, layer.as_deref(), catalogue.as_deref());
+                    choice = form.ui(ui, layer.as_deref(), catalogue.as_ref());
                 });
                 if response.should_close() {
                     keep = false;
@@ -8355,7 +8360,8 @@ impl MassifApp {
                     Choice::Close => keep = false,
                     Choice::Run => {
                         let copy = self.doc.world.snapshot();
-                        form.start(copy, self.doc.dim, self.doc.path.clone());
+                        let trees = crate::grow_trees::conquest_loaded(self.blocks.catalogue.as_deref()).then(|| crate::grow_trees::conquest_set().clone());
+                        form.start(copy, self.doc.dim, self.doc.path.clone(), trees);
                     }
                     Choice::Apply(world, label) => self.doc.apply_script(*world, &label),
                 }
@@ -9953,7 +9959,7 @@ impl eframe::App for MassifApp {
         self.updates.poll();
         self.update_tick(ui.ctx());
         // The map's species, for every picker of trees.
-        crate::species_ui::publish(ui.ctx(), &self.doc.world.registry.species);
+        crate::species_ui::publish(ui.ctx(), &self.doc.world.registry.species, (self.doc.generation, self.doc.revision), crate::grow_trees::conquest_loaded(self.blocks.catalogue.as_deref()));
         // A panic in the frame is stopped here, the map kept (see
         // `after_panic`); the next frame goes on.
         let drawn = crate::startup::catch(|| {
@@ -14536,10 +14542,15 @@ mod tests {
             h.run_steps(2);
         };
         let (yaw, _, target, _) = h.state().render_side.view_now().unwrap();
+        let far = |h: &egui_kittest::Harness<'static, MassifApp>, p: [f64; 3]| {
+            let eye = h.state().render_side.view_now().unwrap().3;
+            (0..3).map(|k| (eye[k] - p[k]).powi(2)).sum::<f64>().sqrt()
+        };
+        let before = far(&h, target);
         drag(&mut h, PointerButton::Primary, vec2(120.0, 0.0));
-        let (yaw2, _, target2, _) = h.state().render_side.view_now().unwrap();
+        let (yaw2, _, _, _) = h.state().render_side.view_now().unwrap();
         assert!((yaw2 - yaw).abs() > 0.3, "a left drag turned the view ({yaw} to {yaw2})");
-        assert!((0..3).all(|k| (target2[k] - target[k]).abs() < 1e-6), "about the point looked at");
+        assert!(far(&h, target) > before * 0.4 && far(&h, target) < before * 2.5, "about the land, not away from it");
         h.run_steps(30);
         let (yaw, _, target, _) = h.state().render_side.view_now().unwrap();
         drag(&mut h, PointerButton::Secondary, vec2(80.0, 40.0));
@@ -14558,7 +14569,7 @@ mod tests {
         h.run_steps(12);
         let eye2 = h.state().render_side.view_now().unwrap().3;
         assert!(eye2[1] < eye[1] - 2.0, "the wheel came closer: {} to {}", eye[1], eye2[1]);
-        // Flying: as far in a time high up as low down.
+        // Flying: farther in a time high up than low down.
         let fly = |h: &mut egui_kittest::Harness<'static, MassifApp>, eye: [f64; 3]| {
             h.state_mut().render_side.set_view(eye, [eye[0] + 100.0, eye[1] - 10.0, eye[2] + 100.0]);
             h.run_steps(2);
@@ -14571,7 +14582,7 @@ mod tests {
             (after[0] - before[0]).hypot(after[2] - before[2])
         };
         let (high, low) = (fly(&mut h, [300.0, 900.0, 300.0]), fly(&mut h, [300.0, 120.0, 300.0]));
-        assert!(high > 1.0 && (high / low - 1.0).abs() < 0.2, "one speed high and low: {high} and {low}");
+        assert!(low > 1.0 && high > low * 2.0, "faster high over the land: {high} and {low}");
         // The wheel while flying: faster, kept with the project.
         let speed = h.state().doc.world.meta.fly.get("render").map_or(20.0, |f| f.speed);
         h.key_down(Key::W);

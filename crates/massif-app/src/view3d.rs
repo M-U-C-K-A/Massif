@@ -64,10 +64,6 @@ const NEAR_HEIGHT: f64 = 1500.0;
 /// edit changed (the others are built away from the frames).
 const NEAR_BUDGET: Duration = Duration::from_millis(8);
 
-/// The closest the orbiting camera comes to the point it turns about, in
-/// blocks: wheeled toward the land, a few blocks over it, whatever the
-/// size of the map.
-const MIN_DISTANCE: f32 = 3.0;
 /// Vertical field of view of the camera.
 const FOV_Y: f32 = 50.0 * std::f32::consts::PI / 180.0;
 /// Walking, Minecraft's (wider: the land is all around).
@@ -546,8 +542,10 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         let base = bases.get(p.object as usize).copied().unwrap_or(0);
         let [bw, bh, bl] = def.size.map(|v| v as i32);
         // A grown tree's roots and root ground, under its foot, go into the
-        // ground only, as in the export: none where a slope falls away.
-        let foot = if def.source == massif_core::treegen::SOURCE { def.anchor[1] as i32 } else { 0 };
+        // ground only, as in the export: none where a slope falls away. The
+        // posts of one that stands on them show there alone.
+        let foot = if massif_core::treegen::is_grown(&def.source) { def.anchor[1] as i32 } else { 0 };
+        let posts = def.source == massif_core::treegen::STANDING;
         // Its fallen leaves and petals, which the view would draw as whole
         // blocks, are left to the game.
         let kinds = kinds.entry(p.object).or_insert_with(|| {
@@ -570,7 +568,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                 let column = &mut blocks[j as usize * w + i as usize];
                 for by in 0..bh {
                     let k = def.at(bx as usize, by as usize, bz as usize);
-                    if k != 0 && (by >= foot || top.is_some_and(|t| y + by < t)) && !fallen.get(k as usize).copied().unwrap_or(false) {
+                    if k != 0 && (by >= foot || top.is_some_and(|t| (y + by < t) != posts)) && !fallen.get(k as usize).copied().unwrap_or(false) {
                         let kind = kinds.get(k as usize).copied().unwrap_or(OBJECT as u32);
                         column.push((y + by, def.color(k), material(base + k as u32), kind));
                     }
@@ -6451,10 +6449,12 @@ pub struct View3d {
     pub fly_speed: f32,
     pub through_blocks: bool,
     fly_read: Option<u64>,
-    /// The camera where its eyes were last out of solid blocks.
-    free_camera: Option<Camera>,
-    /// The map's generation the eyes were last kept out of its blocks for.
-    kept_for: u64,
+    /// How the camera is being moved, and the trunks near it (see
+    /// [`crate::nav`]); the map (generation, dimension, revision) and
+    /// Spectator the eyes were last looked at for.
+    nav: crate::nav::Nav,
+    trunks: crate::nav_land::Trunks,
+    nav_for: Option<(u64, usize, u64, bool)>,
     /// The near plane drawn closer for blocks near the eyes, for this camera
     /// and generation of the map.
     near_plane: Option<(Camera, u64, Option<f32>)>,
@@ -6535,16 +6535,8 @@ pub struct View3d {
     /// shown.
     pub shaders: bool,
     shaders_read: bool,
-    /// The turn (yaw, pitch, radians a second) and the move (blocks a
-    /// second) a drag let go while moving leaves the view, dying away; and
-    /// when the drag last moved.
-    spin: [f32; 2],
-    drift: [f64; 2],
-    dragged_at: f64,
-    /// The speed of flying with the keys, eased toward what they ask.
-    fly: [f64; 3],
-    /// Where the view glides to look (a double-click, the map view's place).
-    look_goal: Option<[f64; 3]>,
+    /// Where the view is to go (the map view's place, the whole map).
+    look_goal: Option<Camera>,
     /// Until when the camera counts as moving, and the camera last drawn.
     moving_until: f64,
     last_camera: Option<[f64; 6]>,
@@ -6611,8 +6603,6 @@ const MOVING_SCALE_DENSE: f32 = 0.6;
 const MOVING_SCALE: f32 = 0.8;
 /// How long the camera counts as moving after it last moved, in seconds.
 const STILL_AFTER: f64 = 0.15;
-/// How quickly a drag's leftover turn and move die away (seconds for e).
-const COAST: f32 = 0.09;
 
 /// Walking in the view, as in Minecraft.
 struct Walk {
@@ -6684,15 +6674,15 @@ fn vignette(painter: &egui::Painter, rect: Rect) {
     painter.add(mesh);
 }
 
-/// The ray through screen point `p` of a view `rect` seen by `camera`:
-/// origin and direction in block coordinates.
-fn camera_ray(camera: &Camera, rect: Rect, p: egui::Pos2) -> ([f64; 3], [f64; 3]) {
+/// The ray through screen point `p` of a view `rect` seen by `camera`, its
+/// vertical field of view `fov`: origin and direction in block coordinates.
+fn camera_ray(camera: &Camera, fov: f32, rect: Rect, p: egui::Pos2) -> ([f64; 3], [f64; 3]) {
     let eye = camera.eye();
     let t = camera.target;
     let f = Vec3::new((t[0] - eye[0]) as f32, (t[1] - eye[1]) as f32, (t[2] - eye[2]) as f32).normalize();
     let s = f.cross(Vec3::Y).normalize();
     let u = s.cross(f);
-    let half = (camera.fov() * 0.5).tan();
+    let half = (fov * 0.5).tan();
     let aspect = rect.width() / rect.height().max(1.0);
     let nx = (p.x - rect.center().x) / (rect.width() * 0.5);
     let ny = -(p.y - rect.center().y) / (rect.height() * 0.5);
@@ -6774,17 +6764,14 @@ impl Default for View3d {
             fly_speed: FLY_SPEED,
             through_blocks: false,
             fly_read: None,
-            free_camera: None,
-            kept_for: u64::MAX,
+            nav: Default::default(),
+            trunks: Default::default(),
+            nav_for: None,
             near_plane: None,
             studio_read: false,
             density: false,
             shaders: false,
             shaders_read: false,
-            spin: [0.0; 2],
-            drift: [0.0; 2],
-            dragged_at: 0.0,
-            fly: [0.0; 3],
             look_goal: None,
             moving_until: 0.0,
             changed_at: 0.0,
@@ -6940,6 +6927,11 @@ impl View3d {
         });
         self.mode = mode;
         clicked
+    }
+
+    /// The whole map in view, from the next frame on.
+    pub fn show_all(&mut self) {
+        self.frame_map = true;
     }
 
     /// No pages of every block around the eyes: their faces gone, the grid
@@ -7428,7 +7420,6 @@ impl View3d {
         let (sp, cp) = self.camera.pitch.sin_cos();
         let ahead = [-(cp * sy) as f64, -sp as f64, -(cp * cy) as f64];
         let to = massif_core::voxel::raycast_out(doc.dimension(), eye, ahead, 256.0).map_or(32.0, |h| h.distance).clamp(8.0, 256.0);
-        self.camera.pitch = self.camera.pitch.clamp(-1.2, 1.55);
         self.camera.distance = to as f32;
         self.camera.target = [eye[0] + ahead[0] * to, eye[1] + ahead[1] * to, eye[2] + ahead[2] * to];
     }
@@ -7483,7 +7474,7 @@ impl View3d {
             && ctrl
             && let Some(p) = pressed_at(PointerButton::Primary).or_else(|| pressed_at(PointerButton::Secondary))
         {
-            let (o, d) = camera_ray(&camera, rect, p);
+            let (o, d) = camera_ray(&camera, camera.fov(), rect, p);
             walk.pivot = Some(match cast(doc.dimension(), o, d, 4096.0) {
                 Some(hit) => hit.point,
                 None => [o[0] + d[0] * 32.0, o[1] + d[1] * 32.0, o[2] + d[2] * 32.0],
@@ -7556,7 +7547,7 @@ impl View3d {
             // Pick block: the terrain under the cursor becomes the one
             // painted.
             if let Some(p) = response.interact_pointer_pos() {
-                let (o, d) = camera_ray(&camera, rect, p);
+                let (o, d) = camera_ray(&camera, camera.fov(), rect, p);
                 if let Some(hit) = cast(doc.dimension(), o, d, 4096.0)
                     && let Some(probe) = crate::tools::probe(doc, hit.block.0, hit.block.2)
                 {
@@ -8200,7 +8191,12 @@ impl View3d {
     /// The ray through screen point `p` of the view `rect`: origin and
     /// direction in block coordinates.
     fn ray(&self, rect: Rect, p: egui::Pos2) -> ([f64; 3], [f64; 3]) {
-        camera_ray(&self.camera, rect, p)
+        camera_ray(&self.camera, self.lens(), rect, p)
+    }
+
+    /// The vertical field of view drawn: the Render's lens in its viewport.
+    fn lens(&self) -> f32 {
+        self.drive.map_or(self.camera.fov(), |d| d.fov)
     }
 
     /// Why the game's textures, on in Settings ▸ Graphics, are not drawn
@@ -8243,7 +8239,7 @@ impl View3d {
         let y = ground_at(doc, x, z).unwrap_or(self.camera.target[1]);
         match &mut self.walk {
             Some(walk) => walk.player = crate::player::Player::new([x, y, z]),
-            None if glide => self.look_goal = Some([x, y, z]),
+            None if glide => self.look_goal = Some(Camera { target: [x, y, z], ..self.camera }),
             None => {
                 self.look_goal = None;
                 self.camera.target = [x, y, z];
@@ -8328,10 +8324,10 @@ impl View3d {
                 }
                 tools.sculpt.player = false;
             }
-            self.camera = Camera {
+            self.look_goal = Some(Camera {
                 yaw: self.camera.yaw,
                 ..framing(doc)
-            };
+            });
         }
         if std::mem::take(&mut self.goto_map)
             && let Some(c) = map_center
@@ -8340,7 +8336,7 @@ impl View3d {
             match &mut self.walk {
                 // The player goes there.
                 Some(walk) => walk.player = crate::player::Player::new([c[0], y, c[1]]),
-                None => self.look_goal = Some([c[0], y, c[1]]),
+                None => self.look_goal = Some(Camera { target: [c[0], y, c[1]], ..self.camera }),
             }
         }
         let style = Style {
@@ -8374,6 +8370,8 @@ impl View3d {
                 self.start_walking(doc, rect);
             } else {
                 self.stop_walking(ui.ctx(), doc);
+                // (From the ghost's place in the ground, gently out.)
+                self.nav.rest_at(self.camera);
             }
         }
         self.walk_ui(ui, &response, doc, tools, rect);
@@ -8406,16 +8404,16 @@ impl View3d {
             )
         } else {
             (
-                response.dragged_by(PointerButton::Primary),
-                response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle),
+                response.dragged_by(PointerButton::Primary) && !shift,
+                response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && shift),
             )
         };
         // The Path tool takes hold of its path; the rest is the camera's.
         let paths = drive.is_none() && crate::path_3d::active(tools, walking);
         let taken = if paths || by_hand {
-            let (reach, water, camera) = ((self.camera.distance as f64 + extent as f64) * 1.5, self.water, self.camera);
+            let (reach, water, camera, lens) = ((self.camera.distance as f64 + extent as f64) * 1.5, self.water, self.camera, self.lens());
             let land = |doc: &Document, p: egui::Pos2| {
-                let (o, d) = camera_ray(&camera, rect, p);
+                let (o, d) = camera_ray(&camera, lens, rect, p);
                 zoom_point(doc.dimension(), o, d, reach, water)
             };
             let take = if by_hand { crate::structure_hand::pointer_3d } else { crate::path_3d::pointer };
@@ -8424,94 +8422,44 @@ impl View3d {
             Default::default()
         };
         let (orbit, pan) = (orbit && !taken.drag, pan && !taken.drag);
-        let (now, dt) = ui.input(|i| (i.time, i.stable_dt.clamp(1.0 / 240.0, 0.1)));
-        // Reduce motion (Settings ▸ Accessibility): no coasting, no easing,
-        // looking somewhere goes straight there.
-        let still = crate::theme::reduce_motion(ui.ctx());
-        if orbit && !walking {
-            let d = response.drag_delta();
-            let turn = [-d.x * 0.008, d.y * 0.006];
-            self.camera.yaw += turn[0];
-            self.camera.pitch = (self.camera.pitch + turn[1]).clamp(-1.2, 1.55);
-            if d != egui::Vec2::ZERO {
-                self.spin = [self.spin[0] * 0.5 + turn[0] / dt * 0.5, self.spin[1] * 0.5 + turn[1] / dt * 0.5];
-                self.dragged_at = now;
-            }
-            self.drift = [0.0; 2];
-            self.look_goal = None;
-        }
-        if pan && !walking {
-            let d = response.drag_delta();
-            // Farther off, wider; and by the speed of flight, as the keys.
-            let k = self.camera.distance as f64 * 0.0018 * self.hand();
-            let (s, c) = (self.camera.yaw.sin() as f64, self.camera.yaw.cos() as f64);
-            let step = [-(d.x as f64 * c + d.y as f64 * s) * k, -(-d.x as f64 * s + d.y as f64 * c) * k];
-            self.camera.target[0] += step[0];
-            self.camera.target[2] += step[1];
-            if d != egui::Vec2::ZERO {
-                let dt = dt as f64;
-                self.drift = [self.drift[0] * 0.5 + step[0] / dt * 0.5, self.drift[1] * 0.5 + step[1] / dt * 0.5];
-                self.dragged_at = now;
-            }
-            self.spin = [0.0; 2];
-            self.look_goal = None;
-        }
-        // Let go while moving, the view turns or moves on a little, dying
-        // away; a press stops it.
-        if !(orbit || pan) {
-            let pressed = ui.input(|i| i.pointer.any_pressed());
-            if walking || pressed || still || (response.drag_stopped() && now - self.dragged_at > 0.06) {
-                self.spin = [0.0; 2];
-                self.drift = [0.0; 2];
-            }
-            if self.spin != [0.0; 2] || self.drift != [0.0; 2] {
-                self.camera.yaw += self.spin[0] * dt;
-                self.camera.pitch = (self.camera.pitch + self.spin[1] * dt).clamp(-1.2, 1.55);
-                self.camera.target[0] += self.drift[0] * dt as f64;
-                self.camera.target[2] += self.drift[1] * dt as f64;
-                let k = (-dt / COAST).exp();
-                self.spin = self.spin.map(|v| v * k);
-                self.drift = self.drift.map(|v| v * k as f64);
-                let slow = self.spin[0].abs() + self.spin[1].abs() < 0.02 && self.drift[0].abs() + self.drift[1].abs() < 0.02 * self.camera.distance as f64;
-                if slow {
-                    self.spin = [0.0; 2];
-                    self.drift = [0.0; 2];
-                }
-                ui.ctx().request_repaint();
-            }
-        }
-        // Gliding to look somewhere.
-        if let Some(goal) = self.look_goal {
-            // As fast as the speed of flight says.
-            let t = if still { 1.0 } else { 1.0 - (-dt as f64 * (12.0 * self.hand()).clamp(0.6, 120.0)).exp() };
-            for (v, g) in self.camera.target.iter_mut().zip(goal) {
-                *v += (g - *v) * t;
-            }
-            let left = (0..3).map(|k| (goal[k] - self.camera.target[k]).abs()).fold(0.0, f64::max);
-            if left < 0.05 + self.camera.distance as f64 * 0.0005 {
-                self.camera.target = goal;
-                self.look_goal = None;
-            } else {
-                ui.ctx().request_repaint();
-            }
-        }
-        // The wheel: toward the land under the cursor or away from it;
-        // with Alt, closer or farther around what the view turns about;
-        // with Shift, forward or back over the land; with ⌘ (Ctrl), the size
-        // of the sculpting brush.
-        // The keys of flight held: the wheel sets its speed.
-        let fly_held = ui.input(|i| {
+        let now = ui.input(|i| i.time);
+        // Moved as in every 3D view (see [`crate::nav`]). The keys of flight
+        // fly while the pointer is over the view, and the wheel then sets
+        // their speed; else it comes toward what is under the pointer, with
+        // Alt toward the middle of the view, with Shift forward or back over
+        // the land, with ⌘ (Ctrl) it sizes the sculpting brush.
+        let over = input && !walking && response.hovered() && !ui.ctx().egui_wants_keyboard_input();
+        let (keys, faster) = ui.input(|i| {
             use crate::keymap::{Action, held};
-            [Action::FlyForward, Action::FlyBack, Action::FlyLeft, Action::FlyRight, Action::FlyUp, Action::FlyDown].into_iter().any(|a| held(i, a))
+            let k = |a: Action| held(i, a) as i32 as f64;
+            ([k(Action::FlyForward) - k(Action::FlyBack), k(Action::FlyRight) - k(Action::FlyLeft), k(Action::FlyUp) - k(Action::FlyDown)], held(i, Action::FlyFaster))
         });
-        if response.hovered() && input && fly_held && !walking && !ui.ctx().egui_wants_keyboard_input() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y + i.smooth_scroll_delta.x);
+        let map = map_rect(doc).unwrap_or((0.0, 0.0, 512.0, 512.0));
+        let mut hand = crate::nav::Hand {
+            rect,
+            fov: self.lens(),
+            dt: ui.input(|i| i.stable_dt.clamp(1.0 / 1000.0, 0.1)) as f64,
+            // (Settings ▸ Accessibility.)
+            still: crate::theme::reduce_motion(ui.ctx()),
+            ghost: self.through_blocks,
+            pointer: response.interact_pointer_pos().or(response.hover_pos()),
+            pressed: ui.input(|i| i.pointer.any_pressed()),
+            turn: orbit.then(|| response.drag_delta()),
+            slide: pan.then(|| response.drag_delta()),
+            zoom: 0.0,
+            to_middle: alt,
+            forward: 0.0,
+            keys: if over && !command { keys } else { [0.0; 3] },
+            speed: 0.0,
+            map: [map.0, map.1, map.2, map.3],
+        };
+        // Sideways, a trackpad's fingers do nothing (Shift turns a wheel so).
+        let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y + if shift { i.smooth_scroll_delta.x } else { 0.0 }));
+        if over && hand.keys != [0.0; 3] {
             if scroll != 0.0 {
                 self.fly_speed = (self.fly_speed * (scroll * 0.004).exp()).clamp(FLY_SLOWEST, FLY_FASTEST);
             }
         } else if response.hovered() && input && !taken.wheel {
-            let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y + i.smooth_scroll_delta.x));
-            let far = (extent * 3.0).max(30000.0);
             if sculpting && command && zoom != 1.0 {
                 // The brush of every tool, as in Brush Settings, as wide as
                 // it sculpts in 3D (Raise / Lower, wider, raises open land
@@ -8521,37 +8469,52 @@ impl View3d {
                 *r = (r.min(most) * zoom).clamp(1.0, most);
             } else if walking {
                 // Walking, the wheel only sizes the brush.
-            } else if shift && scroll != 0.0 {
-                let step = self.camera.distance as f64 * 0.002 * scroll as f64 * self.hand();
-                let (s, c) = (self.camera.yaw.sin() as f64, self.camera.yaw.cos() as f64);
-                self.camera.target[0] -= s * step;
-                self.camera.target[2] -= c * step;
+            } else if zoom != 1.0 {
+                hand.zoom = (zoom.max(0.01) as f64).ln();
+            } else if shift {
+                hand.forward = scroll as f64 * 0.002;
             } else {
-                // A share of the way a turn of the wheel goes, by the speed
-                // of flight too.
-                let hand = self.hand() as f32;
-                let factor = if zoom != 1.0 { (1.0 / zoom).powf(hand) } else { (-scroll * 0.003 * hand).exp() }.clamp(0.05, 3.0);
-                // Toward the land under the cursor, which stays under it,
-                // the view turning about it from then on: on a large map the
-                // point the view first turns about is high over the land,
-                // and closing in on it alone stopped the eyes far over the
-                // ground. With Alt, around that point as it is. Each turn of
-                // the wheel goes a share of the way: slower near the land.
-                if factor != 1.0
-                    && !alt
-                    && let Some(p) = response.hover_pos()
-                {
-                    let (o, d) = self.ray(rect, p);
-                    if let Some(point) = zoom_point(doc.dimension(), o, d, (self.camera.distance as f64 + extent as f64) * 1.5, self.water) {
-                        let k = 1.0 - factor as f64;
-                        for (t, p) in self.camera.target.iter_mut().zip(point) {
-                            *t += (p - *t) * k;
-                        }
-                    }
-                }
-                if factor != 1.0 {
-                    self.camera.distance = (self.camera.distance * factor).clamp(MIN_DISTANCE, far);
-                }
+                hand.zoom = scroll as f64 * 0.004;
+            }
+        }
+        // Shift three times faster, Alt three times slower.
+        hand.speed = self.fly_speed as f64 * if faster { 3.0 } else if alt { 1.0 / 3.0 } else { 1.0 };
+        // Double-click: what is under the pointer comes to the middle; the
+        // full stop, in close on it.
+        let look = if !input || walking {
+            None
+        } else if response.double_clicked() {
+            response.interact_pointer_pos().map(|p| (p, false))
+        } else if over && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Period)) {
+            response.hover_pos().map(|p| (p, true))
+        } else {
+            None
+        };
+        // (The World side's Home comes through the app's shortcuts.)
+        if over && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Home)) {
+            self.look_goal = Some(Camera { yaw: self.camera.yaw, ..framing(doc) });
+        }
+        // The eyes are looked at again when the map changed: blocks laid
+        // where they are.
+        let nav_for = Some((doc.generation, doc.dim, doc.revision, self.through_blocks));
+        if walking {
+            self.look_goal = None;
+        } else if self.nav_for != nav_for || self.look_goal.is_some() || look.is_some() || !self.nav.at_rest(&self.camera, &hand) {
+            self.nav_for = nav_for;
+            let objects = self.objects_on() && !self.through_blocks;
+            if objects {
+                self.trunks.follow(doc, self.camera.eye(), ui.ctx());
+            }
+            let mut land = crate::nav_land::MapLand::new(doc.dimension(), objects.then_some(&self.trunks), self.water, self.through_blocks);
+            if let Some(goal) = self.look_goal.take() {
+                self.camera = self.nav.go_to(self.camera, goal, &hand, &mut land);
+            }
+            if let Some((p, close)) = look {
+                self.nav.look_at(self.camera, &hand, &mut land, p, close);
+            }
+            self.camera = self.nav.step(self.camera, &hand, &mut land);
+            if self.nav.moving() {
+                ui.ctx().request_repaint();
             }
         }
 
@@ -8697,67 +8660,6 @@ impl View3d {
             ui.ctx().request_repaint();
         }
 
-        // Fly with the keyboard while the pointer is over the view: W A S D
-        // (or the arrows) move, Q and E go down and up, Shift goes faster.
-        if !walking && input && response.hovered() && !ui.ctx().egui_wants_keyboard_input() {
-            let (dt, keys, faster, slower) = ui.input(|i| {
-                use crate::keymap::{Action, held};
-                let k = |a: Action| held(i, a) as i32 as f64;
-                let mods = i.modifiers.command || i.modifiers.ctrl;
-                let keys = if mods {
-                    [0.0; 3]
-                } else {
-                    [k(Action::FlyForward) - k(Action::FlyBack), k(Action::FlyRight) - k(Action::FlyLeft), k(Action::FlyUp) - k(Action::FlyDown)]
-                };
-                (i.stable_dt.min(0.1) as f64, keys, held(i, Action::FlyFaster), i.modifiers.alt)
-            });
-            // As fast as the speed set (the slider in the corner, or the
-            // wheel while flying), whatever is near: Shift three times
-            // faster, Alt three times slower. The speed eases toward what
-            // the keys ask: starting and stopping take a tenth of a second.
-            let speed = self.fly_speed as f64 * if faster { 3.0 } else if slower { 1.0 / 3.0 } else { 1.0 };
-            let (s, c) = (self.camera.yaw.sin() as f64, self.camera.yaw.cos() as f64);
-            let want = [(-s * keys[0] + c * keys[1]) * speed, keys[2] * speed * 0.6, (-c * keys[0] - s * keys[1]) * speed];
-            let t = if still { 1.0 } else { 1.0 - (-dt * 14.0).exp() };
-            for (v, w) in self.fly.iter_mut().zip(want) {
-                *v += (w - *v) * t;
-            }
-            if keys == [0.0; 3] && self.fly.iter().all(|v| v.abs() < 0.02 * speed) {
-                self.fly = [0.0; 3];
-            }
-            if self.fly != [0.0; 3] {
-                for (v, f) in self.camera.target.iter_mut().zip(self.fly) {
-                    *v += f * dt;
-                }
-                self.look_goal = None;
-                ui.ctx().request_repaint();
-            }
-        } else {
-            self.fly = [0.0; 3];
-        }
-        // Double-click: look at the point under the cursor.
-        if !walking
-            && input
-            && response.double_clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            let (o, d) = self.ray(rect, p);
-            if let Some(hit) = massif_core::voxel::raycast(doc.dimension(), o, d, 100_000.0) {
-                self.look_goal = Some(hit.point);
-            }
-        }
-
-        // The eyes keep out of solid blocks, as a player's do, sliding along
-        // what they meet (Spectator, by the speed of flight: through them).
-        // Checked again when the camera moved or the map changed under it
-        // (blocks laid where the eyes are, another view's camera taken):
-        // eyes in blocks are pushed out to the nearest free spot.
-        if !walking && !self.through_blocks && (self.free_camera != Some(self.camera) || self.kept_for != doc.generation) {
-            self.camera = keep_out(&mut crate::player::MapBlocks::for_eyes(doc.dimension()), self.free_camera, self.camera);
-        }
-        self.free_camera = Some(self.camera);
-        self.kept_for = doc.generation;
-
         // ---- tiles -----------------------------------------------------------
         drop(section);
         let section = profiling::tracing::span!(profiling::tracing::Level::INFO, "3D view: tiles and near").entered();
@@ -8880,7 +8782,7 @@ impl View3d {
         let near = match self.near_plane {
             Some((c, g, near)) if c == self.camera && g == doc.generation => near,
             _ => {
-                let near = (!walking && self.camera.distance >= 2.0 && near_blocks(doc.dimension(), self.camera.eye(), (self.camera.distance * 0.02).clamp(0.4, 16.0) as f64)).then_some(0.05);
+                let near = (!walking && self.camera.distance >= 2.0 && near_blocks(doc.dimension(), self.objects_on().then_some(&self.trunks), self.camera.eye(), (self.camera.distance * 0.02).clamp(0.4, 16.0) as f64)).then_some(0.05);
                 self.near_plane = Some((self.camera, doc.generation, near));
                 near
             }
@@ -9257,29 +9159,14 @@ impl View3d {
 }
 
 impl View3d {
-    /// How much faster than at the usual speed of flight the mouse moves
-    /// the camera: a drag over the land, the wheel, a glide to a point
-    /// double-clicked go as the speed set in the corner says, as the keys.
-    fn hand(&self) -> f64 {
-        (self.fly_speed / FLY_SPEED) as f64
-    }
-
-    /// Glide to look at `point`, as a double click on it does.
-    #[cfg(test)]
-    pub fn glide_to(&mut self, point: [f64; 3]) {
-        self.look_goal = Some(point);
-    }
-
     /// Put the camera somewhere from outside (a path played, the minimap):
     /// there, or out of the blocks it would be in, at the nearest free spot
     /// (Spectator off), without the way there being swept.
     pub fn place(&mut self, camera: Camera) {
         self.camera = camera;
-        self.free_camera = None;
         // No glide, turn or drift of before carries it off from there.
         self.look_goal = None;
-        self.spin = [0.0; 2];
-        self.drift = [0.0; 2];
+        self.nav.stop();
     }
 
     /// The bottom right corner of `rect`: how the camera moves now (flying
@@ -9293,269 +9180,30 @@ impl View3d {
         ui.painter().rect(at, crate::theme::PILL, pal.panel, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(at.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         inner.spacing_mut().item_spacing.x = 6.0;
-        let flying = self.fly.iter().any(|v| v.abs() > 0.05);
+        let flying = self.nav.flying();
         let (icon, mode, how) = if flying {
             (crate::theme::Icon::Move, tr!("Fly"), tr!("Flying with the keys: W A S D, E up, Q down"))
         } else {
-            (crate::theme::Icon::Rotate3d, tr!("Orbit"), tr!("Turning round the point looked at: drag to turn, right-drag to move, the wheel to come closer"))
+            (crate::theme::Icon::Rotate3d, tr!("Orbit"), tr!("Turning round the point under the pointer: drag to turn, right-drag to move, the wheel to come closer"))
         };
         inner.add(egui::Label::new(egui::RichText::new(crate::theme::with_icon(icon, mode)).size(11.5).color(pal.weak)).selectable(false)).on_hover_text(how);
         let recentre = inner.add(egui::Button::new(crate::theme::glyph(crate::theme::Icon::Focus).to_string()).frame_when_inactive(false)).on_hover_text(tr!("Recentre: the whole map in view"));
         recentre.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("Recentre: the whole map in view")));
         if recentre.clicked() {
-            self.place(framing(doc));
+            self.look_goal = Some(framing(doc));
         }
         let ghost = crate::widgets::toggle_button(&mut inner, crate::theme::glyph(crate::theme::Icon::Ghost).to_string(), self.through_blocks).on_hover_text(tr!("Spectator: fly through solid blocks"));
         if ghost.clicked() {
             self.through_blocks = !self.through_blocks;
         }
-        inner.add(crate::widgets::Field::new(&mut self.fly_speed, FLY_SLOWEST..=FLY_FASTEST).logarithmic(true).suffix(tr!(" b/s")).max_decimals(0)).on_hover_text(tr!("Speed of flight with the keys (the wheel while flying; Shift faster, Alt slower)"));
+        inner.add(crate::widgets::Field::new(&mut self.fly_speed, FLY_SLOWEST..=FLY_FASTEST).logarithmic(true).suffix(tr!(" b/s")).max_decimals(0)).on_hover_text(tr!("Speed of flight with the keys, faster high over the land (the wheel while flying; Shift faster, Alt slower)"));
         at
     }
 }
 
-/// `want`, the camera as the hand moved it, its eyes kept out of solid
-/// blocks. The way from `from` (where they were out) is gone a fifth of a
-/// block at a time, so that no speed carries them through a wall or the
-/// ground: at each step its turn, its moves along each axis and its
-/// distance are taken one by one, each as far as the eyes stay out, and a
-/// move stopped is dropped from what is left, so that they slide along a
-/// wall rather than stop; a turn they cannot take round the point looked
-/// at is taken round the eyes. Eyes in blocks at `from`, or `from` not
-/// known (the camera put somewhere), or a jump no hand makes in a frame,
-/// are pushed out to the nearest free spot instead.
-fn keep_out(blocks: &mut impl crate::player::Blocks, from: Option<Camera>, want: Camera) -> Camera {
-    // Under the bottom of the world counts as in blocks: nothing is there.
-    let bottom = blocks.bottom() as f64;
-    let mut inside = |c: &Camera| {
-        let eye = c.eye();
-        eye[1] - EYE_RADIUS < bottom || crate::player::eyes_in_blocks(blocks, eye, EYE_RADIUS)
-    };
-    let dist = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-    let start = match from {
-        Some(f) if dist(f.eye(), want.eye()) > TELEPORT => None,
-        Some(f) if !inside(&f) => Some(f),
-        Some(mut f) => {
-            f.target[1] += (bottom + EYE_RADIUS - f.eye()[1]).max(0.0);
-            Some(push_out(&mut inside, f))
-        }
-        None => None,
-    };
-    let Some(mut c) = start else {
-        if !inside(&want) {
-            return want;
-        }
-        // From under the world's bottom, the search starts on it.
-        let mut w = want;
-        w.target[1] += (bottom + EYE_RADIUS - w.eye()[1]).max(0.0);
-        return push_out(&mut inside, w);
-    };
-    let mut goal = want;
-    let left = |c: &Camera, goal: &Camera| dist(c.eye(), goal.eye()).max(dist(c.target, goal.target)).max((goal.distance - c.distance).abs() as f64);
-    for _ in 0..20_000 {
-        let rest = left(&c, &goal);
-        if rest < 1e-6 {
-            return goal;
-        }
-        let w = blend(c, goal, (0.2 / rest).min(1.0));
-        let (next, turned_round_eyes) = slide(&mut inside, c, w);
-        // What did not go as far as asked is stopped: dropped from the goal.
-        if let Some(shift) = turned_round_eyes {
-            for (g, d) in goal.target.iter_mut().zip(shift) {
-                *g += d;
-            }
-        }
-        if next.yaw != w.yaw || next.pitch != w.pitch {
-            goal.yaw = next.yaw;
-            goal.pitch = next.pitch;
-        }
-        for i in 0..3 {
-            if (next.target[i] - w.target[i]).abs() > 1e-9 && turned_round_eyes.is_none() {
-                goal.target[i] = next.target[i];
-            }
-        }
-        if next.distance != w.distance {
-            goal.distance = next.distance;
-        }
-        if next == c && left(&next, &goal) >= rest {
-            break;
-        }
-        c = next;
-    }
-    c
-}
-
-/// A move of the eyes in one frame longer than flying at the fastest
-/// speed, Shift held, up or down and sideways at once, can make (a tenth
-/// of a second at most): the camera put somewhere, not moved there.
-const TELEPORT: f64 = 250.0;
-
-/// One short step of [`keep_out`] from `c` (out of blocks) toward `w`, and
-/// the shift of the point looked at when the turn was taken round the eyes.
-fn slide(inside: &mut impl FnMut(&Camera) -> bool, mut c: Camera, w: Camera) -> (Camera, Option<[f64; 3]>) {
-    if !inside(&w) {
-        return (w, None);
-    }
-    // The turn: round the point looked at, or else round the eyes.
-    let mut round_eyes = None;
-    let mut n = Camera { yaw: w.yaw, pitch: w.pitch, ..c };
-    if inside(&n) {
-        let eye = c.eye();
-        let back = Camera { target: [0.0; 3], ..n }.eye();
-        let target = std::array::from_fn(|i| eye[i] - back[i]);
-        round_eyes = Some(std::array::from_fn(|i| target[i] - c.target[i]));
-        n.target = target;
-    }
-    if !inside(&n) {
-        c = n;
-    } else {
-        round_eyes = None;
-    }
-    // Each move, or as much of it as keeps the eyes out: they come up to
-    // what stops them.
-    let mut toward = |c: Camera, n: Camera| -> Camera {
-        if !inside(&n) {
-            return n;
-        }
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        for _ in 0..10 {
-            let mid = 0.5 * (lo + hi);
-            if inside(&blend(c, n, mid)) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        blend(c, n, lo)
-    };
-    let shift = round_eyes.unwrap_or([0.0; 3]);
-    for (i, d) in shift.into_iter().enumerate() {
-        let mut n = c;
-        n.target[i] = w.target[i] + d;
-        c = toward(c, n);
-    }
-    c = toward(c, Camera { distance: w.distance, ..c });
-    (c, round_eyes)
-}
-
-/// The camera `t` of the way from `a` to `b`, each of its numbers.
-fn blend(a: Camera, b: Camera, t: f64) -> Camera {
-    let tf = t as f32;
-    Camera {
-        target: std::array::from_fn(|i| a.target[i] + (b.target[i] - a.target[i]) * t),
-        yaw: a.yaw + (b.yaw - a.yaw) * tf,
-        pitch: a.pitch + (b.pitch - a.pitch) * tf,
-        distance: a.distance + (b.distance - a.distance) * tf,
-    }
-}
-
-/// `c` moved to the nearest spot where its eyes are out of blocks: up
-/// first, then across, then down, a quarter of a block further each time.
-fn push_out(inside: &mut impl FnMut(&Camera) -> bool, c: Camera) -> Camera {
-    const WAYS: [[f64; 3]; 6] = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]];
-    for k in 1..=2400 {
-        let r = k as f64 * 0.25;
-        for way in WAYS {
-            let n = Camera { target: std::array::from_fn(|i| c.target[i] + way[i] * r), ..c };
-            if !inside(&n) {
-                return n;
-            }
-        }
-    }
-    c
-}
-
-#[cfg(test)]
-mod keep_out_tests {
-    use super::*;
-
-    /// Ground up to y 64, and a wall at x 10 to 12.
-    struct Ground;
-
-    impl crate::player::Blocks for Ground {
-        fn solid(&mut self, x: i32, y: i32, _z: i32) -> bool {
-            y < 64 || ((10..12).contains(&x) && y < 80)
-        }
-        fn fluid(&mut self, _: i32, _: i32, _: i32) -> bool {
-            false
-        }
-        fn bottom(&self) -> i32 {
-            -64
-        }
-    }
-
-    /// The eyes stop at the ground and at a wall, slide along them, and go
-    /// where they are asked in the air.
-    #[test]
-    fn the_eyes_keep_out_of_solid_blocks() {
-        let at = Camera { target: [0.0, 66.0, 0.0], yaw: 0.0, pitch: 0.0, distance: 0.5 };
-        let down = Camera { target: [3.0, 60.0, 0.0], ..at };
-        let kept = keep_out(&mut Ground, Some(at), down);
-        assert!(kept.eye()[1] >= 64.2 - 1e-9, "stayed over the ground: {:?}", kept.eye());
-        assert_eq!(kept.target[0], 3.0, "slid along it");
-        let into_wall = Camera { target: [10.5, 70.0, 5.0], ..at };
-        let kept = keep_out(&mut Ground, Some(at), into_wall);
-        assert!(kept.eye()[0] < 10.0, "stopped at the wall: {:?}", kept.eye());
-        assert_eq!(kept.target[2], 5.0, "slid along it");
-        let up = Camera { target: [2.0, 90.0, -4.0], ..at };
-        assert_eq!(keep_out(&mut Ground, Some(at), up), up, "free in the air");
-        let up_out = keep_out(&mut Ground, None, down);
-        assert!(!crate::player::eyes_in_blocks(&mut Ground, up_out.eye(), EYE_RADIUS) && up_out.eye()[1] < 64.5, "nowhere known out of blocks: pushed out to the surface: {:?}", up_out.eye());
-    }
-
-    /// However far a single frame carries them, the eyes stop at the
-    /// ground and at a wall two blocks thick, never beyond.
-    #[test]
-    fn a_fast_move_does_not_go_through() {
-        let at = Camera { target: [0.0, 70.0, 0.0], yaw: 0.0, pitch: 0.0, distance: 0.5 };
-        for depth in [10.0, 50.0, 200.0] {
-            let kept = keep_out(&mut Ground, Some(at), Camera { target: [1.0, 70.0 - depth, 0.0], ..at });
-            assert!(kept.eye()[1] >= 64.2 - 1e-9 && kept.eye()[1] < 64.25, "dived {depth}: stopped on the ground {:?}", kept.eye());
-        }
-        // Further than a frame's flight: put there, pushed up out of the
-        // ground, and never under the world's bottom.
-        for depth in [500.0, 5000.0] {
-            let kept = keep_out(&mut Ground, Some(at), Camera { target: [1.0, 70.0 - depth, 0.0], ..at });
-            assert!(kept.eye()[1] >= 64.2 - 1e-9 && kept.eye()[1] < 64.5, "put {depth} down: on the ground {:?}", kept.eye());
-        }
-        for far in [20.0, 200.0] {
-            let kept = keep_out(&mut Ground, Some(at), Camera { target: [far, 70.0, 3.0], ..at });
-            assert!(kept.eye()[0] < 10.0 && kept.eye()[0] > 9.75, "through the wall at {far}: {:?}", kept.eye());
-            assert!((kept.target[2] - 3.0).abs() < 1e-9, "slid along it");
-        }
-        // Zoomed in toward a point on the ground, from far off: stops over it.
-        let high = Camera { target: [0.0, 64.0, 0.0], yaw: 0.3, pitch: 0.6, distance: 400.0 };
-        let kept = keep_out(&mut Ground, Some(high), Camera { target: [0.0, 40.0, 0.0], distance: 0.0, ..high });
-        assert!(!crate::player::eyes_in_blocks(&mut Ground, kept.eye(), EYE_RADIUS) && kept.eye()[1] >= 64.2 - 1e-9, "zoomed in: {:?}", kept.eye());
-        // Turned round a point by the wall: the eyes never enter it.
-        let by = Camera { target: [9.0, 70.0, 0.0], yaw: -std::f32::consts::FRAC_PI_2, pitch: 0.0, distance: 6.0 };
-        assert!(by.eye()[0] < 10.0);
-        let mut c = by;
-        for k in 1..=40 {
-            c = keep_out(&mut Ground, Some(c), Camera { yaw: by.yaw + k as f32 * 0.25, ..c });
-            assert!(!crate::player::eyes_in_blocks(&mut Ground, c.eye(), EYE_RADIUS), "turned {k}: {:?}", c.eye());
-        }
-    }
-
-    /// Eyes found in blocks (a view's camera taken over, blocks laid where
-    /// they were) go to the nearest free spot, then move from there.
-    #[test]
-    fn eyes_in_blocks_are_pushed_out() {
-        let buried = Camera { target: [0.0, 50.0, 0.0], yaw: 0.0, pitch: 0.0, distance: 0.5 };
-        let kept = keep_out(&mut Ground, Some(buried), buried);
-        assert!(!crate::player::eyes_in_blocks(&mut Ground, kept.eye(), EYE_RADIUS) && kept.eye()[1] < 64.5, "pushed up to the surface: {:?}", kept.eye());
-        let in_wall = Camera { target: [10.4, 75.0, 0.0], ..buried };
-        let kept = keep_out(&mut Ground, Some(in_wall), in_wall);
-        assert!(kept.eye()[0] < 10.0 && (kept.eye()[1] - 75.0).abs() < 1e-9, "out of the wall sideways: {:?}", kept.eye());
-    }
-}
-
-/// How far the eyes keep from solid blocks.
-const EYE_RADIUS: f64 = 0.2;
-
 /// Whether a solid block is within `reach` of the eyes at `eye`.
-fn near_blocks(dim: &massif_core::Dimension, eye: [f64; 3], reach: f64) -> bool {
-    crate::player::eyes_in_blocks(&mut crate::player::MapBlocks::for_eyes(dim), eye, reach)
+fn near_blocks(dim: &massif_core::Dimension, trunks: Option<&crate::nav_land::Trunks>, eye: [f64; 3], reach: f64) -> bool {
+    crate::player::eyes_in_blocks(&mut crate::nav_land::MapLand::new(dim, trunks, false, false), eye, reach)
 }
 
 /// A whole map put on the graphics card once, to draw pictures of it from
@@ -12236,7 +11884,7 @@ mod gradient_shots {
                     TreePreset::Spruce => ("norway_spruce", "conquest:dark_spruce_needles"),
                     _ => ("oak", "oak"),
                 };
-                let p = TreeParams { engine: Engine::Growth, block_set: Some(Box::new(set.clone())), height: tall.max(6.0), seed: k as u64 + 1, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
+                let p = TreeParams { engine: Engine::Growth, block_set: Some(set.clone()), height: tall.max(6.0), seed: k as u64 + 1, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
                 let mut ours = massif_core::treegen::grow(&p, "ours");
                 // (Experiments: every leaf at distance 7; no sprays of twigs.)
                 if std::env::var_os("MASSIF_QF_D7").is_some() {

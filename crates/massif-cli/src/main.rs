@@ -1117,6 +1117,7 @@ fn cmd_script(args: Vec<String>) -> ExitCode {
         allow,
         world,
         world_path: world_file.clone(),
+        trees: None,
         out: Arc::new(|line| match line {
             Line::Out(s) => println!("{s}"),
             Line::Warn(s) => eprintln!("warning: {s}"),

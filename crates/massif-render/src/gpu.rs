@@ -50,6 +50,7 @@ pub(crate) struct Params {
     pub(crate) history: [u32; 4],
     pub(crate) level_off: [u32; LEVELS],
     pub(crate) level_w: [u32; LEVELS],
+    pub(crate) place: [i32; 4],
 }
 
 /// For every chunk, one above its highest block a ray can reach; then for
@@ -1638,6 +1639,7 @@ impl Renderer {
             history: [self.cap, self.fine_base, 0, (sun != light.sun_direction()) as u32],
             level_off,
             level_w,
+            place: [e.x0 * 16, e.min_y, e.z0 * 16, 0],
         };
         Some((params, state))
     }
