@@ -1388,7 +1388,7 @@ impl<'a> Tree<'a> {
                     continue;
                 }
                 let deep = SQUARE.iter().filter(|&&r| by(st.radius(z as f64 + 0.5), r).is_le()).count();
-                let beside = |a: i32, b: i32| (z - 1..=z + 1).any(|z| !self.free((x + a, y + b, z)));
+                let beside = |a: i32, b: i32| !self.free((x + a, y + b, z));
                 let most = if beside(dx, dy) { 0 } else if beside(dx, 0) || beside(0, dy) { 1 } else { SQUARE.len() };
                 let notched = deep.min(most).checked_sub(1).and_then(|cut| bark.notches.get(cut)).map(|n| n[i].clone());
                 if let (Some(block), Some(w)) = (notched, self.put.get_mut(&(x, y, z))) {

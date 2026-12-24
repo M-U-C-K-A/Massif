@@ -407,8 +407,8 @@ fn taper(tufts: &mut Tufts) {
     }
 }
 
-/// No limb lies bare on the leaves that it comes out of: a tuft stands on it
-/// where nothing else is over it.
+/// No limb lies bare on the leaves that it comes out of, nor ends by itself
+/// a step from them: a tuft stands on it where nothing else is over it.
 fn cover(tufts: &mut Tufts) {
     let t = tufts.tree;
     let gone: HashSet<Key> = unhidden(t, &tufts.got).into_iter().collect();
@@ -423,10 +423,9 @@ fn cover(tufts: &mut Tufts) {
     limbs.sort_unstable();
     for k in limbs {
         let over = step(k, FACES[4]);
-        // The nine blocks round it at each of two levels, the lower one
-        // `from` over it.
-        let leaves = |from: i32| (0..18).any(|i| tufts.got.contains(&step(k, (i % 3 - 1, i / 3 % 3 - 1, from + i / 9))));
-        if high[&(k.0, k.1)] == k.2 && over.2 >= tufts.low && over.2 <= most && !leaves(1) && leaves(-1) {
+        let hidden = around(over, 1).any(|n| n.2 >= over.2 && tufts.got.contains(&n));
+        let by_leaves = || around(k, 2).any(|n| n.2 <= over.2 && tufts.got.contains(&n));
+        if high[&(k.0, k.1)] == k.2 && over.2 >= tufts.low && over.2 <= most && !hidden && by_leaves() {
             tufts.got.insert(over);
             high.insert((k.0, k.1), over.2);
         }

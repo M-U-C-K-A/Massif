@@ -213,17 +213,16 @@ fn limbs_show(t: &Tree) -> Result<(), String> {
     if n < if SLIM.contains(&t.habit) { 3 } else { 10 } { Err(format!("{n} pieces of its wood show")) } else { Ok(()) }
 }
 
-/// Seen from over it, no limb lies on the leaves it comes out of like a log
-/// thrown there: but for one or two, leaves are over it.
+/// Seen from over it, no limb lies on the leaves it comes out of, nor a step
+/// from them, like a log thrown there: but for one or two, leaves are over it.
 fn sheltered(t: &Tree) -> Result<(), String> {
     if !t.modded || named(t.habit).unwrap().conifer() {
         return Ok(());
     }
     let top = t.leaves.keys().map(|k| k.1).max().unwrap();
-    // The nine blocks round it at each of two levels, the lower one `from`
-    // over it.
-    let leaves = |k: Key, from: i32| (0..18).any(|i| t.leaves.contains_key(&(k.0 + i % 3 - 1, k.1 + from + i / 9, k.2 + i / 3 % 3 - 1)));
-    let bare = |k: Key| (k.1 + 1..=top).all(|y| !t.any((k.0, y, k.2))) && !leaves(k, 1) && leaves(k, -1);
+    // Leaves so many blocks round it, from one level to another over it.
+    let leaves = |k: Key, by: i32, from: i32, to: i32| (from..=to).any(|y| (-by..=by).any(|x| (-by..=by).any(|z| t.leaves.contains_key(&(k.0 + x, k.1 + y, k.2 + z)))));
+    let bare = |k: Key| (k.1 + 1..=top).all(|y| !t.any((k.0, y, k.2))) && !leaves(k, 1, 1, 2) && leaves(k, 2, -2, 1);
     let bare: Vec<_> = t.wood.iter().filter(|(k, s)| s.contains("_branch") && k.1 < top && bare(**k)).collect();
     if bare.len() > 2 { Err(format!("{bare:?}")) } else { Ok(()) }
 }
@@ -506,7 +505,7 @@ fn a_great_trunk_is_round() {
                     }
                     _ => break,
                 };
-                let leaves = [(east, 0), (0, south), (east, south)].iter().any(|d| (y - 1..=y + 1).any(|y| t.wood.contains_key(&(x + d.0, y, z + d.1))));
+                let leaves = [(east, 0), (0, south), (east, south)].iter().any(|d| t.wood.contains_key(&(x + d.0, y, z + d.1)));
                 if deep < under && !leaves {
                     wrong.push(format!("{habit}, seed {seed}: a corner at {:?} is cut less than under it", (x, y, z)));
                 }
