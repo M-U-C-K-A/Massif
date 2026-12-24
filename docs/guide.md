@@ -3893,12 +3893,14 @@ between and the interface stays smooth.
 Mods' blocks are drawn with their own models too: the JSON models of the
 game's kind and the OBJ models mods load with Forge's or Porting Lib's
 loader (Conquest Reforged's needles, leaf plates, branches and many of its
-props), turned as their block states say. A model may reach past its
-block, as Conquest Reforged's pine needles spread over the blocks around
-them: it is drawn there too, unless a whole block stands there. The
-textures of models larger than the game's 16 pixels (Conquest Reforged's
-are 32 and 64) keep up to 64 pixels, so fine needles stay sharp up close.
-The 3D views still draw such blocks as cubes or leave them out.
+props), turned as their block states say. Where a block has several models
+or textures that the game picks from by its place, as a mod's leaves do, so
+does the Render: no two tufts of a crown side by side are alike. A model may
+reach past its block, as Conquest Reforged's pine needles spread over the
+blocks around them: it is drawn there too, unless a whole block stands
+there. The textures of models larger than the game's 16 pixels (Conquest
+Reforged's are 32 and 64) keep up to 64 pixels, so fine needles stay sharp
+up close. The 3D View draws these models near the eyes only.
 
 Its panels are editors as any other, in the **Render** section of an
 area's chooser: **Render Viewport**, **Sun and Sky**, **Camera**, **Render
