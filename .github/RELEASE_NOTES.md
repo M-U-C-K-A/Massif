@@ -2,8 +2,6 @@ Massif is a map editor for Minecraft Java worlds in the spirit of WorldPainter, 
 
 ## New in 1.6.1
 
-In the works: see `.github/notes`.
-
 ## New in 1.6.0
 
 **The last version to download by hand.** From 1.6.0 on, Massif updates itself on Windows, macOS and Linux: it tells you when a version is out, downloads it while you work, and restarts with your map open. A .deb is downloaded, then installed by the system.
