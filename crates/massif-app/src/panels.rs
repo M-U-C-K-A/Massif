@@ -93,7 +93,7 @@ fn toggle_chip(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Response
     let pal = Palette::of(ui);
     let font = egui::FontId::proportional(12.5);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, pal.text);
-    let (rect, response) = ui.allocate_exact_size(vec2(10.0 + 16.0 + 6.0 + galley.size().x + 12.0, 26.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(chip_width(ui, label), 26.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
     let fill = if on {
         pal.accent_soft
@@ -115,6 +115,18 @@ fn toggle_chip(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> egui::Response
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+/// How wide [`player_chip`] is.
+pub fn player_width(ui: &Ui, narrow: bool) -> f32 {
+    if narrow {
+        return crate::header_fit::icon(ui, Icon::PersonStanding) + 2.0;
+    }
+    chip_width(ui, tr!("Player"))
+}
+
+fn chip_width(ui: &Ui, label: &str) -> f32 {
+    10.0 + 16.0 + 6.0 + ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.5), Color32::WHITE).size().x + 12.0
 }
 
 /// Player, in the headers of the 3D views: walking in the view, as in

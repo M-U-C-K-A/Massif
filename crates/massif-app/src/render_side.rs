@@ -903,8 +903,10 @@ impl RenderSide {
     /// or Rendered (the path tracer's), kept with the project.
     pub fn header(&mut self, ui: &mut Ui, doc: &mut Document) {
         let traced = doc.world.meta.render_traced;
-        let narrow = ui.available_width() < 420.0;
-        if let Some(k) = crate::header_fit::choice(ui, "render viewport shading", &[tr!("Preview"), tr!("Rendered")], traced as usize) {
+        // (Not while a still or an animation is drawn: the view is theirs.)
+        let player = self.still.is_none() && self.movie.is_none() && self.preview.is_some();
+        let kept = if player { ui.spacing().item_spacing.x + crate::panels::player_width(ui, true) + 1.0 } else { 0.0 };
+        if let Some(k) = crate::header_fit::choice(ui, "render viewport shading", &[tr!("Preview"), tr!("Rendered")], traced as usize, kept) {
             let want = k == 1;
             if want != traced {
                 doc.world.meta.render_traced = want;
@@ -917,11 +919,8 @@ impl RenderSide {
                 }
             }
         }
-        // (Not while a still or an animation is drawn: the view is theirs.)
-        if self.still.is_none()
-            && self.movie.is_none()
-            && let Some(p) = &mut self.preview
-        {
+        if player && let Some(p) = &mut self.preview {
+            let narrow = ui.available_width() < crate::panels::player_width(ui, false) + 1.0;
             crate::panels::player_chip(ui, &mut p.0.play, narrow);
         }
     }

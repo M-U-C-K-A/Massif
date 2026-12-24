@@ -102,7 +102,7 @@ pub fn least(ui: &Ui, editor: EditorKind) -> f32 {
     let gap = ui.spacing().item_spacing.x;
     match editor {
         EditorKind::Map | EditorKind::View3d | EditorKind::Sculpt3d => gap + AFTER_TITLE + modes(ui) + gap + more(ui) + ROUNDING,
-        EditorKind::RenderView => gap + text(ui, RichText::new(tr!("Beta")).size(10.5).strong()) + gap + AFTER_TITLE + select(ui, [tr!("Preview"), tr!("Rendered")].into_iter()) + ROUNDING,
+        EditorKind::RenderView => gap + text(ui, RichText::new(tr!("Beta")).size(10.5).strong()) + gap + AFTER_TITLE + select(ui, [tr!("Preview"), tr!("Rendered")].into_iter()) + gap + crate::panels::player_width(ui, true) + ROUNDING,
         _ => 0.0,
     }
 }
@@ -149,14 +149,15 @@ fn select_ui(ui: &mut Ui, id: &str, width: f32, chosen: &str, menu: impl FnOnce(
 }
 
 /// A segmented control of a header, or a select where it does not fit. The
-/// choice made, by its index in `labels`.
-pub fn choice(ui: &mut Ui, id: &str, labels: &[&str], chosen: usize) -> Option<usize> {
+/// choice made, by its index in `labels`; `kept` is the room of what follows.
+pub fn choice(ui: &mut Ui, id: &str, labels: &[&str], chosen: usize, kept: f32) -> Option<usize> {
     let on: Vec<bool> = (0..labels.len()).map(|k| k == chosen).collect();
-    if crate::widgets::button_group_width(ui, labels) <= ui.available_width() {
+    let room = ui.available_width() - kept;
+    if crate::widgets::button_group_width(ui, labels) <= room {
         return crate::widgets::button_group(ui, id, labels, &on);
     }
     let mut picked = None;
-    let width = select(ui, labels.iter().copied()).min(ui.available_width());
+    let width = select(ui, labels.iter().copied()).min(room);
     select_ui(ui, id, width, labels[chosen], |ui| {
         for (k, label) in labels.iter().enumerate() {
             if ui.selectable_label(on[k], *label).clicked() {

@@ -6883,8 +6883,12 @@ impl View3d {
         }
         let icons = [Icon::PersonStanding, Icon::Waves, Icon::ScanEye, Icon::TreePine, Icon::Grid3x3, Icon::MapPinHouse, Icon::SunMedium, Icon::Aperture, Icon::Crosshair, Icon::Rotate3d];
         let mut widths = icons.map(|i| fit::icon(ui, i)).to_vec();
-        widths[0] += fit::separator(ui);
-        // Sculpt by its name too, when there is room for it.
+        // Player and Sculpt by their names too, when there is room for them.
+        widths[0] = fit::separator(ui) + crate::panels::player_width(ui, false);
+        let player_named = fit::whole(ui, &widths);
+        if !player_named {
+            widths[0] = fit::separator(ui) + crate::panels::player_width(ui, true);
+        }
         let named = theme::with_icon(Icon::Pickaxe, tr!("Sculpt"));
         let mut long = widths.clone();
         long.push(fit::separator(ui) + fit::button(ui, &named));
@@ -6901,7 +6905,7 @@ impl View3d {
             }
             let glyph = icons.get(k).map(|&i| theme::glyph(i).to_string()).unwrap_or_default();
             match k {
-                0 => crate::panels::player_chip(ui, &mut self.play, !menu),
+                0 => crate::panels::player_chip(ui, &mut self.play, !menu && !player_named),
                 1 => {
                     ui.toggle_value(&mut self.water, glyph).on_hover_text(tr!("Show water"));
                 }
