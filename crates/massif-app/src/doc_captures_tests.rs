@@ -299,7 +299,7 @@ fn doc_captures_files() {
     let script = dir.join("land-above.lua");
     std::fs::write(&script, "-- script.name=Land above\n-- script.param.above.type=integer\n-- script.param.above.default=90\n-- script.param.above.description=Height to count from\nlocal map, above = massif.map, massif.params.above\nlocal high, all = 0, 0\nfor x0, z0, x1, z1 in map:tiles() do\n    local h = map:get(\"height\", x0, z0, x1, z1)\n    for i = 1, #h do\n        if h[i] then\n            all += 1\n            if h[i] > above then high += 1 end\n        end\n    end\nend\nprint(string.format(\"%.1f %% of the land is above y %d\", 100 * high / all, above))\n").unwrap();
     let mut form = crate::run_script::ScriptForm::new(script);
-    form.start(h.state().doc.world.copy_unfrozen(), 0, None);
+    form.start(h.state().doc.world.copy_unfrozen(), 0, None, None);
     h.state_mut().dialog = Some(Dialog::Script(Box::new(form)));
     wait(&mut h, "the script's run", |a| matches!(&a.dialog, Some(Dialog::Script(f)) if !f.running()));
     h.run_steps(10);

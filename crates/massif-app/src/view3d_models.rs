@@ -13,8 +13,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use massif_assets::Catalogue;
+use massif_core::objects::Placement;
 use massif_render::materials::{FINE, make_fine};
-use massif_render::models::{Library, Quad};
+use massif_render::models::{Library, Quad, look_of_place, texture_of};
 
 /// Tiles nearer than this many blocks from the eyes show the models.
 pub const NEAR: f32 = 176.0;
@@ -30,7 +31,7 @@ const ROW: usize = 256;
 pub const CLASSES: [u8; 12] = [2, 4, 6, 8, 12, 16, 24, 32, 48, 72, 120, 254];
 
 /// A state's model in the table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Model {
     pub first: u32,
     pub count: u8,
@@ -44,15 +45,10 @@ pub struct Model {
     pub far: Option<[u8; 3]>,
 }
 
-/// The most models of a state picked among.
-const MOST_VARIANTS: usize = 8;
-
 impl Model {
     /// The first face of its model for a block at `(x, y, z)`.
     pub fn first_at(&self, x: i32, y: i32, z: i32) -> u32 {
-        let mut h = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663) ^ (z as u32).wrapping_mul(83_492_791);
-        h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
-        self.first + (h ^ (h >> 15)) % self.variants.max(1) as u32 * self.count as u32
+        self.first + look_of_place(x, y, z, self.variants as usize) as u32 * self.count as u32
     }
 
     /// The class of its number of faces (see [`CLASSES`]).
@@ -64,6 +60,9 @@ impl Model {
 #[derive(Default)]
 struct Table {
     of: HashMap<String, Option<Model>>,
+    /// The same of the blocks of objects, by the way these stand and the
+    /// state the object has (see [`Models::placed`]).
+    placed: [HashMap<String, Option<Model>>; 8],
     quads: Vec<[f32; TEXELS * 4]>,
     /// Each texture and its smaller levels, made as it is met (away from
     /// the frames).
@@ -104,30 +103,34 @@ impl Models {
         m
     }
 
+    /// The model of a block of the object that stands as `p`: `state`, the
+    /// object's own, turned and mirrored with it as the export writes it.
+    pub fn placed(&self, state: &str, p: &Placement) -> Option<Model> {
+        let way = (p.turn & 3) as usize + 4 * p.mirror as usize;
+        if way == 0 {
+            return self.of(state);
+        }
+        if let Some(&m) = self.table.read().unwrap_or_else(|e| e.into_inner()).placed[way].get(state) {
+            return m;
+        }
+        let m = self.of(&p.state(state));
+        self.table.write().unwrap_or_else(|e| e.into_inner()).placed[way].insert(state.to_owned(), m);
+        m
+    }
+
+    /// Models of nothing but these states, for the tests.
+    #[cfg(test)]
+    pub fn known(states: &[(&str, Model)]) -> Self {
+        let cat = Catalogue { version: "1.21.1".into(), source: Default::default(), blocks: Vec::new(), textures: Default::default(), mods: Vec::new(), skipped: Vec::new(), definitions: Default::default(), registered: Default::default(), biomes: Vec::new(), colors: Default::default(), connected: Default::default(), stonecutting: Vec::new(), state_properties: Default::default(), turns: Default::default() };
+        let models = Self::new(Arc::new(cat));
+        models.table.write().unwrap().of.extend(states.iter().map(|(s, m)| (s.to_string(), Some(*m))));
+        models
+    }
+
     fn variants(&self, state: &str) -> Vec<Vec<Quad>> {
         let (name, rest) = state.split_once('[').unwrap_or((state, ""));
         let props: Vec<(&str, &str)> = rest.trim_end_matches(']').split(',').filter_map(|p| p.trim().split_once('=')).collect();
-        self.tiled(self.lib.variants(name, &props, MOST_VARIANTS))
-    }
-
-    /// The tiles a texture is picked among by place (OptiFine's random
-    /// ones, which Conquest Reforged's leaves have), one a variant.
-    fn tiled(&self, mut variants: Vec<Vec<Quad>>) -> Vec<Vec<Quad>> {
-        let tiles = |q: &Quad| random_tiles(&self.cat, &q.texture).map_or(1, <[_]>::len);
-        let most = variants.iter().flatten().map(tiles).max().unwrap_or(1).min(MOST_VARIANTS);
-        let own = variants.len();
-        for k in own..most * (own > 0) as usize {
-            variants.push(variants[k % own].clone());
-        }
-        for (k, quads) in variants.iter_mut().enumerate() {
-            for q in quads {
-                let n = tiles(q);
-                if n > 1 {
-                    q.texture = Arc::from(format!("{}#{}", q.texture, k % n));
-                }
-            }
-        }
-        variants
+        self.lib.looks(Some(&self.cat), name, &props)
     }
 
     fn add(&self, t: &mut Table, state: &str, variants: &[Vec<Quad>]) -> Option<Model> {
@@ -163,7 +166,7 @@ impl Models {
             return k;
         }
         let k = (t.layers.len() < MOST_LAYERS)
-            .then(|| match key.split_once('#').map_or_else(|| self.cat.texture(key), |(k, tile)| random_tiles(&self.cat, k)?.get(tile.parse::<usize>().ok()?).map(|t| &t.0)) {
+            .then(|| match texture_of(&self.cat, key) {
                 Some(tex) => Some(make_fine(tex)),
                 None => self.lib.texture(key).map(|tex| make_fine(&tex)),
             })
@@ -181,14 +184,6 @@ impl Models {
     pub fn len(&self) -> (usize, usize) {
         let t = self.table.read().unwrap_or_else(|e| e.into_inner());
         (t.quads.len(), t.layers.len())
-    }
-}
-
-/// The tiles texture `key` is picked among by place, if it is.
-pub fn random_tiles<'a>(cat: &'a Catalogue, key: &str) -> Option<&'a [(Arc<massif_assets::Texture>, u32)]> {
-    match &cat.connected.get(key)?.kind {
-        massif_assets::connected::Kind::Random(t) if !t.is_empty() => Some(t),
-        _ => None,
     }
 }
 

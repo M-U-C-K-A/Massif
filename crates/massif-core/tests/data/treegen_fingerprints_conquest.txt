@@ -1,0 +1,120 @@
+Oak Rules Game oak/oak 0	6eaef40ee6d13c0b
+Oak Rules Game orange_pine/conquest:pine_needles 1	7ad3161189c98b47
+Oak Rules Grand olive/conquest:cypress_leaves 0	7ce2e34ccb15c766
+Oak Rules Grand beech/conquest:beech_tree_leaves 1	d9819cd16518e15b
+Oak Growth Game norway_spruce/conquest:dark_spruce_needles 0	d746f531a9d4bc9a
+Oak Growth Game palm/conquest:palm_leaves 1	e8388b8cddd3dba7
+Oak Growth Grand birch/birch 0	a3bdd378d9752823
+Oak Growth Grand aspen/conquest:aspen_leaves 1	248bd60a76cc53f3
+Spruce Rules Game beech/conquest:beech_tree_leaves 0	9707710e95cf71db
+Spruce Rules Game birch/birch 1	30db26ca05e1bdeb
+Spruce Rules Grand willow/conquest:weeping_willow_leaves 0	40d7b4ed75f09abd
+Spruce Rules Grand horse_chestnut/conquest:horse_chestnut_leaves 1	314168950e17d027
+Spruce Growth Game aspen/conquest:aspen_leaves 0	bb4b3d5a8d1a5048
+Spruce Growth Game oak/oak 1	551f236d1f0b8604
+Spruce Growth Grand larch/conquest:larch_needles 0	6cf96002b6ce9dd5
+Spruce Growth Grand olive/conquest:cypress_leaves 1	3cd695f2b7cfd740
+Birch Rules Game horse_chestnut/conquest:horse_chestnut_leaves 0	c866ae3b7b44916f
+Birch Rules Game larch/conquest:larch_needles 1	aa47edf28a93fcde
+Birch Rules Grand orange_pine/conquest:pine_needles 0	27968ab84c93bcb9
+Birch Rules Grand norway_spruce/conquest:dark_spruce_needles 1	d9a5f48d96472639
+Birch Growth Game olive/conquest:cypress_leaves 0	3ac514a9186fcb4f
+Birch Growth Game beech/conquest:beech_tree_leaves 1	918612a6b7a7c47d
+Birch Growth Grand palm/conquest:palm_leaves 0	13880ddfcac17807
+Birch Growth Grand willow/conquest:weeping_willow_leaves 1	0be9f0f866f2b877
+Cherry Rules Game norway_spruce/conquest:dark_spruce_needles 0	6d9e34889287f691
+Cherry Rules Game palm/conquest:palm_leaves 1	d8020dca7d78b259
+Cherry Rules Grand birch/birch 0	f8d8886e805f2554
+Cherry Rules Grand aspen/conquest:aspen_leaves 1	512ce1759e4112db
+Cherry Growth Game willow/conquest:weeping_willow_leaves 0	5946806ceab02540
+Cherry Growth Game horse_chestnut/conquest:horse_chestnut_leaves 1	1dfd8783189d9210
+Cherry Growth Grand oak/oak 0	09cd393293465674
+Cherry Growth Grand orange_pine/conquest:pine_needles 1	a58195694c259faf
+Palm Rules Game aspen/conquest:aspen_leaves 0	d3a1a336abc423b8
+Palm Rules Game oak/oak 1	904ff4b2a432211d
+Palm Rules Grand larch/conquest:larch_needles 0	f9ea399ec611e7e5
+Palm Rules Grand olive/conquest:cypress_leaves 1	a040b75459384875
+Palm Growth Game orange_pine/conquest:pine_needles 0	5634d60483821c94
+Palm Growth Game norway_spruce/conquest:dark_spruce_needles 1	349c21b4ce3e740f
+Palm Growth Grand beech/conquest:beech_tree_leaves 0	c6c4aaf4cc5a1cd1
+Palm Growth Grand birch/birch 1	b50b763005de5a77
+Willow Rules Game olive/conquest:cypress_leaves 0	7a9891305e8c2a26
+Willow Rules Game beech/conquest:beech_tree_leaves 1	3da314beedd190a1
+Willow Rules Grand palm/conquest:palm_leaves 0	60aa8e4eeb4cd769
+Willow Rules Grand willow/conquest:weeping_willow_leaves 1	573236b616b4a6a8
+Willow Growth Game birch/birch 0	3448c19fa418b241
+Willow Growth Game aspen/conquest:aspen_leaves 1	0b1b6b2d0f86142b
+Willow Growth Grand horse_chestnut/conquest:horse_chestnut_leaves 0	5e1cdac6bf4f40c3
+Willow Growth Grand larch/conquest:larch_needles 1	f1d4b53e9ab7eb74
+Acacia Rules Game willow/conquest:weeping_willow_leaves 0	02b3bf21a9c8504b
+Acacia Rules Game horse_chestnut/conquest:horse_chestnut_leaves 1	750d5f90b21c2412
+Acacia Rules Grand oak/oak 0	ac5e96351092c2b9
+Acacia Rules Grand orange_pine/conquest:pine_needles 1	264c285a5f20b623
+Acacia Growth Game larch/conquest:larch_needles 0	49bb4c5b32ca641f
+Acacia Growth Game olive/conquest:cypress_leaves 1	bb717e1ca8ac46f0
+Acacia Growth Grand norway_spruce/conquest:dark_spruce_needles 0	8d398f426102f517
+Acacia Growth Grand palm/conquest:palm_leaves 1	92cebd68edb2da70
+Dead tree Rules Game orange_pine/conquest:pine_needles 0	b220111d8fd3d0cb
+Dead tree Rules Game norway_spruce/conquest:dark_spruce_needles 1	6d582ecaf8ab9ae4
+Dead tree Rules Grand beech/conquest:beech_tree_leaves 0	676a22145967ee7a
+Dead tree Rules Grand birch/birch 1	71e7f3a12b38978d
+Dead tree Growth Game palm/conquest:palm_leaves 0	f6ea274b080e840e
+Dead tree Growth Game willow/conquest:weeping_willow_leaves 1	ebb195c319d67b1d
+Dead tree Growth Grand aspen/conquest:aspen_leaves 0	06b9027330c6e7ef
+Dead tree Growth Grand oak/oak 1	725c9fea70b38633
+Giant sequoia Rules Game birch/birch 0	9006c86bb8ebdfea
+Giant sequoia Rules Game aspen/conquest:aspen_leaves 1	bd932d273d10096c
+Giant sequoia Rules Grand horse_chestnut/conquest:horse_chestnut_leaves 0	58b7ea3599e24b5d
+Giant sequoia Rules Grand larch/conquest:larch_needles 1	5a92421b088989e7
+Giant sequoia Growth Game oak/oak 0	7607de55425173a0
+Giant sequoia Growth Game orange_pine/conquest:pine_needles 1	aac716b592a12a46
+Giant sequoia Growth Grand olive/conquest:cypress_leaves 0	90f36430abb75d16
+Giant sequoia Growth Grand beech/conquest:beech_tree_leaves 1	64665be02de92849
+Great oak Rules Game larch/conquest:larch_needles 0	7c006717da22a81b
+Great oak Rules Game olive/conquest:cypress_leaves 1	dc851fd0399e77fe
+Great oak Rules Grand norway_spruce/conquest:dark_spruce_needles 0	6451544c736e283d
+Great oak Rules Grand palm/conquest:palm_leaves 1	028a7b46f9761593
+Great oak Growth Game beech/conquest:beech_tree_leaves 0	c3076537a7d38800
+Great oak Growth Game birch/birch 1	d3d5ce429ef38f9a
+Great oak Growth Grand willow/conquest:weeping_willow_leaves 0	f344dfdd07c65649
+Great oak Growth Grand horse_chestnut/conquest:horse_chestnut_leaves 1	3063ab27d56fbb65
+Pine Rules Game palm/conquest:palm_leaves 0	ca2df82c2bc913fa
+Pine Rules Game willow/conquest:weeping_willow_leaves 1	f98d05d8521ad79e
+Pine Rules Grand aspen/conquest:aspen_leaves 0	59cfc75ba854703a
+Pine Rules Grand oak/oak 1	c0355c2395222206
+Pine Growth Game horse_chestnut/conquest:horse_chestnut_leaves 0	d79d7a9e363f9225
+Pine Growth Game larch/conquest:larch_needles 1	bce14468d424d760
+Pine Growth Grand orange_pine/conquest:pine_needles 0	cdb883f285c028eb
+Pine Growth Grand norway_spruce/conquest:dark_spruce_needles 1	ca78c42cfb3fd00a
+Fir Rules Game oak/oak 0	7bef57ea7a83cf26
+Fir Rules Game orange_pine/conquest:pine_needles 1	8d917405f5678ae1
+Fir Rules Grand olive/conquest:cypress_leaves 0	3a359a4ac910451c
+Fir Rules Grand beech/conquest:beech_tree_leaves 1	fadf4bf4a7b5e9af
+Fir Growth Game norway_spruce/conquest:dark_spruce_needles 0	aa3fa155ada3ad38
+Fir Growth Game palm/conquest:palm_leaves 1	8803699699147e84
+Fir Growth Grand birch/birch 0	724b635f8ef47b05
+Fir Growth Grand aspen/conquest:aspen_leaves 1	7f292b1b18667af5
+Poplar Rules Game beech/conquest:beech_tree_leaves 0	d6c7c2f3b4d98def
+Poplar Rules Game birch/birch 1	03c45784c67a23bc
+Poplar Rules Grand willow/conquest:weeping_willow_leaves 0	20cf2bdacf058d73
+Poplar Rules Grand horse_chestnut/conquest:horse_chestnut_leaves 1	dd80d0331a9a82b1
+Poplar Growth Game aspen/conquest:aspen_leaves 0	fc9d028daa7d7ab0
+Poplar Growth Game oak/oak 1	13cfb3905d4b8e5b
+Poplar Growth Grand larch/conquest:larch_needles 0	965ff8b75c733497
+Poplar Growth Grand olive/conquest:cypress_leaves 1	025ad39d11a912ae
+Beech Rules Game horse_chestnut/conquest:horse_chestnut_leaves 0	cf572f69411cd1a0
+Beech Rules Game larch/conquest:larch_needles 1	bd36f583791dc25b
+Beech Rules Grand orange_pine/conquest:pine_needles 0	47c9c149923353a7
+Beech Rules Grand norway_spruce/conquest:dark_spruce_needles 1	e67da6bbb49b2bbf
+Beech Growth Game olive/conquest:cypress_leaves 0	75d881cd01652ff0
+Beech Growth Game beech/conquest:beech_tree_leaves 1	7b5bfc837b4162fa
+Beech Growth Grand palm/conquest:palm_leaves 0	28805f4254519ad9
+Beech Growth Grand willow/conquest:weeping_willow_leaves 1	10d3d52e7662a510
+Bush Rules Game norway_spruce/conquest:dark_spruce_needles 0	d4dce572b4333849
+Bush Rules Game palm/conquest:palm_leaves 1	d84601df3724ae7e
+Bush Rules Grand birch/birch 0	13264c6175a888c5
+Bush Rules Grand aspen/conquest:aspen_leaves 1	74c29357e3583718
+Bush Growth Game willow/conquest:weeping_willow_leaves 0	b43a28dddf1c681a
+Bush Growth Game horse_chestnut/conquest:horse_chestnut_leaves 1	9698e6a54fa0d59e
+Bush Growth Grand oak/oak 0	f1161a5073801b93
+Bush Growth Grand orange_pine/conquest:pine_needles 1	866aea6a7df64898

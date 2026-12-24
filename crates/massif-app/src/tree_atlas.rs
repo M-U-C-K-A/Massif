@@ -20,9 +20,11 @@ const SMALL: usize = 32;
 /// Sprays per row of the atlas, and the atlas's size.
 const ROW: usize = 8;
 const W: usize = BIG * ROW;
-const H: usize = BIG * 4 + SMALL * 3;
+const H: usize = (BIG + SMALL) * ROWS + BIG;
 
-const KINDS: [Leaf; 5] = [Leaf::Oak, Leaf::Beech, Leaf::Birch, Leaf::Pine, Leaf::Spruce];
+const KINDS: [Leaf; 7] = [Leaf::Oak, Leaf::Beech, Leaf::Birch, Leaf::Pine, Leaf::Spruce, Leaf::Maple, Leaf::Willow];
+/// Rows of sprays, the large ones over the bark, the small ones under it.
+const ROWS: usize = (KINDS.len() * 4).div_ceil(ROW);
 
 fn kind(leaf: Leaf) -> usize {
     KINDS.iter().position(|&k| k == leaf).unwrap_or(0)
@@ -32,9 +34,34 @@ fn kind(leaf: Leaf) -> usize {
 /// middle, in texture coordinates.
 pub fn spray(leaf: Leaf, variant: u8, small: bool) -> Rect {
     let k = kind(leaf) * 4 + (variant & 3) as usize;
-    let (cell, top) = if small { (SMALL, BIG * 4) } else { (BIG, 0) };
+    let (cell, top) = if small { (SMALL, BIG * (ROWS + 1)) } else { (BIG, 0) };
     let (x, y) = ((k % ROW) * cell, top + (k / ROW) * cell);
     Rect::from_min_max(pos2(x as f32 / W as f32, y as f32 / H as f32), pos2((x + cell) as f32 / W as f32, (y + cell) as f32 / H as f32))
+}
+
+/// How far `leaf`'s spray `variant` reaches on its card, in bands up it:
+/// from how far up to how far (0 to 1), and from where to where across it
+/// (-0.5 to 0.5). Its corners are bare.
+pub fn spray_reach(leaf: Leaf, variant: u8) -> &'static [[f32; 4]] {
+    static ALL: OnceLock<Vec<Vec<[f32; 4]>>> = OnceLock::new();
+    const BAND: usize = BIG / 8;
+    let all = ALL.get_or_init(|| {
+        let image = image();
+        (0..KINDS.len() * 4)
+            .map(|k| {
+                let (x0, y0) = (k % ROW * BIG, k / ROW * BIG);
+                (0..BIG / BAND)
+                    .filter_map(|b| {
+                        let shown = (0..BAND * BIG).filter(|i| image.pixels[(y0 + b * BAND + i / BIG) * W + x0 + i % BIG].a() > 24).map(|i| i % BIG);
+                        let (lo, hi) = shown.fold((BIG, 0), |(lo, hi), x| (lo.min(x), hi.max(x + 1)));
+                        let up = |b: usize| 1.0 - (b * BAND) as f32 / BIG as f32;
+                        (lo < hi).then(|| [up(b + 1), up(b), lo as f32 / BIG as f32 - 0.5, hi as f32 / BIG as f32 - 0.5])
+                    })
+                    .collect()
+            })
+            .collect()
+    });
+    &all[kind(leaf) * 4 + (variant & 3) as usize]
 }
 
 /// Where `leaf`'s species' bark is: across it left to right, along it top
@@ -42,7 +69,7 @@ pub fn spray(leaf: Leaf, variant: u8, small: bool) -> Rect {
 pub fn bark(leaf: Leaf) -> Rect {
     let x = kind(leaf) * BIG;
     // (Half a pixel in on each side, so that the next tile does not bleed.)
-    Rect::from_min_max(pos2((x as f32 + 0.5) / W as f32, (BIG * 3) as f32 / H as f32), pos2((x + BIG) as f32 / W as f32 - 0.5 / W as f32, (BIG * 4) as f32 / H as f32))
+    Rect::from_min_max(pos2((x as f32 + 0.5) / W as f32, (BIG * ROWS) as f32 / H as f32), pos2((x + BIG) as f32 / W as f32 - 0.5 / W as f32, (BIG * (ROWS + 1)) as f32 / H as f32))
 }
 
 /// A point of plain white.
@@ -78,6 +105,9 @@ enum Shape {
     Oak,
     Beech,
     Birch,
+    Lance,
+    /// Of five lobes ([`palm`]), as wide as it is long.
+    Palm,
 }
 
 impl Part {
@@ -97,6 +127,12 @@ impl Part {
                 let (x, y) = (q[0] - at[0], q[1] - at[1]);
                 let u = (x * c + y * s) / len;
                 let v = (-x * s + y * c) / len;
+                if let Shape::Palm = shape {
+                    let (inside, vein) = palm(u, v)?;
+                    let g = grey * if v > 0.0 { 1.0 } else { 0.92 };
+                    let g = if vein { g + 0.12 } else if inside < 0.02 { g * 0.86 } else { g };
+                    return Some((g.min(1.0), warm));
+                }
                 if !(0.0..=1.0).contains(&u) {
                     return None;
                 }
@@ -142,15 +178,23 @@ fn outline(shape: Shape, u: f32, wide: f32) -> (f32, f32) {
     let stalk = 0.012;
     match shape {
         Shape::Oak => {
-            // Widest past its middle, five rounded lobes a side, two small
-            // ears at its foot.
+            // Widest past its middle, blunt, four round lobes a side with
+            // narrow bays between them.
             if u < 0.06 {
                 return (stalk, 0.0);
             }
-            let w = (PI * ((u - 0.06) / 0.94).powf(0.85)).sin().powf(0.7);
-            let lobe = 0.56 + 0.44 * (PI * (4.3 * u + 0.15)).cos().abs().powf(0.6);
-            (wide * 0.5 * w * if u < 0.16 { 0.75 } else { lobe }, 0.02)
+            let t = (u - 0.06) / 0.94;
+            let w = (PI * t.powf(1.45)).sin().max(0.0).sqrt();
+            let lobe = 0.52 + 0.48 * (PI * (4.0 * t + 0.12)).sin().abs().powf(0.55);
+            (wide * 0.5 * w * lobe, 0.02)
         }
+        Shape::Lance => {
+            if u < 0.05 {
+                return (stalk, 0.0);
+            }
+            (wide * 0.5 * (PI * ((u - 0.05) / 0.95).powf(0.75)).sin().max(0.0).powf(0.9), 0.012)
+        }
+        Shape::Palm => (0.0, 0.0),
         Shape::Beech => {
             if u < 0.05 {
                 return (stalk, 0.0);
@@ -170,6 +214,37 @@ fn outline(shape: Shape, u: f32, wide: f32) -> (f32, f32) {
     }
 }
 
+/// How far inside a maple's leaf (u, v) is, along it from the foot of its
+/// stalk and across it, of its length, and whether on a vein: five pointed
+/// lobes from where the stalk ends, a tooth on either side of each.
+fn palm(u: f32, v: f32) -> Option<(f32, bool)> {
+    const STALK: f32 = 0.3;
+    if (0.0..STALK).contains(&u) && v.abs() < 0.011 {
+        return Some((0.0, true));
+    }
+    let (u, v) = ((u - STALK) / (1.0 - STALK), v / (1.0 - STALK));
+    let mut best: Option<(f32, bool)> = None;
+    for (turn, long, wide) in [(0.0f32, 1.0, 0.36), (0.92, 0.86, 0.33), (-0.92, 0.86, 0.33), (1.95, 0.5, 0.27), (-1.95, 0.5, 0.27)] {
+        let (s, c) = turn.sin_cos();
+        let (x, y) = ((u * c + v * s) / long, (v * c - u * s).abs() / long);
+        if !(-0.06..=1.0).contains(&x) {
+            continue;
+        }
+        // Broad to past its middle, the tooth there, then to a point.
+        let half = match x {
+            x if x < 0.52 => wide * (0.8 + 0.35 * x),
+            x if x < 0.6 => wide * (0.98 - (x - 0.52) * 4.5),
+            x => wide * 0.62 * (1.0 - x) / 0.48 + 0.004,
+        };
+        let inside = (half - y) * long;
+        if inside > 0.0 {
+            let vein = y < 0.016;
+            best = Some(best.map_or((inside, vein), |b| (b.0.max(inside), b.1 || vein)));
+        }
+    }
+    best
+}
+
 /// The parts of `leaf`'s spray `variant`.
 fn parts(leaf: Leaf, variant: u32) -> Vec<Part> {
     let r = |k: u32| hash(variant * 131 + 7, k);
@@ -177,24 +252,53 @@ fn parts(leaf: Leaf, variant: u32) -> Vec<Part> {
     let stick = |out: &mut Vec<Part>, a: [f32; 2], b: [f32; 2], w: f32| out.push(Part::Stick { a, b, w, w2: w * 0.6, grey: 0.42 });
     match leaf {
         Leaf::Oak => {
-            // A short shoot ending in a rosette of five to seven lobed
-            // leaves, two more on the way.
-            let top = [0.5 + (r(1) - 0.5) * 0.12, 0.42 + r(2) * 0.08];
-            stick(&mut out, [0.5, 1.0], top, 0.016);
-            for k in 0..2 {
-                let y = 0.78 - k as f32 * 0.14;
-                let side = if (k + variant).is_multiple_of(2) { 1.0 } else { -1.0 };
-                let a = -PI / 2.0 + side * (1.1 + r(10 + k) * 0.3);
-                out.push(Part::Leaf { at: [0.5 + (top[0] - 0.5) * (1.0 - y), y], angle: a, len: 0.3 + r(20 + k) * 0.06, wide: 0.5, grey: 0.72 + r(30 + k) * 0.12, warm: r(40 + k) * 0.6, shape: Shape::Oak });
+            // A crooked shoot, its leaves by turns on either side, five more
+            // close together at its end. (Fewer and larger ones read as a
+            // maple's from afar.)
+            let turn = if variant.is_multiple_of(2) { -1.0 } else { 1.0 };
+            let mut p = [0.5, 1.0];
+            let mut at = [p; 6];
+            for (k, up) in [0.13, 0.1, 0.09, 0.08, 0.07, 0.05].into_iter().enumerate() {
+                let side = if k % 2 == 0 { -turn } else { turn };
+                let q = [p[0] + side * (0.018 + 0.02 * r(k as u32)), p[1] - up - 0.012 * r(5 + k as u32)];
+                stick(&mut out, p, q, 0.014 * (1.0 - 0.1 * k as f32));
+                (p, at[k]) = (q, q);
             }
-            let n = 5 + (r(3) * 3.0) as u32;
-            for k in 0..n {
-                let t = k as f32 / (n - 1) as f32;
-                // From behind (darker) to the front.
-                let a = -PI / 2.0 + (t - 0.5) * 2.9 + (r(50 + k) - 0.5) * 0.35;
-                let len = 0.36 + r(60 + k) * 0.14;
-                let front = (k % 2) as f32;
-                out.push(Part::Leaf { at: top, angle: a, len, wide: 0.48 + r(70 + k) * 0.08, grey: 0.7 + 0.18 * front + r(80 + k) * 0.1, warm: r(90 + k), shape: Shape::Oak });
+            let mut leaf = |at: [f32; 2], angle: f32, len: f32, grey: f32, warm: f32| out.push(Part::Leaf { at, angle: angle - PI / 2.0, len, wide: 0.56, grey, warm, shape: Shape::Oak });
+            for (k, &at) in at.iter().enumerate() {
+                let n = k as u32;
+                let side = if k % 2 == 0 { turn } else { -turn };
+                leaf(at, side * (1.2 - 0.07 * k as f32 + 0.35 * r(10 + n)), 0.35 + 0.07 * r(20 + n), 0.68 + 0.12 * r(30 + n), 0.6 * r(40 + n));
+            }
+            for (k, (a, len)) in [(-1.3, 0.33), (1.25, 0.34), (-0.62, 0.35), (0.66, 0.34), (0.04, 0.36)].into_iter().enumerate() {
+                let n = k as u32;
+                leaf(at[5], a * turn + 0.3 * (r(50 + n) - 0.5), len + 0.05 * r(60 + n), 0.72 + 0.05 * k as f32 + 0.1 * r(80 + n), r(90 + n));
+            }
+        }
+        Leaf::Maple => {
+            // Pairs of leaves on long stalks, across from one another, one
+            // at the end.
+            let top = [0.5 + (r(1) - 0.5) * 0.06, 0.5];
+            stick(&mut out, [0.5, 1.0], top, 0.014);
+            let mut leaf = |at: [f32; 2], angle: f32, len: f32, grey: f32, warm: f32| out.push(Part::Leaf { at, angle: angle - PI / 2.0, len, wide: 1.0, grey, warm, shape: Shape::Palm });
+            for k in 0..4u32 {
+                let (pair, side) = ((k / 2) as f32, if k.is_multiple_of(2) { -1.0 } else { 1.0 });
+                let y = 0.86 - 0.2 * pair;
+                leaf([0.5 + (top[0] - 0.5) * (1.0 - y) * 2.0, y], side * (1.0 - 0.12 * pair + 0.3 * (r(10 + k) - 0.5)), 0.46 + 0.06 * r(20 + k), 0.7 + 0.1 * r(30 + k), 0.7 * r(40 + k));
+            }
+            leaf(top, 0.3 * (r(50) - 0.5), 0.5, 0.84 + 0.1 * r(80), r(90));
+        }
+        Leaf::Willow => {
+            // A whip, its long leaves by turns along it, forward.
+            const N: u32 = 24;
+            let mut p = [0.5, 1.0];
+            for k in 0..N {
+                let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+                let q = [0.5 + 0.012 * side + 0.01 * (r(k) - 0.5), 1.0 - 0.74 * (k + 1) as f32 / N as f32];
+                stick(&mut out, p, q, 0.009 * (1.0 - 0.4 * k as f32 / N as f32));
+                p = q;
+                let a = side * (0.42 + 0.3 * r(100 + k)) * if k == N - 1 { 0.25 } else { 1.0 };
+                out.push(Part::Leaf { at: p, angle: a - PI / 2.0, len: 0.21 + 0.05 * r(110 + k), wide: 0.155, grey: 0.7 + 0.22 * r(120 + k), warm: r(130 + k), shape: Shape::Lance });
             }
         }
         Leaf::Beech | Leaf::Birch => {
@@ -305,7 +409,7 @@ fn bark_grey(leaf: Leaf, u: f32, v: f32) -> f32 {
         t * 0.35
     };
     match leaf {
-        Leaf::Oak => {
+        Leaf::Oak | Leaf::Willow => {
             // Ridged plates between deep furrows that run along, broken now
             // and then.
             let a = u * 6.0 + 0.55 * wave(u, v, 1);
@@ -314,6 +418,11 @@ fn bark_grey(leaf: Leaf, u: f32, v: f32) -> f32 {
             (0.95 - 0.6 * d - 0.25 * crack + 0.07 * wave(u * 3.0, v, 2)).clamp(0.25, 1.0)
         }
         Leaf::Beech => (0.92 + 0.06 * wave(u * 2.0, v, 3) - 0.18 * ((v * 9.0 + u * 0.5).fract() < 0.03 && hash((u * 10.0) as u32, (v * 9.0) as u32) < 0.4) as u8 as f32).clamp(0.5, 1.0),
+        // Shallow ridges, close together.
+        Leaf::Maple => {
+            let a = u * 9.0 + 0.4 * wave(u, v, 11);
+            (0.95 - 0.28 * ((a.fract() - 0.5).abs() * 2.0).powi(2) + 0.06 * wave(u * 3.0, v, 12)).clamp(0.45, 1.0)
+        }
         Leaf::Birch => {
             // White, with dark lenticels across it and patches at times.
             let band = (v * 14.0).floor();
@@ -340,7 +449,7 @@ fn draw() -> ColorImage {
             let parts = parts(leaf, v + ki as u32 * 17);
             let k = ki * 4 + v as usize;
             paint(&mut img, &parts, (k % ROW) * BIG, (k / ROW) * BIG, BIG, 3);
-            paint(&mut img, &parts, (k % ROW) * SMALL, BIG * 4 + (k / ROW) * SMALL, SMALL, 4);
+            paint(&mut img, &parts, (k % ROW) * SMALL, BIG * (ROWS + 1) + (k / ROW) * SMALL, SMALL, 4);
         }
         // The bark: across left to right, along top to bottom.
         for py in 0..BIG {
@@ -351,7 +460,7 @@ fn draw() -> ColorImage {
                     g += bark_grey(leaf, (px as f32 + dx) / BIG as f32, (py as f32 + dy) / BIG as f32);
                 }
                 let g = (g * 0.25 * 255.0).round() as u8;
-                img.pixels[(BIG * 3 + py) * W + ki * BIG + px] = Color32::from_gray(g);
+                img.pixels[(BIG * ROWS + py) * W + ki * BIG + px] = Color32::from_gray(g);
             }
         }
     }

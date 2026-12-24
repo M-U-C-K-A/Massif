@@ -402,6 +402,13 @@ impl MapEnv {
         self
     }
 
+    /// The same with `species` for the map's species of trees: those of a
+    /// map played with a mod, in the mod's blocks.
+    pub fn growing(mut self, species: Vec<massif_core::species::Species>) -> Self {
+        self.species = species;
+        self
+    }
+
     /// The map of `dim` (a snapshot: `Dimension::snapshot`), its terrains
     /// named by `registry`.
     pub fn of(dim: Dimension, registry: &Registry, revision: u64, folder: impl Into<PathBuf>) -> Self {

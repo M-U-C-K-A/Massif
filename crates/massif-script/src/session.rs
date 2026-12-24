@@ -733,6 +733,8 @@ pub struct Session {
     warned: HashSet<String>,
     /// The world the script was given (the open map), if any.
     pub open: Option<usize>,
+    /// The mod's blocks that trees are laid in (see [`crate::Options`]).
+    pub trees: Option<Arc<massif_core::blockset::BlockSet>>,
 }
 
 impl Session {
@@ -751,6 +753,7 @@ impl Session {
             pending: Vec::new(),
             warned: HashSet::new(),
             open: None,
+            trees: None,
         }
     }
 
@@ -856,6 +859,17 @@ impl Session {
         }
     }
 
+    /// The registry of world `w`, its species as they grow in the mod's
+    /// blocks where trees are laid in them.
+    fn growing(&mut self, w: usize) -> R<&mut Registry> {
+        let set = self.trees.clone();
+        let reg = &mut self.slot(w)?.world.registry;
+        if let Some(set) = &set {
+            massif_core::species::renew(reg, set);
+        }
+        Ok(reg)
+    }
+
     /// Layer `l` as world `w` has it, added to the world's layers if it
     /// is new there.
     pub fn bind(&mut self, l: usize, w: usize) -> R<Bound> {
@@ -880,7 +894,8 @@ impl Session {
                 *bound
             }
             Source::Standard(class) => {
-                let reg = &mut self.slot(w)?.world.registry;
+                let forest = matches!(*class, "DeciduousForest" | "PineForest" | "Jungle" | "SwampLand");
+                let reg = if forest { self.growing(w)? } else { &mut self.slot(w)?.world.registry };
                 match massif_legacy::layers::standard(class, reg) {
                     Some(Conv::Cover(n)) => Bound::Cover { n, bit: size.is_bit() },
                     Some(Conv::Objects(n, curve, under)) => Bound::Objects { n, curve, under },
@@ -890,7 +905,7 @@ impl Session {
                 }
             }
             Source::Tree(kind) => {
-                let reg = &mut self.slot(w)?.world.registry;
+                let reg = self.growing(w)?;
                 let n = kind.install(reg);
                 Bound::Objects { n, curve: Curve::Linear, under: reg.object_layer(n).is_some_and(|l| l.understory) }
             }

@@ -88,8 +88,8 @@ impl ScriptForm {
     }
 
     /// Start the script on `world` (a copy of the map), showing dimension
-    /// `dim`.
-    pub fn start(&mut self, world: massif_core::World, dim: usize, world_path: Option<PathBuf>) {
+    /// `dim`; the trees it asks for laid in the blocks of `trees`, a mod's.
+    pub fn start(&mut self, world: massif_core::World, dim: usize, world_path: Option<PathBuf>, trees: Option<Arc<massif_core::blockset::BlockSet>>) {
         let script = match Script::load(&self.path) {
             Ok(s) => s,
             Err(e) => {
@@ -128,6 +128,7 @@ impl ScriptForm {
             allow: Vec::new(),
             world: Some((world, dim)),
             world_path,
+            trees,
             out: Arc::new(move |line| {
                 let _ = tx.send(line);
             }),

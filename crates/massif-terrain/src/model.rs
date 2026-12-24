@@ -375,7 +375,7 @@ fn grand_forests(nodes: &mut BTreeMap<String, Node>) {
         for p in spec.params.iter().filter(|p| p.name.starts_with("species.")) {
             let crate::registry::ParamKind::Text { default } = p.kind else { continue };
             let key = n.params.get(p.name).and_then(|v| v.as_str()).unwrap_or(default).to_owned();
-            let grown = massif_core::species::find(&[], &key).is_some_and(|s| s.is_grown() && massif_core::species::is_builtin(&s.id));
+            let grown = massif_core::species::find(&[], &key).is_some_and(|s| s.is_grown() && massif_core::species::is_builtin(&s.id) && !massif_core::species::is_british(&s.id));
             if !key.contains('@') && grown {
                 n.params.insert(p.name.to_owned(), format!("{}@grand", key.trim()).into());
             }

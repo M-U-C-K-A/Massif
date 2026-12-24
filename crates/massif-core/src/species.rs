@@ -8,7 +8,8 @@
 //! registry ([`Registry::species`]): the user's, made in Objects ▸ Grow
 //! trees, and built-in ones edited there, under the same id. A species is
 //! found by its id or by an older name (`Big oaks`, `Dead tree`), so that
-//! maps, graphs, groups and scripts of before keep their trees.
+//! maps, graphs, groups and scripts of before keep their trees. The trees
+//! of British Columbia ([`british_columbia`]) are found and offered too.
 //!
 //! Every tree grown from a species carries its [`Origin`]: saving a species
 //! grows every tree of the map made from it again ([`regrow`]), whatever
@@ -23,9 +24,17 @@
 
 use crate::objects::{ObjectDef, ObjectLayerDef};
 use crate::registry::Registry;
-use crate::treegen::{TreeParams, TreePreset, TreeScale};
+use crate::blockset::BlockSet;
+use crate::treegen::{Engine, TreeParams, TreePreset, TreeScale};
 use crate::treepack::{TreeKind, VARIANTS};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::sync::Arc;
+
+mod british_columbia;
+mod renewed;
+pub use british_columbia::{british_columbia, is_british};
+pub use renewed::{all_in, grown_anew, is_edited, lay_in, lays_habits, of_habit, outgrown, renew, renewed};
 
 /// A species of tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +136,7 @@ pub const VERSION: u8 = 1;
 /// are kept in it at grand sizes, as they grew then, so that its Forest,
 /// Populate and groups grow the trees they did. Gives whether it changed.
 pub fn migrate(reg: &mut Registry) -> bool {
+    share(&mut reg.species);
     if reg.species_version >= VERSION {
         return false;
     }
@@ -141,12 +151,31 @@ pub fn migrate(reg: &mut Registry) -> bool {
     true
 }
 
+/// Have the species that are laid in the same block set hold one copy of it:
+/// a file has it once for each.
+fn share(species: &mut [Species]) {
+    let mut sets: Vec<Arc<BlockSet>> = Vec::new();
+    for s in species {
+        let Recipe::Grown(TreeParams { block_set: Some(set), .. }) = &mut s.recipe else { continue };
+        match sets.iter().find(|k| ***k == **set).cloned() {
+            Some(one) => *set = one,
+            None => sets.push(set.clone()),
+        }
+    }
+}
+
 /// `p` at `scale`: a preset's settings at the other sizes, its wood,
 /// leaves, blocks and seed kept; settings of no preset made as much
 /// smaller or larger as an oak is.
 pub fn rescale(p: &TreeParams, scale: TreeScale) -> TreeParams {
     if p.scale == scale {
         return p.clone();
+    }
+    if !p.habit.is_empty() {
+        // (One with a habit: a grown one, or the greatest of its sizes.)
+        use crate::treegen::habit::{grown, sizes};
+        let height = if scale == TreeScale::Grand { sizes(&p.habit).last().copied() } else { grown(&p.habit) };
+        return TreeParams { scale, height: height.unwrap_or(p.height), ..p.clone() };
     }
     if let Some(preset) = TreePreset::of(p) {
         return p.look_on(preset.params_at(scale));
@@ -161,18 +190,40 @@ pub fn rescale(p: &TreeParams, scale: TreeScale) -> TreeParams {
     q
 }
 
-/// Whether `id` names a built-in species.
+/// Whether `id` names a species that every map has: a built-in one or one of
+/// British Columbia's.
 pub fn is_builtin(id: &str) -> bool {
-    builtin().iter().any(|s| s.id == id)
+    builtin().iter().any(|s| s.id == id) || british_columbia::is_british(id)
+}
+
+/// The species of [`all`], those of `own` where they are.
+fn every(own: &[Species]) -> Vec<Cow<'_, Species>> {
+    let mut out: Vec<Cow<Species>> = builtin().into_iter().map(|b| own.iter().find(|s| s.id == b.id).map_or(Cow::Owned(b), Cow::Borrowed)).collect();
+    let extra: Vec<Cow<Species>> = own.iter().filter(|s| !out.iter().any(|b| b.id == s.id)).map(Cow::Borrowed).collect();
+    out.extend(extra);
+    out
 }
 
 /// Every species of a map of species `own`: the built-in ones (as `own`
 /// edits them), then its own.
 pub fn all(own: &[Species]) -> Vec<Species> {
-    let mut out: Vec<Species> = builtin().into_iter().map(|b| own.iter().find(|s| s.id == b.id).cloned().unwrap_or(b)).collect();
-    let extra: Vec<Species> = own.iter().filter(|s| !out.iter().any(|b| b.id == s.id)).cloned().collect();
-    out.extend(extra);
+    every(own).into_iter().map(Cow::into_owned).collect()
+}
+
+/// Every species that the lists offer on a map of species `own`: [`all`] of
+/// them, then British Columbia's.
+pub fn offered(own: &[Species]) -> Vec<Species> {
+    let mut out = all(own);
+    let more: Vec<Species> = british_columbia(laid_in(own)).into_iter().filter(|b| !out.iter().any(|s| s.id == b.id)).collect();
+    out.extend(more);
     out
+}
+
+/// The mod's block set that the built-in species of a map of species `own`
+/// are laid in, if they are (see [`renew`]).
+fn laid_in(own: &[Species]) -> Option<&Arc<BlockSet>> {
+    let Recipe::Grown(p) = &own.iter().find(|s| s.id == "oak")?.recipe else { return None };
+    p.block_set.as_ref().filter(|s| lays_habits(s))
 }
 
 /// The species `key` names, among those of a map of species `own`: by its
@@ -180,12 +231,14 @@ pub fn all(own: &[Species]) -> Vec<Species> {
 /// and spaces aside. A key may make the species' choices after an `@`, as
 /// scripts write them: `oak@grand`, `spruce@game+detailed`, `oak@fallen`
 /// (`game` or `grand`, `survival` or `detailed`, a form: `alive`, `dead`,
-/// `fallen` or `stump`, and an engine: `rules` or `growth`, joined by
-/// `+`); the species found is then that one so made, of id the whole key.
+/// `fallen` or `stump`, an engine: `rules` or `growth`, or `habit`, the
+/// habit of its kind in place of an engine, joined by `+`); the species
+/// found is then that one so made, of id the whole key.
 pub fn find(own: &[Species], key: &str) -> Option<Species> {
     let key = key.trim();
     if let Some((base, choices)) = key.split_once('@') {
         let mut s = find(own, base)?;
+        let id = s.id.clone();
         let Recipe::Grown(p) = &mut s.recipe else { return Some(s) };
         for c in choices.split('+').map(|c| c.trim().to_ascii_lowercase()) {
             match c.as_str() {
@@ -193,6 +246,7 @@ pub fn find(own: &[Species], key: &str) -> Option<Species> {
                 "grand" => *p = rescale(p, TreeScale::Grand),
                 "survival" => p.survival = true,
                 "detailed" => p.survival = false,
+                "habit" => *p = grown_anew(&id, p).unwrap_or_else(|| p.clone()),
                 c => match crate::treegen::Engine::ALL.into_iter().find(|e| e.id() == c) {
                     Some(e) => p.engine = e,
                     None => p.form = crate::treegen::Form::ALL.into_iter().find(|f| f.id() == c)?,
@@ -205,7 +259,7 @@ pub fn find(own: &[Species], key: &str) -> Option<Species> {
     if key.is_empty() || key.eq_ignore_ascii_case("none") {
         return None;
     }
-    let every = all(own);
+    let every = every(own);
     let id = id_of(key);
     every
         .iter()
@@ -213,7 +267,8 @@ pub fn find(own: &[Species], key: &str) -> Option<Species> {
         .or_else(|| every.iter().find(|s| s.id == id || id_of(&s.name) == id))
         // The generator's Dead tree was written `dead`.
         .or_else(|| (id == "dead_tree").then(|| every.iter().find(|s| s.id == "dead")).flatten())
-        .cloned()
+        .map(|s| s.clone().into_owned())
+        .or_else(|| british_columbia::one(|i, name| i == id || id_of(name) == id, laid_in(own)))
 }
 
 impl Recipe {
@@ -248,7 +303,12 @@ impl Species {
                 q.height = (p.height * origin.scale).max(4.0);
                 q.trunk = (p.trunk * origin.scale.sqrt()).max(1.0);
                 q.seed = origin.seed;
-                if origin.shrink < 1.0 {
+                if !p.habit.is_empty() {
+                    // (Its trunk and its crown follow its height, which may
+                    // be a bush's.)
+                    q.height = (p.height * origin.scale * origin.shrink).max(2.5);
+                    q.trunk = p.trunk;
+                } else if origin.shrink < 1.0 {
                     // Grown small rather than shrunk, as Grow trees makes them.
                     q.height = (q.height * origin.shrink).max(4.0);
                     q.trunk = (q.trunk * origin.shrink.sqrt()).max(1.0);
@@ -277,7 +337,7 @@ impl Species {
                 (0..2 * VARIANTS)
                     .map(|k| {
                         let shrink = if k < VARIANTS { 1.0 } else if k - VARIANTS < half { 0.4 } else { 0.66 };
-                        let o = Origin { species: self.id.clone(), variant: (k % VARIANTS) as u16, scale: 1.0, shrink, seed: seed.wrapping_add((k % VARIANTS) as u64) };
+                        let o = Origin { species: self.id.clone(), variant: (k % VARIANTS) as u16, scale: self.variant_height(k), shrink, seed: seed.wrapping_add((k % VARIANTS) as u64) };
                         let mut d = self.grow(&o);
                         d.name = match k {
                             k if k < VARIANTS => format!("{} {}", self.name, k + 1),
@@ -300,6 +360,8 @@ impl Species {
     /// The radius of its crown in blocks, about, at a scale of 1.
     pub fn crown(&self) -> f32 {
         match &self.recipe {
+            // (Its crown's half width is a share of its height.)
+            Recipe::Grown(p) if self.has_habit() => (p.height * p.length + 0.5).max(1.5),
             Recipe::Grown(p) => (p.height * p.length * 0.6 * if p.trunk_share >= 1.0 { 0.8 } else { 1.0 }).max(p.leaf_size + 1.5).max(2.0),
             Recipe::Pack(k) => pack_crown(*k),
         }
@@ -370,7 +432,7 @@ pub fn regrow_layer(reg: &mut Registry, k: usize) -> usize {
         let Some(old) = reg.objects.get(o) else { continue };
         let Some(origin) = old.origin.as_deref().cloned() else { continue };
         let Some(s) = find(&reg.species, &origin.species) else { continue };
-        let def = ObjectDef { name: old.name.clone(), tree_size: old.tree_size, rules: old.rules.clone(), ..s.grow(&origin) };
+        let def = ObjectDef { name: old.name.clone(), tree_size: old.tree_size, rules: old.rules.clone(), ..s.grow(&s.of_its_height(origin)) };
         reg.objects[o] = def;
         n += 1;
     }
@@ -396,7 +458,7 @@ pub fn install(s: &Species, reg: &mut Registry) -> u16 {
 /// Whether object `d` is a tree of a species (or of the tree pack or the
 /// generator, made before species).
 fn is_tree(d: &ObjectDef) -> bool {
-    d.origin.is_some() || d.source == crate::treepack::SOURCE || d.source == crate::treegen::SOURCE
+    d.origin.is_some() || d.source == crate::treepack::SOURCE || crate::treegen::is_grown(&d.source)
 }
 
 /// An object layer named `name` of the trees of several species, each
@@ -432,7 +494,7 @@ pub fn new_id(own: &[Species], name: &str) -> String {
         id if id.is_empty() => "species".to_owned(),
         id => id,
     };
-    let every = all(own);
+    let every = offered(own);
     let mut id = base.clone();
     let mut n = 2;
     while every.iter().any(|s| s.id == id) {
@@ -459,6 +521,53 @@ mod tests {
         // Every id is unique.
         let ids: std::collections::HashSet<String> = builtin().into_iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), 31);
+    }
+
+    #[test]
+    fn british_columbias_trees_are_offered_after_the_others_and_found() {
+        let offered = offered(&[]);
+        let ids: std::collections::HashSet<&String> = offered.iter().map(|s| &s.id).collect();
+        assert_eq!((offered.len(), ids.len()), (31 + 41, 31 + 41), "each once");
+        assert_eq!(&offered[..31], &all(&[])[..]);
+        for s in &offered[31..] {
+            assert!(is_builtin(&s.id) && !is_edited(s), "{}", s.id);
+            for key in [&s.id, &s.name] {
+                assert_eq!(find(&[], key).as_ref(), Some(s), "{key}");
+            }
+            assert_eq!(id_of(&s.name), s.id);
+            assert_eq!(new_id(&[], &s.name), format!("{}_2", s.id));
+            assert!(s.has_habit() && s.crown() >= 1.5, "{}", s.id);
+        }
+        // Edited in a map, it is the map's, once.
+        let mut fir = find(&[], "Douglas-fir").unwrap();
+        let Recipe::Grown(p) = &mut fir.recipe else { panic!() };
+        p.height = 60.0;
+        assert!(is_edited(&fir));
+        let mut reg = Registry::vanilla();
+        save(&mut reg, fir.clone());
+        assert_eq!(find(&reg.species, "douglas_fir"), Some(fir));
+        assert_eq!(super::offered(&reg.species).len(), 31 + 41);
+        // The trees of a layer grow again from their species.
+        let yew = find(&reg.species, "Western yew").unwrap();
+        let layer = install(&yew, &mut reg) as usize - 1;
+        let had = reg.objects.clone();
+        assert_eq!(regrow(&mut reg, "western_yew"), reg.object_layers[layer].objects.len());
+        assert!(had == reg.objects, "the same trees again");
+    }
+
+    #[test]
+    fn a_map_read_holds_one_copy_of_its_block_set() {
+        let set = Arc::new(BlockSet { id: "mine".into(), ..BlockSet::vanilla(true).clone() });
+        let mut reg = Registry::vanilla();
+        for (id, set) in [("a", &set), ("b", &set)] {
+            let p = TreeParams { block_set: Some(set.clone()), ..TreePreset::Oak.params_at(TreeScale::Game) };
+            reg.species.push(Species { id: id.into(), name: id.into(), recipe: Recipe::Grown(p) });
+        }
+        let mut back: Registry = serde_json::from_str(&serde_json::to_string(&reg).unwrap()).unwrap();
+        assert_eq!(back.species, reg.species);
+        migrate(&mut back);
+        let held: Vec<&Arc<BlockSet>> = back.species.iter().filter_map(|s| if let Recipe::Grown(p) = &s.recipe { p.block_set.as_ref() } else { None }).collect();
+        assert!(held.len() == 2 && Arc::ptr_eq(held[0], held[1]));
     }
 
     #[test]

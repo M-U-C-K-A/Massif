@@ -26,6 +26,7 @@ fn run(dir: &Path, name: &str, source: &str, args: &[&str], world: Option<massif
         allow: Vec::new(),
         world: world.map(|w| (w, 0)),
         world_path: None,
+        trees: None,
         out: Arc::new(move |line| sink.lock().unwrap().push(line)),
         progress: Default::default(),
         cancel,

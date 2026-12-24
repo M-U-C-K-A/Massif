@@ -37,7 +37,7 @@ enum Kind {
     Tip,
 }
 
-type Key = (i32, i32, i32);
+pub(super) type Key = (i32, i32, i32);
 
 /// The crown's shape, as a builder of the mod gives it: an egg round the
 /// trunk from about a quarter of the height to the top, a third of the
@@ -900,12 +900,27 @@ fn hide(put: &mut HashMap<Key, Put>, leaves: &[Key], t: &Tubes, needles: bool) {
 
 /// The object: the pieces, and the leaves with their distance from wood.
 fn write(put: &HashMap<Key, Put>, leaves: &[Key], more: Vec<(Key, String)>, p: &TreeParams, set: &Resolved, name: &str) -> ObjectDef {
+    let far = distances(leaves, &|k| put.contains_key(&k));
+    let mut states: Vec<(Key, String)> = put.iter().map(|(&k, q)| (k, q.block.clone())).collect();
+    for &k in leaves {
+        let cell = Cell { distance: far.get(&k).copied().unwrap_or(7), tone: tone(p, k), ..Cell::default() };
+        let beside = |_: usize| None;
+        if let Some(s) = set.state(Role::Leaves, cell, &beside, false) {
+            states.push((k, s));
+        }
+    }
+    states.extend(more);
+    object(states, name)
+}
+
+/// How far each of these leaves is from wood, through leaves, as the game
+/// counts: none for those that hold to none.
+pub(super) fn distances(leaves: &[Key], wood: &dyn Fn(Key) -> bool) -> HashMap<Key, u8> {
     let leafy: HashSet<Key> = leaves.iter().copied().collect();
-    // How far each leaf is from wood, through leaves, as the game counts.
     let mut dist: HashMap<Key, u8> = HashMap::new();
     let mut queue: VecDeque<Key> = VecDeque::new();
     for &k in leaves {
-        if SIDES.iter().any(|&(dx, dy, dz)| put.contains_key(&(k.0 + dx, k.1 + dy, k.2 + dz))) {
+        if SIDES.iter().any(|&(dx, dy, dz)| wood((k.0 + dx, k.1 + dy, k.2 + dz))) {
             dist.insert(k, 1);
             queue.push_back(k);
         }
@@ -920,18 +935,18 @@ fn write(put: &HashMap<Key, Put>, leaves: &[Key], more: Vec<(Key, String)>, p: &
             }
         }
     }
-    let mut states: Vec<(Key, String)> = put.iter().map(|(&k, q)| (k, q.block.clone())).collect();
-    for &k in leaves {
-        let mut cell = Cell { distance: dist.get(&k).copied().unwrap_or(7), ..Cell::default() };
-        if p.foliage != 0.0 && vnoise(k.0 as f32 * 0.3, k.1 as f32 * 0.3, k.2 as f32 * 0.3, p.seed ^ 0x70E) < p.foliage.abs() * 0.9 {
-            cell.tone = p.foliage.signum() as i8;
-        }
-        let beside = |_: usize| None;
-        if let Some(s) = set.state(Role::Leaves, cell, &beside, false) {
-            states.push((k, s));
-        }
-    }
-    states.extend(more);
+    dist
+}
+
+/// Whether the leaves at `k` are of the warmer kind (-1) or the darker (1)
+/// that the settings mix in, in patches; 0 for the usual.
+pub(super) fn tone(p: &TreeParams, k: Key) -> i8 {
+    let patch = p.foliage != 0.0 && vnoise(k.0 as f32 * 0.3, k.1 as f32 * 0.3, k.2 as f32 * 0.3, p.seed ^ 0x70E) < p.foliage.abs() * 0.9;
+    if patch { p.foliage.signum() as i8 } else { 0 }
+}
+
+/// The object that these blocks make, anchored on the tree's foot.
+pub(super) fn object(mut states: Vec<(Key, String)>, name: &str) -> ObjectDef {
     let reach = states.iter().map(|((x, y, _), _)| x.abs().max(y.abs())).max().unwrap_or(0);
     let depth = -states.iter().map(|((_, _, z), _)| *z).min().unwrap_or(0).min(0);
     let height = states.iter().map(|((_, _, z), _)| z + 1 + depth).max().unwrap_or(1).max(1);
@@ -967,7 +982,7 @@ mod tests {
     /// one of the species.
     fn compared() -> Vec<(TreeParams, usize)> {
         let set = conquest();
-        let at = |preset: TreePreset, wood: &str, leaves: &str, height: f32, seed: u64| TreeParams { engine: Engine::Growth, block_set: Some(Box::new(set.clone())), height, seed, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
+        let at = |preset: TreePreset, wood: &str, leaves: &str, height: f32, seed: u64| TreeParams { engine: Engine::Growth, block_set: Some(Arc::new(set.clone())), height, seed, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
         // (By hand, the oaks 226 and 152 blocks, the pines 151 and 128.)
         vec![(at(TreePreset::Oak, "oak", "oak", 17.0, 1), 189), (at(TreePreset::Oak, "oak", "oak", 16.0, 2), 189), (at(TreePreset::Pine, "orange_pine", "conquest:pine_needles", 17.0, 1), 140), (at(TreePreset::Pine, "orange_pine", "conquest:pine_needles", 18.0, 2), 140)]
     }
@@ -1056,7 +1071,7 @@ mod tests {
         let without = BlockSet { tubes: None, ..with.clone() };
         for (preset, engine, wood, leaves) in [(TreePreset::Oak, Engine::Rules, "oak", "oak"), (TreePreset::Pine, Engine::Rules, "orange_pine", "conquest:pine_needles"), (TreePreset::Spruce, Engine::Growth, "norway_spruce", "conquest:dark_spruce_needles"), (TreePreset::Birch, Engine::Growth, "dark_oak", "birch")] {
             for seed in 1..3 {
-                let at = |set: &BlockSet| TreeParams { engine, block_set: Some(Box::new(set.clone())), seed, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
+                let at = |set: &BlockSet| TreeParams { engine, block_set: Some(Arc::new(set.clone())), seed, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
                 let (a, b) = (grow(&at(&with), "tree"), grow(&at(&without), "tree"));
                 assert_eq!((a.size, &a.palette, &a.blocks), (b.size, &b.palette, &b.blocks), "{wood} {engine:?} {seed}");
             }

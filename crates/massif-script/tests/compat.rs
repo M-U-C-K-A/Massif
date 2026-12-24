@@ -28,6 +28,11 @@ fn temp(name: &str) -> PathBuf {
 /// Run `source` (a file `name` in `dir`), with `args`, allowed to use
 /// `allow` too: how it ended and what it printed.
 fn run_in(dir: &Path, name: &str, source: Option<&str>, args: &[&str], allow: &[&Path], cancel: Arc<AtomicBool>) -> (Ending, Vec<Line>, massif_script::Outcome) {
+    run_growing(dir, name, source, args, allow, cancel, None)
+}
+
+/// The same, trees laid in the blocks of `trees`, a mod's.
+fn run_growing(dir: &Path, name: &str, source: Option<&str>, args: &[&str], allow: &[&Path], cancel: Arc<AtomicBool>, trees: Option<Arc<massif_core::blockset::BlockSet>>) -> (Ending, Vec<Line>, massif_script::Outcome) {
     let path = dir.join(name);
     if let Some(src) = source {
         std::fs::write(&path, src).unwrap();
@@ -42,6 +47,7 @@ fn run_in(dir: &Path, name: &str, source: Option<&str>, args: &[&str], allow: &[
         allow: allow.iter().map(|p| p.to_path_buf()).collect(),
         world: None,
         world_path: None,
+        trees,
         out: Arc::new(move |line| sink.lock().unwrap().push(line)),
         progress: Default::default(),
         cancel,
@@ -187,6 +193,31 @@ fn an_unsupported_layer_fails_where_it_is_applied() {
     let e = failed(ending);
     assert!(e.message.contains("The Resources layer") && e.message.contains("is not supported yet"), "{}", e.message);
     assert_eq!(e.line, Some(4));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Where a mod's blocks are loaded, the forests and trees of a script grow
+/// in them, as those of every other tool.
+#[test]
+fn the_trees_of_a_script_are_laid_in_a_mods_blocks() {
+    let dir = temp("trees");
+    std::fs::copy(wp_dir().join("heightmap.png"), dir.join("heightmap.png")).unwrap();
+    let src = "var hm = wp.getHeightMap().fromFile('heightmap.png').go();\nvar world = wp.createWorld().fromHeightMap(hm).go();\n['Pine', 'Willows'].forEach(function (name) {\n    var layer = wp.getLayer().withName(name).go();\n    wp.applyHeightMap(hm).toWorld(world).applyToLayer(layer).fromLevels(0, 255).toLevel(8).go();\n});\nwp.saveWorld(world).toFile('trees.massif').go();\n";
+    let set: massif_core::blockset::BlockSet = serde_json::from_str(include_str!("../../massif-app/assets/workshop/conquest_trees.json")).unwrap();
+    for trees in [None, Some(Arc::new(set))] {
+        let of_the_mod = trees.is_some();
+        let (ending, lines, _) = run_growing(&dir, "trees.js", Some(src), &[], &[], Default::default(), trees);
+        assert_eq!(ending, Ending::Done, "{lines:?}");
+        let reg = massif_format::load(&dir.join("trees.massif")).unwrap().registry;
+        let grown: Vec<_> = reg.object_layers.iter().filter(|l| ["Pine", "Willows"].contains(&l.name.as_str())).collect();
+        assert_eq!(grown.len(), 2, "{:?}", reg.object_layers.iter().map(|l| &l.name).collect::<Vec<_>>());
+        for l in grown {
+            for &(k, _) in &l.objects {
+                let of = &reg.objects[k as usize].palette;
+                assert_eq!(of.iter().any(|b| b.starts_with("conquest:")), of_the_mod, "{}: {of:?}", l.name);
+            }
+        }
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

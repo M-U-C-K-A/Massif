@@ -7,6 +7,7 @@
 //! order they are met; 0 is air. The textures come from the game's jar, the
 //! mods and the resource packs `massif_assets` read, as the 3D view's do.
 
+use crate::models::texture_of;
 use massif_assets::{Catalogue, Texture, Tint};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -83,7 +84,9 @@ impl Class {
 /// * 2, 3: the tints of the top and of the sides, sRGB, `r | g << 8 | b << 16`
 /// * 4: the colour of its light, sRGB, | its light level (the game's, 0 to
 ///   15) << 24
-/// * 5, 6: a shaped block's first face and how many (see [`GpuQuad`])
+/// * 5, 6: a shaped block's first face and how many (see [`GpuQuad`]) | how
+///   many looks it is picked among by place << 16 (0: one), each of as many
+///   faces, one after the other
 /// * 7: the box around its faces, in pixels: x0, y0, z0, x1, y1, z1, 5
 ///   bits each from the lowest
 /// * 8, 9: its roughness and how metallic it is, 0 to 1, as float bits
@@ -128,6 +131,8 @@ struct Material {
     /// around them (see [`GpuMaterial`]).
     first_quad: u32,
     quads: u16,
+    /// How many looks it is picked among by place, each of `quads` faces.
+    looks: u8,
     bounds: u32,
     /// How rough its surface is (1: no shine at all) and how metallic.
     roughness: f32,
@@ -168,10 +173,10 @@ impl Material {
     fn gpu(&self) -> GpuMaterial {
         let flags = self.class as u32 | (self.axis as u32) << 3 | ((self.light > 0) as u32) << 5;
         let rgb = |c: [u8; 3]| c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16;
-        [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.land as u32) << 2 | (self.leaf as u32) << 3 | (self.plant as u32) << 4 | (self.glass as u32) << 5 | (self.turns as u32) << 16, self.ghosts]
+        [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32 | (if self.looks > 1 { self.looks as u32 } else { 0 }) << 16, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.land as u32) << 2 | (self.leaf as u32) << 3 | (self.plant as u32) << 4 | (self.glass as u32) << 5 | (self.turns as u32) << 16, self.ghosts]
     }
 
-    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, land: false, leaf: false, plant: false, glass: false, reach: 0, ghosts: 0 };
+    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, looks: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, land: false, leaf: false, plant: false, glass: false, reach: 0, ghosts: 0 };
 
     /// A light without a block to draw yet (a torch, a lantern: their
     /// models come with milestone 3).
@@ -616,13 +621,19 @@ impl Materials {
     /// A block drawn by its model, if its model has faces (an entity's
     /// block, a chest or a sign, has none).
     fn shaped(&self, inner: &mut Inner, name: &str, properties: &[(&str, &str)], light: u8) -> Option<Material> {
-        let quads = self.library.as_ref()?.quads(name, properties);
-        if quads.is_empty() || inner.quads.len() + quads.len() > u32::MAX as usize {
+        let looks = self.library.as_ref()?.looks(self.cat.as_deref(), name, properties);
+        let count = looks.iter().map(Vec::len).max().unwrap_or(0).min(u16::MAX as usize);
+        if count == 0 || inner.quads.len() + count * looks.len() > u32::MAX as usize {
             return None;
         }
         let first = inner.quads.len() as u32;
-        let count = quads.len().min(u16::MAX as usize);
-        for q in quads.iter().take(count) {
+        // (One with fewer faces than another: the rest of no size, which no ray
+        // meets.)
+        for q in looks.iter().flat_map(|l| (0..count).map(move |k| l.get(k))) {
+            let Some(q) = q else {
+                inner.quads.push([0; 16]);
+                continue;
+            };
             // A texture larger than the game's in a fine layer, if there is
             // room.
             let fine = self.fine_layer(inner, &q.texture);
@@ -654,11 +665,11 @@ impl Materials {
             ]);
         }
         inner.revision += 1;
-        // The box around the faces, in whole pixels, within the block; the
-        // blocks around it they reach into.
+        // The box around the faces of all its looks, in whole pixels, within
+        // the block; the blocks around it they reach into.
         let (mut lo, mut hi) = ([16.0f32; 3], [0.0f32; 3]);
         let (mut out_lo, mut out_hi) = ([0.0f32; 3], [1.0f32; 3]);
-        for q in quads.iter().take(count) {
+        for q in looks.iter().flat_map(|l| l.iter().take(count)) {
             for c in q.corners() {
                 for k in 0..3 {
                     lo[k] = lo[k].min(c[k] * 16.0);
@@ -688,7 +699,7 @@ impl Materials {
         let full = if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") };
         let tint = self.cat.as_ref().map_or(Tint::Grass, |c| c.model_tint(&full));
         let tinted = self.cat.as_ref().map_or(tint.color(), |c| c.tint_rgb(&full, tint, None, 64));
-        Some(Material { class: Class::Shaped, light, glow, top_tint: tinted, side_tint: tinted, first_quad: first, quads: count as u16, bounds, reach, ..Material::AIR })
+        Some(Material { class: Class::Shaped, light, glow, top_tint: tinted, side_tint: tinted, first_quad: first, quads: count as u16, looks: looks.len() as u8, bounds, reach, ..Material::AIR })
     }
 
     fn fluid(&self, inner: &mut Inner, class: Class, key: &str, tint: [u8; 3]) -> Material {
@@ -700,7 +711,7 @@ impl Materials {
 
     /// The texture `key`: the catalogue's, or one it does not hold.
     fn texture(&self, key: &str) -> Option<Texture> {
-        match self.cat.as_ref().and_then(|c| c.texture(key)) {
+        match self.cat.as_ref().and_then(|c| texture_of(c, key)) {
             Some(t) => Some((**t).clone()),
             None => self.library.as_ref().and_then(|l| l.texture(key)),
         }
@@ -713,7 +724,7 @@ impl Materials {
         if let Some(&k) = inner.fine_of.get(key) {
             return (k != u16::MAX).then_some(k);
         }
-        let maps = self.library.as_ref().is_some_and(|l| l.has_texture(&format!("{key}_n")) || l.has_texture(&format!("{key}_s")));
+        let maps = self.library.as_ref().is_some_and(|l| l.has_texture(&map_of(key, "_n")) || l.has_texture(&map_of(key, "_s")));
         let k = match self.texture(key) {
             Some(tex) if tex.width as usize > SIDE && !maps && inner.fine.len() < self.most_layers.min(MOST_FINE) => {
                 let small = self.layer(inner, key);
@@ -740,7 +751,7 @@ impl Materials {
             return k;
         }
         let owned;
-        let tex = match self.cat.as_ref().and_then(|c| c.texture(key)) {
+        let tex = match self.cat.as_ref().and_then(|c| texture_of(c, key)) {
             Some(t) => Some(&**t),
             None => {
                 owned = self.library.as_ref().and_then(|l| l.texture(key));
@@ -751,7 +762,7 @@ impl Materials {
             Some(tex) if inner.layers.len() < self.most_layers => {
                 inner.layers.push(make_layer(tex));
                 // Its LabPBR maps, from a pack.
-                let map = |suffix: &str| self.library.as_ref().and_then(|l| l.texture(&format!("{key}{suffix}"))).map(|t| make_layer(&t));
+                let map = |suffix: &str| self.library.as_ref().and_then(|l| l.texture(&map_of(key, suffix))).map(|t| make_layer(&t));
                 let (n, sp) = (map("_n"), map("_s"));
                 inner.pbr |= n.is_some() || sp.is_some();
                 inner.normals.push(n.unwrap_or(FLAT));
@@ -772,6 +783,12 @@ impl Materials {
         }
         k
     }
+}
+
+/// The texture of a LabPBR map (`_n`, `_s`) of texture `key`: of all those
+/// picked among by place, the one of the texture they stand for.
+fn map_of(key: &str, suffix: &str) -> String {
+    format!("{}{suffix}", key.split('#').next().unwrap_or(key))
 }
 
 /// A block state written out, `name[p=v,q=w]`, its properties sorted, into

@@ -519,6 +519,7 @@ mod tests {
         keys.extend(NAMES.iter().map(|s| s.to_string()));
         keys.extend(core_names());
         keys.extend(massif_core::path::styles().iter().map(|s| s.name.clone()));
+        keys.extend(massif_core::species::british_columbia(None).into_iter().map(|s| s.name));
         keys
     }
 

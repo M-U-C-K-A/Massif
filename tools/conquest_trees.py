@@ -2,7 +2,12 @@
 """Write the Conquest Trees block set (JSON) from Conquest Reforged's own
 list of blocks, `conquest_wp.csv` (written beside its WorldPainter files):
 
-    python3 -I tools/conquest_trees.py <conquest_wp.csv> > crates/massif-app/assets/workshop/conquest_trees.json
+    python3 -I tools/conquest_trees.py <conquest_wp.csv>
+
+It writes crates/massif-app/assets/workshop/conquest_trees.json again. What
+the list does not say is kept as that file has it: the looks of the species
+(their wood, their leaves) and the pieces measured on the mod's models that
+only they are laid in (sprays, needle plates, strands, roots...).
 
 Each wood's blocks are looked up in the list, so that a block the mod does
 not have is never named: a wood with no mossy logs keeps its plain ones, the
@@ -175,26 +180,35 @@ shapes = json.load(open(__file__.rsplit("/", 1)[0] + "/conquest_tubes.json"))
 families = sorted({e["family"] for k in shapes for e in shapes[k]})
 
 
-def piece(e):
+def piece(e, wood="{tube_wood}"):
     names = rows["conquest:" + e["family"].replace("{w}", "oak")]
     values = {"waterlogged": "false", "extension_toggle": "false", "down": "false", **e["state"]}
-    return "conquest:" + e["family"].replace("{w}", "{tube_wood}") + "[" + ",".join(f"{n}={values[n]}" for n in sorted(names)) + "]"
+    return "conquest:" + e["family"].replace("{w}", wood) + "[" + ",".join(f"{n}={values[n]}" for n in sorted(names)) + "]"
 
 
-def mossy(e):
-    return piece(e).replace("conquest:", "conquest:{tube_moss}", 1)
+def mossy(e, wood="{tube_wood}"):
+    return piece(e, wood).replace("conquest:", "conquest:{tube_moss}", 1)
 
 
+# Logs cut on a side, in a corner, and a step of a buttress.
+CUT = {"tube_slab": "vertical_slab", "tube_corner": "vertical_corner", "tube_step": "vertical_corner_slab"}
 for w in woods:
     if all(has("conquest:" + f.replace("{w}", w)) for f in families):
         wood_table.setdefault(w, {})["tube_wood"] = w
         if has(f"conquest:mossy_{w}_log_vertical_quarter") and has(f"conquest:mossy_{w}_log_stump"):
             wood_table[w]["tube_moss"] = "mossy_"
+# (The mod does not cut the logs of all of the game's woods.)
+for w in wood_table:
+    if gone := {name: "" for name, cut in CUT.items() if not has(f"conquest:{w}_log_{cut}")}:
+        wood_table[w] = {**wood_table[w], **gone}
+# (A trunk's pieces may be of a wood that has no diagonal branches: a look
+# says which stand in for them.)
+TRUNK = "{tube_log}"
 out["tubes"] = {
     "pieces": [{"block": piece(e), "a": e["a"], "b": e["b"], "r": e["r"]} for e in shapes["pieces"]],
     "tips": [{"block": piece(e), "reach": e["reach"]} for e in shapes["tips"]],
-    "pillars": [{"block": piece(e), "half": e["half"]} for e in shapes["pillars"]],
-    "quarters": [{"block": piece(e), "corner": e["corner"], "half": e["half"], "mossy": mossy(e)} for e in shapes["quarters"]],
+    "pillars": [{"block": piece(e, TRUNK), "half": e["half"]} for e in shapes["pillars"]],
+    "quarters": [{"block": piece(e, TRUNK), "corner": e["corner"], "half": e["half"], "mossy": mossy(e, TRUNK)} for e in shapes["quarters"]],
     "feet": [{"block": piece(e), "half": e["half"], "mossy": mossy(e)} for e in shapes["feet"]],
 }
 # Needles laid as a builder of the mod lays a pine's: in pads of clumps,
@@ -224,9 +238,14 @@ def needles(kind):
 
 
 out["tubes"]["needles"] = [needles("pine")] if has("conquest:pine_needles_clump") else []
-out["vars"].update({"tube_wood": "", "tube_moss": ""})
+out["vars"].update({"tube_wood": "", "tube_moss": "", "tube_log": "{tube_wood}"})
+out["vars"].update({name: f"conquest:{TRUNK}_log_{cut}" for name, cut in CUT.items()})
 # Woods the mod does not name: its own blocks by the same names.
 out["vars"].update({k: v.replace("conquest:ash_", "conquest:{wood}_").replace("conquest:mossy_ash_", "conquest:mossy_{wood}_") for k, v in wood_vars("ash").items()})
-json.dump(out, sys.stdout, indent=1, sort_keys=True)
-print()
+path = __file__.rsplit("/", 1)[0] + "/../crates/massif-app/assets/workshop/conquest_trees.json"
+kept = json.load(open(path))
+out["looks"] = kept["looks"]
+out["tubes"].update({k: v for k, v in kept["tubes"].items() if k not in out["tubes"]})
+with open(path, "w") as f:
+    f.write(json.dumps(out, indent=1, sort_keys=True) + "\n")
 print(f"{len(woods)} woods, {len(props)} blocks", file=sys.stderr)

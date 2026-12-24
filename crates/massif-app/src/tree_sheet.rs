@@ -44,11 +44,14 @@ pub struct Options {
     pub dark: bool,
     /// Every tree of each species rather than one of each size class.
     pub all: bool,
+    /// Each tree seen straight from the side, level, as a builder's
+    /// elevation, rather than three-quarters from a little above.
+    pub front: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { width: WIDTHS[0], dark: false, all: false }
+        Options { width: WIDTHS[0], dark: false, all: false, front: false }
     }
 }
 
@@ -68,6 +71,29 @@ pub struct Pack {
 pub fn generator_pack() -> Pack {
     let trees = massif_core::species::builtin().into_iter().filter(|s| s.is_grown()).flat_map(|s| s.trees_and_sizes(1).into_iter().map(move |d| (s.name.clone(), d))).collect();
     Pack { name: tr!("Grown species").to_owned(), trees }
+}
+
+/// A tree's name when it is the size it is drawn as on a sheet: a class's
+/// letters (XS to 4XL…), with " multi" after them for a tree of several
+/// stems.
+fn size_label(name: &str) -> Option<&str> {
+    let class = name.strip_suffix(" multi").unwrap_or(name);
+    let letters = class.trim_start_matches(|c: char| c.is_ascii_digit());
+    (["XS", "S", "M", "L"].contains(&letters) || (letters.ends_with('L') && letters.trim_end_matches('L').chars().all(|c| c == 'X') && letters.len() >= 2)).then_some(name)
+}
+
+/// British Columbia's trees in the game's logs and leaves, at the sizes each
+/// species comes in; `only`, when not empty, the ids of the species to draw.
+#[cfg(test)]
+pub fn bc_pack(only: &[&str]) -> Pack {
+    let mut trees = Vec::new();
+    for s in massif_core::species::british_columbia(None).into_iter().filter(|s| only.is_empty() || only.contains(&s.id.as_str())) {
+        let Some(p) = s.recipe.clone().grown() else { continue };
+        for (&height, size) in massif_core::treegen::habit::sizes(&s.id).iter().zip(["XS", "S", "M", "L", "XL"]) {
+            trees.push((s.name.clone(), massif_core::treegen::grow(&massif_core::treegen::TreeParams { height, ..p.clone() }, size)));
+        }
+    }
+    Pack { name: "British Columbia".to_owned(), trees }
 }
 
 /// The tree pack's sixteen kinds.
@@ -122,7 +148,8 @@ pub fn entries(packs: &[Pack], all: bool) -> Vec<Entry> {
     }
     out.retain(|e| !e.trees.is_empty());
     for e in &mut out {
-        e.trees.sort_by_key(|(c, d)| (*c, d.size[1]));
+        // (Trees named by their size, as "S multi", after the others.)
+        e.trees.sort_by_key(|(c, d)| (size_label(&d.name).is_some_and(|l| l.ends_with(" multi")), *c, d.size[1]));
     }
     out
 }
@@ -133,8 +160,8 @@ struct Sprite {
     foot: f32,
 }
 
-fn sprite(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32) -> Sprite {
-    let (img, foot) = crate::tree_view::picture(def, cat, ppb);
+fn sprite(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32, front: bool) -> Sprite {
+    let (img, foot) = crate::tree_view::picture(def, cat, ppb, front);
     Sprite { img, foot }
 }
 
@@ -160,7 +187,7 @@ fn family_title(f: Family) -> &'static str {
 /// colours). `steps` counts its trees as they are drawn; `None` once it is
 /// cancelled.
 pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: Options, steps: &Steps) -> Option<RgbaImage> {
-    let Options { width, dark, all } = options;
+    let Options { width, dark, all, front } = options;
     let inks = if dark { &DARK } else { &LIGHT };
     let entries = entries(packs, all);
     let s = width as f32 / 2400.0;
@@ -173,7 +200,7 @@ pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: O
     let ppb = (14.0 * s).min(600.0 * s / tallest).round().max(1.0);
     steps.total.store(entries.iter().map(|e| e.trees.len()).sum(), Ordering::Relaxed);
     let draw = |def: &ObjectDef| {
-        let drawn = (!steps.cancel.load(Ordering::Relaxed)).then(|| sprite(def, cat, ppb));
+        let drawn = (!steps.cancel.load(Ordering::Relaxed)).then(|| sprite(def, cat, ppb, front));
         steps.done.fetch_add(1, Ordering::Relaxed);
         drawn
     };
@@ -250,11 +277,11 @@ pub fn render(packs: &[Pack], cat: Option<&massif_assets::Catalogue>, options: O
             let e = &entries[g.k];
             let trees: f32 = sprites[g.k].iter().map(|sp| sp.img.width() as f32).sum::<f32>() + gap * (sprites[g.k].len().saturating_sub(1)) as f32;
             let mut x = margin + g.x + (g.width - trees).max(0.0) / 2.0;
-            for ((class, _), sp) in e.trees.iter().zip(&sprites[g.k]) {
+            for ((class, def), sp) in e.trees.iter().zip(&sprites[g.k]) {
                 let (w, h) = sp.img.dimensions();
                 let _ = h;
                 image::imageops::overlay(&mut img, &sp.img, x.round() as i64, (ground - sp.foot).round() as i64);
-                let label = tree_class::label(*class);
+                let label = size_label(&def.name).map_or_else(|| tree_class::label(*class), str::to_owned);
                 let lw = Marks::measure(&label, class_px, 500.0);
                 texts.push((label, [x + w as f32 / 2.0 - lw / 2.0, ground + deep + 14.0 * s + class_px], class_px, 500.0, inks.weak, false));
                 x += w as f32 + gap;
@@ -384,7 +411,7 @@ impl SheetForm {
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add_enabled(ticked > 0 && !drawing, crate::theme::primary_button(ui, tr!("Export…"))).clicked() {
-                choice = Choice::Export(self.packs.iter().filter(|p| p.1).map(|p| p.0.clone()).collect(), Options { width: WIDTHS[self.width.min(WIDTHS.len() - 1)], dark: self.dark, all: self.all });
+                choice = Choice::Export(self.packs.iter().filter(|p| p.1).map(|p| p.0.clone()).collect(), Options { width: WIDTHS[self.width.min(WIDTHS.len() - 1)], dark: self.dark, all: self.all, front: false });
             }
             if ui.button(tr!("Close")).clicked() {
                 choice = Choice::Close;
@@ -426,7 +453,23 @@ mod tests {
         let Some(dir) = std::env::var_os("MASSIF_SHEET_DIR").map(std::path::PathBuf::from) else { return };
         // The game's blocks, with Conquest Reforged's when MASSIF_CONQUEST_JAR names its jar.
         let cat = crate::gradient_ui::shots::catalogues().map(|(vanilla, modded)| modded.unwrap_or(vanilla));
-        let options = Options { width: std::env::var("MASSIF_SHEET_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(WIDTHS[0]), dark: std::env::var_os("MASSIF_SHEET_DARK").is_some(), all: false };
+        let options = Options { width: std::env::var("MASSIF_SHEET_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(WIDTHS[0]), dark: std::env::var_os("MASSIF_SHEET_DARK").is_some(), all: false, front: std::env::var_os("MASSIF_SHEET_FRONT").is_some() };
+        // (MASSIF_SHEET_BC: British Columbia's trees, all of them, or the
+        // species MASSIF_SHEET_ONLY lists by id.)
+        if std::env::var_os("MASSIF_SHEET_BC").is_some() {
+            let only = std::env::var("MASSIF_SHEET_ONLY").unwrap_or_default();
+            let only: Vec<&str> = only.split(',').filter(|s| !s.is_empty()).collect();
+            let t = std::time::Instant::now();
+            let packs = [bc_pack(&only)];
+            // (The pixels a block is drawn at, as `render` reckons them.)
+            let tallest = entries(&packs, true).iter().flat_map(|e| e.trees.iter().map(|(_, d)| tree_class::measure(d).0)).fold(1.0f32, f32::max);
+            let s = options.width as f32 / 2400.0;
+            eprintln!("bc: {} px a block", (14.0 * s).min(600.0 * s / tallest).round().max(1.0));
+            let img = render(&packs, cat.as_ref(), Options { all: true, ..options }, &Steps::default()).unwrap();
+            eprintln!("bc: {}×{} in {:.2?}", img.width(), img.height(), t.elapsed());
+            img.save(dir.join(std::env::var("MASSIF_SHEET_NAME").unwrap_or_else(|_| "tree-sheet-bc".into()) + ".png")).unwrap();
+            return;
+        }
         let t = std::time::Instant::now();
         let img = render(&[generator_pack(), tree_pack()], cat.as_ref(), options, &Steps::default()).unwrap();
         eprintln!("built-in: {}×{} in {:.2?}", img.width(), img.height(), t.elapsed());
