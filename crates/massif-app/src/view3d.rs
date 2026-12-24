@@ -542,8 +542,10 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
         let base = bases.get(p.object as usize).copied().unwrap_or(0);
         let [bw, bh, bl] = def.size.map(|v| v as i32);
         // A grown tree's roots and root ground, under its foot, go into the
-        // ground only, as in the export: none where a slope falls away.
-        let foot = if def.source == massif_core::treegen::SOURCE { def.anchor[1] as i32 } else { 0 };
+        // ground only, as in the export: none where a slope falls away. The
+        // posts of one that stands on them show there alone.
+        let foot = if massif_core::treegen::is_grown(&def.source) { def.anchor[1] as i32 } else { 0 };
+        let posts = def.source == massif_core::treegen::STANDING;
         // Its fallen leaves and petals, which the view would draw as whole
         // blocks, are left to the game.
         let kinds = kinds.entry(p.object).or_insert_with(|| {
@@ -566,7 +568,7 @@ fn object_runs(dim: &Dimension, s: Standing, x0: i32, z0: i32, w: usize, d: usiz
                 let column = &mut blocks[j as usize * w + i as usize];
                 for by in 0..bh {
                     let k = def.at(bx as usize, by as usize, bz as usize);
-                    if k != 0 && (by >= foot || top.is_some_and(|t| y + by < t)) && !fallen.get(k as usize).copied().unwrap_or(false) {
+                    if k != 0 && (by >= foot || top.is_some_and(|t| (y + by < t) != posts)) && !fallen.get(k as usize).copied().unwrap_or(false) {
                         let kind = kinds.get(k as usize).copied().unwrap_or(OBJECT as u32);
                         column.push((y + by, def.color(k), material(base + k as u32), kind));
                     }
@@ -11997,7 +11999,7 @@ mod gradient_shots {
                     TreePreset::Spruce => ("norway_spruce", "conquest:dark_spruce_needles"),
                     _ => ("oak", "oak"),
                 };
-                let p = TreeParams { engine: Engine::Growth, block_set: Some(Box::new(set.clone())), height: tall.max(6.0), seed: k as u64 + 1, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
+                let p = TreeParams { engine: Engine::Growth, block_set: Some(set.clone()), height: tall.max(6.0), seed: k as u64 + 1, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
                 let mut ours = massif_core::treegen::grow(&p, "ours");
                 // (Experiments: every leaf at distance 7; no sprays of twigs.)
                 if std::env::var_os("MASSIF_QF_D7").is_some() {

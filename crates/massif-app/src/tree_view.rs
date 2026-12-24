@@ -1,7 +1,7 @@
-//! The Grow trees window's tree in 3D, seen through a camera as the World
-//! 3D view's: a drag turns it about the tree, from above or from below, a
-//! right or middle drag (or a drag with Shift) moves it, the wheel brings
-//! it nearer. A model is quads (a triangle is a quad of its last corner
+//! The Grow trees window's tree in 3D, on its stage (`stage`: the light, the
+//! camera and the hand that moves it, the trees made in the background),
+//! drawn by the graphics card (`tree_gpu`). Where there is none, and for the
+//! houses of the village designer, by `paint`: a model is quads (a triangle is a quad of its last corner
 //! twice), shaded once; every frame that the view moves they are turned,
 //! seen in perspective, the ones facing away left out, and sorted from the
 //! back to the front into one mesh that egui paints on the graphics card:
@@ -21,7 +21,13 @@ use egui::epaint::Vertex;
 use egui::{Color32, Mesh, Pos2, Rect, Shape, pos2};
 use massif_core::objects::ObjectDef;
 use massif_core::treegen::{Leaf, Plant};
+use massif_render::models::{look_of_place, texture_of};
 use std::sync::{Arc, Mutex};
+
+/// The stage of the Grow trees window: the light, the camera, the trees
+/// made in the background.
+#[path = "tree_stage.rs"]
+pub mod stage;
 
 type V3 = [f32; 3];
 
@@ -286,21 +292,25 @@ impl Model {
         self.floor_at = [x0, x0, cells as f32];
     }
 
-    /// Draws a grown tree into `rect` on the graphics card (see
-    /// `tree_gpu`), rounded by `corner`, its grass swaying if `sways` and
-    /// the theme does not reduce motion. False when it cannot (a tree of
-    /// blocks, no graphics card): `paint` it then.
-    pub fn paint_gpu(&self, ui: &egui::Ui, rect: Rect, view: View, corner: f32, sways: bool) -> bool {
+    /// Draws it into `rect` on the graphics card (see `tree_gpu`), seen
+    /// through `camera`, rounded by `corner`, its grass swaying if `sways`
+    /// and the theme does not reduce motion. False when it cannot (no
+    /// graphics card, blocks made for `paint`): `paint` it then.
+    pub fn paint_gpu(&self, ui: &egui::Ui, rect: Rect, camera: &crate::tree_gpu::Camera, corner: f32, sways: bool) -> bool {
         let Some(scene) = &self.scene else { return false };
-        let frame = crate::tree_gpu::Frame { centre: self.centre.into(), radius: self.radius, half_height: self.half_height };
-        let camera = crate::tree_gpu::camera(frame, rect.size(), view, FOV);
         let still = !sways || crate::theme::reduce_motion(ui.ctx());
         let time = if still { 0.0 } else { ui.input(|i| i.time) as f32 };
-        let drawn = crate::tree_gpu::paint(&self.gpu, scene, frame, ui.ctx(), ui.painter(), rect, &camera, time, corner);
+        let drawn = crate::tree_gpu::paint(&self.gpu, scene, self.staged(), ui.ctx(), ui.painter(), rect, camera, time, corner);
         if drawn && !still {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
         drawn
+    }
+
+    /// Its frame on the stage, where the middle of its foot is the origin.
+    fn staged(&self) -> crate::tree_gpu::Frame {
+        let o = if self.blocky { 0.5 } else { 0.0 };
+        crate::tree_gpu::Frame { centre: glam::Vec3::new(self.centre[0] - o, self.centre[1], self.centre[2] - o), radius: self.radius, half_height: self.half_height }
     }
 
     /// Paints it into `rect` as `view` shows it, with the ground under it
@@ -610,8 +620,9 @@ enum Look {
     Box { lo: V3, hi: V3, tiles: [usize; 3], tint: [u8; 3], cut: bool, whole: bool, axis: u8 },
     /// Lying flat on the cell's floor (fallen leaves, petals).
     Flat { tile: usize, tint: [u8; 3] },
-    /// The faces of its model (by their index in the list of models).
-    Model(usize),
+    /// The faces of its model (by their index in the list of models): of
+    /// so many, one after the other, the one of its place.
+    Model(usize, usize),
 }
 
 /// A face of a block's model: its corners in the block (a triangle's last
@@ -670,7 +681,7 @@ impl Atlas {
         // colours itself) is not tinted again: the grass's or the foliage's
         // green over orange would make it black.
         let tinted = |t: &massif_assets::Texture| if coloured(t) { t.clone() } else { t.tinted(tint) };
-        let t = match cat.texture(key) {
+        let t = match texture_of(cat, key) {
             Some(t) => tinted(t),
             None => match lib.and_then(|l| l.texture(key)) {
                 Some(t) => tinted(&t),
@@ -755,15 +766,16 @@ pub fn ground_for(leaves: &str) -> &'static str {
 /// there are none. What lies under the foot is in the ground: only the top
 /// of its highest layer shows, as patches of the ground.
 pub fn blocks(ctx: &egui::Context, def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> Model {
-    let (mut m, image) = build(def, cat);
+    let (mut m, image) = build(def, cat, false);
     let options = egui::TextureOptions { magnification: egui::TextureFilter::Nearest, minification: egui::TextureFilter::Linear, ..Default::default() };
     m.texture = Some(ctx.load_texture("grown tree blocks", image, options));
     m
 }
 
 /// A tree's blocks as [`blocks`] makes them, and the atlas of their
-/// textures.
-fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> (Model, egui::ColorImage) {
+/// textures. `inner`: with the faces between leaves too, one each, seen
+/// through the holes of those before them as in the game.
+fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, inner: bool) -> (Model, egui::ColorImage) {
     let [w, h, l] = def.size.map(|s| s as usize);
     let foot = def.anchor[1] as usize;
     let mut atlas = Atlas::new();
@@ -797,13 +809,14 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> (Model, egu
                 && (!b.full_cube || leafy)
             {
                 let props: Vec<(&str, &str)> = state.split_once('[').map(|(_, p)| p.trim_end_matches(']').split(',').filter_map(|kv| kv.split_once('=')).collect()).unwrap_or_default();
-                let quads = lib.quads(id, &props);
+                let turned = lib.looks(Some(c), id, &props);
+                let quads = turned.first().map_or(&[][..], Vec::as_slice);
                 let cube = quads.len() == 6 && quads.iter().all(|q| q.corners().iter().flatten().all(|&v| v == 0.0 || v == 1.0));
                 if !quads.is_empty() && !cube {
                     let tinted = if b.top_tint != massif_assets::Tint::None { b.top_tint } else { b.side_tint };
-                    let faces = quads
-                        .iter()
-                        .map(|q| {
+                    let first = models.len();
+                    models.extend(turned.iter().map(|quads| {
+                        let face = |q: &massif_render::models::Quad| {
                             let at = |a: f32, b: f32| [0, 1, 2].map(|k| q.origin[k] + q.u[k] * a + q.v[k] * b);
                             let st = |a: f32, b: f32| [0, 1].map(|k| q.st[0][k] + (q.st[1][k] - q.st[0][k]) * a + (q.st[2][k] - q.st[0][k]) * b);
                             let (corners, st) = if q.triangle { ([at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(0.0, 1.0)], [st(0.0, 0.0), st(1.0, 0.0), st(0.0, 1.0), st(0.0, 1.0)]) } else { ([at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], [st(0.0, 0.0), st(1.0, 0.0), st(1.0, 1.0), st(0.0, 1.0)]) };
@@ -811,10 +824,10 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> (Model, egu
                             let n = norm(cross(q.u, q.v));
                             let k = 0.6 * n[0] * n[0] + 0.8 * n[2] * n[2] + if n[1] > 0.0 { 1.0 } else { 0.5 } * n[1] * n[1];
                             Face { corners, tile: atlas.tile(c, Some(lib), Some(&q.texture), if q.tinted { tinted } else { massif_assets::Tint::None }), st, color: shade([255, 255, 255], k) }
-                        })
-                        .collect();
-                    models.push(faces);
-                    return Look::Model(models.len() - 1);
+                        };
+                        quads.iter().map(face).collect::<Vec<Face>>()
+                    }));
+                    return Look::Model(first, turned.len());
                 }
             }
             if id.ends_with("leaf_litter") || id.ends_with("pink_petals") {
@@ -870,7 +883,7 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> (Model, egu
                     .map(|(corners, tile, k, [u0, v0, u1, v1])| Face { corners, tile, st: [[u0, v0], [u0, v1], [u1, v1], [u1, v0]], color: color(k) })
                     .collect();
                 models.push(faces);
-                return Look::Model(models.len() - 1);
+                return Look::Model(models.len() - 1, 1);
             }
             if full {
                 Look::Box { lo: [0.0; 3], hi: [1.0; 3], tiles, tint, cut: leafy, whole: !leafy, axis }
@@ -901,9 +914,10 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> (Model, egu
                 let o = [x as f32 - ax, y as f32 - foot as f32, z as f32 - az];
                 match look(xi, yi, zi) {
                     Look::Air => {}
-                    Look::Model(_) if under => {}
-                    Look::Model(k) => {
-                        for f in &models[k] {
+                    Look::Model(..) if under => {}
+                    Look::Model(k, n) => {
+                        // (By its place from the foot: a tree that grows keeps its leaves.)
+                        for f in &models[k + look_of_place(xi as i32 - def.anchor[0] as i32, yi as i32 - foot as i32, zi as i32 - def.anchor[2] as i32, n)] {
                             m.quad(f.corners.map(|c| add(o, c)), f.st.map(|st| tile_at(f.tile, cols, rows, st)), f.color, true);
                         }
                     }
@@ -920,7 +934,7 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> (Model, egu
                             if under && f != 0 {
                                 continue;
                             }
-                            if full && hides(xi + d[0], yi + d[1], zi + d[2], cut) {
+                            if full && hides(xi + d[0], yi + d[1], zi + d[2], cut) && !(inner && cut && f % 2 == 0 && matches!(look(xi + d[0], yi + d[1], zi + d[2]), Look::Box { cut: true, .. })) {
                                 continue;
                             }
                             // The game's light on a block's faces.
@@ -970,11 +984,15 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>) -> (Model, egu
 
 /// A tree's blocks drawn on the processor for a tree sheet: each of its
 /// model and textures as [`blocks`] makes them, seen three-quarters from the
-/// south-west and a little above, without perspective, `ppb` pixels a block,
-/// in the game's light on their faces and the shadows the sun casts through
-/// the leaves. Gives the picture and the row of the ground under its foot.
-pub fn picture(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32) -> (image::RgbaImage, f32) {
-    let (m, atlas) = build(def, cat);
+/// south-west and a little above, without perspective (`front`: from the
+/// south as a builder's [`elevation`]), `ppb` pixels a block, in the game's
+/// light on their faces and the shadows the sun casts through the leaves.
+/// Gives the picture and the row of the ground under its foot.
+pub fn picture(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32, front: bool) -> (image::RgbaImage, f32) {
+    if front {
+        return elevation(def, cat, ppb);
+    }
+    let (m, atlas) = build(def, cat, false);
     let (yaw, pitch) = (35f32.to_radians(), 22f32.to_radians());
     // Toward the eye; across and up the picture.
     let eye = [-yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
@@ -1068,6 +1086,176 @@ pub fn picture(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32
     (img, -dot([0.5, 0.0, 0.5], up) * ppb - o[1])
 }
 
+/// A tree seen from the south as a builder's elevation photographed from
+/// afar: the eye a little under the middle of it and not twice its height
+/// away, so that the tops of its lower limbs show, and the undersides of
+/// its upper ones. Its blocks in the game's light on their faces and its
+/// smooth lighting (darker in corners and under limbs), its leaves drawn
+/// whole, their gaps in the shade of the leaves behind, each pixel the mean
+/// of nine. `ppb` pixels a block at its trunk; gives the picture and the row
+/// of the ground under its foot.
+fn elevation(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, ppb: f32) -> (image::RgbaImage, f32) {
+    const FINE: usize = 3;
+    /// How bright a face lit as the top of a block is.
+    const SUNLIT: f32 = 1.4;
+    let (m, atlas) = build(def, cat, false);
+    if m.pos.is_empty() {
+        return (image::RgbaImage::new(1, 1), 0.0);
+    }
+    let tall = m.pos.iter().map(|p| p[1]).fold(1.0f32, f32::max);
+    let (eye_y, away) = (tall * 0.47, 15.0 + tall * 0.9);
+    let px = ppb * FINE as f32;
+    // Across and down the picture, and how near the eye (1 / its distance).
+    let at: Vec<[f32; 3]> = m
+        .pos
+        .iter()
+        .map(|p| {
+            let q = 1.0 / (away - (p[2] - 0.5));
+            let s = away * q;
+            [(p[0] - 0.5) * s * px, -(eye_y + (p[1] - eye_y) * s) * px, q]
+        })
+        .collect();
+    let b = at.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    // (The picture's corner on a whole pixel from the trunk's middle, so
+    // that every tree's blocks fall alike.)
+    let o = [(b[0] / FINE as f32).floor() * FINE as f32, (b[1] / FINE as f32).floor() * FINE as f32];
+    let (w, h) = (((b[2] - o[0]) / FINE as f32).ceil() as usize + 1, ((b[3] - o[1]) / FINE as f32).ceil() as usize + 1);
+    let (fw, fh) = (w * FINE, h * FINE);
+    // What shows through the gaps of each texture, its own colour: in shade,
+    // but on the top of a block, seen from the side.
+    let (cols, rows) = (atlas.size[0] / TILE, atlas.size[1] / TILE);
+    let gaps: Vec<[f32; 3]> = (0..cols * rows)
+        .map(|k| {
+            let (ox, oy) = (k % cols * TILE, k / cols * TILE);
+            let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+            for y in 0..TILE {
+                for c in &atlas.pixels[(oy + y) * atlas.size[0] + ox..][..TILE] {
+                    if c.a() >= 128 {
+                        n += 1.0;
+                        for (s, v) in sum.iter_mut().zip([c.r(), c.g(), c.b()]) {
+                            *s += v as f32;
+                        }
+                    }
+                }
+            }
+            sum.map(|s| s / n.max(1.0))
+        })
+        .collect();
+    let [bw, bh, bl] = def.size.map(|s| s as i32);
+    let foot = [def.anchor[0] as i32, def.anchor[1] as i32, def.anchor[2] as i32];
+    let filled = |c: [i32; 3]| {
+        let [x, y, z] = [0, 1, 2].map(|i| c[i] + foot[i]);
+        x >= 0 && y >= 0 && z >= 0 && x < bw && y < bh && z < bl && def.at(x as usize, y as usize, z as usize) != 0
+    };
+    // (Through the gaps of leaves against the wood, the wood shows.)
+    let woods: Vec<Option<[f32; 3]>> = def
+        .palette
+        .iter()
+        .enumerate()
+        .map(|(k, state)| {
+            let id = state.split('[').next().unwrap_or(state);
+            (id.ends_with("_log") || id.ends_with("_wood")).then(|| def.color(k as u16).map(|v| v as f32 * 0.34))
+        })
+        .collect();
+    let wood_at = |c: [i32; 3]| {
+        let [x, y, z] = [0, 1, 2].map(|i| c[i] + foot[i]);
+        if filled(c) { woods.get(def.at(x as usize, y as usize, z as usize) as usize).copied().flatten() } else { None }
+    };
+    let mut near = vec![0.0f32; fw * fh];
+    let mut fine = vec![[0.0f32; 3]; fw * fh];
+    for (q, _) in &m.quads {
+        let q = q.map(|i| i as usize);
+        // Which way the face looks, the block before it, and how much light
+        // its four corners get past the blocks round that one.
+        let n = cross(sub(m.pos[q[1]], m.pos[q[0]]), sub(m.pos[q[2]], m.pos[q[0]]));
+        let k = (0..3).max_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs())).unwrap_or(0);
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        let mid = [0, 1, 2].map(|c| q.iter().map(|&v| m.pos[v][c]).sum::<f32>() / 4.0);
+        let seen = match k {
+            0 => mid[0] < 0.5,
+            1 => mid[1] < eye_y,
+            _ => true,
+        };
+        // (A face looks to the side that shows it to the eye.)
+        let out = if seen { 0 } else { -1 };
+        let mut cell = mid.map(|v| v.floor() as i32);
+        cell[k] = mid[k].round() as i32 + out;
+        let past = |di: i32, dj: i32| {
+            let mut c = cell;
+            c[i] += di;
+            c[j] += dj;
+            filled(c)
+        };
+        let corner = |di: i32, dj: i32| {
+            let (a, b) = (past(di, 0), past(0, dj));
+            1.0 - 0.2 * (a as u8 + b as u8 + (a && b || past(di, dj)) as u8) as f32
+        };
+        let light = [[corner(-1, -1), corner(-1, 1)], [corner(1, -1), corner(1, 1)]];
+        let shade = if k == 1 && seen { 1.0 } else { 0.38 };
+        let behind = if k == 2 { wood_at([cell[0], cell[1], cell[2] - 2]) } else { None };
+        let vc = m.color[q[0]];
+        let lit = [vc.r(), vc.g(), vc.b()].map(|v| v as f32 / 255.0 * SUNLIT);
+        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            let [a, b, d] = t.map(|v| [at[v][0] - o[0], at[v][1] - o[1], at[v][2]]);
+            let area = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+            // (Its back.)
+            if area > -1e-6 {
+                continue;
+            }
+            let (x0, x1) = (a[0].min(b[0]).min(d[0]).floor().max(0.0) as usize, (a[0].max(b[0]).max(d[0]).ceil() as usize).min(fw));
+            let (y0, y1) = (a[1].min(b[1]).min(d[1]).floor().max(0.0) as usize, (a[1].max(b[1]).max(d[1]).ceil() as usize).min(fh));
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let w0 = ((b[0] - px) * (d[1] - py) - (b[1] - py) * (d[0] - px)) / area;
+                    let w1 = ((d[0] - px) * (a[1] - py) - (d[1] - py) * (a[0] - px)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let z = w0 * a[2] + w1 * b[2] + w2 * d[2];
+                    let i_px = y * fw + x;
+                    if z <= near[i_px] {
+                        continue;
+                    }
+                    near[i_px] = z;
+                    let wt = [w0 * a[2] / z, w1 * b[2] / z, w2 * d[2] / z];
+                    let mix = |f: &dyn Fn(usize) -> f32| wt[0] * f(t[0]) + wt[1] * f(t[1]) + wt[2] * f(t[2]);
+                    let (u, v) = (mix(&|c| m.uv[c].x), mix(&|c| m.uv[c].y));
+                    let (tx, ty) = (((u * atlas.size[0] as f32) as usize).min(atlas.size[0] - 1), ((v * atlas.size[1] as f32) as usize).min(atlas.size[1] - 1));
+                    let tex = atlas.pixels[ty * atlas.size[0] + tx];
+                    let c = if tex.a() >= 128 { [tex.r(), tex.g(), tex.b()].map(|v| v as f32) } else { behind.unwrap_or(gaps[ty / TILE * cols + tx / TILE].map(|v| v * shade)) };
+                    let (fi, fj) = ((mix(&|c| m.pos[c][i]) - cell[i] as f32).clamp(0.0, 1.0), (mix(&|c| m.pos[c][j]) - cell[j] as f32).clamp(0.0, 1.0));
+                    let k = (light[0][0] * (1.0 - fj) + light[0][1] * fj) * (1.0 - fi) + (light[1][0] * (1.0 - fj) + light[1][1] * fj) * fi;
+                    fine[i_px] = [0, 1, 2].map(|c_| c[c_] * lit[c_] * k);
+                }
+            }
+        }
+    }
+    let mut img = image::RgbaImage::new(w as u32, h as u32);
+    for y in 0..h {
+        for x in 0..w {
+            let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+            for fy in 0..FINE {
+                for fx in 0..FINE {
+                    let i = (y * FINE + fy) * fw + x * FINE + fx;
+                    if near[i] > 0.0 {
+                        n += 1.0;
+                        for (s, v) in sum.iter_mut().zip(fine[i]) {
+                            *s += v;
+                        }
+                    }
+                }
+            }
+            if n > 0.0 {
+                let [r, g, b] = sum.map(|s| (s / n).min(255.0) as u8);
+                img.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, (n * 255.0 / (FINE * FINE) as f32) as u8]));
+            }
+        }
+    }
+    (img, -o[1] / FINE as f32)
+}
+
 /// The texture of the trees as they grow, loaded once.
 fn atlas(ctx: &egui::Context) -> egui::TextureHandle {
     let id = egui::Id::unique("massif tree atlas");
@@ -1087,6 +1275,8 @@ fn hues(leaf: Leaf) -> ([u8; 3], [u8; 3]) {
         Leaf::Birch => ([232, 228, 218], [110, 148, 58]),
         Leaf::Pine => ([118, 102, 90], [74, 104, 60]),
         Leaf::Spruce => ([120, 98, 84], [54, 86, 62]),
+        Leaf::Maple => ([142, 132, 118], [100, 138, 52]),
+        Leaf::Willow => ([126, 114, 98], [122, 146, 70]),
     }
 }
 
@@ -1096,14 +1286,15 @@ fn mix(a: [u8; 3], b: [f32; 3], t: f32) -> [u8; 3] {
 
 /// The tree as it grows before it is laid in blocks (see the module's
 /// notes), its leaves `foliage` yellower (below 0) or darker (above), and
-/// `snow` on them.
-pub fn plant(ctx: &egui::Context, pl: &Plant, foliage: f32, snow: f32) -> Model {
+/// `snow` on them; its bark and its leaves of the colours `own`, those of
+/// its kind without.
+pub fn plant(ctx: &egui::Context, pl: &Plant, foliage: f32, snow: f32, own: Option<([u8; 3], [u8; 3])>) -> Model {
     let mut m = Model { texture: Some(atlas(ctx)), ..Model::default() };
     let foot = pl.limbs.first().and_then(|l| l.first()).map_or([0.0; 3], |j| j.at);
     // (The plant's z is up; its foot at the origin.)
     let at = |p: [f32; 3]| -> V3 { [p[0] - foot[0], p[2], p[1] - foot[1]] };
     let way = |d: [f32; 3]| -> V3 { [d[0], d[2], d[1]] };
-    let (bark, green) = hues(pl.leaf);
+    let (bark, green) = own.unwrap_or_else(|| hues(pl.leaf));
     let f = foliage.clamp(-1.0, 1.0);
     let green = mix(green, if f < 0.0 { [168.0, 150.0, 58.0] } else { [44.0, 84.0, 40.0] }, f.abs() * 0.6);
     for (i, limb) in pl.limbs.iter().enumerate() {
@@ -1138,6 +1329,15 @@ pub fn plant(ctx: &egui::Context, pl: &Plant, foliage: f32, snow: f32) -> Model 
             .collect();
         m.bands.push(Band { pts, bark: textured.then(|| tree_atlas::bark(pl.leaf)) });
     }
+    // (A buttress: bands one over the other, each as far out as it is there.)
+    for b in &pl.fins {
+        let n = (b.height / (1.6 * b.half)).ceil().max(1.0) as usize;
+        for z in (0..n).map(|i| (i as f32 + 0.5) / n as f32 * b.height) {
+            let c = mix(bark, [60.0, 54.0, 46.0], 0.35 * (1.0 - z / 0.8).max(0.0));
+            let pts = [0.0, b.out(z)].map(|d| ([b.way.cos() * d, z, b.way.sin() * d], b.half, d, c, 0.8)).to_vec();
+            m.bands.push(Band { pts, bark: Some(tree_atlas::bark(pl.leaf)) });
+        }
+    }
     for c in &pl.cards {
         let (a, along, face) = (at(c.at), way(c.along), way(c.face));
         let half = mul(cross(along, face), c.size * 0.5);
@@ -1153,7 +1353,7 @@ pub fn plant(ctx: &egui::Context, pl: &Plant, foliage: f32, snow: f32) -> Model 
         let col = shade(snowy(base, face, snow), k);
         let i = [0, 1, 2, 3].map(|j| m.vertex(corners[j], Pos2::ZERO, col));
         for (small, list) in [(false, 0), (true, 1)] {
-            let r = tree_atlas::spray(if pl.weeping { Leaf::Birch } else { pl.leaf }, c.variant, small);
+            let r = tree_atlas::spray(pl.spray(), c.variant, small);
             let uv = [pos2(r.min.x, r.max.y), pos2(r.max.x, r.max.y), pos2(r.max.x, r.min.y), pos2(r.min.x, r.min.y)];
             for j in 0..4 {
                 if list == 0 {
@@ -1168,7 +1368,12 @@ pub fn plant(ctx: &egui::Context, pl: &Plant, foliage: f32, snow: f32) -> Model 
     m.card = pl.cards.iter().map(|c| c.size).sum::<f32>() / pl.cards.len().max(1) as f32;
     let reach = m.pos.iter().chain(m.bands.iter().flat_map(|b| b.pts.iter().map(|p| &p.0))).map(|p| p[0].hypot(p[2])).fold(1.0f32, f32::max);
     m.frame(reach * 1.15 + 1.0);
-    m.shadow = Some(shadow(ctx, &m, pl));
+    // (On the graphics card, its shadow is the sun's.)
+    if !crate::tree_gpu::ready(ctx) {
+        m.shadow = Some(shadow(ctx, &m, pl));
+    }
+    // (A beech's grey, not the swatch's near white.)
+    let bark = if own.is_none() && pl.leaf == Leaf::Beech { [138, 141, 132] } else { bark };
     m.scene = Some(crate::tree_gpu::Scene::of(pl, bark, green, snow, m.ground * 1.6));
     m
 }
@@ -1248,7 +1453,7 @@ mod tests {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(900.0, 900.0));
         let ctx = egui::Context::default();
         let t = std::time::Instant::now();
-        let models = [blocks(&ctx, &massif_core::treegen::grow(&p, "t"), None), plant(&ctx, &massif_core::treegen::plant(&p), 0.0, 0.0)];
+        let models = [blocks(&ctx, &massif_core::treegen::grow(&p, "t"), None), plant(&ctx, &massif_core::treegen::plant(&p), 0.0, 0.0, None)];
         eprintln!("built in {:?}", t.elapsed());
         for (name, m) in ["blocks", "plant"].iter().zip(&models) {
             let mut best = std::time::Duration::MAX;
@@ -1298,7 +1503,7 @@ mod tests {
                 let views = [View::default(), View { yaw: 2.6, pitch: 0.18, ..View::default() }, View { zoom: 2.6, pitch: 0.3, ..View::default() }];
                 let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 560.0)).with_pixels_per_point(2.0).wgpu().build_ui(move |ui| {
                     let m = model.get_or_init(|| {
-                        let mut m = plant(ui.ctx(), &pl, 0.0, 0.0);
+                        let mut m = plant(ui.ctx(), &pl, 0.0, 0.0, None);
                         m.lay_floor(ui.ctx(), None, "minecraft:grass_block");
                         m
                     });
@@ -1338,7 +1543,7 @@ mod tests {
                 crate::tree_gpu::keep(ui.ctx(), frame);
                 // (One each: a model keeps one picture of it.)
                 while self.models.len() < 4 {
-                    let mut m = plant(ui.ctx(), &self.pl, 0.0, 0.0);
+                    let mut m = plant(ui.ctx(), &self.pl, 0.0, 0.0, None);
                     m.lay_floor(ui.ctx(), None, "minecraft:grass_block");
                     self.models.push(m);
                 }
@@ -1349,7 +1554,7 @@ mod tests {
                 let views = [View::default(), View { yaw: 2.6, pitch: 0.18, ..View::default() }, View { zoom: 2.6, pitch: 0.3, ..View::default() }, View { zoom: 3.2, pitch: 0.2, yaw: 1.2, pan: [0.0, -0.75] }];
                 for (k, (v, m)) in views.iter().zip(&self.models).enumerate() {
                     let r = Rect::from_min_size(pos2(full.min.x + k as f32 * 500.0, full.min.y), egui::vec2(500.0, full.height())).shrink(4.0);
-                    if !self.gpu || !m.paint_gpu(ui, r, *v, 8.0, self.sway) {
+                    if !self.gpu || !m.paint_gpu(ui, r, &crate::tree_gpu::camera(m.staged(), r.size(), *v, FOV), 8.0, self.sway) {
                         m.paint(&ui.painter().with_clip_rect(r), r.shrink(6.0), *v, true);
                     }
                 }
@@ -1414,7 +1619,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         use massif_core::treegen::{Engine, TreeParams, TreePreset, TreeScale};
         let set = crate::grow_trees::conquest_set();
-        let conquest = |preset: TreePreset, wood: &str, leaves: &str, height: f32, seed: u64| TreeParams { engine: Engine::Growth, block_set: Some(Box::new(set.clone())), height, seed, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
+        let conquest = |preset: TreePreset, wood: &str, leaves: &str, height: f32, seed: u64| TreeParams { engine: Engine::Growth, block_set: Some(set.clone()), height, seed, wood: wood.into(), leaves: leaves.into(), ..preset.params_at(TreeScale::Grand) };
         let vanilla = std::sync::Arc::new(vanilla);
         let modded = modded.map(std::sync::Arc::new);
         let mut trees: Vec<(&str, TreeParams, Option<std::sync::Arc<massif_assets::Catalogue>>, bool)> = vec![("minecraft-oak", TreePreset::Oak.params_at(TreeScale::Game), Some(vanilla.clone()), false), ("minecraft-oak-growth", TreeParams { engine: Engine::Growth, ..TreePreset::Oak.params_at(TreeScale::Grand) }, Some(vanilla.clone()), false), ("procedural-oak", TreeParams { engine: Engine::Growth, ..TreePreset::Oak.params_at(TreeScale::Grand) }, None, true)];
@@ -1470,7 +1675,7 @@ mod tests {
     /// The tree of `p` as the dialog shows it, on its ground: grown, or in
     /// blocks of `cat`.
     fn grown(ctx: &egui::Context, p: &massif_core::treegen::TreeParams, cat: Option<&massif_assets::Catalogue>, grows: bool) -> Model {
-        let mut m = if grows { plant(ctx, &massif_core::treegen::plant(p), 0.0, 0.0) } else { blocks(ctx, &massif_core::treegen::grow(p, "t"), cat) };
+        let mut m = if grows { plant(ctx, &massif_core::treegen::plant(p), 0.0, 0.0, None) } else { blocks(ctx, &massif_core::treegen::grow(p, "t"), cat) };
         m.lay_floor(ctx, cat, ground_for(&p.leaves));
         m
     }
@@ -1478,7 +1683,7 @@ mod tests {
     #[test]
     fn a_plant_is_bands_and_cards() {
         let p = massif_core::treegen::TreePreset::Oak.params();
-        let m = plant(&egui::Context::default(), &massif_core::treegen::plant(&p), 0.0, 0.0);
+        let m = plant(&egui::Context::default(), &massif_core::treegen::plant(&p), 0.0, 0.0, None);
         assert!(m.quads.len() > 100 && m.bands.len() > 50 && m.uv_small.len() == m.uv.len() && m.shadow.is_some());
         assert!(m.radius > 2.0 && m.centre[1] > 1.0 && m.half_height > 2.0, "framed on what stands up: {:?} {} {}", m.centre, m.radius, m.half_height);
         // Seen whole, its bands and cards all in one mesh.

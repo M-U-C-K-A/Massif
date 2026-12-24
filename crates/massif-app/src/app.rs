@@ -7812,7 +7812,7 @@ impl MassifApp {
             _ => None,
         };
         if std::mem::take(&mut self.tools.grow_trees) {
-            self.dialog = Some(Dialog::GrowTrees(Box::new(crate::grow_trees::GrowForm::new())));
+            self.dialog = Some(Dialog::GrowTrees(Box::new(crate::grow_trees::GrowForm::new(crate::grow_trees::conquest_loaded(self.blocks.catalogue.as_deref())))));
         }
         if let Some(biomes) = self.tools.run_auto.take() {
             let snapshot = self.doc.world.snapshot();
@@ -8315,7 +8315,7 @@ impl MassifApp {
                 let layer = n.checked_sub(1).and_then(|k| self.doc.world.registry.object_layers.get(k as usize)).filter(|l| !l.removed).map(|l| l.name.clone());
                 let catalogue = self.blocks.catalogue.clone();
                 let response = modal(ctx, "grow trees").show(ctx, |ui| {
-                    choice = form.ui(ui, layer.as_deref(), catalogue.as_deref());
+                    choice = form.ui(ui, layer.as_deref(), catalogue.as_ref());
                 });
                 if response.should_close() {
                     keep = false;
@@ -8715,7 +8715,8 @@ impl MassifApp {
                     Choice::Close => keep = false,
                     Choice::Run => {
                         let copy = self.doc.world.snapshot();
-                        form.start(copy, self.doc.dim, self.doc.path.clone());
+                        let trees = crate::grow_trees::conquest_loaded(self.blocks.catalogue.as_deref()).then(|| crate::grow_trees::conquest_set().clone());
+                        form.start(copy, self.doc.dim, self.doc.path.clone(), trees);
                     }
                     Choice::Apply(world, label) => self.doc.apply_script(*world, &label),
                 }
@@ -10356,7 +10357,7 @@ impl eframe::App for MassifApp {
         self.updates.poll();
         self.update_tick(ui.ctx());
         // The map's species, for every picker of trees.
-        crate::species_ui::publish(ui.ctx(), &self.doc.world.registry.species);
+        crate::species_ui::publish(ui.ctx(), &self.doc.world.registry.species, (self.doc.generation, self.doc.revision), crate::grow_trees::conquest_loaded(self.blocks.catalogue.as_deref()));
         // A panic in the frame is stopped here, the map kept (see
         // `after_panic`); the next frame goes on.
         let drawn = crate::startup::catch(|| {

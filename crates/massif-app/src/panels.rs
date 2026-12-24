@@ -1480,79 +1480,6 @@ pub fn object_picture(def: &massif_core::objects::ObjectDef) -> egui::ColorImage
     egui::ColorImage::new([iw, ih], pixels)
 }
 
-/// The picture of an object with its blocks' textures, as the inventory
-/// shows a block: each block a cube of its top and side textures, `s`
-/// pixels wide (a thin one, a fence, a wall, a mod's branch, half as wide),
-/// laid from the back to the front. A block the catalogue does not know is
-/// a cube of the object's colour for it.
-pub fn object_picture_textured(def: &massif_core::objects::ObjectDef, cat: &massif_assets::Catalogue, s: usize) -> egui::ColorImage {
-    let [w, h, l] = def.size.map(|s| s as usize);
-    let s = s.max(4) & !3;
-    // The cube of each block of the palette, and where in a cell it goes.
-    let sprites: Vec<(Vec<u8>, usize, usize)> = (0..def.palette.len())
-        .map(|k| {
-            let state = &def.palette[k];
-            let id = state.split('[').next().unwrap_or(state);
-            let leafy = id.ends_with("leaves") || id.ends_with("needles") || id.contains("leaf");
-            match cat.block(id) {
-                Some(b) => {
-                    let size = if b.full_cube || leafy { s } else { s / 2 };
-                    (massif_assets::cube_icon(cat, b, size), size, (s - size) / 2)
-                }
-                None => {
-                    let c = def.color(k as u16);
-                    let size = if leafy || id.ends_with("_log") || id.ends_with("_wood") { s } else { s / 2 };
-                    (massif_assets::cube_of(None, None, [c, c], size), size, (s - size) / 2)
-                }
-            }
-        })
-        .collect();
-    // What lies under the foot is in the ground: only the top of its
-    // highest layer shows.
-    let foot = (def.anchor[1] as usize).min(h);
-    let base = foot.saturating_sub(1);
-    let (iw, ih) = ((w + l) * s / 2 + s / 2, (w + l) * s / 4 + (h - base) * s / 2 + s / 2);
-    let mut rgba = vec![0u8; iw * ih * 4];
-    for d in 0..w + l {
-        for y in base..h {
-            for x in d.saturating_sub(l - 1)..=d.min(w - 1) {
-                let z = d - x;
-                let k = def.at(x, y, z) as usize;
-                if k == 0 {
-                    continue;
-                }
-                // Hidden on its three sides seen.
-                let solid = |x: usize, y: usize, z: usize| x < w && y < h && z < l && def.at(x, y, z) != 0;
-                if solid(x + 1, y, z) && solid(x, y + 1, z) && solid(x, y, z + 1) {
-                    continue;
-                }
-                let Some((sprite, size, at)) = sprites.get(k) else { continue };
-                let under = y < foot;
-                let (ox, oy) = ((x + l - 1 - z) * s / 2 + at, (x + z) * s / 4 + (h - 1 - y) * s / 2 + at);
-                for sy in 0..*size {
-                    for sx in 0..*size {
-                        let i = (sy * size + sx) * 4;
-                        if sprite[i + 3] < 128 {
-                            continue;
-                        }
-                        // (Its top face only: above the sides' upper edges.)
-                        if under && 4 * sy >= *size + 2 * sx.min(*size - sx) {
-                            continue;
-                        }
-                        let (px, py) = (ox + sx, oy + sy);
-                        if px < iw && py < ih {
-                            let o = (py * iw + px) * 4;
-                            rgba[o..o + 3].copy_from_slice(&sprite[i..i + 3]);
-                            rgba[o + 3] = 255;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    egui::ColorImage::from_rgba_unmultiplied([iw, ih], &rgba)
-}
-
 /// The picture of object `k`, made once.
 pub(crate) fn object_texture(ui: &Ui, k: usize, def: &massif_core::objects::ObjectDef) -> egui::TextureHandle {
     let id = egui::Id::unique(("object picture", k));
@@ -1763,7 +1690,14 @@ pub fn object_layer_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Docum
         section(ui, Icon::Boxes, &tr!("Objects · {n}", n = layer.objects.len()));
         reg.objects = objects;
         crate::object_list::object_list(ui, reg, k);
-        let game_trees = crate::grow_trees::conquest_loaded(blocks.catalogue.as_deref()) && crate::populate_ui::in_game_blocks(reg, k);
+        // (Looked for again only when the map changes.)
+        let old_trees = crate::grow_trees::conquest_loaded(blocks.catalogue.as_deref()) && {
+            let (id, now) = (egui::Id::unique("layer of old trees"), (doc.generation, doc.revision, k));
+            let had = ui.data(|d| d.get_temp::<((u64, u64, usize), bool)>(id)).filter(|had| had.0 == now);
+            let old = had.map_or_else(|| crate::populate_ui::old_trees(reg, k), |had| had.1);
+            ui.data_mut(|d| d.insert_temp(id, (now, old)));
+            old
+        };
         let objects = std::mem::take(&mut reg.objects);
         let layer = &mut reg.object_layers[k];
         ui.horizontal(|ui| {
@@ -1772,9 +1706,9 @@ pub fn object_layer_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Docum
                 tools.grow_trees = true;
             }
         });
-        if game_trees {
+        if old_trees {
             conquest = crate::widgets::button(ui, theme::with_icon(Icon::Trees, tr!("Use Conquest Reforged's blocks")))
-                .on_hover_text(tr!("This layer's trees are made of the game's blocks: each is grown again in the mod's, where it stands"))
+                .on_hover_text(tr!("This layer's trees are of the game's blocks, or as the mod's were laid before: each is grown again in the mod's wood and leaves, where it stands"))
                 .clicked();
         }
         if layer.objects.is_empty() {

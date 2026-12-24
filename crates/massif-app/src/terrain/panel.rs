@@ -435,6 +435,8 @@ pub struct TerrainPanel {
     /// its square is the graph's, Live and Apply write it only. `None`:
     /// the whole map.
     pub graph_area: Option<u32>,
+    /// The map is played with Conquest Reforged: its trees are the mod's.
+    pub conquest: bool,
     /// The open map's longer side in blocks, when it has ground: what a
     /// graph left at the map's size covers.
     pub map_side: Option<u32>,
@@ -463,7 +465,7 @@ pub struct TerrainPanel {
     pub own_undo_keys: bool,
     /// What the environment was made for: whether it reads the map, the
     /// map's revision, the world, the folder files are read from.
-    env_key: Option<(bool, u64, u64, std::path::PathBuf)>,
+    pub(super) env_key: Option<(bool, u64, u64, std::path::PathBuf)>,
     env_at: Option<std::time::Instant>,
     /// The map changed since the environment was made, which waits (see
     /// `sync`): another frame is asked for.
@@ -641,6 +643,7 @@ impl TerrainPanel {
             group_pick: None,
             written: None,
             graph_area: None,
+            conquest: false,
             map_side: None,
             loaded: None,
             area_seen: 0,
@@ -939,14 +942,15 @@ impl TerrainPanel {
             let recent = self.env_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250));
             self.env_late = same_map && recent;
             if !self.env_late {
+                let grown = |env: massif_terrain::world::MapEnv| if self.conquest { env.growing(massif_core::species::all_in(&doc.world.registry.species, crate::grow_trees::conquest_set())) } else { env };
                 self.env = if has_map {
-                    let env = massif_terrain::world::MapEnv::of(doc.world.dims[doc.dim].snapshot(), &doc.world.registry, self.map_revision, folder).seeded(doc.world.meta.seed);
+                    let env = grown(massif_terrain::world::MapEnv::of(doc.world.dims[doc.dim].snapshot(), &doc.world.registry, self.map_revision, folder).seeded(doc.world.meta.seed));
                     match (&area, self.graph_area.and_then(|id| super::apply::area_weights(doc, id))) {
                         (Some(a), Some(w)) => Arc::new(env.in_area(a, Arc::new(w))),
                         _ => Arc::new(env),
                     }
                 } else {
-                    Arc::new(massif_terrain::world::MapEnv::named(&doc.world.registry, folder))
+                    Arc::new(grown(massif_terrain::world::MapEnv::named(&doc.world.registry, folder)))
                 };
                 self.env_key = Some(want);
                 self.env_at = Some(std::time::Instant::now());

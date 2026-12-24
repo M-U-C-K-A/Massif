@@ -1,7 +1,7 @@
 // The Grow trees window's tree as it grows (tree_gpu.rs): its wood, its
 // leaves, the ground and grass under it, lit by the sky and a sun whose
 // shadow map the tree casts on itself and on the ground. Out in linear
-// light, tone mapped; the target is sRGB.
+// light, tone mapped and written in sRGB, as the interface reads it.
 
 struct U {
     view_proj: mat4x4<f32>,
@@ -31,6 +31,8 @@ struct U {
     // The trunk's buttresses: their way across the ground (x, z), and their
     // size (none 0).
     roots: array<vec4<f32>, 8>,
+    // Where someone stands (x, z), and whether anyone does.
+    person: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -38,6 +40,7 @@ struct U {
 @group(0) @binding(2) var linear: sampler;
 @group(0) @binding(3) var shadow_map: texture_depth_2d;
 @group(0) @binding(4) var shadow_cmp: sampler_comparison;
+@group(0) @binding(6) var tiles: texture_2d_array<f32>;
 
 const PI: f32 = 3.14159265;
 const SUN_LIGHT: vec3<f32> = vec3<f32>(3.3, 2.95, 2.4);
@@ -132,31 +135,23 @@ fn sky_light(n: vec3<f32>) -> vec3<f32> {
     return mix(BOUNCE, SKY_LIGHT, n.y * 0.5 + 0.5);
 }
 
-// The backdrop seen along `d`: a sky from a soft blue overhead to a warm,
-// pale horizon, brighter towards the sun.
+// The backdrop seen along `d`: a plain light sky, paler down to the horizon.
 fn backdrop(d: vec3<f32>) -> vec3<f32> {
-    let top = vec3<f32>(0.22, 0.42, 0.85);
-    let horizon = vec3<f32>(0.80, 0.86, 0.94);
-    let y = max(d.y, 0.0);
-    var c = mix(horizon, top, pow(min(y * 1.5, 1.0), 0.6));
-    let glow = max(dot(d, u.sun.xyz), 0.0);
-    c += vec3<f32>(1.0, 0.86, 0.62) * (pow(glow, 6.0) * 0.22 + pow(glow, 60.0) * 0.5);
-    return c;
+    return mix(vec3<f32>(0.95, 1.18, 1.45), vec3<f32>(0.40, 0.68, 1.22), smoothstep(0.0, 1.0, max(d.y, 0.0) * 1.3));
 }
 
-// `c` seen at `p` through the haze, which hides the ground far off in the
-// backdrop's horizon.
+// The ground's `c` at `p` as seen from the eye: its own colour nearly all
+// the way, then into the sky in a narrow haze along the horizon, the same
+// whatever the tree's size.
 fn hazed(c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
-    let d = p - u.eye.xyz;
-    let k = 1.0 - exp(-length(d) / (u.sun.w * 7.0 + 70.0));
-    // (All haze by the ground's far edge: no line where it ends.)
-    let edge = smoothstep(u.misc.w * 0.45, u.misc.w * 0.9, length(p.xz));
-    return mix(c, backdrop(normalize(d)), max(k * k * 0.85 + k * 0.15, edge));
+    let d = normalize(p - u.eye.xyz);
+    return mix(backdrop(d), c, smoothstep(0.022, 0.085, -d.y) * 0.94);
 }
 
 fn tone(c: vec3<f32>) -> vec3<f32> {
     // A soft shoulder, the shadows kept open.
-    return vec3<f32>(1.0) - exp(-c * 1.25);
+    let l = vec3<f32>(1.0) - exp(-c * 1.25);
+    return select(1.055 * pow(l, vec3<f32>(1.0 / 2.4)) - 0.055, l * 12.92, l < vec3<f32>(0.0031308));
 }
 
 // ---- backdrop ----
@@ -504,10 +499,109 @@ fn fs_leaf(i: LeafOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     let raw = leaf * i.color.rgb;
     let albedo = mix(vec3<f32>(dot(raw, vec3<f32>(0.3, 0.55, 0.15))), raw, 0.88);
     let glow = albedo * vec3<f32>(1.35, 1.3, 0.55);
-    let spec = pow(max(dot(n, normalize(sun + v)), 0.0), 24.0) * 0.08;
+    // (A leaf shines by the way it faces itself, not by its crown's, which
+    // would shine in one round patch.)
+    let flat_way = cross(dpdx(i.pos), dpdy(i.pos));
+    let own = normalize(n + flat_way * (1.5 * sign(dot(flat_way, v)) / max(length(flat_way), 1e-12)));
+    let spec = pow(max(dot(own, normalize(sun + v)), 0.0), 24.0) * 0.08;
     // (The light the crown passes on inside it, greener.)
     let inner = vec3<f32>(0.28, 0.42, 0.14) * (0.5 + 0.5 * ao);
     let c = albedo * (SUN_LIGHT * shadow * wrap * 0.9 + sky_light(n) * (0.5 + 0.6 * ao) + inner) + glow * SUN_LIGHT * passed * through * 0.55 + SUN_LIGHT * shadow * spec;
+    return vec4<f32>(tone(c), a);
+}
+
+// ---- blocks ----
+
+struct BlockIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    // Its texture's layer, and whether it is leaves.
+    @location(3) kind: vec2<f32>,
+    // Its colour, and its share of the sky.
+    @location(4) color: vec4<f32>,
+};
+
+struct BlockOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) kind: vec2<f32>,
+    @location(4) color: vec4<f32>,
+};
+
+@vertex
+fn vs_block(v: BlockIn) -> BlockOut {
+    var o: BlockOut;
+    o.clip = u.view_proj * vec4<f32>(v.pos, 1.0);
+    o.pos = v.pos;
+    o.normal = v.normal;
+    o.uv = v.uv;
+    o.kind = v.kind;
+    o.color = v.color;
+    return o;
+}
+
+struct ShadowBlock {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) layer: f32,
+};
+
+@vertex
+fn vs_block_shadow(v: BlockIn) -> ShadowBlock {
+    var o: ShadowBlock;
+    o.clip = u.sun_proj * vec4<f32>(v.pos, 1.0);
+    o.uv = v.uv;
+    o.layer = v.kind.x;
+    return o;
+}
+
+@fragment
+fn fs_block_shadow(i: ShadowBlock) {
+    if (textureSample(tiles, linear, i.uv, i32(i.layer + 0.5)).a < 0.5) {
+        discard;
+    }
+}
+
+@fragment
+fn fs_block(i: BlockOut) -> @location(0) vec4<f32> {
+    // The texture's pixels crisp, their edges as wide as one of the view's.
+    let size = 32.0;
+    let p = i.uv * size;
+    let w = clamp(fwidth(p), vec2<f32>(1e-4), vec2<f32>(1.0));
+    let seam = floor(p + 0.5);
+    let q = (seam + clamp((p - seam) / w, vec2<f32>(-0.5), vec2<f32>(0.5))) / size;
+    let t = textureSampleGrad(tiles, linear, q, i32(i.kind.x + 0.5), dpdx(i.uv), dpdy(i.uv));
+    // (Cut out where it shows nothing, smoothed over the samples: alpha to
+    // coverage.)
+    let a = clamp((t.a - 0.45) / max(fwidth(t.a), 0.0001) + 0.5, 0.0, 1.0);
+    let raw = t.rgb * i.color.rgb;
+    // (Leaves a little less bright a green than under the game's flat light.)
+    let albedo = mix(raw, vec3<f32>(dot(raw, vec3<f32>(0.3, 0.55, 0.15))), 0.16 * i.kind.y);
+    let v = normalize(u.eye.xyz - i.pos);
+    let sun = u.sun.xyz;
+    let ao = i.color.a;
+    var n = normalize(i.normal);
+    var c: vec3<f32>;
+    if (i.kind.y > 0.5) {
+        // Leaves: the light wraps round the crown and passes through them.
+        let shadow = sunlit(i.pos, n, i.clip.xy);
+        let wrap = max(dot(n, sun) * 0.65 + 0.35, 0.0);
+        let through = pow(max(dot(-v, sun), 0.0), 2.5) * 0.8 + 0.15;
+        let glow = albedo * vec3<f32>(1.1, 1.15, 0.7);
+        c = albedo * (SUN_LIGHT * shadow * wrap * 0.62 + sky_light(n) * (0.2 + 0.85 * ao) + vec3<f32>(0.14, 0.2, 0.08) * ao) + glow * SUN_LIGHT * max(shadow, 0.3 * ao) * through * 0.45;
+    } else {
+        if (dot(n, v) < 0.0) {
+            n = -n;
+        }
+        let lit = sunlit(i.pos, n, i.clip.xy) * max(dot(n, sun), 0.0);
+        // (Sides that face east or west a shade darker: the edges read in
+        // the shade too, as in the game.)
+        let side = 1.0 - 0.18 * n.x * n.x;
+        c = albedo * (SUN_LIGHT * lit + (sky_light(n) * 1.15 + vec3<f32>(0.08, 0.08, 0.06)) * ao * side);
+    }
     return vec4<f32>(tone(c), a);
 }
 
@@ -598,7 +692,8 @@ fn fs_ground(i: GroundOut) -> @location(0) vec4<f32> {
     grass = grass * (0.75 + 0.5 * patches(p * 0.05, 3.0));
     grass = mix(grass, vec3<f32>(0.14, 0.13, 0.05), smoothstep(0.45, 0.75, patches(p * 0.025, 8.0)) * 0.45);
     // (Darker down among the blades.)
-    grass = grass * mix(0.78, 1.0, smoothstep(u.sun.w * 0.5, u.sun.w, length(p - u.trunk.xy)));
+    // (And as bright as they are where there are none.)
+    grass = grass * mix(0.8, 1.2, smoothstep(u.sun.w * 0.15, u.sun.w * 0.95, length(p - u.trunk.xy)));
     let albedo = mix(soil(p, px), grass, smoothstep(0.0, 0.7, g) * 0.92);
     let n = vec3<f32>(0.0, 1.0, 0.0);
     let lit = sunlit(i.pos, n, i.clip.xy) * u.sun.y;
@@ -638,12 +733,14 @@ fn cs_blades(@builtin(global_invocation_id) id: vec3<u32>) {
     let a = hash1(tuft * 4u + 2u) * 6.2831853;
     let ba = h1 * 6.2831853;
     let at = u.trunk.xy + vec2<f32>(cos(a), sin(a)) * rr + vec2<f32>(cos(ba), sin(ba)) * sqrt(h0) * 0.09;
-    let edge = 1.0 - smoothstep(reach * 0.55, reach, rr);
+    let edge = 1.0 - smoothstep(reach * 0.15, reach, rr);
+    // (Trodden round someone's feet.)
+    let trodden = mix(1.0, smoothstep(0.35, 1.1, length(at - u.person.xy)) * 0.85 + 0.15, u.person.z);
     let keep = grassy(at) * edge;
     let meadow = 1.0 + 0.9 * smoothstep(0.45, 0.75, patches(at * 0.2, 4.0));
     var o: Blade;
     o.at = at;
-    o.height = u.misc.z * meadow * (0.45 + 0.75 * h2) * (0.4 + 0.6 * keep) * step(h3, keep * 1.15);
+    o.height = trodden * u.misc.z * meadow * (0.45 + 0.75 * h2) * (0.3 + 0.7 * keep) * step(h3, keep * 1.15);
     o.ao = ground_ao(at);
     o.sun = sunlit(vec3<f32>(at.x, 0.2, at.y), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(f32(b % 1024u), f32(b / 1024u)));
     blades[b] = o;

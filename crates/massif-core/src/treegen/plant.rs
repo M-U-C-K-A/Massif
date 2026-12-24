@@ -14,6 +14,8 @@
 //!   leaf fills each cell). The cards in deep shade fall, as leaves do on a
 //!   tree: the crown is a shell, its limbs showing inside.
 
+mod smooth;
+
 use super::*;
 use std::f32::consts::{PI, TAU};
 
@@ -30,6 +32,10 @@ pub enum Leaf {
     Pine,
     /// Short needles all along drooping sprays.
     Spruce,
+    /// Leaves of five pointed lobes, in pairs on long stalks.
+    Maple,
+    /// Long narrow leaves along hanging whips.
+    Willow,
 }
 
 impl Leaf {
@@ -87,9 +93,38 @@ pub struct Plant {
     pub cards: Vec<Card>,
     pub leaf: Leaf,
     pub height: f32,
-    /// Whether its crown weeps: its leaves hang on whips (drawn as small
-    /// leaves on hanging twigs whatever its kind).
+    /// Whether its crown weeps: its leaves hang on whips.
     pub weeping: bool,
+    /// The buttresses its trunk stands on, where its kind has them.
+    pub fins: Vec<Buttress>,
+}
+
+/// A buttress of a trunk: a wall that runs out from it along the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Buttress {
+    /// Its way across the ground (radians, from the east to the south).
+    pub way: f32,
+    /// How high it leaves the trunk, and half how thick it is.
+    pub height: f32,
+    pub half: f32,
+    /// How far from the trunk's middle its bark is, and the buttress's end.
+    pub from: f32,
+    pub to: f32,
+}
+
+impl Buttress {
+    /// How far from the trunk's middle it stands out at the height `z`: it
+    /// falls steeply from the trunk, then runs out along the ground.
+    pub fn out(&self, z: f32) -> f32 {
+        self.from + (self.to - self.from) * (1.0 - (z.max(0.0) / self.height).min(1.0).powf(1.0 / 1.7))
+    }
+}
+
+impl Plant {
+    /// The leaves its cards show: a willow's on any whip.
+    pub fn spray(&self) -> Leaf {
+        if self.weeping { Leaf::Willow } else { self.leaf }
+    }
 }
 
 /// How a species' shoots grow.
@@ -118,11 +153,16 @@ fn habit(leaf: Leaf) -> Habit {
         Leaf::Birch => Habit { zigzag: 0.2, up: -0.05, out: 0.25, droop: 0.55, angle: 0.8, tip_cards: 1, twigs: 3, card: 0.6, flat: 0.2 },
         Leaf::Pine => Habit { zigzag: 0.12, up: 0.55, out: 0.25, droop: 0.0, angle: 0.75, tip_cards: 3, twigs: 1, card: 0.8, flat: 0.0 },
         Leaf::Spruce => Habit { zigzag: 0.1, up: 0.05, out: 0.4, droop: 0.35, angle: 1.0, tip_cards: 1, twigs: 4, card: 0.55, flat: 0.55 },
+        Leaf::Maple => Habit { zigzag: 0.1, up: 0.14, out: 0.35, droop: 0.1, angle: 0.85, tip_cards: 2, twigs: 2, card: 0.75, flat: 0.55 },
+        Leaf::Willow => Habit { zigzag: 0.22, up: 0.02, out: 0.4, droop: 0.12, angle: 1.05, tip_cards: 1, twigs: 3, card: 0.66, flat: 0.75 },
     }
 }
 
 /// The tree `p` grows, as fine as a picture needs (see [`Plant`]).
 pub fn plant(p: &TreeParams) -> Plant {
+    if let Some(plan) = super::habit::plan_of(p) {
+        return smooth::of(p, &plan);
+    }
     // (Thin wood whatever blocks it is laid in: the picture is the tree
     // before its blocks.)
     let fine = TreeParams { block_set: None, survival: false, ..p.clone() };
@@ -194,8 +234,15 @@ pub fn plant(p: &TreeParams) -> Plant {
             phi += 1.3;
         }
     }
-    let (twigs, mut cards) = (std::mem::take(&mut g.twigs), std::mem::take(&mut g.cards));
+    let (twigs, cards) = (std::mem::take(&mut g.twigs), std::mem::take(&mut g.cards));
 
+    lit(limbs, twigs, cards, shoot, q.seed, leaf, height, weeping)
+}
+
+/// A tree of these lines of wood, twigs and cards, lit; the leaves in deep
+/// shade fallen. `shoot` is how long its shoots are.
+#[allow(clippy::too_many_arguments)]
+fn lit(limbs: Vec<Vec<(V, f32)>>, twigs: Vec<Vec<(V, f32)>>, mut cards: Vec<Card>, shoot: f32, seed: u64, leaf: Leaf, height: f32, weeping: bool) -> Plant {
     // The light, and the leaves in deep shade fallen (twice: the light
     // again once they are).
     let cell = (shoot * 0.7).max(0.35);
@@ -206,7 +253,7 @@ pub fn plant(p: &TreeParams) -> Plant {
     let before = cards.len();
     cards.retain(|c| {
         let keep = (c.light / 0.14).clamp(0.0, 1.0);
-        hash3((c.at[0] * 97.0) as i32, (c.at[1] * 97.0) as i32, (c.at[2] * 97.0) as i32, q.seed ^ 0x5AD) < keep * keep
+        hash3((c.at[0] * 97.0) as i32, (c.at[1] * 97.0) as i32, (c.at[2] * 97.0) as i32, seed ^ 0x5AD) < keep * keep
     });
     if cards.len() < before {
         grid = Grid::new(&cards, cell);
@@ -218,7 +265,7 @@ pub fn plant(p: &TreeParams) -> Plant {
     for limb in limbs.into_iter().chain(twigs) {
         out.push(limb.into_iter().map(|(at, r)| Joint { at, r, light: grid.light(at) }).collect());
     }
-    Plant { limbs: out, cards, leaf, height, weeping }
+    Plant { limbs: out, cards, leaf, height, weeping, fins: Vec::new() }
 }
 
 /// The branches of `wood` as lines of points and radii, each from its

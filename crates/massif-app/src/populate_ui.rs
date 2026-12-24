@@ -243,15 +243,15 @@ impl PopulateForm {
                         if ui.selectable_label(t.species.is_empty() && t.layer.is_empty(), tr!("The biome's own")).clicked() {
                             (t.species, t.layer) = (String::new(), String::new());
                         }
+                        let picked = massif_core::species::find(&own, &t.species).map(|s| s.id);
                         let mut last = "";
-                        for sp in massif_core::species::all(&own) {
-                            let f = crate::species_ui::family(&sp, &own);
+                        for sp in crate::species_ui::every(ui.ctx()).iter() {
+                            let f = crate::species_ui::family(ui.ctx(), sp);
                             if f != last {
                                 ui.label(RichText::new(crate::i18n::tr_name(f)).size(11.0).color(weak));
                                 last = f;
                             }
-                            let on = massif_core::species::find(&own, &t.species).is_some_and(|c| c.id == sp.id);
-                            if ui.selectable_label(on, crate::i18n::tr_name(&sp.name)).clicked() {
+                            if ui.selectable_label(picked.as_ref() == Some(&sp.id), crate::i18n::tr_name(&sp.name)).clicked() {
                                 (t.species, t.layer) = (sp.id.clone(), String::new());
                             }
                         }
@@ -480,14 +480,13 @@ pub fn populate(world: &mut massif_core::world::World, dim: usize, settings: &Se
     // (On a map of Conquest Reforged, its species grown in the mod's blocks,
     // as Grow trees grows them: never the game's.)
     if crate::grow_trees::conquest_loaded(catalogue) {
-        conquest_species(&mut reg);
-        // The layers it lays, made before in the game's blocks: theirs too.
+        // The layers it lays, made before of other trees: theirs too.
         let bushes = massif_core::treepack::TreeKind::Bush.name();
-        for k in 0..reg.object_layers.len() {
-            let name = reg.object_layers[k].name.as_str();
-            if (name == bushes || massif_core::populate::TREE_SETS.iter().any(|s| s.name == name)) && in_game_blocks(&reg, k) {
-                massif_core::species::regrow_layer(&mut reg, k);
-            }
+        let ours = |name: &str| name == bushes || massif_core::populate::TREE_SETS.iter().any(|s| s.name == name);
+        let old: Vec<usize> = (0..reg.object_layers.len()).filter(|&k| ours(&reg.object_layers[k].name) && old_trees(&reg, k)).collect();
+        conquest_species(&mut reg);
+        for k in old {
+            massif_core::species::regrow_layer(&mut reg, k);
         }
     }
     let mut history = massif_core::history::History::new(1);
@@ -548,12 +547,10 @@ pub fn populate(world: &mut massif_core::world::World, dim: usize, settings: &Se
     Some(Populated { tiles, structures, registry: laid.registry.clone(), meta, laid, villages })
 }
 
-/// Whether object layer `k` of `reg` has trees of a species with none of
-/// Conquest Reforged's blocks: trees of the game's.
-pub fn in_game_blocks(reg: &massif_core::registry::Registry, k: usize) -> bool {
-    reg.object_layers.get(k).is_some_and(|l| {
-        !l.removed && l.objects.iter().filter_map(|o| reg.objects.get(o.0 as usize)).any(|o| o.origin.is_some() && !o.palette.iter().any(|b| b.starts_with("conquest:")))
-    })
+/// Whether object layer `k` of `reg` has trees that grow otherwise in
+/// Conquest Reforged's blocks: of the game's, or as the mod's were before.
+pub fn old_trees(reg: &massif_core::registry::Registry, k: usize) -> bool {
+    massif_core::species::outgrown(reg, k, crate::grow_trees::conquest_set())
 }
 
 /// The trees of object layer `k` of the map grown again in Conquest
@@ -569,49 +566,8 @@ pub fn conquest_layer(doc: &mut crate::doc::Document, k: usize) -> usize {
     n
 }
 
-/// Every grown species of `reg` (the built-in ones made its own) laid in
-/// Conquest Reforged's blocks.
+/// Every species of `reg` as it grows in Conquest Reforged's blocks (see
+/// [`massif_core::species::renew`]).
 pub fn conquest_species(reg: &mut massif_core::registry::Registry) {
-    let set = crate::grow_trees::conquest_set();
-    use massif_core::treegen::{TreePreset as P, TreeScale};
-    use massif_core::treepack::TreeKind as K;
-    reg.species = massif_core::species::all(&reg.species);
-    for s in &mut reg.species {
-        // (The tree pack's kinds are the game's blocks, block for block:
-        // grown instead from the generator's nearest species, under their
-        // own names.)
-        if let massif_core::species::Recipe::Pack(k) = s.recipe {
-            let preset = match k {
-                K::TallSpruce | K::SlenderSpruce | K::Larch => P::Spruce,
-                K::Fir => P::Fir,
-                K::Redwood => P::GiantSequoia,
-                K::BigOak | K::Rainforest | K::Azalea | K::Bush | K::PaleOak => P::Oak,
-                K::Birch => P::Birch,
-                K::Cherry => P::Cherry,
-                K::Dead => P::Dead,
-                K::Palm => P::Palm,
-                K::Acacia => P::Acacia,
-                K::Willow => P::Willow,
-            };
-            s.recipe = massif_core::species::Recipe::Grown(preset.params_at(TreeScale::Game));
-        }
-        if let massif_core::species::Recipe::Grown(p) = &mut s.recipe {
-            p.block_set = Some(Box::new(set.clone()));
-            // (Woods and leaves of the mod's own trees for the game's, which
-            // the mod keeps; the palm's and the cherry's have none.)
-            let (wood, leaves) = match p.wood.as_str() {
-                "oak" => ("beech", "conquest:beech_tree_leaves"),
-                "dark_oak" => ("horse_chestnut", "conquest:horse_chestnut_leaves"),
-                "spruce" => ("norway_spruce", "conquest:dark_spruce_needles"),
-                "birch" => ("aspen", "conquest:aspen_leaves"),
-                "acacia" => ("olive", "conquest:cypress_leaves"),
-                "mangrove" => ("willow", "conquest:weeping_willow_leaves"),
-                _ => continue,
-            };
-            p.wood = wood.into();
-            if !matches!(p.leaves.as_str(), "azalea" | "flowering_azalea") {
-                p.leaves = leaves.into();
-            }
-        }
-    }
+    massif_core::species::renew(reg, crate::grow_trees::conquest_set());
 }

@@ -1849,6 +1849,9 @@ fn stand_objects(ctx: &ExportContext, objects: &[Placement], x0: i32, z0: i32, b
         // A grown tree's roots and root ground, under its foot, go into the
         // ground only: never into the air where a slope falls away.
         let rooted = def.source == massif_core::treegen::SOURCE;
+        // One on posts: they go down through the air to the ground, never
+        // into it.
+        let posts = def.source == massif_core::treegen::STANDING;
         // Its fallen leaves and petals lie on the ground only: never in the
         // air where a slope falls away.
         let fallen: Vec<bool> = if rooted { def.palette.iter().map(|s| s.starts_with("minecraft:leaf_litter") || s.starts_with("minecraft:pink_petals")).collect() } else { Vec::new() };
@@ -1879,8 +1882,10 @@ fn stand_objects(ctx: &ExportContext, objects: &[Placement], x0: i32, z0: i32, b
                     // Unless it replaces the ground, an object only takes
                     // the place of air, water, plants and other objects; a
                     // sub-canopy one, of air, water and plants.
-                    let free = old == 0 || old == ctx.water || (old >= ctx.first_extra && old < if p.under { ctx.first_object } else { ctx.first_ore });
+                    let open = |old: u16| old == 0 || old == ctx.water || (old >= ctx.first_extra && old < if p.under { ctx.first_object } else { ctx.first_ore });
+                    let free = open(old);
                     let place = match rules {
+                        None if posts && by < def.anchor[1] as i32 => (0..def.anchor[1] as usize - by as usize).all(|n| blocks.get(i + (n << 8)).is_none_or(|&b| open(b))),
                         None if rooted && by < def.anchor[1] as i32 => !(old == 0 || old == ctx.water || (old >= ctx.first_extra && old < ctx.first_ore)),
                         None => (replace && !p.under) || free,
                         Some(_) if hollow => true,

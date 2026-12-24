@@ -1407,6 +1407,58 @@ fn objects_are_placed_by_their_own_rules() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// On a slope no part of a tree's foot hangs over the air: where the land
+/// falls away its trunk and its roots go on down to it, and nothing of them
+/// goes into the ground.
+#[test]
+fn a_trees_foot_goes_down_to_the_slope_it_stands_on() {
+    let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Mountains, seed: 7, ..GenParams::default() });
+    let k = w.registry.objects.len() as u32;
+    let def = massif_core::treegen::grow(&massif_core::species::of_habit("oak", 26.0, None).unwrap(), "Oak");
+    w.registry.objects.push(def.clone());
+    let mut layer = ObjectLayerDef::new("Oaks", &[k], &w.registry);
+    (layer.spacing, layer.density, layer.soil_only) = (16, 1.0, false);
+    let n = w.registry.add_object_layer(layer);
+    let mut h = History::default();
+    h.begin("oaks", 0);
+    ops::paint_objects(&mut h.edit(&mut w, 0), &hard(90.0), 0.0, 0.0, n, 1);
+    h.commit();
+    let snapshot = w.snapshot();
+    let dim = &w.dims[0];
+    let mat = Materializer::new(&w.registry, w.meta.seed, dim.min_y);
+    let mut placements = Vec::new();
+    for pos in [TilePos::new(-1, -1), TilePos::new(0, -1), TilePos::new(-1, 0), TilePos::new(0, 0)] {
+        let stack = TileStack::new(dim, pos, true).unwrap();
+        placements.extend(massif_core::objects::tile_placements(&w.registry, &mat, w.meta.seed as u64, false, &stack, pos));
+    }
+    let dir = temp_dir("trees-on-a-slope");
+    export(&snapshot, &dir, &ExportOptions { target: Target::release("1.21.11").unwrap(), ..ExportOptions::default() }, &Progress::default()).unwrap();
+    let mut r = Reader::new(&dir);
+    let foot = def.anchor[1] as usize;
+    let (mut posts, mut grounds) = (0, 0);
+    for p in &placements {
+        for (bx, bz) in (0..def.size[0] as usize).flat_map(|x| (0..def.size[2] as usize).map(move |z| (x, z))).filter(|&(x, z)| foot > 0 && def.at(x, foot - 1, z) != 0) {
+            for by in (0..foot).rev() {
+                let post = def.at(bx, by, bz);
+                if post == 0 {
+                    break;
+                }
+                let (x, y, z) = p.world(&def, bx as i32, by as i32, bz as i32);
+                let got = r.state(x, y, z);
+                if !same_state(&transform_state(&def.palette[post as usize], p.turn, p.mirror), &got) {
+                    // The land, or a neighbour's leaves.
+                    assert!(!got.starts_with("minecraft:air") && !got.contains("grass["), "{p:?} hangs at ({x}, {y}, {z}): {got}");
+                    grounds += 1;
+                    break;
+                }
+                posts += 1;
+            }
+        }
+    }
+    assert!(posts > 20 && grounds > posts / 4, "{posts} posts, {grounds} on the land, {} oaks", placements.len());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tree of the map's stands whole among what a village sows on the ground
 /// it leaves wild: the grass gives way to its trunk and its vine, with no
 /// half of a plant left.

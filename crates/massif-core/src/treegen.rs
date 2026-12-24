@@ -14,14 +14,29 @@ use crate::objects::ObjectDef;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::PI;
+use std::sync::Arc;
 
+mod blocks;
 mod growth;
+pub mod habit;
+mod pieces;
 mod plant;
+mod space;
 mod tubes;
-pub use plant::{Card, Joint, Leaf, Plant, plant};
+mod tufts;
+mod withered;
+pub use plant::{Buttress, Card, Joint, Leaf, Plant, plant};
 
 /// What the generator's trees say they were read from.
 pub const SOURCE: &str = "Massif tree generator";
+/// Those of a tree of a habit, whose foot goes on under the ground in
+/// posts: they show where the ground falls away, never in it.
+pub const STANDING: &str = "Massif's tree generator";
+
+/// Whether an object of this source is a tree the generator grew.
+pub fn is_grown(source: &str) -> bool {
+    source == SOURCE || source == STANDING
+}
 
 /// The shape of the crown: how long the limbs are along the trunk, and how
 /// the leaves hang.
@@ -106,8 +121,8 @@ pub struct TreeParams {
     /// (see [`crate::blockset`]), kept whole so that the species grows the
     /// same anywhere. `None`: the game's, Survival or Detailed as
     /// `survival` says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub block_set: Option<Box<BlockSet>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "shared")]
+    pub block_set: Option<Arc<BlockSet>>,
     /// Alive, or dead standing, fallen, a stump.
     #[serde(default, skip_serializing_if = "Form::is_alive")]
     pub form: Form,
@@ -137,7 +152,32 @@ pub struct TreeParams {
     /// limbs open to the sky, more of them and deeper as it rises.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub snow: f32,
+    /// How many stems grow from its foot (0 or 1: one), each leaning out
+    /// with a crown of its own. For [`Engine::Habit`] only.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub stems: u8,
+    /// The way its species grows, by name (see [`habit`]), none when empty:
+    /// for [`Engine::Habit`]. Height, where the crown starts, how long the
+    /// limbs are, how wide the trunk is and how dense the leaves are shape
+    /// it; the other settings of limbs and leaves do nothing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub habit: String,
     pub seed: u64,
+}
+
+/// A block set, one copy of it for all that are laid in it, written whole
+/// with each.
+mod shared {
+    use super::{Arc, BlockSet};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(set: &Option<Arc<BlockSet>>, s: S) -> Result<S::Ok, S::Error> {
+        set.as_deref().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<BlockSet>>, D::Error> {
+        Ok(Option::deserialize(d)?.map(Arc::new))
+    }
 }
 
 /// How a tree's wood and leaves are grown.
@@ -152,6 +192,11 @@ pub enum Engine {
     /// (the pipe model), shaded twigs bare, the leaves in small tufts along
     /// the twigs (see the `growth` module).
     Growth,
+    /// By the [`habit`] of its species: the tree is drawn smooth first, its
+    /// stems, its limbs and its masses of leaves, then laid in the blocks of
+    /// its set, the game's logs and leaves or a mod's own pieces of wood and
+    /// sprigs. What is drawn, and what is laid in either, is one tree.
+    Habit,
 }
 
 impl Engine {
@@ -161,6 +206,7 @@ impl Engine {
         match self {
             Engine::Rules => "Rules",
             Engine::Growth => "Growth",
+            Engine::Habit => "Natural",
         }
     }
 
@@ -169,6 +215,7 @@ impl Engine {
         match self {
             Engine::Rules => "rules",
             Engine::Growth => "growth",
+            Engine::Habit => "habit",
         }
     }
 
@@ -181,6 +228,10 @@ fn is_zero(v: &f32) -> bool {
     *v == 0.0
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
 /// What has become of a tree. Any species grows in any form, the same tree
 /// for the same seed: an oak, that oak dead, fallen, cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -190,8 +241,9 @@ pub enum Form {
     /// Dead and standing: broken high on its trunk, its limbs broken short,
     /// bare.
     Dead,
-    /// Fallen: its trunk lying on the ground, its root plate standing up at
-    /// its foot, the limbs underneath broken off.
+    /// Fallen: its trunk lying on the ground before its stump (its root
+    /// plate standing up at its foot, for a tree without a habit), the limbs
+    /// underneath broken off.
     Fallen,
     /// A stump: a block or a few of the trunk on its roots.
     Stump,
@@ -373,6 +425,8 @@ impl TreePreset {
             engine: Engine::Rules,
             foliage: 0.0,
             snow: 0.0,
+            stems: 0,
+            habit: String::new(),
             seed: 1,
         };
         if scale == TreeScale::Game {
@@ -908,7 +962,6 @@ fn lay_snow(v: &mut Voxels, p: &TreeParams) {
 /// How deep a tree's roots and root ground go under its foot.
 const DEPTH: i32 = 3;
 
-
 struct Voxels {
     m: HashMap<(i32, i32, i32), B>,
     /// Roles finer than the blocks say: a conifer's needles and leader, the
@@ -1000,8 +1053,35 @@ fn axis(d: V) -> u8 {
     }
 }
 
+/// The blocks under the one at `k` of a tree's foot that a post fills: as
+/// deep as land half as steep again as a stair falls from the stem to there.
+fn under(k: (i32, i32, i32)) -> impl Iterator<Item = (i32, i32, i32)> {
+    let far = k.0.abs() + k.1.abs();
+    (1..=((3 * far + 1) / 2).clamp(1, 8)).map(move |j| (k.0, k.1, k.2 - j))
+}
+
+/// The object of these blocks, a tree on posts.
+fn standing(states: Vec<((i32, i32, i32), String)>, name: &str) -> ObjectDef {
+    ObjectDef { source: STANDING.to_owned(), ..tubes::object(states, name) }
+}
+
+/// Lay a smooth tree in the blocks that the settings name: in a mod's own
+/// pieces of wood where their set has them, else in logs and leaves.
+pub fn lay(plan: &habit::Plan, p: &TreeParams, name: &str) -> ObjectDef {
+    let look = p.blocks().look(&p.habit, &p.wood, &p.leaves);
+    let set = p.blocks().resolve_look(&look, &look.wood);
+    match set.tubes().filter(|t| t.lays_habits()) {
+        Some(tubes) => pieces::lay(plan, p.blocks(), &look, &set, tubes, p, name),
+        None => blocks::lay(plan, &look, &set, p, name),
+    }
+}
+
 /// Grow a tree. The same settings and seed give the same tree.
 pub fn grow(p: &TreeParams, name: &str) -> ObjectDef {
+    // A tree that has a habit: the smooth one, laid.
+    if let Some(plan) = habit::plan_of(p) {
+        return lay(&plan, p, name);
+    }
     // All changes precede voxelisation and the connectivity / decay pass.
     // The user's own shapes, game scale, dead forms and unlisted species
     // retain the original stream, including its order of random draws.

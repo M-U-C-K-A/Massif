@@ -317,7 +317,9 @@ fn conquest_populate_grows_only_conquest_trees() {
         if matches!(p.wood.as_str(), "jungle" | "cherry" | "palm") {
             continue;
         }
-        let game: Vec<&String> = tree.palette.iter().filter(|b| b.contains("_log") && !b.starts_with("conquest:")).collect();
-        assert!(game.is_empty(), "{}: {game:?}", s.id);
+        let (own, game): (Vec<&String>, Vec<&String>) = tree.palette.iter().filter(|b| b.contains("_log")).partition(|b| b.starts_with("conquest:"));
+        // (The mod draws the game's logs anew and has none of its own for
+        // the same woods: a whole one may stand in a trunk of its pieces.)
+        assert!(game.is_empty() || s.has_habit() && !own.is_empty(), "{}: {game:?}", s.id);
     }
 }

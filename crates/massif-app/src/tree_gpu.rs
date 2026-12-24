@@ -1,6 +1,6 @@
 //! The Grow trees window's tree as it grows (`massif_core::treegen::Plant`),
-//! drawn by the graphics card when the app has one (`tree_view` paints it
-//! otherwise, and the trees in blocks always).
+//! or in blocks, on one stage, drawn by the graphics card when the app has
+//! one (`tree_view` paints it otherwise).
 //!
 //! - Its wood is tubes, round and closed, each branch from its foot to its
 //!   end tapering as the plant has it: the trunk flares at its foot into
@@ -11,6 +11,9 @@
 //!   smoothed over the samples (alpha to coverage), lit as a crown is:
 //!   their normals turned out from the crown's middle, the sun through
 //!   them seen against it, the sky by each card's share of it.
+//! - Its blocks are their models' faces, each of its texture (the pixels
+//!   crisp near, smoothed over far), in the same light, darker inside the
+//!   crown by the sky each corner still sees.
 //! - Under it, a disc of soil and litter with grass in the light, fading
 //!   into the backdrop; blades of grass that sway (still when the theme
 //!   reduces motion).
@@ -19,13 +22,16 @@
 //!   what it sees.
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
-use massif_core::treegen::{Leaf, Plant};
+use massif_core::treegen::{Buttress, Leaf, Plant};
 use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
 const SAMPLES: u32 = 4;
 const SHADOW: u32 = 2048;
-const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+// (Written as the interface reads it, gamma and all: see `tone`.)
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The leaves' and the blocks' colours, read as light.
+const PICTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Towards the sun, high in the south-west.
@@ -54,6 +60,33 @@ struct LeafV {
     color: [f32; 4],
 }
 
+/// A corner of a face of a block.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BlockV {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    /// Its texture's tile, and whether it is leaves (1) or not (0).
+    pub kind: [f32; 2],
+    /// Its colour over the texture's (linear), and its share of the sky.
+    pub color: [f32; 4],
+}
+
+/// Blocks' faces, and the tiles of their textures (`TILE` pixels a side,
+/// sRGB, not premultiplied; the first plain white).
+#[derive(Default)]
+pub struct Blocks {
+    pub vertices: Vec<BlockV>,
+    pub indices: Vec<u32>,
+    pub tiles: Vec<Vec<u8>>,
+}
+
+/// A tile's pixels a side.
+pub const TILE: usize = 32;
+/// The most tiles every graphics card takes in one texture.
+const MOST_TILES: usize = 256;
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms {
@@ -77,6 +110,9 @@ struct Uniforms {
     rough: [f32; 4],
     /// The trunk's buttresses: their way across the ground (x, z) and size.
     roots: [[f32; 4]; ROOTS],
+    /// Where someone stands (x, z), the grass low round their feet, and
+    /// whether anyone does.
+    person: [f32; 4],
 }
 
 /// The most buttresses the ground knows of.
@@ -91,6 +127,7 @@ const BLADE: u64 = 24;
 pub struct Scene {
     wood: (Vec<WoodV>, Vec<u32>),
     leaves: (Vec<LeafV>, Vec<u32>),
+    blocks: Blocks,
     ground: (Vec<[f32; 3]>, Vec<u32>),
     bark: [f32; 3],
     snow: f32,
@@ -98,6 +135,7 @@ pub struct Scene {
     trunk: f32,
     reach: f32,
     roots: [[f32; 4]; ROOTS],
+    person: Option<Vec3>,
     kind: [f32; 4],
     rough: [f32; 4],
 }
@@ -122,8 +160,7 @@ impl Scene {
             let k = 0.95 / (1.0 + (l[0] + l[1] + l[2]) / 3.0);
             l.map(|v| v * k)
         };
-        // (A beech's grey, not the swatch's near white.)
-        let bark_lin = albedo(if pl.leaf == Leaf::Beech { [138, 141, 132] } else { bark });
+        let bark_lin = albedo(bark);
         let bark_lin = { let g = (bark_lin[0] + bark_lin[1] + bark_lin[2]) / 3.0; bark_lin.map(|c| c * 0.8 + g * 0.2) };
         let orange = albedo([164, 112, 80]);
         let red_twig = albedo([96, 64, 52]);
@@ -151,7 +188,7 @@ impl Scene {
                 // fine rings up its flare.
                 let (p, r, l) = pts[0];
                 pts.insert(0, (p - Vec3::Y * 0.8, r, l));
-                pts = finer(&pts, 0.07, trunk * 3.0);
+                pts = finer(&pts, 0.07, pl.fins.iter().map(|b| b.height + 1.2).fold(trunk * 3.0, f32::max));
             }
             let r0 = pts[0].1;
             // Its bark's furrows: forty round the trunk, as many on a branch
@@ -175,6 +212,22 @@ impl Scene {
                 let side = if t.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
                 t.cross(side).normalize()
             };
+            // The corners of a ring, by how far round it each is. (More of
+            // them where a buttress stands out: a wall is a few degrees wide.)
+            let mut ring: Vec<f32> = (0..=sides).map(|s| s as f32 / sides as f32).collect();
+            if is_trunk && !pl.fins.is_empty() {
+                let binormal = (pts[1].0 - pts[0].0).normalize_or(Vec3::Y).cross(normal);
+                for b in &pl.fins {
+                    let way = Vec3::new(b.way.cos(), 0.0, b.way.sin());
+                    let (a, wide) = (way.dot(binormal).atan2(way.dot(normal)), b.half / b.to);
+                    let own = [0.0, 0.4, 0.75, 1.0, 1.25, 1.7, 2.5, 3.8, 5.5].into_iter().flat_map(|k| [a - k * wide, a + k * wide]);
+                    ring.extend(own.map(|a| (a / std::f32::consts::TAU).rem_euclid(1.0)));
+                }
+                ring.sort_by(f32::total_cmp);
+                ring.dedup_by(|a, b| *a - *b < 1e-4);
+            }
+            let sides = ring.len() - 1;
+            ring[sides] = 1.0;
             let mut length = 0.0;
             let first = wv.len();
             for i in 0..n {
@@ -212,7 +265,8 @@ impl Scene {
                 // all its life, a birch's but at its foot.
                 let age = smooth(0.05, 0.3, r);
                 let rough = age * match pl.leaf {
-                    Leaf::Oak => 1.0,
+                    Leaf::Oak | Leaf::Willow => 1.0,
+                    Leaf::Maple => 0.6,
                     Leaf::Beech => 0.12,
                     Leaf::Birch => 0.3 + 0.7 * (1.0 - smooth(0.0, 1.5, height)),
                     Leaf::Pine => 1.0 - flaky * 1.6,
@@ -223,11 +277,14 @@ impl Scene {
                 let rise = if is_trunk { (-height.max(-0.2) / (trunk * 1.05)).exp() } else { 0.0 };
                 // (The ring's first corner twice, at either end of the bark's
                 // way round, so that it meets itself with no seam.)
-                for s in 0..=sides {
-                    let a = s as f32 / sides as f32 * std::f32::consts::TAU;
+                for &share in &ring {
+                    let a = share * std::f32::consts::TAU;
                     let out = normal * a.cos() + binormal * a.sin();
-                    let rr = if rise > 0.01 { r * (1.0 + 0.5 * rise * buttress(out.z.atan2(out.x))) } else { r };
-                    let bark = [s as f32 / sides as f32 * ROUND_FURROWS, length * furrows, rough, furrows];
+                    let mut rr = if rise > 0.01 { r * (1.0 + 0.5 * rise * buttress(out.z.atan2(out.x))) } else { r };
+                    if is_trunk {
+                        rr = pl.fins.iter().fold(rr, |rr, b| walled(rr, b, out.z.atan2(out.x), height));
+                    }
+                    let bark = [share * ROUND_FURROWS, length * furrows, rough, furrows];
                     wv.push(WoodV { pos: (p + out * rr).to_array(), normal: out.to_array(), bark, color: [colour[0], colour[1], colour[2], ao] });
                 }
             }
@@ -283,7 +340,7 @@ impl Scene {
             let half = along.cross(face) * (size * 0.5);
             let top = along * size;
             let corners = [a - half, a + half, a + half + top, a - half + top];
-            let r = tree_atlas_spray(if pl.weeping { Leaf::Birch } else { pl.leaf }, variant);
+            let r = tree_atlas_spray(pl.spray(), variant);
             let uv = [[r[0], r[3]], [r[2], r[3]], [r[2], r[1]], [r[0], r[1]]];
             let tone = 1.0 + 0.12 * c.tone;
             // Lower in the crown, a little yellower and darker; out on it,
@@ -306,40 +363,65 @@ impl Scene {
             }
             li.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
         }
-        // The ground: a disc of rings out to the haze, finer near the foot.
-        let (mut gv, mut gi) = (vec![[0.0, 0.0, 0.0]], Vec::new());
-        const RINGS: u32 = 48;
-        const ROUND: u32 = 96;
-        let far = ground_reach(reach);
-        for i in 1..=RINGS {
-            let r = far * (i as f32 / RINGS as f32).powi(2);
-            for j in 0..ROUND {
-                let a = j as f32 / ROUND as f32 * std::f32::consts::TAU;
-                gv.push([r * a.cos(), 0.0, r * a.sin()]);
-            }
-        }
-        for j in 0..ROUND {
-            gi.extend_from_slice(&[0, 1 + (j + 1) % ROUND, 1 + j]);
-        }
-        for i in 0..RINGS - 1 {
-            for j in 0..ROUND {
-                let (a, b) = (1 + i * ROUND + j, 1 + i * ROUND + (j + 1) % ROUND);
-                gi.extend_from_slice(&[a, b, a + ROUND, b, b + ROUND, a + ROUND]);
-            }
-        }
         let mut feet = [[0.0; 4]; ROOTS];
         for (f, &(a, k)) in feet.iter_mut().zip(&roots) {
             *f = [a.cos(), a.sin(), k, 0.0];
         }
         let (kind, rough) = match pl.leaf {
-            Leaf::Oak => ([4.5, 0.45, 1.0, 0.0], [1.0, 0.0, 0.45, 1.0]),
+            Leaf::Oak | Leaf::Willow => ([4.5, 0.45, 1.0, 0.0], [1.0, 0.0, 0.45, 1.0]),
+            Leaf::Maple => ([4.5, 0.35, 1.0, 0.0], [0.7, 0.0, 0.35, 0.8]),
             Leaf::Beech => ([4.0, 0.3, 1.0, 0.0], [0.4, 0.0, 0.3, 0.7]),
             Leaf::Birch => ([0.35, 0.1, 0.5, 1.0], [0.5, 0.0, 0.3, 0.0]),
             Leaf::Pine => ([3.0, 0.3, 0.55, 0.0], [0.8, 1.0, 0.35, 0.25]),
             Leaf::Spruce => ([1.6, 0.16, 1.2, 0.0], [0.8, 0.7, 0.3, 0.4]),
         };
-        Scene { wood: (wv, wi), leaves: (lv, li), ground: (gv, gi), bark: bark_lin, snow, trunk, reach, roots: feet, kind, rough }
+        Scene { wood: (wv, wi), leaves: (lv, li), blocks: Blocks::default(), ground: disc(reach), bark: bark_lin, snow, trunk, reach, roots: feet, kind, rough, person: None }
     }
+}
+
+impl Scene {
+    /// A tree in blocks, its trunk `trunk` blocks from its middle at its
+    /// foot (at the origin), and the ground `reach` blocks round it.
+    pub fn in_blocks(blocks: Blocks, trunk: f32, reach: f32) -> Scene {
+        Scene { wood: Default::default(), leaves: Default::default(), blocks, ground: disc(reach), bark: [0.1; 3], snow: 0.0, trunk, reach, roots: [[0.0; 4]; ROOTS], kind: [1.0, 0.3, 1.0, 0.0], rough: [0.0; 4], person: None }
+    }
+
+    /// Someone of these faces, plain (of the white tile), standing `at`
+    /// beside the tree.
+    pub fn stand(&mut self, at: Vec3, more: &[BlockV], indices: &[u32]) {
+        self.person = Some(at);
+        let first = self.blocks.vertices.len() as u32;
+        self.blocks.vertices.extend_from_slice(more);
+        self.blocks.indices.extend(indices.iter().map(|i| first + i));
+        if self.blocks.tiles.is_empty() {
+            self.blocks.tiles.push(vec![255; TILE * TILE * 4]);
+        }
+    }
+}
+
+/// The ground: a disc of rings out to the haze, finer near the foot.
+fn disc(reach: f32) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let (mut gv, mut gi) = (vec![[0.0, 0.0, 0.0]], Vec::new());
+    const RINGS: u32 = 48;
+    const ROUND: u32 = 96;
+    let far = ground_reach(reach);
+    for i in 1..=RINGS {
+        let r = far * (i as f32 / RINGS as f32).powi(2);
+        for j in 0..ROUND {
+            let a = j as f32 / ROUND as f32 * std::f32::consts::TAU;
+            gv.push([r * a.cos(), 0.0, r * a.sin()]);
+        }
+    }
+    for j in 0..ROUND {
+        gi.extend_from_slice(&[0, 1 + (j + 1) % ROUND, 1 + j]);
+    }
+    for i in 0..RINGS - 1 {
+        for j in 0..ROUND {
+            let (a, b) = (1 + i * ROUND + j, 1 + i * ROUND + (j + 1) % ROUND);
+            gi.extend_from_slice(&[a, b, a + ROUND, b, b + ROUND, a + ROUND]);
+        }
+    }
+    (gv, gi)
 }
 
 /// 0 below `a`, 1 above `b`, smoothly between.
@@ -363,6 +445,22 @@ fn finer(pts: &[(Vec3, f32, f32)], step: f32, upto: f32) -> Vec<(Vec3, f32, f32)
         gone += len;
     }
     out
+}
+
+/// How far out a trunk's bark is, `angle` round it and `height` up, where it
+/// is `r` out but for its buttress `b`: a wall, that the trunk widens into.
+fn walled(r: f32, b: &Buttress, angle: f32, height: f32) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let off = ((angle - b.way + PI).rem_euclid(TAU) - PI).abs();
+    if height >= b.height || off >= FRAC_PI_2 {
+        return r;
+    }
+    // (Two lengths joined in a bend `k` long rather than a corner.)
+    let bend = |p: f32, q: f32, k: f32| (k - (p - q).abs()).max(0.0).powi(2) / (4.0 * k);
+    let up = height.max(0.0) / b.height;
+    let (end, side) = (b.out(height), b.half * (1.0 - 0.3 * up) / off.sin().max(1e-3));
+    let wall = end.min(side) - bend(end, side, 0.15);
+    wall.max(r) + bend(wall, r, 0.3 * (1.0 - up))
 }
 
 /// How far the ground goes for grass `reach` blocks round the foot: to
@@ -394,16 +492,31 @@ pub struct Camera {
     pub scale: f32,
 }
 
+impl Camera {
+    /// Of an eye that looks along yaw and pitch as the app's 3D views' do
+    /// ([`crate::view3d::Camera`]), `far` from the tree's middle, in a view
+    /// `size` points wide and tall over ground `reach` blocks across.
+    pub fn looking(eye: Vec3, yaw: f32, pitch: f32, fov: f32, size: egui::Vec2, far: f32, reach: f32) -> Camera {
+        let ((sy, cy), (sp, cp)) = (yaw.sin_cos(), pitch.sin_cos());
+        let (right, up, back) = (Vec3::new(cy, 0.0, -sy), Vec3::new(-sp * sy, cp, -sp * cy), Vec3::new(cp * sy, sp, cp * cy));
+        let turn = Mat3::from_cols(right, up, back).transpose();
+        let proj = perspective(fov, size.x / size.y.max(1.0), 0.1, far + ground_reach(reach) * 1.6 + 1000.0);
+        Camera { view_proj: proj * Mat4::from_mat3(turn) * Mat4::from_translation(-eye), eye, scale: size.y * 0.5 / (fov * 0.5).tan() / far.max(0.5) }
+    }
+}
+
 /// What a context draws trees with: its pipelines and the atlas, made once.
 struct Pipes {
     layout: wgpu::BindGroupLayout,
     back: wgpu::RenderPipeline,
     wood: wgpu::RenderPipeline,
     leaf: wgpu::RenderPipeline,
+    block: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     grass: wgpu::RenderPipeline,
     wood_shadow: wgpu::RenderPipeline,
     leaf_shadow: wgpu::RenderPipeline,
+    block_shadow: wgpu::RenderPipeline,
     /// The grass's blades worked out (none where the graphics card has no
     /// compute shaders: no grass), and what it binds.
     blades: Option<wgpu::ComputePipeline>,
@@ -433,15 +546,19 @@ impl Pipes {
                 entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(4, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
+                entry(6, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tree preview"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let wood_layout = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<WoodV>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4] };
         let leaf_layout = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<LeafV>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4] };
+        let block_layout = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<BlockV>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4] };
         let ground_layout = wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] };
         let blade_layout = wgpu::VertexBufferLayout { array_stride: BLADE, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32] };
         let pipe = |label: &str, vs: &str, fs: Option<&str>, buffers: &[Option<wgpu::VertexBufferLayout>], strip: bool, cull: Option<wgpu::Face>, shadow: bool, coverage: bool, depth_write: bool| {
-            let targets = [Some(wgpu::ColorTargetState { format: COLOR, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+            // (Opaque throughout: what a leaf's edge covers is for its samples
+            // only, or the window would show through.)
+            let targets = [Some(wgpu::ColorTargetState { format: COLOR, blend: None, write_mask: wgpu::ColorWrites::COLOR })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pl),
@@ -463,10 +580,12 @@ impl Pipes {
         let back = pipe("tree backdrop", "vs_back", Some("fs_back"), &[], false, None, false, false, false);
         let wood = pipe("tree wood", "vs_wood", Some("fs_wood"), &[Some(wood_layout.clone())], false, Some(wgpu::Face::Back), false, false, true);
         let leaf = pipe("tree leaves", "vs_leaf", Some("fs_leaf"), &[Some(leaf_layout.clone())], false, None, false, true, true);
+        let block = pipe("tree blocks", "vs_block", Some("fs_block"), &[Some(block_layout.clone())], false, None, false, true, true);
         let ground = pipe("tree ground", "vs_ground", Some("fs_ground"), &[Some(ground_layout.clone())], false, None, false, false, true);
         let grass = pipe("tree grass", "vs_grass", Some("fs_grass"), &[Some(blade_layout)], true, None, false, false, true);
         let wood_shadow = pipe("tree wood shadow", "vs_wood_shadow", None, &[Some(wood_layout.clone())], false, None, true, false, true);
         let leaf_shadow = pipe("tree leaves shadow", "vs_leaf_shadow", Some("fs_leaf_shadow"), &[Some(leaf_layout.clone())], false, None, true, false, true);
+        let block_shadow = pipe("tree blocks shadow", "vs_block_shadow", Some("fs_block_shadow"), &[Some(block_layout.clone())], false, None, true, false, true);
         let atlas = atlas(device, queue);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("tree atlas"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, anisotropy_clamp: 4, ..Default::default() });
         let compare = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("tree shadow"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() });
@@ -494,7 +613,7 @@ impl Pipes {
             })
         });
         let copies = rs.adapter.get_info().backend != wgpu::Backend::Gl;
-        Pipes { layout, back, wood, leaf, ground, grass, wood_shadow, leaf_shadow, blades, blades_layout, copies, atlas, sampler, compare, no_shadow }
+        Pipes { layout, back, wood, leaf, block, ground, grass, wood_shadow, leaf_shadow, block_shadow, blades, blades_layout, copies, atlas, sampler, compare, no_shadow }
     }
 }
 
@@ -510,7 +629,7 @@ fn atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
         mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: COLOR,
+        format: PICTURE,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -545,6 +664,71 @@ fn atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     texture.create_view(&Default::default())
 }
 
+/// The tiles of a scene's blocks on the graphics card, a layer each, with
+/// their smaller levels: the colours averaged by how much shows of them.
+fn tiles(device: &wgpu::Device, queue: &wgpu::Queue, tiles: &[Vec<u8>]) -> wgpu::TextureView {
+    let white = [vec![255; TILE * TILE * 4]];
+    let tiles = if tiles.is_empty() { &white[..] } else { &tiles[..tiles.len().min(MOST_TILES)] };
+    let levels = TILE.ilog2() + 1;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("tree tiles"),
+        size: wgpu::Extent3d { width: TILE as u32, height: TILE as u32, depth_or_array_layers: tiles.len() as u32 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: PICTURE,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    // (Premultiplied, all levels: in squares of the sRGB values, close to
+    // the light's own.)
+    let mut level: Vec<Vec<[f32; 4]>> = tiles.iter().map(|t| t.as_chunks::<4>().0.iter().map(|p| { let a = p[3] as f32 / 255.0; [(p[0] as f32).powi(2) * a, (p[1] as f32).powi(2) * a, (p[2] as f32).powi(2) * a, a] }).collect()).collect();
+    let mut side = TILE;
+    for l in 0..levels {
+        // (Stored not premultiplied; what does not show, of the tile's mean
+        // colour, so that no dark edge bleeds in.)
+        let mut bytes = Vec::with_capacity(side * side * 4 * level.len());
+        for t in &level {
+            let sum = t.iter().fold([0.0f32; 4], |s, p| [0, 1, 2, 3].map(|k| s[k] + p[k]));
+            for p in t {
+                let q = if p[3] > 0.004 { p } else { &sum };
+                bytes.extend([0, 1, 2].map(|k| (q[k] / q[3].max(1e-4)).sqrt().round().clamp(0.0, 255.0) as u8));
+                bytes.push((p[3] * 255.0).round().clamp(0.0, 255.0) as u8);
+            }
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: l, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * side as u32), rows_per_image: Some(side as u32) },
+            wgpu::Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: level.len() as u32 },
+        );
+        if side == 1 {
+            break;
+        }
+        let half = side / 2;
+        for t in &mut level {
+            *t = (0..half * half)
+                .map(|i| {
+                    let (x, y) = (i % half * 2, i / half * 2);
+                    let four = [t[y * side + x], t[y * side + x + 1], t[(y + 1) * side + x], t[(y + 1) * side + x + 1]];
+                    let mean = [0, 1, 2, 3].map(|k| four.iter().map(|p| p[k]).sum::<f32>() * 0.25);
+                    // (The leaves keep their cover as they get small.)
+                    let a = (mean[3] * 1.12).min(1.0);
+                    let k = a / mean[3].max(1e-6);
+                    [mean[0] * k, mean[1] * k, mean[2] * k, a]
+                })
+                .collect();
+        }
+        side = half;
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+}
+
+/// Whether the trees' previews have a graphics card to draw with.
+pub fn ready(ctx: &egui::Context) -> bool {
+    render_state(ctx).is_some()
+}
+
 /// The pipelines of the context's graphics card.
 fn pipes(ctx: &egui::Context, rs: &egui_wgpu::RenderState) -> Arc<Pipes> {
     let id = egui::Id::unique("massif tree pipes");
@@ -576,6 +760,7 @@ pub struct Gpu {
     pipes: Arc<Pipes>,
     wood: (wgpu::Buffer, wgpu::Buffer, u32),
     leaves: (wgpu::Buffer, wgpu::Buffer, u32),
+    blocks: (wgpu::Buffer, wgpu::Buffer, u32),
     ground: (wgpu::Buffer, wgpu::Buffer, u32),
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
@@ -614,6 +799,24 @@ impl Drop for Gpu {
 }
 
 impl Gpu {
+    /// `scene` on the graphics card, for the preview (`main`) or a seed's
+    /// small picture. Made away from the interface, so that a new tree
+    /// takes nothing of a frame.
+    pub fn of(ctx: &egui::Context, scene: &Scene, main: bool) -> Option<Gpu> {
+        // (A seed's thumbnail needs no finer shade than a quarter of it.)
+        Gpu::new(ctx, scene, if main { SHADOW } else { SHADOW / 2 })
+    }
+
+    /// The picture `old` was drawn in, taken over: the new tree is drawn in
+    /// it in one go, with no empty one in between.
+    pub fn take_over(&mut self, old: &mut Gpu) {
+        self.target = old.target.take();
+        self.last = None;
+        if let Some(t) = &mut self.target {
+            t.still = None;
+        }
+    }
+
     fn new(ctx: &egui::Context, scene: &Scene, shadow_size: u32) -> Option<Gpu> {
         let rs = render_state(ctx)?;
         let pipes = pipes(ctx, &rs);
@@ -625,6 +828,8 @@ impl Gpu {
         };
         let wood = buffers("tree wood", bytemuck::cast_slice(&scene.wood.0), &scene.wood.1);
         let leaves = buffers("tree leaves", bytemuck::cast_slice(&scene.leaves.0), &scene.leaves.1);
+        let blocks = buffers("tree blocks", bytemuck::cast_slice(&scene.blocks.vertices), &scene.blocks.indices);
+        let tiles = tiles(device, &rs.queue, &scene.blocks.tiles);
         let ground = buffers("tree ground", bytemuck::cast_slice(&scene.ground.0), &scene.ground.1);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("tree preview"), size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let shadow = device
@@ -649,11 +854,12 @@ impl Gpu {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&pipes.sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(map) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&pipes.compare) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&tiles) },
                 ],
             })
         };
         let (bind, bind_shadow) = (bind_with(&shadow), bind_with(&pipes.no_shadow));
-        Some(Gpu { rs, pipes, wood, leaves, ground, uniforms, bind, bind_shadow, shadow, shadow_size, shadow_drawn: false, blades: None, target: None, last: None })
+        Some(Gpu { rs, pipes, wood, leaves, blocks, ground, uniforms, bind, bind_shadow, shadow, shadow_size, shadow_drawn: false, blades: None, target: None, last: None })
     }
 
     fn target(&mut self, size: [u32; 2]) -> &mut Target {
@@ -748,11 +954,12 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
         sun: [sun.x, sun.y, sun.z, scene.reach],
         trunk: [0.0, 0.0, scene.trunk, texel / (reach * 4.0) * 1.5],
         bark: [scene.bark[0], scene.bark[1], scene.bark[2], scene.snow],
-        misc: [texel, g.shadow_size as f32, 0.45, ground_reach(scene.reach)],
+        misc: [texel, g.shadow_size as f32, 0.34, ground_reach(scene.reach)],
         crown: [frame.radius, frame.half_height, size[1] as f32, 0.0],
         kind: scene.kind,
         rough: scene.rough,
         roots: scene.roots,
+        person: scene.person.map_or([0.0; 4], |p| [p.x, p.z, 1.0, 0.0]),
     };
     let queue = g.rs.queue.clone();
     let device = g.rs.device.clone();
@@ -766,7 +973,7 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
             ..Default::default()
         });
         pass.set_bind_group(0, &g.bind_shadow, &[]);
-        for (pipe, (vb, ib, n)) in [(&g.pipes.wood_shadow, &g.wood), (&g.pipes.leaf_shadow, &g.leaves)] {
+        for (pipe, (vb, ib, n)) in [(&g.pipes.wood_shadow, &g.wood), (&g.pipes.leaf_shadow, &g.leaves), (&g.pipes.block_shadow, &g.blocks)] {
             if *n > 0 {
                 pass.set_pipeline(pipe);
                 pass.set_vertex_buffer(0, vb.slice(..));
@@ -806,6 +1013,7 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
     }
     let grass = g.blades.clone();
     let bind = g.bind.clone();
+    let blocks_mesh = (g.blocks.0.clone(), g.blocks.1.clone(), g.blocks.2);
     let (wood, leaves, ground) = ((g.wood.0.clone(), g.wood.1.clone(), g.wood.2), (g.leaves.0.clone(), g.leaves.1.clone(), g.leaves.2), (g.ground.0.clone(), g.ground.1.clone(), g.ground.2));
     // (The ground hides the tree from under it: not drawn.)
     let above = camera.eye.y > 0.05;
@@ -826,6 +1034,7 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
             mesh(&pipes.ground, &ground);
         }
         mesh(&pipes.leaf, &leaves);
+        mesh(&pipes.block, &blocks_mesh);
     };
     let sway = |pass: &mut wgpu::RenderPass| {
         if above && let Some((buffer, n)) = &grass
@@ -867,6 +1076,7 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
 
 /// The camera that shows `frame` in a view `size` points wide and tall as
 /// `view` turns it (as `tree_view::Model::paint` does).
+#[cfg(test)]
 pub fn camera(frame: Frame, size: egui::Vec2, view: crate::tree_view::View, fov: f32) -> Camera {
     let (sy, cy) = view.yaw.sin_cos();
     let (sp, cp) = view.pitch.sin_cos();
@@ -914,6 +1124,24 @@ mod tests {
     fn its_shader_is_valid() {
         let module = wgpu::naga::front::wgsl::parse_str(include_str!("tree_gpu.wgsl")).unwrap_or_else(|e| panic!("{}", e.emit_to_string(include_str!("tree_gpu.wgsl"))));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::empty()).validate(&module).expect("valid");
+    }
+
+    /// A trunk goes out into each of its buttresses at the ground, less and
+    /// less further up, and is round over them.
+    #[test]
+    fn a_trunk_widens_into_its_buttresses() {
+        use std::f32::consts::{PI, TAU};
+        let pl = massif_core::treegen::plant(&massif_core::species::of_habit("kapok", 30.0, None).expect("a habit"));
+        let s = Scene::of(&pl, [150, 140, 130], [60, 110, 40], 0.0, 12.0);
+        let out = |way: f32, y: f32| {
+            let there = |v: &&WoodV| (v.pos[1] - y).abs() < 0.08 && ((v.pos[2].atan2(v.pos[0]) - way + PI).rem_euclid(TAU) - PI).abs() < 0.03;
+            s.wood.0.iter().filter(there).map(|v| v.pos[0].hypot(v.pos[2])).fold(0.0f32, f32::max)
+        };
+        assert!(pl.fins.len() >= 3, "{} buttresses", pl.fins.len());
+        for b in &pl.fins {
+            let [foot, half, over] = [0.0, b.height / 2.0, b.height + 0.5].map(|y| out(b.way, y));
+            assert!((foot - b.to).abs() < 0.2 && foot > half + 0.5 && half > over + 0.2 && over < 1.3 * b.from, "{foot} at the ground, {half} halfway up and {over} over {b:?}");
+        }
     }
 
     #[test]
