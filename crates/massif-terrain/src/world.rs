@@ -644,12 +644,16 @@ impl Env for MapEnv {
         let dim = self.dim.as_ref()?;
         let pos = TilePos::new(x.div_euclid(TILE_SIZE), z.div_euclid(TILE_SIZE));
         let (tops, states) = &*self.tops;
-        // Each tile's top blocks worked out once, the first time asked.
-        let tile = {
-            let mut cache = self.ground_tops.lock().unwrap_or_else(|e| e.into_inner());
-            cache
-                .entry(pos)
-                .or_insert_with(|| {
+        // Each tile's top blocks worked out once, the first time asked. Not
+        // with the lock held: its caves may be worked out on every thread,
+        // and one that waits for the others there may take up a job that asks
+        // for the same, and wait for itself, for good. Two threads may work
+        // them out at once instead: they find the same.
+        let kept = self.ground_tops.lock().unwrap_or_else(|e| e.into_inner()).get(&pos).cloned();
+        let tile = match kept {
+            Some(kept) => kept?,
+            None => {
+                let find = || {
                     let stack = TileStack::new_with(dim, pos, |_, level| v1::reads_level(level, &self.own))?;
                     let (ox, oz) = pos.origin();
                     let (mut spans, mut fluids) = (Vec::new(), Vec::new());
@@ -670,8 +674,11 @@ impl Env for MapEnv {
                             })
                             .collect::<Vec<u32>>(),
                     ))
-                })
-                .clone()?
+                };
+                let found: Option<Arc<Vec<u32>>> = find();
+                self.ground_tops.lock().unwrap_or_else(|e| e.into_inner()).insert(pos, found.clone());
+                found?
+            }
         };
         states.get(tile[massif_core::coords::local_index(x, z)] as usize).cloned()
     }

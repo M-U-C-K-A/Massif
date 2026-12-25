@@ -58,9 +58,19 @@ impl Mesh {
         Self { sheets, columns: OnceLock::new() }
     }
 
-    /// The mesh as columns, worked out once.
+    /// The mesh as columns, worked out once and kept.
+    ///
+    /// Worked out before the cell is asked to keep them, never by it: they
+    /// are made on every thread, and one that waits for the others there may
+    /// take up a job that asks for these very columns. The cell would wait
+    /// for itself, for good. Two threads may make them at once instead: they
+    /// make the same.
     pub fn columns(&self) -> Arc<Columns> {
-        self.columns.get_or_init(|| Arc::new(Columns::of(self))).clone()
+        if let Some(made) = self.columns.get() {
+            return made.clone();
+        }
+        let made = Arc::new(Columns::of(self));
+        self.columns.get_or_init(|| made).clone()
     }
 }
 
@@ -476,6 +486,33 @@ mod tests {
 
     fn flat(m: usize, h: f32) -> Sheet {
         Sheet::from_heights(&vec![h; m * m], m, 4.0)
+    }
+
+    /// Tiles that ask for a mesh's columns all at once, on threads that take
+    /// up each other's work while they wait, all have them.
+    #[test]
+    fn columns_asked_for_at_once_never_wait_for_themselves() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+            pool.install(|| {
+                for k in 0..200 {
+                    let mesh = Mesh::new(vec![flat(160, k as f32)]);
+                    // Every other job short and its own, so that some threads
+                    // are free to help make the columns.
+                    let ask = |i: usize| {
+                        if !i.is_multiple_of(2) {
+                            std::thread::sleep(std::time::Duration::from_micros(50));
+                        }
+                        i.is_multiple_of(2).then(|| mesh.columns())
+                    };
+                    let made: Vec<Arc<Columns>> = (0..32).into_par_iter().with_max_len(1).filter_map(ask).collect();
+                    assert!(made.iter().all(|c| Arc::ptr_eq(c, &made[0])), "one is kept");
+                }
+            });
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(120)).expect("the threads wait for each other");
     }
 
     #[test]

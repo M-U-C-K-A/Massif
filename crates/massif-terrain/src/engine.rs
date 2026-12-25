@@ -758,6 +758,11 @@ impl Engine {
                     }
                 }
                 self.feeds_to_cpu(c, n, tiles, have);
+                // A mesh's columns once, rather than by each tile that finds
+                // them missing.
+                for mesh in geos.iter().filter_map(|g| g.as_ref()?.mesh()) {
+                    mesh.columns();
+                }
                 tiles
                     .par_iter()
                     .map(|&(l, x, z)| {

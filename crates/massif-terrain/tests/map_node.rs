@@ -217,3 +217,40 @@ fn even_tiles_are_held_once() {
     assert!(tiles.windows(2).all(|t| t[0].values().unwrap().as_ptr() == t[1].values().unwrap().as_ptr()));
     assert!(tiles.iter().all(|t| t.values().unwrap().iter().all(|v| *v == 1.0)));
 }
+
+/// Asked for the same tile's blocks all at once, on threads that take up
+/// each other's work while they wait for its caves, the map answers them
+/// all, and the same.
+#[test]
+fn blocks_over_caves_asked_for_at_once_are_all_told() {
+    use rayon::prelude::*;
+    let mut world = generate(&GenParams { tiles_x: 2, tiles_z: 2, ..Default::default() });
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        for seed in 0..12 {
+            // Caves of its own each time: none is known yet.
+            let dim = &mut world.dims[0];
+            dim.caves = massif_core::caves::CaveLayers::new(vec![massif_core::caves::CaveDef::vanilla("Caves", 7000 + seed, dim.min_y, dim.max_y, 62)]);
+            if seed == 0 {
+                let mut history = massif_core::history::History::new(1);
+                history.begin("caves", 0);
+                massif_core::ops::fill_caves(&mut history.edit(&mut world, 0), 1);
+                history.commit();
+            }
+            let env = MapEnv::new(&world, 0, 1, ".");
+            // Every other job short and its own, so that some threads are free
+            // to help with the caves.
+            let ask = |i: usize| {
+                if !i.is_multiple_of(2) {
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                }
+                i.is_multiple_of(2).then(|| env.ground_block(5, 9))
+            };
+            let told: Vec<Option<String>> = pool.install(|| (0..32).into_par_iter().with_max_len(1).filter_map(ask).collect());
+            assert!(told[0].is_some() && told.iter().all(|t| *t == told[0]), "{told:?}");
+        }
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(120)).expect("the threads wait for each other");
+}
