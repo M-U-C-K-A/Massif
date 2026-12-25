@@ -267,6 +267,7 @@ impl Skin {
 #[derive(Debug, Default, Clone)]
 pub struct ChunkFaces {
     pub solid: Vec<Face>,
+    /// The tops, from the lowest up, then the sides (see [`ChunkFaces::lay`]).
     pub water: Vec<Face>,
     /// The floors and ceilings of the caves under the ground, drawn through
     /// it while the X-ray is on.
@@ -289,9 +290,10 @@ pub struct ChunkFaces {
 }
 
 impl ChunkFaces {
-    /// Put the blocks with a model of their own in the order they are drawn
-    /// by: done where the chunk is built, away from the frames.
+    /// Put the water and the blocks with a model of their own in the order
+    /// they are drawn by: done where the chunk is built, away from the frames.
     fn lay(&mut self) {
+        self.water.sort_by_key(|f| if f.dir == UP { (false, f.y) } else { (true, 0) });
         if !self.models.is_empty() {
             ModelCells::sort_cubes(&mut self.cubes);
             ModelCells::sort_models(&mut self.models);
@@ -3747,15 +3749,30 @@ struct GpuChunk {
     plant_share: [[u32; 65]; 2],
     /// Where its blocks with a model of their own are, if it has some.
     cells: Option<Box<ModelCells>>,
+    /// The heights of its water's tops, from the lowest up, and how many of
+    /// them lie up to each.
+    levels: Box<[(i16, u32)]>,
 }
 
-/// The kinds of faces of a chunk: solid, water, X-ray, plants, cubes,
-/// models, modelled plants (see [`ChunkFaces`]).
-const KINDS: usize = 7;
+impl GpuChunk {
+    /// How many of the tops of its water, the first ones, lie under the eyes
+    /// at height `y`: under the top of their block by an eighth, as still
+    /// water does.
+    fn tops_under(&self, y: f64) -> u32 {
+        let k = self.levels.partition_point(|&(top, _)| top as f64 - 0.125 <= y);
+        k.checked_sub(1).map_or(0, |k| self.levels[k].1)
+    }
+}
+
+/// The kinds of faces of a chunk: solid, tops of the water, X-ray, plants,
+/// cubes, models, modelled plants, sides of the water (see [`ChunkFaces`]).
+const KINDS: usize = 8;
+const WATER: usize = 1;
 const PLANTS: usize = 3;
 const CUBES: usize = 4;
 const MODELS: usize = 5;
 const MODELLED_PLANTS: usize = 6;
+const WATER_SIDES: usize = 7;
 
 /// Within this many blocks of the eyes, the cubes of the blocks with a model
 /// of their own are drawn cell by cell, those turned away left out.
@@ -3942,9 +3959,9 @@ pub struct Renderer3d {
     chunk_group: wgpu::BindGroup,
     slot_tiles: Vec<[i32; 2]>,
     free_slots: Vec<u16>,
-    /// The faces of every chunk: solid, water, X-ray, plants, then the
-    /// blocks with a model of their own, as cubes, as models, and the
-    /// plants among them.
+    /// The faces of every chunk: solid, the water's tops, X-ray, plants,
+    /// then the blocks with a model of their own, as cubes, as models, and
+    /// the plants among them, then the water's sides.
     arenas: [Vec<Arena>; KINDS],
     /// The models near the eyes: their faces and textures, whose they are,
     /// and how they are drawn, textured and in the game's look.
@@ -4727,7 +4744,7 @@ impl Renderer3d {
         slot as u16
     }
 
-    /// Put `faces` in an arena of `kind` (0: solid, 1: water), each carrying
+    /// Put `faces` in an arena of `kind` (see [`KINDS`]), each carrying
     /// `slot`.
     fn place(&mut self, kind: usize, faces: &[Face], slot: u16) -> Option<Range> {
         if faces.is_empty() {
@@ -4741,7 +4758,7 @@ impl Renderer3d {
                 // A new page, twice the last (or as large as these faces).
                 let capacity = arenas.last().map_or(FIRST_ARENA_FACES, |a| (a.capacity * 2).min(ARENA_FACES)).max(count);
                 let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(["massif 3d faces", "massif 3d water faces", "massif 3d x-ray faces", "massif 3d plants", "massif 3d cubes", "massif 3d models", "massif 3d modelled plants"][kind]),
+                    label: Some(["massif 3d faces", "massif 3d water faces", "massif 3d x-ray faces", "massif 3d plants", "massif 3d cubes", "massif 3d models", "massif 3d modelled plants", "massif 3d water sides"][kind]),
                     size: capacity as u64 * size_of::<Face>() as u64,
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
@@ -5120,9 +5137,17 @@ impl Renderer3d {
         if let Some(old) = self.chunks.remove(&tile) {
             self.free_chunk(old);
         }
-        let lists = [&faces.solid, &faces.water, &faces.xray, &faces.plants, &faces.cubes, &faces.models, &faces.modelled_plants];
+        let (tops, sides) = faces.water.split_at(faces.water.partition_point(|f| f.dir == UP));
+        let lists = [&faces.solid[..], tops, &faces.xray, &faces.plants, &faces.cubes, &faces.models, &faces.modelled_plants, sides];
         if lists.iter().all(|l| l.is_empty()) {
             return;
+        }
+        let mut levels: Vec<(i16, u32)> = Vec::new();
+        for (k, f) in tops.iter().enumerate() {
+            match levels.last_mut() {
+                Some((y, end)) if *y == f.y => *end = k as u32 + 1,
+                _ => levels.push((f.y, k as u32 + 1)),
+            }
         }
         let slot = self.take_slot(tile);
         // The plants by rank, so that the first of them are a share spread
@@ -5134,7 +5159,7 @@ impl Renderer3d {
             let mut sorted = Vec::new();
             let list = match kind {
                 PLANTS | MODELLED_PLANTS => {
-                    sorted.clone_from(list);
+                    sorted.extend_from_slice(list);
                     sorted.sort_by_key(rank);
                     for (q, share) in plant_share[(kind == MODELLED_PLANTS) as usize].iter_mut().enumerate() {
                         *share = sorted.partition_point(|f| ((rank(f) >> 26) as usize) < q) as u32;
@@ -5142,13 +5167,13 @@ impl Renderer3d {
                     if kind == MODELLED_PLANTS {
                         sorted.extend_from_slice(list);
                     }
-                    &sorted
+                    &sorted[..]
                 }
                 _ => list,
             };
             ranges[kind] = self.place(kind, list, slot);
         }
-        self.chunks.insert(tile, GpuChunk { slot, ranges, plant_share, cells: faces.cells.clone() });
+        self.chunks.insert(tile, GpuChunk { slot, ranges, plant_share, cells: faces.cells.clone(), levels: levels.into() });
     }
 
     /// The models of the blocks read: those of another catalogue go, the
@@ -5316,9 +5341,11 @@ impl Renderer3d {
         };
         #[cfg(test)]
         let plant_count = |t: &TilePos, c: &GpuChunk, r: Range, modelled: bool| if NO_PLANTS.load(std::sync::atomic::Ordering::Relaxed) { 0 } else { plant_count(t, c, r, modelled) };
-        let runs = |kind: usize| -> Vec<Range> {
+        let shown: Vec<(&TilePos, &GpuChunk)> = tiles.iter().filter_map(|t| self.chunks.get(t).map(|c| (t, c))).collect();
+        // `over`: of the water's tops, those over the eyes, or those under.
+        let runs = |kind: usize, over: bool| -> Vec<Range> {
             let mut ranges: Vec<Range> = Vec::new();
-            for (t, c) in tiles.iter().filter_map(|t| self.chunks.get(t).map(|c| (t, c))) {
+            for &(t, c) in &shown {
                 let Some(r) = c.ranges[kind] else { continue };
                 let as_models = near.get(t).copied().unwrap_or(0);
                 match (kind, c.cells.as_deref()) {
@@ -5352,6 +5379,13 @@ impl Renderer3d {
                             ranges.push(Range { count, ..r });
                         }
                     }
+                    (WATER, _) => {
+                        let under = c.tops_under(ey);
+                        let (start, count) = if over { (r.start + under, r.count - under) } else { (r.start, under) };
+                        if count > 0 {
+                            ranges.push(Range { page: r.page, start, count });
+                        }
+                    }
                     _ => ranges.push(r),
                 }
             }
@@ -5365,8 +5399,12 @@ impl Renderer3d {
             }
             runs
         };
-        // The plants with the solid faces, before the water.
-        let draws = [0, CUBES, PLANTS, MODELLED_PLANTS, 1, 2].map(|kind| (kind, runs(kind)));
+        // The plants with the solid faces, before the water. The water is
+        // seen through and hides nothing, so what lies behind goes first,
+        // whatever the order of the tiles: the tops over the eyes, the sides,
+        // then the tops under the eyes. In the order of the tiles, the map's
+        // side showed through the sea in patches.
+        let draws = [(0, false), (CUBES, false), (PLANTS, false), (MODELLED_PLANTS, false), (WATER, true), (WATER_SIDES, false), (WATER, false), (2, false)].map(|(kind, over)| (kind, over, runs(kind, over)));
         let mut modelled: Vec<(usize, Range)> = Vec::new();
         // The nearest first: they hide some of the others.
         for (_, _, t, k) in &close {
@@ -5485,11 +5523,10 @@ impl Renderer3d {
                     pass.draw(0..3, 0..1);
                 }
             }
-            for (kind, runs) in &draws {
-                let kind = *kind;
+            for &(kind, over, ref runs) in &draws {
                 // The models last of what is solid: what they stand before
                 // is there already, for the water to come over.
-                if kind == 1 && !modelled.is_empty() {
+                if kind == WATER && over && !modelled.is_empty() {
                     pass.set_pipeline(&self.model_pipeline[(look == Look::Game as usize) as usize]);
                     pass.set_bind_group(1, &self.chunk_group, &[]);
                     pass.set_bind_group(3, &self.model_table.group, &[]);
@@ -5502,7 +5539,8 @@ impl Renderer3d {
                     continue;
                 }
                 let (opaque, plants) = (&self.opaque_pipeline[look], &self.plant_pipeline[look]);
-                pass.set_pipeline([opaque, &self.water_pipeline[look], &self.xray_pipeline[look], plants, opaque, opaque, plants][kind]);
+                let water = &self.water_pipeline[look];
+                pass.set_pipeline([opaque, water, &self.xray_pipeline[look], plants, opaque, opaque, plants, water][kind]);
                 pass.set_bind_group(1, &self.chunk_group, &[]);
                 let mut page = u32::MAX;
                 for r in runs {
@@ -9991,6 +10029,280 @@ mod tests {
             assert_eq!((b.heights[c], b.depths[c]), (1, 126));
         }
         assert_eq!((b.heights[10 * 128 + 10], b.depths[10 * 128 + 10]), (20 + 64, 43));
+    }
+
+    /// The sea at the end of a map looks the same whatever order its tiles
+    /// came to the graphics card in. Where the top of one tile was drawn
+    /// after the map's side of another, the side showed dark through it, and
+    /// pale where it was drawn before: triangles and steps along the edge.
+    #[test]
+    fn the_sea_at_the_map_edge_is_drawn_in_one_order() {
+        use massif_core::world::{Dimension, DimensionKind, WorldMeta};
+        let Some((device, queue)) = card() else { return };
+        let mut w = World::new(WorldMeta::default());
+        let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+        for z in 0..4 {
+            for x in 0..4 {
+                dim.ground_mut().insert(TilePos::new(x, z), massif_core::tile::Tile::ground(40.0, TerrainId::ROCK.0, 63));
+            }
+        }
+        w.dims = vec![dim];
+        let mut tiles: Vec<TilePos> = w.dims[0].ground().positions().collect();
+        tiles.sort_unstable_by_key(|t| (t.z, t.x));
+        let size = [600, 380];
+        // Over the sea, and in it.
+        for (k, camera) in [Camera { target: [256.0, 63.0, 120.0], yaw: 0.7, pitch: 0.3, distance: 120.0 }, Camera { target: [256.0, 52.0, 120.0], yaw: 0.7, pitch: 0.02, distance: 60.0 }].into_iter().enumerate() {
+            let one = seen(&mut laid(&device, &queue, &w, &tiles, STYLE), &w, &tiles, camera, size, false);
+            tiles.reverse();
+            let other = seen(&mut laid(&device, &queue, &w, &tiles, STYLE), &w, &tiles, camera, size, false);
+            keep_shot(&one, &format!("sea-edge-{k}-a"));
+            keep_shot(&other, &format!("sea-edge-{k}-b"));
+            let apart = one.pixels().zip(other.pixels()).filter(|(a, b)| a.0.iter().zip(&b.0).any(|(a, b)| a.abs_diff(*b) > 3)).count();
+            assert!(apart < 60, "view {k}: {apart} pixels hang on the order of the tiles");
+        }
+    }
+
+    /// The water of a chunk lies as it is drawn: its tops first, from the
+    /// lowest up, for those under the eyes to be the first of them, then its
+    /// sides.
+    #[test]
+    fn the_waters_tops_lie_before_its_sides() {
+        let w = sea_and_river();
+        let (mut heights, mut sides) = (0, 0);
+        for t in w.dims[0].ground().positions() {
+            let water = build_tile(&w.dims[0], &w.registry, 63.0, w.meta.seed, t, STYLE).faces.water;
+            let tops = water.iter().take_while(|f| f.dir == UP).count();
+            assert!(water[tops..].iter().all(|f| f.dir != UP), "a top among the sides of {t:?}");
+            assert!(water[..tops].is_sorted_by_key(|f| f.y), "the tops of {t:?}");
+            heights = heights.max(water[..tops].chunk_by(|a, b| a.y == b.y).count());
+            sides += water.len() - tops;
+        }
+        assert!(heights > 3 && sides > 100, "{heights} heights in a tile, {sides} sides");
+    }
+
+    /// A graphics card to draw on, if the machine has one.
+    fn card() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipping");
+            return None;
+        };
+        Some(pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap())
+    }
+
+    /// `world` on the graphics card, its tiles in the order of `tiles`.
+    fn laid(device: &wgpu::Device, queue: &wgpu::Queue, world: &World, tiles: &[TilePos], style: Style) -> Renderer3d {
+        let dim = &world.dims[0];
+        let mut renderer = Renderer3d::new(device, queue);
+        let shape = GridShape::of(dim, PAGE_BUDGET).unwrap();
+        renderer.set_grid(shape.stride, shape.page0, shape.pages, &shape.present).unwrap();
+        let mut pairs = Pairs::default();
+        for &t in tiles {
+            let b = build_tile(dim, &world.registry, world.meta.sea_level as f32, world.meta.seed, t, style);
+            renderer.upload_columns(t, &pairs.pack(&b));
+            renderer.upload(t, &b.faces);
+        }
+        renderer.flush();
+        renderer.set_palette(pairs.list());
+        renderer
+    }
+
+    /// What `camera` sees of it, in the views' own look or the game's (its
+    /// textures set before).
+    fn seen(renderer: &mut Renderer3d, world: &World, tiles: &[TilePos], camera: Camera, size: [u32; 2], game: bool) -> image::RgbaImage {
+        renderer.ensure_target(size);
+        let origin = (camera.target[0].floor() as i32, camera.target[2].floor() as i32);
+        let mut globals = camera.globals(origin, size[0] as f32 / size[1] as f32, 512.0, Sky::GAME, size[1]);
+        if game {
+            let (materials, fluids) = renderer.look_info();
+            globals.look = [1.0, 1.0, CLOUDS_Y, materials as f32];
+            globals.rock = [world.registry.well_known.stone.0 as f32, world.registry.well_known.deepslate.0 as f32, fluids[0] as f32, fluids[1] as f32];
+        }
+        renderer.render(&globals, origin, tiles, world.dims[0].min_y, Substrate { stone: [128; 3], deepslate: [80; 3], whole: false }, size);
+        renderer.wait();
+        let (w, h, rgba) = renderer.read_image().expect("the image");
+        image::RgbaImage::from_raw(w, h, rgba).unwrap()
+    }
+
+    /// Kept in MASSIF_SNAPSHOT_DIR, when it is set.
+    fn keep_shot(image: &image::RgbaImage, name: &str) {
+        if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from) {
+            std::fs::create_dir_all(&dir).unwrap();
+            image.save(dir.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
+    /// A map of 5 × 4 tiles: the sea in the west, and a river coming down to
+    /// it from the east in steps of 3 blocks and one fall of 14, through a
+    /// lake that stands higher.
+    fn sea_and_river() -> World {
+        use massif_core::coords::local_index;
+        use massif_core::world::{Dimension, DimensionKind, WorldMeta};
+        let mut w = World::new(WorldMeta::default());
+        let grass = w.registry.terrain_by_name("Grass").unwrap();
+        let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+        for tz in 0..4 {
+            for tx in 0..5 {
+                let mut tile = massif_core::tile::Tile::ground(60.0, grass.0, massif_core::tile::NO_FLUID);
+                for z in 0..128 {
+                    for x in 0..128 {
+                        let (wx, wz) = (tx * 128 + x, tz * 128 + z);
+                        let up = (wx - 230).max(0);
+                        // The land, and the river's level at this place.
+                        let land = 46.0 + (wx - 150).max(0) as f32 * 0.22 + if wx > 420 { 14.0 } else { 0.0 } + ((wx as f32 * 0.05).sin() + (wz as f32 * 0.07).cos()) * 1.5;
+                        let level = 63 + up / 24 * 3 + if wx > 420 { 14 } else { 0 };
+                        let middle = 250.0 + (wx as f32 * 0.02).sin() * 24.0;
+                        let off = (wz as f32 - middle).abs();
+                        let lake = ((wx - 340) as f32).hypot(wz as f32 - 380.0) < 46.0;
+                        let k = local_index(x, z);
+                        if lake {
+                            tile.top.set(k, 88.0);
+                            tile.fluid.set(k, 96);
+                        } else if wx > 200 && off < 9.0 {
+                            tile.top.set(k, level as f32 - 4.0);
+                            tile.fluid.set(k, level as i16);
+                        } else {
+                            let bank = if wx > 200 && off < 14.0 { land.max(level as f32 + 1.0) } else { land };
+                            tile.top.set(k, if ((wx - 340) as f32).hypot(wz as f32 - 380.0) < 52.0 { 98.0 } else { bank });
+                            if bank < 63.0 {
+                                tile.fluid.set(k, 63);
+                            }
+                        }
+                    }
+                }
+                dim.ground_mut().insert(TilePos::new(tx, tz), tile);
+            }
+        }
+        w.dims = vec![dim];
+        w
+    }
+
+    /// The waters of the 3D View (MASSIF_SNAPSHOT_DIR): the sea at the edge
+    /// of the map, a river, a fall, waters at several heights, the eyes under
+    /// water, lava, the caves' X-ray, in the views' own look and the game's.
+    #[test]
+    fn the_waters_from_every_side() {
+        if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
+            return;
+        }
+        let Some((device, queue)) = card() else { return };
+        let mut w = sea_and_river();
+        let cat = massif_assets::load_newest().and_then(Result::ok);
+        if let Some(cat) = &cat {
+            massif_assets::apply_colors(&mut w.registry, cat);
+        }
+        let mut tiles: Vec<TilePos> = w.dims[0].ground().positions().collect();
+        // As they come while a map loads: in no order.
+        tiles.sort_unstable_by_key(|t| (t.x * 7 + t.z * 5) % 11);
+        let most = device.limits().max_texture_array_layers as usize;
+        let atlas = cat.as_ref().map_or_else(crate::textures::Atlas::plain, |c| crate::textures::atlas(&w.registry, c, most));
+        let eyes = |target: [f64; 3], yaw: f32, pitch: f32, distance: f32| Camera { target, yaw, pitch, distance };
+        let views = [
+            ("edge", eyes([60.0, 63.0, 30.0], 0.6, 0.25, 150.0)),
+            ("edge-outside", eyes([20.0, 58.0, 20.0], 3.9, 0.12, 140.0)),
+            ("river", eyes([320.0, 72.0, 250.0], -1.3, 0.45, 150.0)),
+            ("fall", eyes([418.0, 90.0, 262.0], -1.1, 0.2, 60.0)),
+            ("heights", eyes([330.0, 80.0, 320.0], -0.7, 0.35, 330.0)),
+            ("under", eyes([60.0, 56.0, 60.0], 0.7, 0.05, 40.0)),
+            ("under-lower-than-river", eyes([200.0, 66.0, 250.0], -1.4, -0.15, 40.0)),
+        ];
+        for (tag, style) in [("", STYLE), ("lava-", Style { lava: true, ..STYLE }), ("xray-", Style { xray: true, ..STYLE })] {
+            let mut renderer = laid(&device, &queue, &w, &tiles, style);
+            renderer.set_look(&atlas, Some(&crate::textures::clouds(cat.as_ref())));
+            for (name, camera) in views {
+                for game in [false, true] {
+                    let image = seen(&mut renderer, &w, &tiles, camera, [1280, 720], game);
+                    keep_shot(&image, &format!("water-{tag}{name}{}", if game { "-game" } else { "" }));
+                }
+            }
+        }
+    }
+
+    /// What the water costs the graphics card (MASSIF_PERF): 4,096 tiles of
+    /// islands in the sea, and 1,024 of hills under water that stands at the
+    /// height of the ground, a step or a slope nearly everywhere, seen from
+    /// afar, from low, and from under the highest water; at 1,600 × 1,000,
+    /// and small, where the corners of the faces weigh more. Times to give
+    /// the card a frame, and to have it drawn.
+    #[test]
+    fn a_sea_of_many_tiles_on_the_gpu() {
+        use massif_core::world::{Dimension, DimensionKind, WorldMeta};
+        if std::env::var_os("MASSIF_PERF").is_none() {
+            return;
+        }
+        let Some((device, queue)) = card() else { return };
+        for (name, landform, side, flooded) in [("sea", Landform::Islands, 64, false), ("rivers", Landform::Hills, 32, true)] {
+            let mut from = generate(&GenParams { tiles_x: 16, tiles_z: 16, landform, seed: 5, ..GenParams::default() });
+            let around: Vec<TilePos> = from.dims[0].ground().positions().collect();
+            if flooded {
+                for &t in &around {
+                    let tile = from.dims[0].ground_mut().tile_mut(t).unwrap();
+                    for i in 0..(TILE_SIZE * TILE_SIZE) as usize {
+                        let top = tile.top.get(i);
+                        tile.fluid.set(i, top.floor() as i16 + 2);
+                    }
+                }
+            }
+            let (lo, _) = from.dims[0].bounds().unwrap();
+            let built: HashMap<TilePos, TileBuild> = around.iter().map(|&t| (t, build_tile(&from.dims[0], &from.registry, 63.0, from.meta.seed, t, STYLE))).collect();
+            // The map's own edge around it, its middle again and again.
+            let mut w = World::new(WorldMeta::default());
+            let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+            let blank = massif_core::tile::Tile::ground(40.0, TerrainId::ROCK.0, 63);
+            for z in 0..side {
+                for x in 0..side {
+                    dim.ground_mut().insert(TilePos::new(x, z), blank.clone());
+                }
+            }
+            w.dims = vec![dim];
+            let tiles: Vec<TilePos> = w.dims[0].ground().positions().collect();
+            let source = |t: TilePos| {
+                let at = |v: i32| if v == 0 { 0 } else if v == side - 1 { 15 } else { 1 + (v - 1) % 14 };
+                &built[&TilePos::new(lo.x + at(t.x), lo.z + at(t.z))]
+            };
+            let mut renderer = Renderer3d::new(&device, &queue);
+            let shape = GridShape::of(&w.dims[0], PAGE_BUDGET).unwrap();
+            renderer.set_grid(shape.stride, shape.page0, shape.pages, &shape.present).unwrap();
+            let mut pairs = Pairs::default();
+            let (mut tops, mut sides, mut solid) = (0, 0, 0);
+            for &t in &tiles {
+                let b = source(t);
+                renderer.upload_columns(t, &pairs.pack(b));
+                renderer.upload(t, &b.faces);
+                let up = b.faces.water.iter().filter(|f| f.dir == UP).count();
+                (tops, sides, solid) = (tops + up, sides + b.faces.water.len() - up, solid + b.faces.solid.len());
+            }
+            renderer.flush();
+            renderer.set_palette(pairs.list());
+            eprintln!("{name}: {} tiles, {tops} tops and {sides} sides of water, {solid} solid faces, {:.0} MB on the card", tiles.len(), renderer.bytes() as f64 / 1048576.0);
+            let middle = side as f64 * 64.0;
+            for (view, camera) in [
+                ("whole map", Camera { target: [middle, 63.0, middle], yaw: 0.7, pitch: 0.8, distance: side as f32 * 150.0 }),
+                ("low", Camera { target: [middle, 80.0, middle], yaw: 0.7, pitch: 0.12, distance: 400.0 }),
+                ("under the highest", Camera { target: [middle, 50.0, middle], yaw: 0.7, pitch: 0.02, distance: 100.0 }),
+            ] {
+                for size in [[1600u32, 1000], [320, 200]] {
+                    renderer.ensure_target(size);
+                    let (mut given, mut drawn) = (Vec::new(), Vec::new());
+                    for k in 0..60 {
+                        let camera = Camera { yaw: camera.yaw + (k % 10) as f32 * 0.01, ..camera };
+                        let origin = (middle as i32, middle as i32);
+                        let globals = camera.globals(origin, 1.6, side as f32 * 128.0, Sky::GAME, size[1]);
+                        let t = Instant::now();
+                        renderer.render(&globals, origin, &tiles, -64, Substrate { stone: [128; 3], deepslate: [80; 3], whole: false }, size);
+                        let cpu = t.elapsed().as_secs_f64() * 1000.0;
+                        renderer.wait();
+                        if k >= 10 {
+                            given.push(cpu);
+                            drawn.push(t.elapsed().as_secs_f64() * 1000.0);
+                        }
+                    }
+                    given.sort_by(f64::total_cmp);
+                    drawn.sort_by(f64::total_cmp);
+                    eprintln!("{name}, {view}, {} × {}: given {:.3} ms, drawn best {:.3} ms, middle {:.3} ms", size[0], size[1], given[0], drawn[0], drawn[drawn.len() / 2]);
+                }
+            }
+        }
     }
 
     #[test]
