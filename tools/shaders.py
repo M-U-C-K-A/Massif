@@ -31,7 +31,7 @@ def unseen():
         with open(path, encoding="utf-8") as f:
             lines = f.read().split("\n")
         for i, line in enumerate(lines):
-            if ".create_shader_module(" in line and "shader_texts::made(" not in "".join(lines[i : i + 4]):
+            if ".create_shader_module(" in line and "shader_texts::made(" not in "".join(lines[max(i - 4, 0) : i + 4]):
                 yield f"{os.path.relpath(path, ROOT)}:{i + 1}"
 
 

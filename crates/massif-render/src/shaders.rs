@@ -55,6 +55,26 @@ pub fn source(parts: &[(&str, &'static str)]) -> String {
     }
 }
 
+/// A shader of ours whose loops all end by themselves. wgpu counts the turns
+/// of each loop of a shader it is given, for one that never ends would hang
+/// the graphics card; that count takes a path tracer some tenth of its time.
+/// Only for the texts built in, each of whose loops has a bound of its own;
+/// those a folder gives (Massif Preview) are counted still, and so is every
+/// other shader. The checks of reads outside of a buffer stay. On Metal alone,
+/// where it was measured: tools/shaders.py puts through the compilers of
+/// Windows the counted text, and one they do not take closes the app.
+pub(crate) fn module(device: &wgpu::Device, label: &'static str, text: String) -> wgpu::ShaderModule {
+    let text = massif_core::shader_texts::made(label, text);
+    // (MASSIF_COUNTED: counted all the same, to compare in a test.)
+    if device.adapter_info().backend != wgpu::Backend::Metal || folder().is_some() || cfg!(test) && std::env::var_os("MASSIF_COUNTED").is_some() {
+        return device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(text.into()) });
+    }
+    let checks = wgpu::ShaderRuntimeChecks { force_loop_bounding: false, ..wgpu::ShaderRuntimeChecks::checked() };
+    // SAFETY: only the bounding of loops is off, and every loop of the texts
+    // this is called with ends: see above.
+    unsafe { device.create_shader_module_trusted(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(text.into()) }, checks) }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

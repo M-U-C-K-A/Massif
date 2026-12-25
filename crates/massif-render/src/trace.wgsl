@@ -538,7 +538,9 @@ fn shaped_hit(mat: u32, ro: vec3<f32>, rd: vec3<f32>, cell: vec3<i32>, t0: f32, 
         }
     }
     // The neighbours a brick at a time.
-    var ghosts = materials[mat * 3u + 2u].w;
+    // (The 27 bits of the cells around, whatever was read: each turn of the
+    // loops below takes one off at least.)
+    var ghosts = materials[mat * 3u + 2u].w & 0x7ffffffu;
     let own = cell >> vec3<u32>(2u);
     let place = cell & vec3<i32>(3);
     while (ghosts != 0u) {
