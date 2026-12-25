@@ -27,6 +27,8 @@ const locales = Object.fromEntries(Object.entries(allLocales).filter(([lang]) =>
 export const translatedLanguages = Object.keys(allLocales).filter(l => l !== 'en');
 
 export function languageLinks(url, chapter = 'guide', anchor = '', current = '') {
+  // A choice of one is no choice.
+  if (Object.keys(locales).length < 2) return '';
   return `<nav class="manual-languages" aria-label="Languages">${Object.entries(locales).map(([lang, [name]]) =>
     `<a href="${url(`/guide/${lang}/${chapter}/`)}${anchor}" lang="${lang}" hreflang="${lang}"${lang === current ? ' aria-current="page"' : ''}>${name}</a>`
   ).join('')}</nav>`;
@@ -72,7 +74,7 @@ export function article(source, files, repo, esc) {
   return parser.parse(source);
 }
 
-export function writeManual({ docs, translations, repo, url, esc, write }) {
+export function writeManual({ docs, translations, repo, url, esc, write, shell }) {
   const files = fs.readdirSync(docs).filter(f => f.endsWith('.md')).sort((a, b) =>
     Number(b === 'guide.md') - Number(a === 'guide.md') || a.localeCompare(b)
   );
@@ -88,8 +90,8 @@ export function writeManual({ docs, translations, repo, url, esc, write }) {
     const indexLanguages = Object.entries(locales).map(([l, [name]]) =>
       `<a href="../${l}/" lang="${l}" hreflang="${l}"${l === lang ? ' aria-current="page"' : ''}>${name}</a>`
     ).join('');
-    write(`/guide/${lang}/`, `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${manual} · Massif</title><link rel="stylesheet" href="${url('/assets/style.css')}"></head>
-<body><main class="page manual"><a class="brand" href="${url('/')}">Massif</a><h1>${manual}</h1><nav class="manual-languages" aria-label="Languages">${indexLanguages}</nav><nav aria-label="${contents}"><ul class="manual-index">${indexBody}</ul></nav></main></body></html>`);
+    const languages = Object.keys(locales).length < 2 ? '' : `<nav class="manual-languages" aria-label="Languages">${indexLanguages}</nav>`;
+    write(`/guide/${lang}/`, shell({ title: manual, lang, active: 'Guide', route: `/guide/${lang}/`, body: `<div class="page manual"><h1>${manual}</h1>${languages}<nav aria-label="${contents}"><ul class="manual-index">${indexBody}</ul></nav></div>` }));
     for (const { slug, article, title } of chapters) {
       const chaptersNav = chapters.map(c => `<a href="../${c.slug}/"${slug === c.slug ? ' aria-current="page"' : ''}>${c.title}</a>`).join('');
       const sections = [...article.matchAll(/<h2 id="([^"]*)">([\s\S]*?)<\/h2>/g)].map(([, id, label]) =>
@@ -98,14 +100,10 @@ export function writeManual({ docs, translations, repo, url, esc, write }) {
       const alternates = Object.keys(locales).map(l =>
         `<link rel="alternate" hreflang="${l}" href="${url(`/guide/${l}/${slug}/`)}">`
       ).join('');
-      write(`/guide/${lang}/${slug}/`, `<!doctype html>
-<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} · Massif</title>${alternates}<link rel="icon" href="${url('/assets/icon.png')}"><link rel="stylesheet" href="${url('/assets/style.css')}"></head>
-<body><header class="top"><div class="top-in"><a class="brand" href="${url('/')}"><img src="${url('/assets/icon.png')}" alt="" width="24" height="24">Massif</a><a href="../">${manual}</a></div></header>
-<main class="page manual"><div class="manual-controls">${languageLinks(url, slug, '', lang)}
+      write(`/guide/${lang}/${slug}/`, shell({ title: title.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&'), lang, active: 'Guide', route: `/guide/${lang}/${slug}/`, head: alternates, body: `<div class="page manual"><div class="manual-controls">${languageLinks(url, slug, '', lang)}
 <details><summary>${contents}</summary><nav>${chaptersNav}</nav></details>
 ${sections ? `<details><summary>${onPage}</summary><nav>${sections}</nav></details>` : ''}</div>
-<article class="prose">${article}</article></main></body></html>`);
+<article class="prose">${article}</article></div>` }));
     }
   }
   return (files.length + 1) * Object.keys(locales).length;

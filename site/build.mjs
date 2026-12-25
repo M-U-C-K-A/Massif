@@ -17,8 +17,9 @@ import { Marked } from 'marked';
 import config from './site.config.mjs';
 import { languageLinks, staleTranslations, writeManual } from './src/manual.mjs';
 import { home } from './src/home.mjs';
+import { mascot } from './src/mascots.mjs';
 import { faq } from './src/faq.mjs';
-import { groups } from './src/guide.mjs';
+import { groups, tones } from './src/guide.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -66,6 +67,8 @@ const packages = [
   { id: 'macos', label: 'macOS DMG', format: 'DMG', pattern: /^Massif-.*macos\.dmg$/i },
   { id: 'macos-zip', label: 'macOS ZIP', format: 'ZIP', pattern: /^Massif-.*macos\.zip$/i },
   { id: 'linux', label: 'Linux TAR.GZ', format: 'TAR.GZ', pattern: /^Massif-.*linux.*\.tar\.gz$/i },
+  { id: 'appimage', label: 'Linux AppImage', format: 'AppImage', pattern: /^Massif-.*\.AppImage$/i },
+  { id: 'deb', label: 'Linux DEB', format: 'DEB', pattern: /^massif_.*\.deb$/i },
   { id: 'cli', label: 'macOS CLI', format: 'ZIP', pattern: /^massif-cli-.*macos\.zip$/i },
 ];
 
@@ -86,7 +89,10 @@ const sizeLabel = (bytes) => `${(bytes / 1e6).toLocaleString('en-GB', { maximumF
 function splitDoc(file, base, title) {
   const src = read(file)
     .replace(/^# .*\n/, '')
-    .replace(/^\[← Back to the README\]\(.*\)\n/m, '');
+    .replace(/^\[← Back to the README\]\(.*\)\n/m, '')
+    // Notes to ourselves about pictures still to take.
+    .replace(/^> 📷 .*(\n>.*)*\n/gm, '')
+    .replace(/ Lines still marked \*\*📷[^\n]*/, '');
   const parts = src.split(/^(?=## )/m);
   const intro = parts.shift().replace(/^(- \[.*\]\(#.*\)\n)+/m, '').trim();
   const pages = [{ title, slug: '', path: base, md: intro, file }];
@@ -206,6 +212,9 @@ const icon = {
   heart: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.3 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10Z"/></svg>',
 };
 
+// The wordmark, dark on light and light on dark.
+const logo = `<img class="on-light" src="${url('/assets/brand/massif.svg')}" alt="" width="115" height="26"><img class="on-dark" src="${url('/assets/brand/massif-dark.svg')}" alt="" width="115" height="26">`;
+
 const nav = [
   ['Features', '/#features'],
   ['Guide', '/guide/'],
@@ -214,14 +223,14 @@ const nav = [
   ['Mascots', '/avatars/'],
 ];
 
-function shell({ title, description, active = '', body, wide = false, route = '/' }) {
+function shell({ title, description, active = '', body, wide = false, route = '/', tone = 'orange', cls = '', lang = 'en', head = '' }) {
   const full = title ? `${title} · Massif` : 'Massif · The map editor for Minecraft';
   const desc = description || 'Massif is a free, open-source world editor for Minecraft Java Edition. Paint maps, create terrain with nodes and sculpt in 3D.';
   // The menu of narrow screens opens the guide at each group's first page.
   const guideGroups = docPages.filter((p, i) => i === 0 || docPages[i - 1].group !== p.group);
   const navLinks = nav.map(([t, h]) => `<a href="${url(h)}"${active === t ? ' aria-current="page"' : ''}>${t}</a>`).join('');
   return `<!doctype html>
-<html lang="en">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -230,22 +239,24 @@ function shell({ title, description, active = '', body, wide = false, route = '/
 <meta property="og:title" content="${esc(full)}">
 <meta property="og:description" content="${esc(desc)}">
 <meta property="og:type" content="website">
-<meta property="og:image" content="${config.url}/assets/workspaces/map-editor.webp">
+<meta property="og:image" content="${config.url}/assets/pictures/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <meta property="og:url" content="${config.url}${route}">
 ${route !== '/404.html' ? `<link rel="canonical" href="${config.url}${route}">` : '<meta name="robots" content="noindex">'}
-<meta name="theme-color" content="#101510" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f5f7ef" media="(prefers-color-scheme: light)">
-<link rel="icon" href="${url('/assets/icon.png')}" type="image/png">
+<meta name="theme-color" content="#171412" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<link rel="icon" href="${url('/assets/brand/icon.svg')}" type="image/svg+xml">
+<link rel="alternate icon" href="${url('/assets/icon.png')}" type="image/png">
 <link rel="preload" href="${url('/assets/fonts/Geist-Variable.woff2')}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${url('/assets/style.css')}">
-<script>try{var t=localStorage.getItem('massif-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+${head}<script>try{var t=localStorage.getItem('massif-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 <script src="${url('/assets/main.js')}" defer></script>
 </head>
-<body>
+<body class="tone-${tone}${cls ? ' ' + cls : ''}">
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <div class="top-in${wide ? ' wide' : ''}">
-    <a class="brand" href="${url('/')}"><img src="${url('/assets/icon.png')}" alt="" width="24" height="24">Massif</a>
+    <a class="brand" href="${url('/')}" aria-label="Massif, home">${logo}</a>
     <nav class="links" aria-label="Main">${navLinks}</nav>
     <div class="actions">
       <a class="icon-btn" href="${REPO}" aria-label="Massif on GitHub" rel="noopener">${icon.github}</a>
@@ -280,8 +291,8 @@ function footer() {
   return `<footer class="foot">
   <div class="foot-in">
     <div class="foot-brand">
-      <a class="brand" href="${url('/')}"><img src="${url('/assets/icon.png')}" alt="" width="24" height="24">Massif</a>
-      <p>A map editor for Minecraft Java worlds, written in Rust. Free and open source under the GPL-3.0-or-later.</p>
+      <a class="brand" href="${url('/')}" aria-label="Massif, home">${logo}</a>
+      <p>A map editor for Minecraft Java Edition. Free and open source, under the GPL-3.0-or-later.</p>
     </div>
     <div class="foot-cols">
       <div><h2>Product</h2><a href="${url('/#features')}">Features</a><a href="${url('/whats-new/')}">What's new</a><a href="${url('/download/')}">Download</a></div>
@@ -295,16 +306,27 @@ function footer() {
 
 // ── Pages ───────────────────────────────────────────────────────────────
 
+// The head of a page: its title on the colour of its side of Massif, with that
+// side's mascot standing on the page under it.
+function band({ wide = false, tone = 'orange', face = 'neutral', title, lede = '', links = '', kicker = '' }) {
+  return `<header class="band">
+  <div class="wrap${wide ? ' wide' : ''}">
+    <div>${kicker}<h1>${title}</h1>${lede ? `<p class="lede">${lede}</p>` : ''}${links ? `<p class="head-links">${links}</p>` : ''}</div>
+    ${mascot(tone, { face })}
+  </div>
+</header>`;
+}
+
 // The guide's pages by group, with the search; in the phone's drawer, the
 // current page's headings ("On this page") come first.
 function sidebar(current, toc = '') {
   const names = [...new Set(docPages.map((p) => p.group))];
   const group = (g) => {
     const ps = docPages.filter((p) => p.group === g);
-    return `<details class="side-group"${ps.includes(current) ? ' open' : ''}><summary>${esc(g)}</summary><div>${ps.map((p) => `<a href="${url(p.path)}"${p === current ? ' aria-current="page"' : ''}>${esc(p.title)}</a>`).join('')}</div></details>`;
+    return `<details class="side-group tone-${tones[g] || 'orange'}"${ps.includes(current) ? ' open' : ''}><summary>${esc(g)}</summary><div>${ps.map((p) => `<a href="${url(p.path)}"${p === current ? ' aria-current="page"' : ''}>${esc(p.title)}</a>`).join('')}</div></details>`;
   };
   return `<nav class="side" aria-label="Guide">
-    <div class="search"><input type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off" spellcheck="false" data-search><kbd>/</kbd><div class="results" hidden></div></div>
+    <div class="search"><input type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off" spellcheck="false" data-search><kbd>/</kbd><div class="results" hidden></div><template>${mascot('orange', { face: 'confused', still: true })}</template></div>
     ${toc ? `<details class="side-group side-toc"><summary>On this page</summary><div>${toc}</div></details>` : ''}
     ${names.map(group).join('')}
   </nav>`;
@@ -313,7 +335,9 @@ function sidebar(current, toc = '') {
 function guidePage(p, i) {
   const prev = docPages[i - 1], next = docPages[i + 1];
   const toc = [...p.md.matchAll(/^### (.*)/gm)].map((m) => `<a href="#${slug(m[1])}">${esc(plain(m[1]))}</a>`).join('');
-  const body = `<div class="docs">
+  const tone = tones[p.group] || 'orange';
+  const index = p.path !== '/guide/' ? '' : `<div class="guide-index">${[...new Set(docPages.map((q) => q.group))].map((g) => `<section class="tone-${tones[g] || 'orange'}"><h2>${esc(g)}</h2>${docPages.filter((q) => q.group === g && q !== p).map((q) => `<a href="${url(q.path)}">${esc(q.title)}</a>`).join('')}</section>`).join('')}</div>`;
+  const body = `${index ? band({ wide: true, title: 'Guide', face: 'happy', lede: 'Every tool and every panel, one page each. New here? <a href="' + url('/guide/getting-started/') + '">Make a first map</a>.' }) : ''}<div class="docs${index ? ' docs-index' : ''}">
   <div class="guide-bar">
     <button class="guide-open" type="button" aria-expanded="false" aria-controls="guide-drawer">${icon.list}<span class="guide-where"><span class="crumb">${esc(p.group)}</span><span class="here">${esc(p.title)}</span></span><span class="guide-all">All pages${icon.chevron}</span></button>
     <button class="icon-btn guide-find" type="button" aria-label="Search the guide" aria-controls="guide-drawer">${icon.search}</button>
@@ -326,10 +350,9 @@ function guidePage(p, i) {
   </div>
   ${sidebar(p)}
   <article class="prose">
-    <p class="eyebrow">${esc(p.group)}</p>
-    <h1>${esc(p.title)}</h1>
+    ${index || `<p class="eyebrow">${esc(p.group)}</p>\n    <h1>${esc(p.title)}</h1>`}
     ${languageLinks(url, path.basename(p.file, '.md'), p.slug ? '#' + p.slug : '')}
-    ${p.summary ? `<p class="summary">${esc(p.summary)}</p>` : ''}
+    ${p.summary && !index ? `<p class="summary">${esc(p.summary)}</p>` : ''}
     ${markdown(p.md, p.file)}
     <nav class="pager" aria-label="Pages">
       ${prev ? `<a class="prev" href="${url(prev.path)}"><span>Previous</span>${esc(prev.title)}</a>` : '<span></span>'}
@@ -339,7 +362,7 @@ function guidePage(p, i) {
   </article>
   ${toc ? `<aside class="toc"><h2>On this page</h2>${toc}</aside>` : '<aside class="toc"></aside>'}
 </div>`;
-  return shell({ title: p.title, route: p.path, active: 'Guide', body, wide: true, description: p.summary || plain(p.md.split('\n\n')[0]).slice(0, 180) });
+  return shell({ title: p.title, route: p.path, active: 'Guide', body, wide: true, tone, description: p.summary || plain(p.md.split('\n\n')[0]).slice(0, 180) });
 }
 
 // What the guide's search box looks through.
@@ -353,11 +376,19 @@ function searchIndex() {
 
 function whatsNew(notes, rels) {
   if (rels.length) {
-    const rows = rels.map((r) => `<article class="version archive-row" id="v${esc(r.version)}">
-      <h2><a class="text-link" href="${url(r.route)}">Massif ${esc(r.version)}</a></h2>
-      <span>${r.preview ? 'Pre-release' : 'Stable'} · ${esc(r.date.slice(0, 10))}</span>
-    </article>`).join('');
-    return shell({ title: "What's new", active: "What's new", route: '/whats-new/', body: `<div class="page narrow"><header class="page-head"><h1>Release notes</h1><p class="lede">Choose a version to read its complete changelog and download its files.</p></header><div class="versions-list">${rows}</div></div>` });
+    const day = (r) => new Date(r.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const latest = rels.find((r) => !r.preview);
+    // What a release brings, read from its notes: their titles in bold.
+    const titles = (r) => [...new Set([...r.notes.matchAll(/<(?:p|li)>\s*<strong>([^<]{4,90})<\/strong>/g)].map((m) => m[1].replace(/[.:]$/, '')))];
+    const rows = rels.map((r) => {
+      const all = r === latest ? titles(r) : [];
+      return `<article class="version archive-row${r === latest ? ' newest' : ''}" id="v${esc(r.version)}">
+      <h2><a href="${url(r.route)}">Massif ${esc(r.version)}</a></h2>
+      <span>${r.preview ? 'Pre-release · ' : r === latest ? 'Latest · ' : ''}<time datetime="${esc(r.date)}">${day(r)}</time></span>
+      ${all.length ? `<ul>${all.slice(0, 8).map((t) => `<li>${t}</li>`).join('')}</ul>${all.length > 8 ? `<p class="more"><a class="text-link" href="${url(r.route)}">Everything it changes</a></p>` : ''}` : ''}
+    </article>`;
+    }).join('');
+    return shell({ title: "What's new", active: "What's new", route: '/whats-new/', body: `${band({ title: 'What’s new', face: 'joyful', lede: 'Every version of Massif, newest first, with its changes and its files.' })}<div class="page narrow"><div class="versions-list">${rows}</div></div>` });
   }
   const dates = new Map(rels.map((r) => [r.version, r]));
   const fmt = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -369,8 +400,7 @@ function whatsNew(notes, rels) {
   <div class="release-body">${v.entries.map((e) => `<div class="entry">${e.title ? `<h3>${markdown(e.title).replace(/^<p>|<\/p>\n?$/g, '')}</h3>` : ''}${markdown(e.md, '.github/RELEASE_NOTES.md')}</div>`).join('')}</div>
 </section>`;
   }).join('\n');
-  const body = `<div class="page narrow">
-  <header class="page-head"><h1>What's new</h1><p class="lede">Development and release notes for Massif, newest first.</p></header>
+  const body = `${band({ title: 'What’s new', face: 'joyful', lede: 'Every version of Massif, newest first.' })}<div class="page narrow">
   <div class="releases">${items}
   <section class="release" id="earlier"><div class="release-head"><h2><a href="#earlier">Earlier</a></h2></div><div class="release-body prose">${markdown(notes.earlier, '.github/RELEASE_NOTES.md')}</div></section>
   </div>
@@ -395,31 +425,30 @@ function downloadPage(latest, rels) {
     },
     {
       id: 'linux', label: 'Linux', requirements: 'x86-64 · Vulkan or OpenGL',
-      steps: '<li>Extract the archive and run <code>./massif</code> from the extracted folder.</li><li>Use current drivers for your graphics card.</li>',
+      steps: '<li><strong>AppImage</strong>: make it executable (<code>chmod +x</code>) and run it.</li><li><strong>DEB</strong>, for Debian and Ubuntu: open it, or install it with <code>apt</code>.</li><li><strong>TAR.GZ</strong>: extract it and run <code>./massif</code> from the folder.</li><li>Use current drivers for your graphics card.</li>',
     },
   ];
   const crossPlatform = platforms.map(({ id, label, requirements, steps }) => {
-    const file = latestFiles.find((f) => f.id === id) || (id === 'macos' && latestFiles.find((f) => f.id === 'macos-zip'));
-    const zip = id === 'macos' && file?.id === 'macos' && latestFiles.find((f) => f.id === 'macos-zip');
+    const choices = { windows: ['windows'], macos: ['macos', 'macos-zip'], linux: ['appimage', 'deb', 'linux'] }[id].map((k) => latestFiles.find((f) => f.id === k)).filter(Boolean);
+    const [file, ...others] = choices;
     return `<article class="os-card" id="${id}" data-os="${id}">
       <div class="os-head"><h2>${label}</h2><p>${requirements}</p></div>
       ${file
         ? `<a class="pill pill-solid" href="${esc(file.url)}" aria-label="Download ${file.format} for ${label}">Download ${file.format}</a>
-           <p class="file">${esc(file.name)} · ${sizeLabel(file.size)}</p>`
+           <p class="file">${sizeLabel(file.size)}</p>`
         : `<a class="pill pill-ghost" href="${esc(releaseUrl)}">Find ${label} builds on GitHub</a>`}
-      ${zip ? `<a class="text-link" href="${esc(zip.url)}">Download macOS ZIP · ${sizeLabel(zip.size)}</a>` : ''}
+      ${others.length ? `<p class="others">Or ${others.map((f) => `<a class="text-link" href="${esc(f.url)}">${f.format}</a>`).join(' or ')}</p>` : ''}
       <details><summary>Installation</summary><ol class="steps">${steps}</ol></details>
     </article>`;
   }).join('');
   const cli = latestFiles.find((f) => f.id === 'cli');
   const notStart = docPages.find((p) => p.slug === 'if-massif-does-not-start');
-  const body = `<div class="page">
-  <header class="page-head download-head">
-    <p class="eyebrow">${latest ? `Stable release · ${esc(latest.version)}` : 'Desktop application'}</p>
-    <h1>Download Massif</h1>
-    <p class="lede">Choose a build for your computer. Massif is free and open source, and uses the blocks and textures from your own installation of Minecraft Java Edition.</p>
-    <p class="head-links"><a class="text-link" href="${esc(releaseUrl)}">Latest release on GitHub</a><a class="text-link" href="${url(latest?.route || '/whats-new/')}">Release notes</a><a class="text-link" href="#all-versions">All versions</a></p>
-  </header>
+  const body = `${band({
+    title: `Download Massif${latest ? ` ${esc(latest.version)}` : ''}`,
+    face: 'happy',
+    lede: 'Free and open source. Massif uses the blocks and textures of your own Minecraft Java Edition.',
+    links: `<a class="text-link" href="${url(latest?.route || '/whats-new/')}">What this version brings</a><a class="text-link" href="#all-versions">All versions</a>`,
+  })}<div class="page">
   <div class="os-cards">${crossPlatform}</div>
 
   <section class="versions" id="all-versions">
@@ -460,15 +489,14 @@ cargo run --release -p massif-app</code></pre></div>
 }
 
 function faqPage() {
-  const body = `<div class="page narrow">
-  <header class="page-head"><p class="eyebrow">FAQ</p><h1>Questions</h1><p class="lede">The short answers. The <a href="${url('/guide/')}">guide</a> has the long ones.</p></header>
+  const body = `${band({ title: 'Questions', face: 'wink', lede: `The short answers. The <a href="${url('/guide/')}">guide</a> has the long ones.` })}<div class="page narrow">
   <div class="faq">${faq({ url, REPO, config }).map(([q, a], i) => `<details${i === 0 ? ' open' : ''}><summary>${esc(q)}</summary><div class="prose">${markdown(a)}</div></details>`).join('')}</div>
 </div>`;
   return shell({ title: 'FAQ', route: '/faq/', active: 'FAQ', body, description: 'Short answers about Massif.' });
 }
 
 function notFound() {
-  return shell({ title: 'Not found', route: '/404.html', body: `<div class="page narrow center"><p class="eyebrow">404</p><h1>No block here</h1><p class="lede">This page does not exist, or not any more.</p><p><a class="pill pill-solid" href="${url('/')}">Back home</a></p></div>` });
+  return shell({ title: 'Not found', route: '/404.html', body: `<div class="lost">${mascot('orange', { face: 'ko', still: true })}<h1>No block here.</h1><p class="lede">This page does not exist, or not any more.</p><p class="cta"><a class="pill pill-solid big" href="${url('/')}">Back home</a><a class="pill pill-ghost big" href="${url('/guide/')}">Search the guide</a></p></div>` });
 }
 
 // ── Write it all ────────────────────────────────────────────────────────
@@ -493,6 +521,8 @@ function copyAssets() {
   fs.copyFileSync(path.join(root, 'crates/massif-app/assets/icon.png'), path.join(a, 'icon.png'));
   fs.copyFileSync(path.join(here, 'src/style.css'), path.join(a, 'style.css'));
   fs.copyFileSync(path.join(here, 'src/main.js'), path.join(a, 'main.js'));
+  fs.cpSync(path.join(here, 'src/brand'), path.join(a, 'brand'), { recursive: true });
+  fs.cpSync(path.join(here, 'src/pictures'), path.join(a, 'pictures'), { recursive: true });
   // The Avatar Lab: the mascots' editor, a page of its own served as it is.
   fs.cpSync(path.join(here, 'avatars'), path.join(out, 'avatars'), { recursive: true });
 }
@@ -504,21 +534,23 @@ async function build() {
   const latest = rels.find((r) => !r.preview);
   const notes = releaseNotes();
   copyAssets();
-  const ctx = { url, esc, REPO, latest };
-  write('/', shell({ body: home(ctx) }));
+  const ctx = { url, esc, REPO, config, latest, files: releaseFiles(latest) };
+  write('/', shell({ body: home(ctx), cls: 'home' }));
   fs.writeFileSync(path.join(out, 'assets/search.json'), JSON.stringify(searchIndex()));
   write('/whats-new/', whatsNew(notes, rels));
   for (const r of rels) {
     const assets = r.assets.map((a) => `<a class="file-pill" href="${esc(a.url)}">${esc(a.name)} <span>${sizeLabel(a.size)}</span></a>`).join('');
-    write(r.route, shell({ title: `Massif ${r.version} release notes`, route: r.route, active: "What's new", body: `<div class="page narrow">
-      <header class="page-head"><p><a class="text-link" href="${url('/whats-new/')}">All release notes</a></p><p class="eyebrow">${r.preview ? 'Pre-release' : 'Stable release'} · ${esc(r.date.slice(0, 10))}</p><h1>Massif ${esc(r.version)}</h1>
-      <p class="head-links"><a class="text-link" href="#files">Download files</a><a class="text-link" href="${esc(r.url)}">Original release on GitHub</a></p></header>
+    write(r.route, shell({ title: `Massif ${r.version} release notes`, route: r.route, active: "What's new", body: `${band({
+      title: `Massif ${esc(r.version)}`, face: 'joyful',
+      kicker: `<p class="eyebrow">${r.preview ? 'Pre-release' : 'Released'}, ${new Date(r.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}</p>`,
+      links: `<a class="text-link" href="#files">Its files</a><a class="text-link" href="${esc(r.url)}">On GitHub</a><a class="text-link" href="${url('/whats-new/')}">All versions</a>`,
+    })}<div class="page narrow">
       <article class="prose">${r.notes}</article><section id="files"><h2>Downloads</h2><div class="v-files">${assets || 'No binaries were attached to this release.'}</div></section></div>` }));
   }
   write('/download/', downloadPage(latest, rels));
   write('/faq/', faqPage());
   docPages.forEach((p, i) => write(p.path, guidePage(p, i)));
-  const manualPages = writeManual({ docs: path.join(root, 'docs'), translations: path.join(here, 'src/manual'), repo: REPO, url, esc, write });
+  const manualPages = writeManual({ docs: path.join(root, 'docs'), translations: path.join(here, 'src/manual'), repo: REPO, url, esc, write, shell });
   const stale = staleTranslations().filter(p => !p.endsWith('not translated'));
   if (stale.length) console.warn(`Translations to bring up to date (node manual-tool.mjs check):\n  ${stale.join('\n  ')}`);
   write('/404.html', notFound());
@@ -529,7 +561,7 @@ async function build() {
 await build();
 
 if (process.argv.includes('--serve')) {
-  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.woff2': 'font/woff2', '.txt': 'text/plain' };
+  const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.avif': 'image/avif', '.json': 'application/json', '.woff2': 'font/woff2', '.txt': 'text/plain' };
   const port = Number(process.env.PORT || 4321);
   http.createServer((req, res) => {
     let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);

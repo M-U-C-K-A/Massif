@@ -47,6 +47,11 @@
   const mobile = /android|iphone|ipad|ipod/i.test(ua) || (navigator.maxTouchPoints > 1 && /mac/.test(platform));
   const os = mobile ? '' : /win/.test(platform) || /windows/i.test(ua) ? 'windows' : /mac/.test(platform) || /mac os/i.test(ua) ? 'macos' : /linux|x11/.test(platform) || /linux/i.test(ua) ? 'linux' : '';
 
+  // The home page's button names the system and links its file.
+  const names = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
+  const direct = os && document.querySelector('[data-download]');
+  if (direct?.dataset[os]) { direct.href = direct.dataset[os]; direct.textContent = `Download for ${names[os]}`; }
+
   const card = os && document.querySelector(`.os-card[data-os="${os}"]`);
   if (card) {
     card.classList.add('mine');
@@ -104,7 +109,7 @@
         if (q.length < 2) { list.hidden = true; return; }
         const hits = find(await load(), q);
         on = -1;
-        list.innerHTML = hits.length ? hits.map((r) => `<a href="${r.u}"><small>${escH(r.g)}</small>${mark(r.t, q)}${r.s ? `<span>${mark(r.s, q)}</span>` : ''}</a>`).join('') : '<p>Nothing found.</p>';
+        list.innerHTML = hits.length ? hits.map((r) => `<a href="${r.u}"><small>${escH(r.g)}</small>${mark(r.t, q)}${r.s ? `<span>${mark(r.s, q)}</span>` : ''}</a>`).join('') : `<div class="none">${input.parentElement.querySelector('template')?.innerHTML || ''}<p>Nothing found for “${escH(q)}”.</p></div>`;
         list.hidden = false;
       };
       input.addEventListener('input', show);
@@ -127,5 +132,45 @@
       const visible = [...boxes].find((b) => b.offsetParent);
       if (visible) { e.preventDefault(); visible.focus(); }
     });
+  }
+
+  // The mascots blink now and then and look towards the pointer, drawn by the
+  // Avatar Lab's own code; still when the visitor asked for less motion.
+  const mascots = [...document.querySelectorAll('[data-mascot]')];
+  if (mascots.length && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const start = async () => {
+      const [{ BUILT_IN }, { avatarMarkup }] = await Promise.all([import(`${base}/avatars/lib/characters.js`), import(`${base}/avatars/lib/render.js`)]);
+      let pointer = null, running = false;
+      const all = mascots.map((el) => ({ el, c: BUILT_IN.find((b) => b.id === el.dataset.mascot), x: 0, y: 0, seen: false, blinkAt: performance.now() + 800 + Math.random() * 4000, drawn: '' }));
+      const frame = (now) => {
+        running = false;
+        let next = Infinity;
+        for (const m of all) {
+          if (!m.seen) continue;
+          let tx = 0, ty = 0;
+          if (pointer) {
+            const r = m.el.getBoundingClientRect();
+            const dx = pointer[0] - r.left - r.width / 2, dy = pointer[1] - r.top - r.height / 2, d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 260);
+            tx = (dx / d) * 9 * k; ty = (dy / d) * 7 * k;
+          }
+          m.x += (tx - m.x) * 0.16; m.y += (ty - m.y) * 0.16;
+          const moving = Math.abs(tx - m.x) + Math.abs(ty - m.y) > 0.15;
+          const b = now - m.blinkAt;
+          const blink = b < 0 ? 0 : Math.max(0, 1 - Math.abs(b - 80) / 80);
+          if (b > 160) m.blinkAt = now + 2600 + Math.random() * 4200;
+          const key = `${m.x.toFixed(1)},${m.y.toFixed(1)},${blink.toFixed(2)}`;
+          if (key !== m.drawn) { m.drawn = key; m.el.innerHTML = avatarMarkup(m.c, { lookX: m.x, lookY: m.y, blink }, { face: m.el.dataset.face, uid: m.el.dataset.uid }); }
+          next = Math.min(next, moving || (b >= 0 && b <= 160) ? 0 : m.blinkAt - now);
+        }
+        if (next === 0) wake(); else if (next < Infinity) { clearTimeout(timer); timer = setTimeout(wake, Math.max(0, next)); }
+      };
+      let timer = 0;
+      const wake = () => { if (!running && !document.hidden) { running = true; requestAnimationFrame(frame); } };
+      const io = new IntersectionObserver((es) => { es.forEach((e) => { all.find((m) => m.el === e.target).seen = e.isIntersecting; }); wake(); });
+      all.forEach((m) => io.observe(m.el));
+      addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { pointer = [e.clientX, e.clientY]; wake(); } }, { passive: true });
+      document.addEventListener('visibilitychange', wake);
+    };
+    (window.requestIdleCallback || setTimeout)(() => start().catch(() => {}));
   }
 })();

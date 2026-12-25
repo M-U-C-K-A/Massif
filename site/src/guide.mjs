@@ -2,7 +2,16 @@
 // two-line summary at the top of each page. Pages are named by their
 // document ("g" docs/guide.md, "t" docs/terrain-graphs.md) and the slug of
 // their `##` heading ('' for the document's opening). A section added to the
-// docs and not listed here still shows, under "More".
+// docs and not listed here still shows, under "More". `tones` gives each group
+// the colour of the side of Massif it is about.
+
+export const tones = {
+  'Shaping the land': 'blue',
+  'Painting': 'blue',
+  'Water, caves and villages': 'blue',
+  'Seeing it': 'purple',
+  'Terrain generator': 'green',
+};
 
 export const groups = [
   ['Getting started', [
@@ -10,6 +19,7 @@ export const groups = [
     ['g', 'getting-started', '', 'Install Massif, make a first map, paint it and play it in Minecraft.'],
     ['g', 'the-home-screen', '', 'New map, height maps, real places, opening and importing: everything starts here.'],
     ['g', 'the-window', '', 'Three sides, workspaces, and areas that show any panel, docked or floating.'],
+    ['g', 'map-size', '', 'How large a map can be, and changing it afterwards.'],
     ['g', 'the-map-view', '', 'The map from above: display modes, contours, block steps, Info and reference images.'],
     ['g', 'the-tools', '', 'Every tool of the World side, group by group, with what it does.'],
     ['g', 'controls', '', 'WorldPainter\'s mouse and keys, kept, and your own shortcuts.'],
@@ -35,7 +45,8 @@ export const groups = [
   ['Water, caves and villages', [
     ['g', 'water', '', 'The water brush, Flood and drain, at any height.'],
     ['g', 'rivers', '', 'Click a source and the water finds its own way down to the sea.'],
-    ['g', 'roads', '', 'A smooth road through points, graded into the land, bridged over water.'],
+    ['g', 'streams', '', 'Small water that joins the rivers.'],
+    ['g', 'paths', '', 'Ten styles of path through your points, graded into the slope, bridged over water.'],
     ['g', 'caves', '', 'Tunnels, ravines and caverns, layer by layer, with cave biomes.'],
     ['g', 'structures-and-villages', '', 'Villages and the game\'s structures, and the buildings of a village one by one.'],
   ]],
@@ -46,7 +57,7 @@ export const groups = [
     ['g', 'render', '', 'The map path-traced under a real sky, saved as images.'],
   ]],
   ['Terrain generator', [
-    ['t', '', 'Terrain graphs', 'The Terrain side: the Terrain Generator, and the classic graph of older maps.'],
+    ['t', '', 'Terrain graphs', 'The Terrain side: land made from a graph of nodes, then applied to the map.'],
     ['t', 'the-terrain-generator', '', 'Four panels: Node Library, Generator Viewer, Generator Graph, Node Properties.'],
     ['t', 'the-generator-graph', '', 'Add, wire, frame and bypass nodes, and make composites.'],
     ['t', 'the-map-output', '', 'The one node that says what the graph gives the map.'],
@@ -55,22 +66,6 @@ export const groups = [
     ['t', 'live-and-apply', '', 'The graph shown on the map as you edit it, then written into it.'],
     ['t', 'massifscript', '', 'The graph written as text, and Copy for AI.'],
     ['t', 'generator-keys', '', 'Every key of the graph.'],
-    ['t', 'the-classic-graph', '', 'The generator of earlier versions, kept for the maps made with it.'],
-  ]],
-  ['Classic graph', [
-    ['t', 'the-graph-workspace', '', 'The viewport above the graph, the node settings beside: as in Gaea.'],
-    ['t', 'the-render-workspace', '', 'The viewport on stage with a sun, clouds, haze and a sea.'],
-    ['t', 'templates', '', 'Ready-made landscapes to start from.'],
-    ['t', 'editing-a-graph', '', 'Add, wire, group and preview nodes.'],
-    ['t', 'nodes', '', 'The classic graph’s nodes.'],
-    ['t', 'rock-over-the-void', '', 'Overhangs and floating islands, written as levels.'],
-    ['t', 'working-on-a-map-that-exists', '', 'Start from the map you painted or imported.'],
-    ['t', 'rivers', '', 'Whole river systems traced in the valleys.'],
-    ['t', 'climate', '', 'Temperature and humidity as masks.'],
-    ['t', 'tectonic-plates', '', 'Ranges raised by plates running into each other.'],
-    ['t', 'over-the-map-not-into-it', '', 'What a graph adds or digs goes to levels of its own.'],
-    ['t', 'size', '', 'How much of the world a graph covers.'],
-    ['t', 'convert-to-voxels', '', 'The graph written into the map as one step to undo.'],
   ]],
   ['Mods and importing', [
     ['g', 'mods-and-resource-packs', '', 'Your game, its mods, modpack instances and resource packs, and their blocks.'],

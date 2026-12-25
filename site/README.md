@@ -18,6 +18,8 @@ the same path prefix as the GitHub Pages project.
 
 - `site.config.mjs` contains the canonical site URL and community links.
 - `src/home.mjs` contains the landing page. The annotated guide images live in `docs/assets/workspaces`.
+- `src/pictures.mjs` writes the landing page's pictures, which live in `src/pictures` in several widths (AVIF, one WebP). All are made with Massif itself.
+- `src/mascots.mjs` draws the vector mascots from the Avatar Lab's shapes: blue for painting, green for the Terrain Generator, purple for the Render, orange for Massif as a whole. A page takes the colour of its side.
 - `src/style.css` and `src/main.js` provide styling and browser interactions.
 - `build.mjs` builds the pages, reads GitHub Releases and copies the files for deployment.
 
