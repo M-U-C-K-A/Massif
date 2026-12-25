@@ -251,11 +251,15 @@ impl Entry {
     }
 }
 
-/// Least recently used goes first.
+/// Least recently used goes first, the cheapest to make again before the
+/// rest.
 #[derive(Default)]
 struct Cache {
     map: HashMap<Key, (Entry, u64)>,
-    order: BTreeMap<u64, Key>,
+    /// The entries by when they were last used, those of each
+    /// [`Key::worth`] apart, so that letting the oldest cheap one go never
+    /// looks through the others.
+    order: [BTreeMap<u64, Key>; 3],
     tick: u64,
     bytes: usize,
     budget: usize,
@@ -264,14 +268,30 @@ struct Cache {
     tile_budget: Option<usize>,
 }
 
+impl Key {
+    /// What goes first when the cache is full: tiles and bricks (0), then
+    /// refinement windows (1). A simulation's whole result or a node's
+    /// geometry, or its rivers (2), cost far more to make again, and a map
+    /// written window by window needs them for every window (a window is
+    /// needed only by the few map windows over it).
+    fn worth(&self) -> usize {
+        match self {
+            Key::Tile { .. } | Key::Brick { .. } => 0,
+            Key::Window { .. } => 1,
+            Key::Whole { .. } | Key::Stats { .. } | Key::Geo { .. } | Key::Net { .. } => 2,
+        }
+    }
+}
+
 impl Cache {
     fn get(&mut self, key: &Key) -> Option<Entry> {
         self.tick += 1;
         let tick = self.tick;
         let (entry, last) = self.map.get_mut(key)?;
-        self.order.remove(last);
+        let order = &mut self.order[key.worth()];
+        order.remove(last);
         *last = tick;
-        self.order.insert(tick, *key);
+        order.insert(tick, *key);
         Some(entry.clone())
     }
 
@@ -281,11 +301,12 @@ impl Cache {
         if matches!(key, Key::Tile { .. }) {
             self.tile_bytes += entry.bytes();
         }
-        if let Some((old, last)) = self.map.insert(key, (entry, self.tick)) {
+        let tick = self.tick;
+        if let Some((old, last)) = self.map.insert(key, (entry, tick)) {
             self.freed(&key, &old);
-            self.order.remove(&last);
+            self.order[key.worth()].remove(&last);
         }
-        self.order.insert(self.tick, key);
+        self.order[key.worth()].insert(tick, key);
         self.trim();
     }
 
@@ -303,41 +324,28 @@ impl Cache {
             && self.tile_bytes > most
         {
             // An eighth more, not to look for the oldest at every tile.
-            let victims: Vec<(u64, Key)> = self.order.iter().filter(|(_, k)| matches!(k, Key::Tile { .. })).map(|(t, k)| (*t, *k)).collect();
-            for (tick, oldest) in victims {
-                if self.tile_bytes <= most - most / 8 {
+            let mut over = self.tile_bytes - (most - most / 8);
+            let mut victims = Vec::new();
+            for (tick, key) in self.order[0].iter().filter(|(_, k)| matches!(k, Key::Tile { .. })) {
+                if over == 0 {
                     break;
                 }
-                self.order.remove(&tick);
-                if let Some((e, _)) = self.map.remove(&oldest) {
-                    self.freed(&oldest, &e);
-                }
+                over = over.saturating_sub(self.map.get(key).map_or(0, |(e, _)| e.bytes()));
+                victims.push((*tick, *key));
             }
-        }
-        if self.bytes <= self.budget {
-            return;
-        }
-        // Tiles go first, oldest first, then refinement windows: a
-        // simulation's whole result or a node's geometry costs far more to
-        // make again than either, and a map written window by window needs
-        // them for every window (a window is needed only by the few map
-        // windows over it).
-        for cheap in [true, false] {
-            let victims: Vec<(u64, Key)> = self.order.iter().filter(|(_, k)| if cheap { matches!(k, Key::Tile { .. } | Key::Brick { .. }) } else { matches!(k, Key::Window { .. }) }).map(|(t, k)| (*t, *k)).collect();
             for (tick, oldest) in victims {
-                if self.bytes <= self.budget {
-                    return;
-                }
-                self.order.remove(&tick);
+                self.order[0].remove(&tick);
                 if let Some((e, _)) = self.map.remove(&oldest) {
                     self.freed(&oldest, &e);
                 }
             }
         }
-        while self.bytes > self.budget {
-            let Some((_, oldest)) = self.order.pop_first() else { break };
-            if let Some((e, _)) = self.map.remove(&oldest) {
-                self.freed(&oldest, &e);
+        for worth in 0..self.order.len() {
+            while self.bytes > self.budget {
+                let Some((_, oldest)) = self.order[worth].pop_first() else { break };
+                if let Some((e, _)) = self.map.remove(&oldest) {
+                    self.freed(&oldest, &e);
+                }
             }
         }
     }

@@ -44,6 +44,8 @@ pub struct Segment {
     pub b: [f64; 2],
     /// Its index in the curve.
     pub k: usize,
+    /// How long it is (never nothing), in blocks.
+    l: f64,
 }
 
 fn catmull(p0: [f64; 2], p1: [f64; 2], p2: [f64; 2], p3: [f64; 2], t: f64) -> [f64; 2] {
@@ -139,7 +141,7 @@ impl Curve {
             .windows(2)
             .enumerate()
             .filter(|(_, w)| w[0][0].max(w[1][0]) >= x0 && w[0][0].min(w[1][0]) <= x1 && w[0][1].max(w[1][1]) >= z0 && w[0][1].min(w[1][1]) <= z1)
-            .map(|(k, w)| Segment { a: w[0], b: w[1], k })
+            .map(|(k, w)| Segment { a: w[0], b: w[1], k, l: (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]).max(1e-9) })
             .collect()
     }
 
@@ -219,17 +221,28 @@ impl Curve {
             let (dx, dz) = (sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]);
             let l2 = dx * dx + dz * dz;
             let t = if l2 > 0.0 { (((x - sg.a[0]) * dx + (z - sg.a[1]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
-            ((x - sg.a[0] - dx * t).hypot(z - sg.a[1] - dz * t), t)
+            (x - sg.a[0] - dx * t, z - sg.a[1] - dz * t, t)
         };
-        let best = segments.iter().map(|sg| project(sg).0).fold(f64::MAX, f64::min);
+        let square = |(ex, ez, _): (f64, f64, f64)| ex * ex + ez * ez;
+        // The nearest by the squares first: a distance (`hypot`) is worked
+        // out only where the squares, rounded, leave a doubt.
+        let best2 = segments.iter().map(|sg| square(project(sg))).fold(f64::MAX, f64::min);
+        const DOUBT: f64 = 1.0 + 1e-9;
+        let best = segments.iter().map(project).filter(|&p| square(p) <= best2 * DOUBT).map(|(ex, ez, _)| ex.hypot(ez)).fold(f64::MAX, f64::min);
         if best > reach {
             return None;
         }
         let soft = soft.max(1e-3);
         let (mut wsum, mut along, mut dir, mut cross) = (0.0, 0.0, [0.0, 0.0], 0.0);
         let mut values = vec![0.0; self.vals[0].len()];
+        // Past this the excess is over 4, whatever the rounding.
+        let far2 = (best + 4.0 * soft) * (best + 4.0 * soft) * DOUBT;
         for sg in segments {
-            let (d, t) = project(sg);
+            let p = project(sg);
+            if square(p) > far2 {
+                continue;
+            }
+            let (d, t) = (p.0.hypot(p.1), p.2);
             let k = sg.k;
             let excess = (d - best) / soft;
             if excess > 4.0 {
@@ -238,7 +251,7 @@ impl Curve {
             let w = (-excess).exp();
             let (a, b) = (self.pts[k], self.pts[k + 1]);
             let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
-            let l = dx.hypot(dz).max(1e-9);
+            let l = sg.l;
             wsum += w;
             along += w * (self.s[k] + (self.s[k + 1] - self.s[k]) * t);
             dir[0] += w * dx / l;
@@ -294,7 +307,7 @@ impl Curve {
             let k = sg.k;
             let (a, b) = (self.pts[k], self.pts[k + 1]);
             let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
-            let l = dx.hypot(dz).max(1e-9);
+            let l = sg.l;
             let (ux, uz) = (dx / l, dz / l);
             let (px, pz) = (x - a[0], z - a[1]);
             // The foot on the segment's line, and the distance to that line.

@@ -4,11 +4,11 @@
 //! crater with a broken rim and parasitic cones. Version 1 stays in
 //! `landforms.rs` for the graphs made with it.
 
-use super::mountains::gullies as stripes;
-use super::{Relief, Warp, bounds, finest, samples, smoothstep};
+use super::mountains::{Scatter, gullies as stripes};
+use super::{Ahead, Relief, Warp, bounds, finest, rows, smoothstep};
 use crate::kernel::Ctx;
 use crate::nodes::height_out;
-use crate::noise::{noise1, noise2};
+use crate::noise::{ROW, noise1, noise2};
 use crate::params::Point;
 use crate::registry::{Choice, Field, Kernel, NodeSpec, ParamSpec, PortKind, PortSpec, Section, Unit};
 use crate::util::mix32;
@@ -331,6 +331,41 @@ fn volcano3_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     volcano2_cpu(&Ctx { params: &params, ..*ctx }, inputs, out)
 }
 
+/// What a volcano needs over a run of samples: their positions as its warp
+/// moves them, and its small relief there.
+#[derive(Clone)]
+struct Line {
+    made: bool,
+    x: [f64; ROW],
+    z: [f64; ROW],
+    relief: Ahead,
+}
+
+impl Line {
+    fn next(&mut self) {
+        self.made = false;
+        self.relief.next();
+    }
+
+    #[inline(always)]
+    fn moved(&mut self, i: usize, xs: &[f64], zs: &[f64], warp: &Warp) -> (f64, f64) {
+        if !self.made {
+            let (x, z) = (&mut self.x[..xs.len()], &mut self.z[..xs.len()]);
+            x.copy_from_slice(xs);
+            z.copy_from_slice(zs);
+            warp.row(x, z);
+            self.made = true;
+        }
+        (self.x[i], self.z[i])
+    }
+
+    #[inline(always)]
+    fn relief(&mut self, i: usize, len: usize, relief: &Relief) -> f32 {
+        let (x, z) = (&self.x[..len], &self.z[..len]);
+        self.relief.at(i, len, |o| relief.row(x, z, o))
+    }
+}
+
 fn volcano2_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let p = ctx.params;
     if p.choice("kind") == "collapsed" {
@@ -369,60 +404,69 @@ fn volcano2_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
             Near { cx, cz, h, r, cone, warp: Warp::new(r * 0.5, r * 0.06, s ^ 0x3a1d), relief: Relief::new(r / 7.0, 0.55, 0.35, finest, s ^ 0x7e11) }
         })
         .collect();
-    for (k, x, z) in samples(ctx) {
-        let (mut best, mut mask, mut surface) = (0.0f32, 0.0f32, f32::NEG_INFINITY);
-        for n in &near {
-            let (dx, dz) = ((x - n.cx) / n.r, (z - n.cz) / n.r);
-            if dx.hypot(dz) >= 1.3 {
-                continue;
-            }
-            let (wx, wz) = n.warp.at(x, z);
-            let (ux, uz) = ((wx - n.cx) / n.r, (wz - n.cz) / n.r);
-            let (v0, worn, t) = n.cone.shape(ux, uz);
-            if t >= 1.0 {
-                continue;
-            }
-            if lake > 0.0 && t < n.cone.crater * 1.2 {
-                surface = surface.max(base + n.h * (n.cone.profile(n.cone.crater) - n.cone.depth).max(0.0) + lake);
-            }
-            // The slope, for gullies running down it, in shares of the
-            // height per block.
-            let e = (n.r / 300.0).max(ctx.spacing()) / n.r;
-            let gx = (n.cone.shape(ux + e, uz).0 - v0) / (e * n.r) as f32;
-            let gz = (n.cone.shape(ux, uz + e).0 - v0) / (e * n.r) as f32;
-            let steep = smoothstep(0.0, 1.2, gx.hypot(gz) * n.r as f32);
-            let mut v = v0;
-            // Ravines, deepest on the steep upper and middle flanks.
-            let a = uz.atan2(ux);
-            let rav = n.cone.ravines(a, t);
-            v -= n.cone.gullies * 0.42 * rav * worn * (0.3 + 0.7 * steep) * v0.sqrt().min(1.0);
-            // Finer gullies everywhere down the slope, at every scale down
-            // to the samples' spacing.
-            let flat = (2.0 / n.r) as f32;
-            let mut amp = 0.07f32;
-            let mut cell = n.r / 9.0;
-            let mut g = 0.0f32;
-            for o in 0..5u32 {
-                if cell < finest * 1.5 {
-                    break;
+    let mut scattered = [Scatter::default(); 5];
+    // Each volcano's positions, moved, and its small relief: a run of
+    // samples at a time, for those a sample of the run lies on.
+    let mut lines = vec![Line { made: false, x: [0.0; ROW], z: [0.0; ROW], relief: Ahead::new() }; near.len()];
+    rows(ctx, |from, xs, zs| {
+        let len = xs.len();
+        lines.iter_mut().for_each(Line::next);
+        for i in 0..len {
+            let (k, x, z) = (from + i, xs[i], zs[i]);
+            let (mut best, mut mask, mut surface) = (0.0f32, 0.0f32, f32::NEG_INFINITY);
+            for (n, line) in near.iter().zip(&mut lines) {
+                let (dx, dz) = ((x - n.cx) / n.r, (z - n.cz) / n.r);
+                if dx.hypot(dz) >= 1.3 {
+                    continue;
                 }
-                let (gv, _, _) = stripes(wx, wz, gx, gz, cell, flat, n.cone.seed ^ 0x9e37u32.wrapping_mul(o + 3));
-                g += amp * (gv - 1.0) * 0.5;
-                cell *= 0.5;
-                amp *= 0.55;
+                let (wx, wz) = line.moved(i, xs, zs, &n.warp);
+                let (ux, uz) = ((wx - n.cx) / n.r, (wz - n.cz) / n.r);
+                let (v0, worn, t) = n.cone.shape(ux, uz);
+                if t >= 1.0 {
+                    continue;
+                }
+                if lake > 0.0 && t < n.cone.crater * 1.2 {
+                    surface = surface.max(base + n.h * (n.cone.profile(n.cone.crater) - n.cone.depth).max(0.0) + lake);
+                }
+                // The slope, for gullies running down it, in shares of the
+                // height per block.
+                let e = (n.r / 300.0).max(ctx.spacing()) / n.r;
+                let gx = (n.cone.shape(ux + e, uz).0 - v0) / (e * n.r) as f32;
+                let gz = (n.cone.shape(ux, uz + e).0 - v0) / (e * n.r) as f32;
+                let steep = smoothstep(0.0, 1.2, gx.hypot(gz) * n.r as f32);
+                let mut v = v0;
+                // Ravines, deepest on the steep upper and middle flanks.
+                let a = uz.atan2(ux);
+                let rav = n.cone.ravines(a, t);
+                v -= n.cone.gullies * 0.42 * rav * worn * (0.3 + 0.7 * steep) * v0.sqrt().min(1.0);
+                // Finer gullies everywhere down the slope, at every scale down
+                // to the samples' spacing.
+                let flat = (2.0 / n.r) as f32;
+                let mut amp = 0.07f32;
+                let mut cell = n.r / 9.0;
+                let mut g = 0.0f32;
+                for o in 0..5u32 {
+                    if cell < finest * 1.5 {
+                        break;
+                    }
+                    let (gv, _, _) = stripes(wx, wz, gx, gz, cell, flat, n.cone.seed ^ 0x9e37u32.wrapping_mul(o + 3), &mut scattered[o as usize], false);
+                    g += amp * (gv - 1.0) * 0.5;
+                    cell *= 0.5;
+                    amp *= 0.55;
+                }
+                v += n.cone.gullies * g * worn * steep * (1.0 - smoothstep(0.75, 1.0, t));
+                // Rough relief over it all, less on the young flows.
+                v += roughness * 0.03 * (line.relief(i, len, &n.relief) - 0.5) * (1.6 - 0.6 * worn) * smoothstep(1.0, 0.7, t);
+                // The foot eased into the ground around.
+                let foot = smoothstep(1.0, 0.85, t);
+                v = v.max(0.0) * (0.25 + 0.75 * foot);
+                best = best.max(n.h * v * smoothstep(1.0, 0.92, t).max(foot));
+                mask = mask.max(smoothstep(1.0, 0.7, t));
             }
-            v += n.cone.gullies * g * worn * steep * (1.0 - smoothstep(0.75, 1.0, t));
-            // Rough relief over it all, less on the young flows.
-            v += roughness * 0.03 * (n.relief.at(wx, wz) - 0.5) * (1.6 - 0.6 * worn) * smoothstep(1.0, 0.7, t);
-            // The foot eased into the ground around.
-            let foot = smoothstep(1.0, 0.85, t);
-            v = v.max(0.0) * (0.25 + 0.75 * foot);
-            best = best.max(n.h * v * smoothstep(1.0, 0.92, t).max(foot));
-            mask = mask.max(smoothstep(1.0, 0.7, t));
+            out[0][k] = base + best;
+            out[1][k] = mask;
+            // The lake over the floor, where the ground is under its surface.
+            out[2][k] = if surface > out[0][k] { surface } else { out[0][k] - 64.0 };
         }
-        out[0][k] = base + best;
-        out[1][k] = mask;
-        // The lake over the floor, where the ground is under its surface.
-        out[2][k] = if surface > out[0][k] { surface } else { out[0][k] - 64.0 };
-    }
+    });
 }

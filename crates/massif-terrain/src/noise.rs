@@ -258,18 +258,23 @@ fn fade_d(t: f32) -> f32 {
 /// About ±1.
 #[inline]
 pub fn noise2(x: f64, z: f64, seed: u32) -> f32 {
-    let (fx, fz) = (x.floor(), z.floor());
-    gradient((fx as i64) as u32, (fz as i64) as u32, (x - fx) as f32, (z - fz) as f32, seed)
+    let ((cx, tx), (cz, tz)) = (split(x), split(z));
+    gradient(cx, cz, tx, tz, seed)
 }
 
 /// [`noise2`] with its derivatives along x and z (lattice units).
 #[inline]
 pub fn noise2_d(x: f64, z: f64, seed: u32) -> (f32, f32, f32) {
-    let (fx, fz) = (x.floor(), z.floor());
-    let (cx, cz) = ((fx as i64) as u32, (fz as i64) as u32);
-    let (tx, tz) = ((x - fx) as f32, (z - fz) as f32);
+    let ((cx, tx), (cz, tz)) = (split(x), split(z));
     let g = |dx: u32, dz: u32| GRADS[(hash2(cx.wrapping_add(dx), cz.wrapping_add(dz), seed) & 15) as usize];
     let (g00, g10, g01, g11) = (g(0, 0), g(1, 0), g(0, 1), g(1, 1));
+    lattice_d(g00, g10, g01, g11, tx, tz)
+}
+
+/// The noise and its derivatives at `(tx, tz)` in a cell, from the
+/// gradients at its corners.
+#[inline(always)]
+fn lattice_d(g00: [f32; 2], g10: [f32; 2], g01: [f32; 2], g11: [f32; 2], tx: f32, tz: f32) -> (f32, f32, f32) {
     let a = g00[0] * tx + g00[1] * tz;
     let b = g10[0] * (tx - 1.0) + g10[1] * tz;
     let c = g01[0] * tx + g01[1] * (tz - 1.0);
@@ -409,23 +414,13 @@ impl Fbm {
     /// than being clamped to it, a break of slope along a contour of the
     /// coarser ones that drew arcs across what is shaped from it.
     pub fn mountains_smooth(&self, x: f64, z: f64, sharpness: f32) -> f32 {
-        const ROUND: f32 = 0.06;
-        const EASE: f32 = 0.25;
         let (mut sum, mut norm, mut amp, mut weight) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
         let last = (self.octaves.max(2) - 1) as f32;
         for k in 0..self.octaves {
             let (qx, qz, seed) = self.octave(k, x, z);
             let power = 1.0 + 2.5 * sharpness * (k as f32 / last);
-            let n = noise2(qx, qz, seed);
-            let r = (1.0 - ((n * n + ROUND * ROUND).sqrt() - ROUND)).max(0.0).powf(power) * weight;
-            let w = r * 1.6;
-            weight = if w <= 1.0 - EASE {
-                w
-            } else if w >= 1.0 + EASE {
-                1.0
-            } else {
-                w - (w - 1.0 + EASE) * (w - 1.0 + EASE) / (4.0 * EASE)
-            };
+            let r = rounded_crest(noise2(qx, qz, seed)).powf(power) * weight;
+            weight = eased_weight(r);
             sum += amp * r;
             norm += amp;
             amp *= self.gain as f32;
@@ -449,6 +444,28 @@ impl Fbm {
             amp *= self.gain as f32;
         }
         (0.5 + 0.5 * sum / norm).clamp(0.0, 1.0)
+    }
+}
+
+/// A crest where the noise `n` crosses zero, rounded ([`Fbm::mountains_smooth`]).
+#[inline(always)]
+fn rounded_crest(n: f32) -> f32 {
+    const ROUND: f32 = 0.06;
+    (1.0 - ((n * n + ROUND * ROUND).sqrt() - ROUND)).max(0.0)
+}
+
+/// What the finer octaves weigh over a crest `r` high, eased into its
+/// ceiling ([`Fbm::mountains_smooth`]).
+#[inline(always)]
+fn eased_weight(r: f32) -> f32 {
+    const EASE: f32 = 0.25;
+    let w = r * 1.6;
+    if w <= 1.0 - EASE {
+        w
+    } else if w >= 1.0 + EASE {
+        1.0
+    } else {
+        w - (w - 1.0 + EASE) * (w - 1.0 + EASE) / (4.0 * EASE)
     }
 }
 
@@ -489,6 +506,357 @@ mod shape_noise_tests {
             let r = f.ridged(x, z, 0.7);
             let e = f.eroded(x, z, 1.0);
             assert!((0.0..=1.0).contains(&r) && (0.0..=1.0).contains(&e) && f.at(x, z).abs() <= 1.01);
+        }
+    }
+}
+
+// ------------------------------------------------- noise for rows (CPU) --
+
+/// The most samples [`Fbm::at_row`] and its likes make at once: a tile's
+/// row, and a few samples around it.
+pub const ROW: usize = 320;
+
+/// Where the samples of a row lie on an octave's lattice: their place in
+/// their cell, and the gradients at its four corners. Kept apart from the
+/// arithmetic on them, which the compiler then does four samples or more
+/// at a time; a cell's corners are drawn once for all the samples in it.
+/// Every sum is written as [`noise2`] and [`noise2_d`] write it, so that a
+/// row gives their very bits.
+struct Cells {
+    cx: [u32; ROW],
+    cz: [u32; ROW],
+    tx: [f32; ROW],
+    tz: [f32; ROW],
+    /// x and z of the gradients at (0, 0), (1, 0), (0, 1) and (1, 1).
+    g: [[f32; ROW]; 8],
+}
+
+/// The whole number at or under `x` and what is left, as `x.floor()` gives
+/// them: without the call a processor that has no instruction for it makes
+/// (x86-64 as Massif is built for it).
+#[inline(always)]
+fn split(x: f64) -> (u32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let i = x as i64;
+        let under = (i as f64 > x) as i64;
+        // `+ 0.0`: the rest of −0 is 0, as x − ⌊x⌋ has it.
+        ((i - under) as u32, (x - (i - under) as f64 + 0.0) as f32)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let f = x.floor();
+        ((f as i64) as u32, (x - f) as f32)
+    }
+}
+
+impl Cells {
+    fn new() -> Self {
+        Self { cx: [0; ROW], cz: [0; ROW], tx: [0.0; ROW], tz: [0.0; ROW], g: [[0.0; ROW]; 8] }
+    }
+
+    /// The samples `(xs, zs)` (blocks) on octave `oct`.
+    fn set(&mut self, oct: &(f64, f64, f64, u32, f64, f64), xs: &[f64], zs: &[f64]) {
+        let &(f, s, c, seed, ox, oz) = oct;
+        let n = xs.len().min(ROW);
+        let (xs, zs) = (&xs[..n], &zs[..n]);
+        let (cx, cz, tx, tz) = (&mut self.cx[..n], &mut self.cz[..n], &mut self.tx[..n], &mut self.tz[..n]);
+        for i in 0..n {
+            let (px, pz) = (xs[i] * f, zs[i] * f);
+            (cx[i], tx[i]) = split(c * px - s * pz + ox);
+            (cz[i], tz[i]) = split(s * px + c * pz + oz);
+        }
+        self.corners(n, seed);
+    }
+
+    /// Draws the gradients around the first `n` samples' cells.
+    fn corners(&mut self, n: usize, seed: u32) {
+        let (cx, cz) = (&self.cx[..n], &self.cz[..n]);
+        let mut from = 0;
+        while from < n {
+            let (x, z) = (cx[from], cz[from]);
+            let to = (from + 1..n).find(|&i| cx[i] != x || cz[i] != z).unwrap_or(n);
+            let g = |dx: u32, dz: u32| GRADS[(hash2(x.wrapping_add(dx), z.wrapping_add(dz), seed) & 15) as usize];
+            let (g00, g10, g01, g11) = (g(0, 0), g(1, 0), g(0, 1), g(1, 1));
+            for (k, v) in [g00[0], g00[1], g10[0], g10[1], g01[0], g01[1], g11[0], g11[1]].into_iter().enumerate() {
+                self.g[k][from..to].fill(v);
+            }
+            from = to;
+        }
+    }
+
+    /// The noise at sample `i`, as [`gradient`] has it.
+    #[inline(always)]
+    fn noise(&self, i: usize) -> f32 {
+        let (fx, fz) = (self.tx[i], self.tz[i]);
+        let g = |k: usize| self.g[k][i];
+        let n00 = g(0) * fx + g(1) * fz;
+        let n10 = g(2) * (fx - 1.0) + g(3) * fz;
+        let n01 = g(4) * fx + g(5) * (fz - 1.0);
+        let n11 = g(6) * (fx - 1.0) + g(7) * (fz - 1.0);
+        let (ux, uz) = (fade(fx), fade(fz));
+        let a = n00 + (n10 - n00) * ux;
+        let b = n01 + (n11 - n01) * ux;
+        (a + (b - a) * uz) * NORM
+    }
+
+    /// The noise at sample `i` and its derivatives, as [`noise2_d`] has them.
+    #[inline(always)]
+    fn noise_d(&self, i: usize) -> (f32, f32, f32) {
+        let (tx, tz) = (self.tx[i], self.tz[i]);
+        let g = |k: usize| self.g[k][i];
+        let (g00, g10, g01, g11) = ([g(0), g(1)], [g(2), g(3)], [g(4), g(5)], [g(6), g(7)]);
+        lattice_d(g00, g10, g01, g11, tx, tz)
+    }
+}
+
+/// [`gradient`] at each `(xs, zs)` (lattice units), in 32-bit arithmetic
+/// throughout, as the erosions' noise is; at most [`ROW`].
+pub fn gradient_row(xs: &[f32], zs: &[f32], seed: u32, out: &mut [f32]) {
+    let n = out.len();
+    assert!(n <= ROW && xs.len() == n && zs.len() == n, "a row of {}, {} and {n} samples", xs.len(), zs.len());
+    let mut cells = Cells::new();
+    for i in 0..n {
+        (cells.cx[i], cells.tx[i]) = split32(xs[i]);
+        (cells.cz[i], cells.tz[i]) = split32(zs[i]);
+    }
+    cells.corners(n, seed);
+    out.iter_mut().enumerate().for_each(|(i, o)| *o = cells.noise(i));
+}
+
+/// [`split`] of a 32-bit number, its whole part as an `i32`'s bits.
+#[inline(always)]
+fn split32(x: f32) -> (u32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let i = x as i32;
+        let under = (i as f32 > x) as i32;
+        ((i - under) as u32, x - (i - under) as f32 + 0.0)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let f = x.floor();
+        (f as i32 as u32, x - f)
+    }
+}
+
+/// [`fractal`] at each of the offsets `(i, dj)`, `i` from 0 to `out`'s
+/// length ([`ROW`] at most).
+pub fn fractal_row(octaves: &[Octave], style: Style, dj: f32, out: &mut [f32]) {
+    let n = out.len();
+    assert!(n <= ROW, "a row of {n} samples");
+    let mut cells = Cells::new();
+    out.fill(0.0);
+    let (mut norm, mut weight) = (0.0f32, [1.0f32; ROW]);
+    for o in octaves {
+        for i in 0..n {
+            let di = i as f32;
+            let (cx, tx) = split32(o.frac[0] + o.step[0] * di + o.step[1] * dj);
+            let (cz, tz) = split32(o.frac[1] + o.step[2] * di + o.step[3] * dj);
+            (cells.cx[i], cells.tx[i]) = ((o.cell[0] as u32).wrapping_add(cx), tx);
+            (cells.cz[i], cells.tz[i]) = ((o.cell[1] as u32).wrapping_add(cz), tz);
+        }
+        cells.corners(n, o.seed);
+        match style {
+            Style::Fbm => out.iter_mut().enumerate().for_each(|(i, sum)| *sum += cells.noise(i) * o.amp),
+            Style::Billow => out.iter_mut().enumerate().for_each(|(i, sum)| *sum += (2.0 * cells.noise(i).abs() - 1.0) * o.amp),
+            Style::Ridged => {
+                for (i, sum) in out.iter_mut().enumerate() {
+                    let mut r = 1.0 - cells.noise(i).abs();
+                    r *= r;
+                    r *= weight[i];
+                    weight[i] = (r * 2.0).clamp(0.0, 1.0);
+                    *sum += r * o.amp;
+                }
+            }
+        }
+        norm += o.amp;
+    }
+    let norm = norm.max(1e-6);
+    match style {
+        Style::Ridged => out.iter_mut().for_each(|v| *v /= norm),
+        _ => out.iter_mut().for_each(|v| *v = 0.5 + 0.5 * (*v / norm)),
+    }
+}
+
+/// [`Fbm`] over a row of samples: what [`Fbm::at`], [`Fbm::eroded`] and the
+/// others give at each, bit for bit, several times faster than one after
+/// the other. `xs`, `zs` and `out` are as long as each other, [`ROW`] at
+/// most.
+impl Fbm {
+    /// [`Fbm::at`] at each sample.
+    pub fn at_row(&self, xs: &[f64], zs: &[f64], out: &mut [f32]) {
+        let n = check(xs, zs, out);
+        let mut cells = Cells::new();
+        out.fill(0.0);
+        let (mut norm, mut amp) = (0.0f32, 1.0f32);
+        for k in 0..self.octaves as usize {
+            cells.set(&self.oct[k], xs, zs);
+            for (i, sum) in out[..n].iter_mut().enumerate() {
+                *sum += amp * cells.noise(i);
+            }
+            norm += amp;
+            amp *= self.gain as f32;
+        }
+        out.iter_mut().for_each(|sum| *sum /= norm);
+    }
+
+    /// [`Fbm::eroded`] at each sample.
+    pub fn eroded_row(&self, xs: &[f64], zs: &[f64], strength: f32, out: &mut [f32]) {
+        let n = check(xs, zs, out);
+        let mut cells = Cells::new();
+        out.fill(0.0);
+        let (mut dx, mut dz) = ([0.0f32; ROW], [0.0f32; ROW]);
+        let (mut norm, mut amp) = (0.0f32, 1.0f32);
+        for k in 0..self.octaves as usize {
+            cells.set(&self.oct[k], xs, zs);
+            for (i, sum) in out[..n].iter_mut().enumerate() {
+                let (v, nx, nz) = cells.noise_d(i);
+                dx[i] += nx;
+                dz[i] += nz;
+                *sum += amp * v / (1.0 + strength * (dx[i] * dx[i] + dz[i] * dz[i]));
+            }
+            norm += amp;
+            amp *= self.gain as f32;
+        }
+        out.iter_mut().for_each(|sum| *sum = (0.5 + 0.5 * *sum / norm).clamp(0.0, 1.0));
+    }
+
+    /// [`Fbm::ridged`] at each sample.
+    pub fn ridged_row(&self, xs: &[f64], zs: &[f64], sharpness: f32, out: &mut [f32]) {
+        let power = 1.0 + 3.0 * sharpness;
+        self.crests_row(xs, zs, |_| power, 2.0, out);
+    }
+
+    /// [`Fbm::mountains`] at each sample.
+    pub fn mountains_row(&self, xs: &[f64], zs: &[f64], sharpness: f32, out: &mut [f32]) {
+        let last = (self.octaves.max(2) - 1) as f32;
+        self.crests_row(xs, zs, |k| 1.0 + 2.5 * sharpness * (k as f32 / last), 1.6, out);
+    }
+
+    /// [`Fbm::mountains_smooth`] at each sample.
+    pub fn mountains_smooth_row(&self, xs: &[f64], zs: &[f64], sharpness: f32, out: &mut [f32]) {
+        let n = check(xs, zs, out);
+        let last = (self.octaves.max(2) - 1) as f32;
+        let mut cells = Cells::new();
+        out.fill(0.0);
+        let (mut crest, mut weight) = ([0.0f32; ROW], [1.0f32; ROW]);
+        let (mut norm, mut amp) = (0.0f32, 1.0f32);
+        for k in 0..self.octaves as usize {
+            cells.set(&self.oct[k], xs, zs);
+            let power = 1.0 + 2.5 * sharpness * (k as f32 / last);
+            for (i, c) in crest[..n].iter_mut().enumerate() {
+                *c = rounded_crest(cells.noise(i));
+            }
+            for (i, sum) in out[..n].iter_mut().enumerate() {
+                let r = crest[i].powf(power) * weight[i];
+                weight[i] = eased_weight(r);
+                *sum += amp * r;
+            }
+            norm += amp;
+            amp *= self.gain as f32;
+        }
+        out.iter_mut().for_each(|sum| *sum /= norm);
+    }
+
+    /// Ridged octaves, octave `k`'s crests raised to `power(k)`, the finer
+    /// ones weighed by `reach` times the coarser.
+    fn crests_row(&self, xs: &[f64], zs: &[f64], power: impl Fn(usize) -> f32, reach: f32, out: &mut [f32]) {
+        let n = check(xs, zs, out);
+        let mut cells = Cells::new();
+        out.fill(0.0);
+        let (mut crest, mut weight) = ([0.0f32; ROW], [1.0f32; ROW]);
+        let (mut norm, mut amp) = (0.0f32, 1.0f32);
+        for k in 0..self.octaves as usize {
+            cells.set(&self.oct[k], xs, zs);
+            let power = power(k);
+            for (i, c) in crest[..n].iter_mut().enumerate() {
+                *c = (1.0 - cells.noise(i).abs()).max(0.0);
+            }
+            for (i, sum) in out[..n].iter_mut().enumerate() {
+                let r = crest[i].powf(power) * weight[i];
+                weight[i] = (r * reach).clamp(0.0, 1.0);
+                *sum += amp * r;
+            }
+            norm += amp;
+            amp *= self.gain as f32;
+        }
+        out.iter_mut().for_each(|sum| *sum /= norm);
+    }
+}
+
+/// The samples of a row, all its slices as long as each other.
+fn check(xs: &[f64], zs: &[f64], out: &[f32]) -> usize {
+    assert!(xs.len() <= ROW && xs.len() == zs.len() && xs.len() == out.len(), "a row of {}, {} and {} samples", xs.len(), zs.len(), out.len());
+    xs.len()
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    /// A row gives what its samples give one by one, to the bit, wherever
+    /// it lies: across cells, under zero, far from the origin.
+    #[test]
+    fn rows_are_their_samples() {
+        for (seed, scale, step, x0) in [(1u32, 900.0, 1.0, 0.0), (77, 37.0, 0.5, -90.25), (5, 6.0, 4.0, 60_000.0), (9, 2048.0, 16.0, -0.0)] {
+            let f = Fbm::down_to(scale, 3.0, 0.5, seed);
+            for z in 0..24 {
+                let n = ROW - z as usize;
+                let xs: Vec<f64> = (0..n).map(|i| x0 + i as f64 * step).collect();
+                let zs: Vec<f64> = (0..n).map(|i| z as f64 * step - 7.0 + (i as f64 * 0.01).sin()).collect();
+                let mut out = vec![0.0f32; n];
+                let same = |out: &[f32], what: &str, one: &dyn Fn(f64, f64) -> f32| {
+                    for i in 0..n {
+                        assert_eq!(out[i].to_bits(), one(xs[i], zs[i]).to_bits(), "{what} of {scale} at {}, {}", xs[i], zs[i]);
+                    }
+                };
+                f.at_row(&xs, &zs, &mut out);
+                same(&out, "at", &|x, z| f.at(x, z));
+                f.eroded_row(&xs, &zs, 2.0, &mut out);
+                same(&out, "eroded", &|x, z| f.eroded(x, z, 2.0));
+                f.ridged_row(&xs, &zs, 0.7, &mut out);
+                same(&out, "ridged", &|x, z| f.ridged(x, z, 0.7));
+                f.mountains_row(&xs, &zs, 0.6, &mut out);
+                same(&out, "mountains", &|x, z| f.mountains(x, z, 0.6));
+                f.mountains_smooth_row(&xs, &zs, 0.6, &mut out);
+                same(&out, "mountains_smooth", &|x, z| f.mountains_smooth(x, z, 0.6));
+            }
+        }
+    }
+
+    #[test]
+    fn rows_in_32_bits_are_their_samples() {
+        for (from, step) in [(-3.0f32, 0.013f32), (4000.0, 0.7), (-0.0, 0.25)] {
+            let xs: Vec<f32> = (0..ROW).map(|i| from + i as f32 * step).collect();
+            let zs: Vec<f32> = (0..ROW).map(|i| 5.0 - from + (i / 7) as f32 * step).collect();
+            let mut out = vec![0.0f32; ROW];
+            gradient_row(&xs, &zs, 31, &mut out);
+            for i in 0..ROW {
+                let (fx, fz) = (xs[i].floor(), zs[i].floor());
+                let one = gradient(fx as i32 as u32, fz as i32 as u32, xs[i] - fx, zs[i] - fz, 31);
+                assert_eq!(out[i].to_bits(), one.to_bits(), "{}, {}", xs[i], zs[i]);
+            }
+        }
+        let f = Fractal { scale: 300.0, octaves: 8, lacunarity: 2.0, gain: 0.5, offset: (0.0, -40.0), seed: 3 };
+        let octs = f.octaves((-30_000.0, 12_000.0), 2.0);
+        for style in [Style::Fbm, Style::Ridged, Style::Billow] {
+            for j in 0..32 {
+                let mut out = vec![0.0f32; 256];
+                fractal_row(&octs, style, j as f32, &mut out);
+                for (i, v) in out.iter().enumerate() {
+                    assert_eq!(v.to_bits(), fractal(&octs, style, i as f32, j as f32).to_bits(), "{style:?} at {i}, {j}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_splits_as_floor_has_it() {
+        for x in [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 1e-300, -1e-300, 4096.9999999, -4097.25, 3.0e9, -5.0e12] {
+            let f = f64::floor(x);
+            let (i, r) = split(x);
+            assert_eq!((i, r.to_bits()), ((f as i64) as u32, ((x - f) as f32).to_bits()), "{x}");
         }
     }
 }

@@ -7,7 +7,7 @@
 //! the gully colour, crests lighten, deposits take the sediment's colour.
 
 use crate::kernel::{Ctx, Footprint, Grid};
-use crate::noise::Fbm;
+use crate::noise::{Fbm, ROW};
 use crate::params::{Params, Value, eval_gradient, parse_color};
 use crate::registry::{Choice, Family, Kernel, NodeSpec, ParamSpec, PortKind, PortSpec, Section, Unit};
 use crate::space::Space;
@@ -576,6 +576,36 @@ impl<'a> Boxed<'a> {
     }
 }
 
+/// Noises read sample by sample, made a run of a row at a time
+/// ([`Fbm::at_row`]); one not wanted is 0.
+struct Rows<'a, const N: usize> {
+    of: [(bool, &'a Fbm); N],
+    made: [[f32; ROW]; N],
+}
+
+impl<'a, const N: usize> Rows<'a, N> {
+    fn new(of: [(bool, &'a Fbm); N]) -> Self {
+        Self { of, made: [[0.0; ROW]; N] }
+    }
+
+    /// The noises at sample `i` of a row `w` long, read from its first to
+    /// its last; `place` says where each lies, in blocks.
+    #[inline]
+    fn at(&mut self, i: usize, w: usize, place: impl Fn(usize) -> (f64, f64)) -> [f32; N] {
+        if i.is_multiple_of(ROW) {
+            let len = ROW.min(w - i);
+            let (mut xs, mut zs) = ([0.0f64; ROW], [0.0f64; ROW]);
+            for k in 0..len {
+                (xs[k], zs[k]) = place(i + k);
+            }
+            for ((_, f), made) in self.of.iter().zip(&mut self.made).filter(|((wanted, _), _)| *wanted) {
+                f.at_row(&xs[..len], &zs[..len], &mut made[..len]);
+            }
+        }
+        std::array::from_fn(|k| self.made[k][i % ROW])
+    }
+}
+
 fn satmap_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], out: &mut [Vec<f32>]) {
     let h = inputs[0].expect("the satmap has its relief");
     let p = ctx.params;
@@ -647,11 +677,12 @@ fn satmap_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], out: &mut [Vec<f32>]) {
         }
         return;
     }
+    let mut noise = Rows::new([(var > 0.0, &patches), (var > 0.0, &grain), (tones > 0.0, &fine), (tones > 0.0, &beds)]);
     for k in 0..n {
         let (x, z) = (ctx.rect.x + (k % w) as i32, ctx.rect.z + (k / w) as i32);
         let v = h.at(x, z);
         let (wx, wz) = ctx.world(x, z);
-        let (pv, gv) = if var > 0.0 { (patches.at(wx, wz), grain.at(wx, wz)) } else { (0.0, 0.0) };
+        let [pv, gv, fv, bv] = noise.at(k % w, w, |i| ctx.world(ctx.rect.x + i as i32, z));
         let mut t = (v - lo) / span - shift + var * 0.06 * pv;
         let dx = (h.at(x + 1, z) - h.at(x - 1, z)) / (2.0 * spacing);
         let dz = (h.at(x, z + 1) - h.at(x, z - 1)) / (2.0 * spacing);
@@ -679,10 +710,9 @@ fn satmap_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], out: &mut [Vec<f32>]) {
             None => (t, t),
         };
         let mut stone = Lut::at(&lut.rock, rock_t);
-        let fv = if tones > 0.0 { fine.at(wx, wz) } else { 0.0 };
         if tones > 0.0 {
             // Beds across the faces, wavering; a fine grain on them.
-            let b = ((v + 6.0 * beds.at(wx, wz)) * (std::f32::consts::TAU / 7.0)).sin();
+            let b = ((v + 6.0 * bv) * (std::f32::consts::TAU / 7.0)).sin();
             let lit = 1.0 + tones * (0.14 * b + 0.12 * fv);
             stone = stone.map(|q| q * lit);
         }
@@ -1063,6 +1093,7 @@ fn materials_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], lo: f32, span: f32, out: &
     let m = if by_shape.is_some() { 2 } else { 1 };
     let (w, d) = (r.w as usize + 2 * m, r.h as usize + 2 * m);
     let mut chosen = vec![0u8; w * d];
+    let mut noise = Rows::new([(var > 0.0, &patches), (var > 0.0, &grain), (true, &edge)]);
     for j in 0..d {
         for i in 0..w {
             let (x, z) = (r.x + i as i32 - m as i32, r.z + j as i32 - m as i32);
@@ -1073,8 +1104,8 @@ fn materials_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], lo: f32, span: f32, out: &
             // (Version 3 frays by the edge alone: a grain a block across
             // scattered lone blocks.)
             let grain_k = if by_shape.is_some() { 0.0 } else { (crate::noise::hash2(wx as i64 as u32, wz as i64 as u32, ctx.seed ^ 0x6ea1) & 0xffff) as f32 / 65535.0 - 0.5 };
-            let fray = 0.16 * edge.at(wx, wz) + 0.06 * grain_k;
-            let (pv, gv) = if var > 0.0 { (patches.at(wx, wz), grain.at(wx, wz)) } else { (0.0, 0.0) };
+            let [pv, gv, frayed] = noise.at(i, w, |i| ctx.world(r.x + i as i32 - m as i32, z));
+            let fray = 0.16 * frayed + 0.06 * grain_k;
             let mean = |dx: i32, dz: i32| heights.mean(x + dx, z + dz, 1);
             let dx = (mean(1, 0) - mean(-1, 0)) / (2.0 * spacing);
             let dz = (mean(0, 1) - mean(0, -1)) / (2.0 * spacing);

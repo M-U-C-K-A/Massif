@@ -1,11 +1,11 @@
 //! Mountains: massifs of a kind (alpine, rounded), ranges along a drawn
 //! spine, peaks placed by hand.
 
-use super::{Relief, Warp, bounds, finest, samples, smoothstep};
+use super::{Ahead, Relief, Warp, bounds, finest, rows, samples, smoothstep, warped};
 use crate::geom::Curve;
 use crate::kernel::Ctx;
 use crate::nodes::height_out;
-use crate::noise::{Fbm, noise1};
+use crate::noise::{Fbm, ROW, noise1};
 use crate::params::Point;
 use crate::registry::{Choice, Family, Field, Kernel, NodeSpec, ParamSpec, PortKind, PortSpec, Section, Unit};
 
@@ -179,9 +179,10 @@ const fn edges(default: &'static str) -> ParamSpec {
 }
 
 /// How much of the relief stands at `(x, z)`: 1 inside, easing down to 0
-/// at the terrain's edges when Edges is Fall off (over the outer quarter).
-fn edge_fade(ctx: &Ctx, x: f64, z: f64) -> f32 {
-    if ctx.params.choice("edges") != "falloff" {
+/// at the terrain's edges when Edges is Fall off (`falloff`), over the
+/// outer quarter.
+fn edge_fade(ctx: &Ctx, falloff: bool, x: f64, z: f64) -> f32 {
+    if !falloff {
         return 1.0;
     }
     let size = ctx.space.size as f64;
@@ -251,11 +252,35 @@ fn range_style(style: &str) -> RangeStyle {
     }
 }
 
+/// The points [`gullies`] scatters in the 3 × 3 cells around one, kept
+/// from sample to sample: a row stays in a cell for many.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Scatter {
+    /// The cell in the middle and the seed they were drawn for.
+    of: Option<(u32, u32, u32)>,
+    points: [(f32, f32); 9],
+}
+
+impl Scatter {
+    fn around(&mut self, cu: u32, cv: u32, seed: u32) -> &[(f32, f32); 9] {
+        if self.of != Some((cu, cv, seed)) {
+            self.of = Some((cu, cv, seed));
+            for (k, p) in self.points.iter_mut().enumerate() {
+                let (i, j) = (k as i32 % 3 - 1, k as i32 / 3 - 1);
+                let h = crate::noise::hash2(cu.wrapping_add(i as u32), cv.wrapping_add(j as u32), seed);
+                *p = (i as f32 + (h & 0xffff) as f32 / 65536.0, j as f32 + (h >> 16) as f32 / 65536.0);
+            }
+        }
+        &self.points
+    }
+}
+
 /// Gullies running down a slope: stripes across the slope's direction
 /// `(gx, gz)` around points scattered one per cell of `cell` blocks,
 /// blended over the cells about. From about −1 to 1, with its gradient
-/// per block.
-pub(super) fn gullies(x: f64, z: f64, gx: f32, gz: f32, cell: f64, flat: f32, seed: u32) -> (f32, f32, f32) {
+/// per block when `sloped` (else 0).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn gullies(x: f64, z: f64, gx: f32, gz: f32, cell: f64, flat: f32, seed: u32, near: &mut Scatter, sloped: bool) -> (f32, f32, f32) {
     let len = gx.hypot(gz);
     // Where the slope fades (crests, saddles, floors) its direction turns
     // fast: the stripes fade with it, so that they never jump.
@@ -268,30 +293,29 @@ pub(super) fn gullies(x: f64, z: f64, gx: f32, gz: f32, cell: f64, flat: f32, se
     let (u, v) = (x / cell, z / cell);
     let (iu, iv) = (u.floor(), v.floor());
     let (fu, fv) = ((u - iu) as f32, (v - iv) as f32);
-    let (cu, cv) = (iu as i64 as u32, iv as i64 as u32);
     let (mut sum, mut dx, mut dz, mut weights) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     let freq = std::f32::consts::TAU * 1.0;
-    for j in -1i32..=1 {
-        for i in -1i32..=1 {
-            let h = crate::noise::hash2(cu.wrapping_add(i as u32), cv.wrapping_add(j as u32), seed);
-            let jx = (h & 0xffff) as f32 / 65536.0;
-            let jz = (h >> 16) as f32 / 65536.0;
-            let (px, pz) = (fu - (i as f32 + jx), fv - (j as f32 + jz));
-            let d2 = px * px + pz * pz;
-            // Within a cell's width, so that the 3 × 3 cells about hold
-            // every point that counts: no seam at the cells' borders.
-            if d2 >= 1.0 {
-                continue;
-            }
-            let w = (1.0 - d2).powi(3);
-            let phase = freq * (px * ax + pz * az);
-            let (s, c) = phase.sin_cos();
-            sum += w * c;
+    for &(jx, jz) in near.around(iu as i64 as u32, iv as i64 as u32, seed) {
+        let (px, pz) = (fu - jx, fv - jz);
+        let d2 = px * px + pz * pz;
+        // Within a cell's width, so that the 3 × 3 cells about hold
+        // every point that counts: no seam at the cells' borders.
+        if d2 >= 1.0 {
+            continue;
+        }
+        let w = (1.0 - d2).powi(3);
+        let phase = freq * (px * ax + pz * az);
+        // Both, whether the slope is asked or not: macOS works out the two
+        // together, and its cosine alone is not the same to the last bit.
+        let (s, c) = phase.sin_cos();
+        let s = std::hint::black_box(s);
+        sum += w * c;
+        if sloped {
             // The stripe's slope, back in blocks.
             dx -= w * s * freq * ax / cell as f32;
             dz -= w * s * freq * az / cell as f32;
-            weights += w;
         }
+        weights += w;
     }
     // Where no point is near, the stripes fade to nothing, smoothly.
     let weights = (weights + 0.05) / fade;
@@ -319,74 +343,101 @@ fn full_range_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let beds = Fbm::new(scale * 1.5, 2, 0.5, seed ^ 0x85eb_ca6b);
     // The broad shape, from 0 to about 1: smooth summits over the mass,
     // saturating softly (no flat tops, no flat floors).
-    let shape = |wx: f64, wz: f64| -> f32 {
-        let m = smoothstep(0.0, 1.0, (0.5 + 0.5 * mass.at(wx, wz) * spread + lift).clamp(0.0, 1.0));
-        let x = 2.0 * st.contrast * hills.at(wx, wz);
-        let v = (0.5 + 0.5 * x / (1.0 + x * x).sqrt()).powf(st.peaks);
-        m * (0.25 + 0.75 * m) * (0.12 + 1.6 * v)
+    let shape = |wx: &[f64], wz: &[f64], out: &mut [f32]| {
+        let mut mass_at = [0.0f32; ROW];
+        let mass_at = &mut mass_at[..out.len()];
+        mass.at_row(wx, wz, mass_at);
+        hills.at_row(wx, wz, out);
+        for (o, mass) in out.iter_mut().zip(mass_at) {
+            let m = smoothstep(0.0, 1.0, (0.5 + 0.5 * *mass * spread + lift).clamp(0.0, 1.0));
+            let x = 2.0 * st.contrast * *o;
+            let v = (0.5 + 0.5 * x / (1.0 + x * x).sqrt()).powf(st.peaks);
+            *o = m * (0.25 + 0.75 * m) * (0.12 + 1.6 * v);
+        }
     };
     let eps = (scale / 48.0).max(ctx.spacing());
     // A slope too gentle for gullies, per block of the broad shape.
     let flat = (4.0 / scale) as f32;
     // The gullies' cells, from a third of Scale down.
     let cells = [scale / 3.0, scale / 6.5, scale / 13.0, scale / 27.0, scale / 55.0];
-    for (k, x, z) in samples(ctx) {
-        let fade = edge_fade(ctx, x, z);
-        let (wx, wz) = warp.at(x, z);
-        let s = shape(wx, wz);
-        // The broad shape's slope, for gullies running down it.
-        let (mut gx, mut gz) = (((shape(wx + eps, wz) - s) / eps as f32), ((shape(wx, wz + eps) - s) / eps as f32));
-        let base = gx.hypot(gz);
-        let steep = smoothstep(0.0, 0.9, base * scale as f32 * 0.25);
-        let (mut g, mut amp) = (0.0f32, st.gullies);
-        for (o, &cell) in cells.iter().enumerate() {
-            if cell < finest * 1.5 {
-                break;
-            }
-            let (v, dx, dz) = gullies(wx, wz, gx, gz, cell, flat, seed ^ 0x3c6e_f372u32.wrapping_mul(o as u32 + 1));
-            // Gullies cut down; the finer ones branch off the coarser's sides.
-            g += amp * (v - 1.0) * 0.5;
-            // Only the coarser gullies bend the finer ones' way, and only
-            // so far, bounded by the broad slope: a stripe's phase turns
-            // fast with its direction, and must never jump.
-            if o >= 2 {
-                amp *= 0.5;
-                continue;
-            }
-            let (ax, az) = (st.branching * amp * dx * 0.5, st.branching * amp * dz * 0.5);
-            let bound = (0.4 * base / ax.hypot(az).max(1e-9)).min(1.0);
-            gx += ax * bound;
-            gz += az * bound;
-            amp *= 0.5;
-        }
-        let land = smoothstep(-0.05, 0.2, s);
-        let mut h = s + g * steep * land;
+    let falloff = p.choice("edges") == "falloff";
+    let (driven, height) = (ctx.driven("height"), p.f("height"));
+    let mut near = [Scatter::default(); 5];
+    let row = || [0.0f32; ROW];
+    let (mut broad, mut east, mut south, mut rugged, mut crest) = (row(), row(), row(), row(), row());
+    rows(ctx, |from, xs, zs| {
+        let n = xs.len();
+        let (mut wx, mut wz, mut off) = ([0.0f64; ROW], [0.0f64; ROW], [0.0f64; ROW]);
+        let (wx, wz, off) = (&mut wx[..n], &mut wz[..n], &mut off[..n]);
+        wx.copy_from_slice(xs);
+        wz.copy_from_slice(zs);
+        warp.row(wx, wz);
+        shape(wx, wz, &mut broad[..n]);
+        // The broad shape a step east and a step south, for its slope.
+        off.iter_mut().zip(&*wx).for_each(|(o, x)| *o = x + eps);
+        shape(off, wz, &mut east[..n]);
+        off.iter_mut().zip(&*wz).for_each(|(o, z)| *o = z + eps);
+        shape(wx, off, &mut south[..n]);
+        rough.eroded_row(wx, wz, 2.0, &mut rugged[..n]);
         if st.crests > 0.0 {
-            // Knife-edge crests along the heights.
-            h += st.crests * crests.ridged(wx, wz, 0.9) * s * s;
+            crests.ridged_row(wx, wz, 0.9, &mut crest[..n]);
         }
-        // Rugged relief at every scale, on the heights and the foothills.
-        h += 0.09 * (rough.eroded(wx, wz, 2.0) - 0.5) * (0.4 + 0.6 * land);
-        h = h.max(0.0) * fade;
-        if st.beds > 0.0 {
-            // Ledges: each bed's top flat, its front steep, the beds
-            // tilting a little.
-            let tilt = 1.5 * beds.at(wx, wz);
-            let b = h / st.beds + tilt;
-            let f = b - b.floor();
-            let stepped = (b.floor() + smoothstep(0.55, 1.0, f) - tilt) * st.beds;
-            // Cliffs where the flanks are steep, gentler benches elsewhere.
-            let cliff = 0.1 + 0.7 * steep * steep;
-            h = stepped * cliff + h * (1.0 - cliff);
+        for i in 0..n {
+            let (k, s, wx, wz) = (from + i, broad[i], wx[i], wz[i]);
+            let fade = edge_fade(ctx, falloff, xs[i], zs[i]);
+            // The broad shape's slope, for gullies running down it.
+            let (mut gx, mut gz) = ((east[i] - s) / eps as f32, (south[i] - s) / eps as f32);
+            let base = gx.hypot(gz);
+            let steep = smoothstep(0.0, 0.9, base * scale as f32 * 0.25);
+            let land = smoothstep(-0.05, 0.2, s);
+            let (mut g, mut amp) = (0.0f32, st.gullies);
+            for (o, &cell) in cells.iter().enumerate() {
+                if cell < finest * 1.5 {
+                    break;
+                }
+                // Only the coarser gullies bend the finer ones' way, and only
+                // so far, bounded by the broad slope: a stripe's phase turns
+                // fast with its direction, and must never jump.
+                let bends = o < 2;
+                let (v, dx, dz) = gullies(wx, wz, gx, gz, cell, flat, seed ^ 0x3c6e_f372u32.wrapping_mul(o as u32 + 1), &mut near[o], bends);
+                // Gullies cut down; the finer ones branch off the coarser's sides.
+                g += amp * (v - 1.0) * 0.5;
+                if bends {
+                    let (ax, az) = (st.branching * amp * dx * 0.5, st.branching * amp * dz * 0.5);
+                    let bound = (0.4 * base / ax.hypot(az).max(1e-9)).min(1.0);
+                    gx += ax * bound;
+                    gz += az * bound;
+                }
+                amp *= 0.5;
+            }
+            let mut h = s + g * steep * land;
+            if st.crests > 0.0 {
+                // Knife-edge crests along the heights.
+                h += st.crests * crest[i] * s * s;
+            }
+            // Rugged relief at every scale, on the heights and the foothills.
+            h += 0.09 * (rugged[i] - 0.5) * (0.4 + 0.6 * land);
+            h = h.max(0.0) * fade;
+            if st.beds > 0.0 {
+                // Ledges: each bed's top flat, its front steep, the beds
+                // tilting a little.
+                let tilt = 1.5 * beds.at(wx, wz);
+                let b = h / st.beds + tilt;
+                let f = b - b.floor();
+                let stepped = (b.floor() + smoothstep(0.55, 1.0, f) - tilt) * st.beds;
+                // Cliffs where the flanks are steep, gentler benches elsewhere.
+                let cliff = 0.1 + 0.7 * steep * steep;
+                h = stepped * cliff + h * (1.0 - cliff);
+            }
+            // The highest summits eased in, so that none rises far past Height.
+            let mut t = (h * gain).max(0.0);
+            if t > 0.9 {
+                t = 0.9 + 0.2 * (1.0 - (-(t - 0.9) / 0.2).exp());
+            }
+            out[0][k] = driven.map_or(height, |f| f[k]) * t;
+            out[1][k] = smoothstep(0.08, 0.6, s) * fade;
         }
-        // The highest summits eased in, so that none rises far past Height.
-        let mut t = (h * gain).max(0.0);
-        if t > 0.9 {
-            t = 0.9 + 0.2 * (1.0 - (-(t - 0.9) / 0.2).exp());
-        }
-        out[0][k] = ctx.num_at("height", k) * t;
-        out[1][k] = smoothstep(0.08, 0.6, s) * fade;
-    }
+    });
 }
 
 // --------------------------------------------------------------- massifs --
@@ -457,33 +508,38 @@ fn massif_cpu(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let relief = Relief::new(p.num("detail"), p.num("roughness"), p.num("sharpness"), finest(ctx), seed);
     let roughness = p.f("roughness");
     let threshold = 0.75 - 0.5 * p.f("coverage");
-    let base = p.f("base");
-    for (k, x, z) in samples(ctx) {
-        let (wx, wz) = warp.at(x, z);
-        let m = match inputs[0] {
-            Some(area) => area[k].clamp(0.0, 1.0),
-            None => smoothstep(threshold - 0.12, threshold + 0.12, 0.5 + 0.5 * spread.at(wx, wz)),
-        };
-        out[1][k] = m;
-        if m <= 0.0 {
-            out[0][k] = base;
-            continue;
+    let (base, height) = (p.f("base"), ctx.num("height"));
+    let [mut spread_at, mut ridged, mut eroded, mut summit, mut detail] = [const { Ahead::new() }; 5];
+    warped(ctx, &warp, |from, _, _, wx, wz| {
+        let len = wx.len();
+        [&mut spread_at, &mut ridged, &mut eroded, &mut summit, &mut detail].into_iter().for_each(Ahead::next);
+        for i in 0..len {
+            let k = from + i;
+            let m = match inputs[0] {
+                Some(area) => area[k].clamp(0.0, 1.0),
+                None => smoothstep(threshold - 0.12, threshold + 0.12, 0.5 + 0.5 * spread_at.at(i, len, |o| spread.at_row(wx, wz, o))),
+            };
+            out[1][k] = m;
+            if m <= 0.0 {
+                out[0][k] = base;
+                continue;
+            }
+            let mass = p.profile("profile", m as f64) as f32;
+            let (main, floor) = if rounded {
+                (eroded.at(i, len, |o| ridges.eroded_row(wx, wz, 0.8, o)).powf(0.8), 0.3)
+            } else {
+                // Broad mountains with straight flanks, their crests sharper the
+                // finer they are, and summits standing out along them.
+                let r = ridged.at(i, len, |o| ridges.mountains_row(wx, wz, sharp, o));
+                let e = eroded.at(i, len, |o| ridges.eroded_row(wx, wz, 1.5, o));
+                let peaks = 0.75 + 0.25 * summit.at(i, len, |o| summits.at_row(wx, wz, o));
+                ((e + (r - e) * (0.4 + 0.6 * sharp)) * peaks, 0.12)
+            };
+            let shape = mass * (floor + (1.0 - floor) * main);
+            let d = detail.at(i, len, |o| relief.row(wx, wz, o));
+            out[0][k] = base + height.at(k) * (shape * (1.0 + roughness * 0.35 * (d - 0.5) * main)).max(0.0);
         }
-        let mass = p.profile("profile", m as f64) as f32;
-        let (main, floor) = if rounded {
-            (ridges.eroded(wx, wz, 0.8).powf(0.8), 0.3)
-        } else {
-            // Broad mountains with straight flanks, their crests sharper the
-            // finer they are, and summits standing out along them.
-            let r = ridges.mountains(wx, wz, sharp);
-            let e = ridges.eroded(wx, wz, 1.5);
-            let peaks = 0.75 + 0.25 * summits.at(wx, wz);
-            ((e + (r - e) * (0.4 + 0.6 * sharp)) * peaks, 0.12)
-        };
-        let shape = mass * (floor + (1.0 - floor) * main);
-        let d = relief.at(wx, wz);
-        out[0][k] = base + ctx.num_at("height", k) * (shape * (1.0 + roughness * 0.35 * (d - 0.5) * main)).max(0.0);
-    }
+    });
 }
 
 // ---------------------------------------------------------------- ranges --
@@ -582,43 +638,50 @@ fn range_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let (spur_spacing, spurs) = (p.num("spur_spacing"), p.f("spurs"));
     let spur_bend = Fbm::new(spur_spacing * 2.0, 3, 0.5, seed ^ 0x7f4a_7c15);
     let roughness = p.f("roughness");
-    for (k, x, z) in samples(ctx) {
-        let (wx, wz) = warp.at(x, z);
-        let (i, j) = (k % ctx.rect.w as usize / CELL, k / ctx.rect.w as usize / CELL);
-        let cell = &cells[j * nx + i];
-        let near = if eased { curve.nearest_smooth(cell, wx, wz, reach, sigma, width * 0.015) } else { curve.nearest_soft(cell, wx, wz, reach, soft) };
-        let Some(near) = near else {
-            out[0][k] = base;
-            out[1][k] = 0.0;
-            continue;
-        };
-        let half = width * near.values[1] * 0.5 * (1.0 + asym * near.side * 0.6);
-        let u = (1.0 - near.dist / half.max(1.0)) as f32;
-        if u <= 0.0 {
-            out[0][k] = base;
-            out[1][k] = 0.0;
-            continue;
+    let falloff = p.choice("edges") == "falloff";
+    let height = ctx.num("height");
+    let [mut bend, mut ridged, mut summit, mut detail] = [const { Ahead::new() }; 4];
+    warped(ctx, &warp, |from, at_x, at_z, xs, zs| {
+        let len = xs.len();
+        [&mut bend, &mut ridged, &mut summit, &mut detail].into_iter().for_each(Ahead::next);
+        for i in 0..len {
+            let (k, x, z, wx, wz) = (from + i, at_x[i], at_z[i], xs[i], zs[i]);
+            let (ci, cj) = (k % ctx.rect.w as usize / CELL, k / ctx.rect.w as usize / CELL);
+            let cell = &cells[cj * nx + ci];
+            let near = if eased { curve.nearest_smooth(cell, wx, wz, reach, sigma, width * 0.015) } else { curve.nearest_soft(cell, wx, wz, reach, soft) };
+            let Some(near) = near else {
+                out[0][k] = base;
+                out[1][k] = 0.0;
+                continue;
+            };
+            let half = width * near.values[1] * 0.5 * (1.0 + asym * near.side * 0.6);
+            let u = (1.0 - near.dist / half.max(1.0)) as f32;
+            if u <= 0.0 {
+                out[0][k] = base;
+                out[1][k] = 0.0;
+                continue;
+            }
+            // Version 2 eases the foot into the ground around (its slope from
+            // nothing over the outer twentieth), and rounds the spurs' crests.
+            let u = if eased { ease_foot(u) } else { u };
+            let cross = p.profile("profile", u as f64) as f32;
+            // Side ridges down the flanks, bending as they go, valleys between.
+            let q = near.along / spur_spacing + 0.45 * bend.at(i, len, |o| spur_bend.at_row(xs, zs, o)) as f64;
+            let n = noise1(q, seed ^ 0x3c6e);
+            let ridge = (1.0 - if eased { (n * n + 0.0036).sqrt() - 0.06 } else { n.abs() }).powf(2.0);
+            let flank = 4.0 * u * (1.0 - u);
+            let carved = cross * (1.0 - spurs * flank.powf(0.7) * (1.0 - ridge));
+            // The crest: the network pulled up along the spine, summits and saddles.
+            let r = ridged.at(i, len, |o| if eased { net.mountains_smooth_row(xs, zs, sharp, o) } else { net.mountains_row(xs, zs, sharp, o) });
+            let main = r + (1.0 - r) * u.powi(3) * 0.3;
+            let crest = 1.0 - saddles * (1.0 - (0.5 + 0.5 * summit.at(i, len, |o| summits.at_row(xs, zs, o))).powf(1.5));
+            let d = detail.at(i, len, |o| relief.row(xs, zs, o));
+            let shape = carved * (0.3 + 0.7 * main) * crest * (1.0 + roughness * 0.35 * (d - 0.5) * u);
+            let fade = edge_fade(ctx, falloff, x, z);
+            out[0][k] = base + height.at(k) * near.values[0] as f32 * shape.max(0.0) * fade;
+            out[1][k] = cross * fade;
         }
-        // Version 2 eases the foot into the ground around (its slope from
-        // nothing over the outer twentieth), and rounds the spurs' crests.
-        let u = if eased { ease_foot(u) } else { u };
-        let cross = p.profile("profile", u as f64) as f32;
-        // Side ridges down the flanks, bending as they go, valleys between.
-        let q = near.along / spur_spacing + 0.45 * spur_bend.at(wx, wz) as f64;
-        let n = noise1(q, seed ^ 0x3c6e);
-        let ridge = (1.0 - if eased { (n * n + 0.0036).sqrt() - 0.06 } else { n.abs() }).powf(2.0);
-        let flank = 4.0 * u * (1.0 - u);
-        let carved = cross * (1.0 - spurs * flank.powf(0.7) * (1.0 - ridge));
-        // The crest: the network pulled up along the spine, summits and saddles.
-        let r = if eased { net.mountains_smooth(wx, wz, sharp) } else { net.mountains(wx, wz, sharp) };
-        let main = r + (1.0 - r) * u.powi(3) * 0.3;
-        let crest = 1.0 - saddles * (1.0 - (0.5 + 0.5 * summits.at(wx, wz)).powf(1.5));
-        let d = relief.at(wx, wz);
-        let shape = carved * (0.3 + 0.7 * main) * crest * (1.0 + roughness * 0.35 * (d - 0.5) * u);
-        let fade = edge_fade(ctx, x, z);
-        out[0][k] = base + ctx.num_at("height", k) * near.values[0] as f32 * shape.max(0.0) * fade;
-        out[1][k] = cross * fade;
-    }
+    });
 }
 
 /// `u` (0 at the foot, 1 at the crest) with its slope eased from nothing

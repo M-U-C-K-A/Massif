@@ -15,7 +15,7 @@ mod valleys;
 mod volcano;
 
 use crate::kernel::Ctx;
-use crate::noise::Fbm;
+use crate::noise::{Fbm, ROW};
 use crate::registry::NodeSpec;
 
 /// The node types of this family, in the library's order.
@@ -84,6 +84,22 @@ impl Relief {
         let e = if self.sharpness < 1.0 { self.eroded.eroded(x, z, 1.5) } else { 0.0 };
         e + (r - e) * self.sharpness
     }
+
+    /// [`Self::at`] at each sample of a row.
+    pub fn row(&self, xs: &[f64], zs: &[f64], out: &mut [f32]) {
+        let mut ridged = [0.0f32; ROW];
+        let ridged = &mut ridged[..out.len()];
+        if self.sharpness > 0.0 {
+            self.ridged.ridged_row(xs, zs, self.sharpness, ridged);
+        }
+        match self.sharpness < 1.0 {
+            true => self.eroded.eroded_row(xs, zs, 1.5, out),
+            false => out.fill(0.0),
+        }
+        for (e, r) in out.iter_mut().zip(ridged) {
+            *e += (*r - *e) * self.sharpness;
+        }
+    }
 }
 
 /// Moves positions by a smooth noise: lines wander, nothing is straight.
@@ -104,6 +120,83 @@ impl Warp {
         }
         (x + self.amount * self.x.at(x, z) as f64, z + self.amount * self.z.at(x, z) as f64)
     }
+
+    /// Moves each position of a row, as [`Self::at`] does.
+    pub fn row(&self, xs: &mut [f64], zs: &mut [f64]) {
+        if self.amount <= 0.0 {
+            return;
+        }
+        let (mut dx, mut dz) = ([0.0f32; ROW], [0.0f32; ROW]);
+        let (dx, dz) = (&mut dx[..xs.len()], &mut dz[..xs.len()]);
+        self.x.at_row(xs, zs, dx);
+        self.z.at_row(xs, zs, dz);
+        for (x, d) in xs.iter_mut().zip(dx) {
+            *x += self.amount * *d as f64;
+        }
+        for (z, d) in zs.iter_mut().zip(dz) {
+            *z += self.amount * *d as f64;
+        }
+    }
+}
+
+/// A noise over a run of samples, made whole ([`Fbm::at_row`] and its
+/// likes) once a sample of it is asked for: much faster than sample by
+/// sample, and not made where no sample needs it.
+#[derive(Clone)]
+pub(crate) struct Ahead {
+    made: bool,
+    values: [f32; ROW],
+}
+
+impl Ahead {
+    pub const fn new() -> Self {
+        Self { made: false, values: [0.0; ROW] }
+    }
+
+    /// The noise at sample `i` of a run `len` long; `make` makes them all.
+    #[inline(always)]
+    pub fn at(&mut self, i: usize, len: usize, make: impl FnOnce(&mut [f32])) -> f32 {
+        if !self.made {
+            make(&mut self.values[..len]);
+            self.made = true;
+        }
+        self.values[i]
+    }
+
+    /// Another run begins.
+    pub fn next(&mut self) {
+        self.made = false;
+    }
+}
+
+/// The kernel's tile row by row, in runs of [`ROW`] samples at most: the
+/// index of a run's first sample, and its samples' positions in blocks from
+/// the terrain's corner.
+pub(crate) fn rows(ctx: &Ctx, mut each: impl FnMut(usize, &[f64], &[f64])) {
+    let w = ctx.rect.w as usize;
+    let (mut xs, mut zs) = ([0.0f64; ROW], [0.0f64; ROW]);
+    for j in 0..ctx.rect.h as usize {
+        for from in (0..w).step_by(ROW) {
+            let n = (w - from).min(ROW);
+            for i in 0..n {
+                (xs[i], zs[i]) = ctx.world(ctx.rect.x + (from + i) as i32, ctx.rect.z + j as i32);
+            }
+            each(j * w + from, &xs[..n], &zs[..n]);
+        }
+    }
+}
+
+/// [`rows`], with each sample's position moved by `warp` too: the index of
+/// a run's first sample, the samples' positions, then those moved.
+pub(crate) fn warped(ctx: &Ctx, warp: &Warp, mut each: impl FnMut(usize, &[f64], &[f64], &[f64], &[f64])) {
+    let (mut wx, mut wz) = ([0.0f64; ROW], [0.0f64; ROW]);
+    rows(ctx, |from, xs, zs| {
+        let (wx, wz) = (&mut wx[..xs.len()], &mut wz[..xs.len()]);
+        wx.copy_from_slice(xs);
+        wz.copy_from_slice(zs);
+        warp.row(wx, wz);
+        each(from, xs, zs, wx, wz);
+    });
 }
 
 /// Each sample of the kernel's tile, with its index and its position in

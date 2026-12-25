@@ -1,10 +1,10 @@
 //! Landforms of their own: volcanoes, mesas and buttes, dunes, karst,
 //! craters.
 
-use super::{Relief, Warp, bounds, finest, samples, smoothstep};
+use super::{Relief, Warp, bounds, finest, samples, smoothstep, warped};
 use crate::kernel::Ctx;
 use crate::nodes::height_out;
-use crate::noise::{Fbm, noise1, noise2, voronoi};
+use crate::noise::{Fbm, ROW, noise1, noise2, voronoi};
 use crate::params::Point;
 use crate::registry::{Choice, Family, Field, Kernel, NodeSpec, ParamSpec, PortKind, PortSpec, Section, Unit};
 use crate::util::mix32;
@@ -330,33 +330,41 @@ fn mesa_of(ctx: &Ctx, inputs: &[Option<&[f32]>], out: &mut [Vec<f32>], held: boo
     let dissection = p.f("dissection");
     let roughness = p.f("roughness");
     let relief = Relief::new(scale * 0.3, 0.5, 0.2, finest(ctx), seed ^ 0x77);
-    for (k, x, z) in samples(ctx) {
-        let (wx, wz) = warp.at(x, z);
-        let mut n = land.at(wx, wz);
-        if let Some(area) = inputs[0] {
-            n = n * 0.35 + (area[k] - 0.5) * 1.3;
+    let height = ctx.num("height");
+    let (mut lands, mut cut, mut detail) = ([0.0f32; ROW], [0.0f32; ROW], [0.0f32; ROW]);
+    warped(ctx, &warp, |from, xs, zs, wx, wz| {
+        let len = xs.len();
+        land.at_row(wx, wz, &mut lands[..len]);
+        cuts.at_row(wx, wz, &mut cut[..len]);
+        relief.row(xs, zs, &mut detail[..len]);
+        for i in 0..len {
+            let k = from + i;
+            let mut n = lands[i];
+            if let Some(area) = inputs[0] {
+                n = n * 0.35 + (area[k] - 0.5) * 1.3;
+            }
+            // Canyons cutting into the tablelands.
+            n -= dissection * 0.5 * (1.0 - cut[i].abs()).powf(18.0);
+            let e = ((n - threshold) / edge).clamp(-6.0, 1.0);
+            // The walls: steps of rock beds, each a ledge then a riser.
+            let wall = if e <= 0.0 {
+                0.0
+            } else if layers > 0.0 {
+                let s = e * (layers + 1.0);
+                let step = s.floor();
+                (step + smoothstep(0.55, 1.0, s - step)) / (layers + 1.0)
+            } else {
+                e
+            };
+            // Scree at the feet: a concave apron below the walls.
+            // Version 2 holds it at the wall's foot, under the first riser.
+            let apron = talus * 0.3 * (1.0 + e / 6.0).clamp(0.0, 1.0).powf(3.0) * if e < 0.0 || held { 1.0 } else { 0.0 };
+            let shape = wall.max(apron);
+            let rough = 1.0 + roughness * 0.15 * (detail[i] - 0.5);
+            out[0][k] = base + height.at(k) * shape * rough;
+            out[1][k] = e.clamp(0.0, 1.0);
         }
-        // Canyons cutting into the tablelands.
-        n -= dissection * 0.5 * (1.0 - cuts.at(wx, wz).abs()).powf(18.0);
-        let e = ((n - threshold) / edge).clamp(-6.0, 1.0);
-        // The walls: steps of rock beds, each a ledge then a riser.
-        let wall = if e <= 0.0 {
-            0.0
-        } else if layers > 0.0 {
-            let s = e * (layers + 1.0);
-            let step = s.floor();
-            (step + smoothstep(0.55, 1.0, s - step)) / (layers + 1.0)
-        } else {
-            e
-        };
-        // Scree at the feet: a concave apron below the walls.
-        // Version 2 holds it at the wall's foot, under the first riser.
-        let apron = talus * 0.3 * (1.0 + e / 6.0).clamp(0.0, 1.0).powf(3.0) * if e < 0.0 || held { 1.0 } else { 0.0 };
-        let shape = wall.max(apron);
-        let detail = 1.0 + roughness * 0.15 * (relief.at(x, z) - 0.5);
-        out[0][k] = base + ctx.num_at("height", k) * shape * detail;
-        out[1][k] = e.clamp(0.0, 1.0);
-    }
+    });
 }
 
 // ---------------------------------------------------------------- dunes --
