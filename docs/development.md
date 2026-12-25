@@ -175,8 +175,25 @@ target/release/examples/speed apply graph:alpine-massif 9088
 The second line runs the whole list at 1,024 samples a side (two numbers
 after it, as in `4096 0 3`, take the first of three shares); the last one
 writes a graph over a map 9,088 blocks wide, as Apply does.
+On a Mac each line also gives the billions of instructions run, the one figure
+other programs do not move; `MASSIF_TILES_MB=2048` before the last line keeps
+that much of tiles in memory at most, as Apply does on a computer of 16 GB or
+less.
 `MASSIF_PERF=1 cargo test --release -p massif-app the_interface_waits` tells
 how long a frame's work waits while the viewer's terrain is made.
+
+### A map from end to end
+
+`crates/massif-anvil/tests/generation.rs` makes a map as somebody would: the
+land, its ground, Populate, the export, with caves and without. Each step
+gives its time, instructions and memory, and a digest of what it made: two
+builds with the same digests make the same map and the same region files.
+
+```bash
+cargo test --release -p massif-anvil --test generation -- --ignored --nocapture
+```
+
+`MASSIF_WP_WORLD=<a .world>` imports and exports a WorldPainter map as well.
 
 ## In the game itself
 
