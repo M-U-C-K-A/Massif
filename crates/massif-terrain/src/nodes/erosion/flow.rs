@@ -4,18 +4,20 @@
 //!   least `eps` above the one it drains to, so that water crosses flats
 //!   and lakes. Found by lowering an upper bound until nothing moves
 //!   (Planchon and Darboux), the bound coming from the same fill one
-//!   level coarser, so that a few dozen steps do;
+//!   level coarser, so that a few dozen steps do (on the CPU the same
+//!   surface is found from the lowest up, [`super::drain::rest`]);
 //! - [`receivers`]: where each sample's water goes, its steepest way down
 //!   the filled surface (none at the terrain's edge and under the sea);
 //! - [`accumulate`]: how much rain drains through each sample, added up
-//!   along the receivers by jumps that double each step, in whole
-//!   numbers: the sums do not depend on the order of the additions, and
-//!   the card and the CPU give the same.
+//!   along the receivers in whole numbers: the sums do not depend on the
+//!   order of the additions, so that the card, which jumps twice as far
+//!   each step, and the CPU, which follows the water, give the same.
 
-use super::common::{DIST, Kit, NONE, Resample, coarser, down_max, neighbour, rand01};
+use super::common::{DIST, Kit, NB, NONE, Resample, coarser, down_max, neighbour, rand01};
+use super::drain::{gathered, rest};
 use crate::kernel::Uniforms;
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 
 pub(super) const FLOW_WGSL: &str = concat!(include_str!("prelude.wgsl"), include_str!("flow.wgsl"));
 
@@ -35,34 +37,46 @@ pub(super) fn rain_scale(n: usize) -> f32 {
     ((1u64 << 30) / (n * n) as u64).clamp(1, 4096) as f32
 }
 
-/// One step of the fill: `w` lowered into `out`; whether anything moved.
-fn fill_step(h: &[f32], w: &[f32], out: &mut [f32], n: usize, sea: f32, eps: f32, seed: u32) -> bool {
-    let moved = AtomicBool::new(false);
-    out.par_chunks_mut(n).enumerate().for_each(|(z, row)| {
-        let mut any = false;
-        for (x, o) in row.iter_mut().enumerate() {
-            let k = z * n + x;
-            if outlet(h, x, z, n, sea) {
-                *o = h[k];
+/// Samples a side of the squares a step of the fill goes by.
+const SQUARE: usize = 32;
+
+/// One step of the fill: `w` lowered into `out`; for each square, whether
+/// anything moved. A square where nothing moved at the step before
+/// (`moved`), nor around it, is left as it is: `out` holds it already.
+#[allow(clippy::too_many_arguments)]
+fn fill_step(h: &[f32], w: &[f32], out: &mut [f32], n: usize, sea: f32, eps: f32, seed: u32, moved: Option<&[bool]>) -> Vec<bool> {
+    let across = n.div_ceil(SQUARE);
+    let mut now = vec![false; across * across];
+    out.par_chunks_mut(n * SQUARE).zip(now.par_chunks_mut(across)).enumerate().for_each(|(tz, (rows, now))| {
+        for (tx, now) in now.iter_mut().enumerate() {
+            let around = |m: &[bool]| (tz.saturating_sub(1)..(tz + 2).min(across)).any(|z| m[z * across..][tx.saturating_sub(1)..(tx + 2).min(across)].contains(&true));
+            if moved.is_some_and(|m| !around(m)) {
                 continue;
             }
-            let mut lo = 3.0e38f32;
-            for d in 0..8 {
-                if let Some(j) = neighbour(x, z, n, d) {
-                    lo = lo.min(w[j]);
+            for (j, row) in rows.chunks_mut(n).enumerate() {
+                let z = tz * SQUARE + j;
+                for (x, o) in row.iter_mut().enumerate().take((tx + 1) * SQUARE).skip(tx * SQUARE) {
+                    let k = z * n + x;
+                    if outlet(h, x, z, n, sea) {
+                        *o = h[k];
+                        continue;
+                    }
+                    let mut lo = 3.0e38f32;
+                    for d in 0..8 {
+                        if let Some(j) = neighbour(x, z, n, d) {
+                            lo = lo.min(w[j]);
+                        }
+                    }
+                    // Each sample its own rise, so that water wanders over flats
+                    // instead of running in straight lines.
+                    let v = w[k].min(h[k].max(lo + eps * (0.25 + 1.5 * rand01(x as u32, z as u32, seed))));
+                    *now |= v < w[k];
+                    *o = v;
                 }
             }
-            // Each sample its own rise, so that water wanders over flats
-            // instead of running in straight lines.
-            let v = w[k].min(h[k].max(lo + eps * (0.25 + 1.5 * rand01(x as u32, z as u32, seed))));
-            any |= v < w[k];
-            *o = v;
-        }
-        if any {
-            moved.store(true, Ordering::Relaxed);
         }
     });
-    moved.into_inner()
+    now
 }
 
 /// Lowers `w` (above the fill everywhere) until nothing moves, at most
@@ -71,16 +85,18 @@ fn fill_step(h: &[f32], w: &[f32], out: &mut [f32], n: usize, sea: f32, eps: f32
 pub(super) fn fill_from(h: &[f32], mut w: Vec<f32>, n: usize, sea: f32, eps: f32, seed: u32, steps: usize, cancel: &(dyn Fn() -> bool + Sync)) -> Option<Vec<f32>> {
     let mut b = vec![0.0; n * n];
     let mut done = 0;
+    let mut moved: Option<Vec<bool>> = None;
     while done < steps {
         if done % 64 == 0 && cancel() {
             return None;
         }
-        let m1 = fill_step(h, &w, &mut b, n, sea, eps, seed);
-        let m2 = fill_step(h, &b, &mut w, n, sea, eps, seed);
+        let first = fill_step(h, &w, &mut b, n, sea, eps, seed, moved.as_deref());
+        let then = fill_step(h, &b, &mut w, n, sea, eps, seed, Some(&first));
         done += 2;
-        if !m1 && !m2 {
+        if !first.contains(&true) && !then.contains(&true) {
             break;
         }
+        moved = Some(then);
     }
     Some(w)
 }
@@ -88,7 +104,7 @@ pub(super) fn fill_from(h: &[f32], mut w: Vec<f32>, n: usize, sea: f32, eps: f32
 /// The filled surface of `h` (`n` a side), each sample `eps` blocks or so
 /// (a quarter to 1.75 times, by `seed`) above the one it drains to.
 pub(super) fn fill(h: &[f32], n: usize, sea: f32, eps: f32, seed: u32, cancel: &(dyn Fn() -> bool + Sync)) -> Option<Vec<f32>> {
-    let init = if n > TOP {
+    let init: Vec<f32> = if n > TOP {
         let m = coarser(n);
         let c = fill(&down_max(h, n), m, sea, eps * 4.0, seed, cancel)?;
         (0..n * n)
@@ -105,7 +121,13 @@ pub(super) fn fill(h: &[f32], n: usize, sea: f32, eps: f32, seed: u32, cancel: &
     } else {
         (0..n * n).map(|k| if outlet(h, k % n, k / n, n, sea) { h[k] } else { 1.0e30 }).collect()
     };
-    fill_from(h, init, n, sea, eps, seed, 8 * n, cancel)
+    // Found at once where the steps would have come to rest in time, as
+    // they nearly always do; step by step else, to stop where they do.
+    match rest(h, &init, n, sea, eps, seed, 8 * n as u32, cancel) {
+        Some(w) => Some(w),
+        None if cancel() => None,
+        None => fill_from(h, init, n, sea, eps, seed, 8 * n, cancel),
+    }
 }
 
 /// How much more a way down counts, by `seed` (0.7 to 1.3 times its
@@ -114,6 +136,14 @@ pub(super) fn fill(h: &[f32], n: usize, sea: f32, eps: f32, seed: u32, cancel: &
 #[inline]
 pub(super) fn jitter(k: usize, d: usize, seed: u32) -> f32 {
     0.7 + 0.6 * rand01(k as u32, d as u32, seed)
+}
+
+/// Whether a way as steep as `t` is no steeper than `s` however [`jitter`]
+/// varies it: the hash it would take is spared.
+#[inline(always)]
+pub(super) fn beaten(t: f32, s: f32) -> bool {
+    const MOST: f32 = 0.7 + 0.6;
+    t * MOST <= s
 }
 
 /// Where each sample's water goes: its steepest way down `w` (varied by
@@ -127,12 +157,16 @@ pub(super) fn receivers(h: &[f32], w: &[f32], n: usize, sea: f32, seed: u32) -> 
             if !outlet(h, x, z, n, sea) {
                 let mut s = 0.0f32;
                 for (d, dist) in DIST.iter().enumerate() {
-                    if let Some(j) = neighbour(x, z, n, d) {
-                        let t = (w[k] - w[j]) / dist * jitter(k, d, seed);
-                        if t > s {
-                            s = t;
-                            best = j as u32;
-                        }
+                    // No outlet, so not on the edge: it has them all.
+                    let j = (z as i32 + NB[d].1) as usize * n + (x as i32 + NB[d].0) as usize;
+                    let t = (w[k] - w[j]) / dist;
+                    if beaten(t, s) {
+                        continue;
+                    }
+                    let t = t * jitter(k, d, seed);
+                    if t > s {
+                        s = t;
+                        best = j as u32;
                     }
                 }
             }
@@ -146,24 +180,10 @@ pub(super) fn receivers(h: &[f32], w: &[f32], n: usize, sea: f32, seed: u32) -> 
 /// down its way.
 pub(super) fn accumulate(rcv: &[u32], rain: Option<&[f32]>, n: usize) -> Vec<u32> {
     let scale = rain_scale(n);
-    let mut d: Vec<u32> = (0..n * n).into_par_iter().map(|k| (rain.map_or(1.0, |r| r[k].clamp(0.0, 1.0)) * scale).round() as u32).collect();
-    let mut j = rcv.to_vec();
-    loop {
-        let next: Vec<AtomicU32> = d.par_iter().map(|&v| AtomicU32::new(v)).collect();
-        (0..n * n).into_par_iter().for_each(|k| {
-            if j[k] != NONE {
-                next[j[k] as usize].fetch_add(d[k], Ordering::Relaxed);
-            }
-        });
-        let jumped: Vec<u32> = j.par_iter().map(|&t| if t == NONE { NONE } else { j[t as usize] }).collect();
-        let active = j.par_iter().any(|&t| t != NONE);
-        d = next.into_iter().map(AtomicU32::into_inner).collect();
-        j = jumped;
-        if !active {
-            break;
-        }
-    }
-    d
+    let d: Vec<u32> = (0..n * n).into_par_iter().map(|k| (rain.map_or(1.0, |r| r[k].clamp(0.0, 1.0)) * scale).round() as u32).collect();
+    gathered(rcv, n, d, |sum, v| {
+        sum.fetch_add(v, Ordering::Relaxed);
+    })
 }
 
 /// A float as a whole number in the same order (to keep the least by
@@ -180,27 +200,11 @@ pub(super) fn unord(b: u32) -> f32 {
 }
 
 /// The least of `values` (whole numbers, as [`ord`] makes them) over each
-/// sample and all those whose water passes through it, by the jumps of
-/// [`accumulate`].
-pub(super) fn lowest_upstream(rcv: &[u32], values: Vec<u32>) -> Vec<u32> {
-    let mut d = values;
-    let mut j = rcv.to_vec();
-    loop {
-        let next: Vec<AtomicU32> = d.par_iter().map(|&v| AtomicU32::new(v)).collect();
-        (0..d.len()).into_par_iter().for_each(|k| {
-            if j[k] != NONE {
-                next[j[k] as usize].fetch_min(d[k], Ordering::Relaxed);
-            }
-        });
-        let jumped: Vec<u32> = j.par_iter().map(|&t| if t == NONE { NONE } else { j[t as usize] }).collect();
-        let active = j.par_iter().any(|&t| t != NONE);
-        d = next.into_iter().map(AtomicU32::into_inner).collect();
-        j = jumped;
-        if !active {
-            break;
-        }
-    }
-    d
+/// sample and all those whose water passes through it.
+pub(super) fn lowest_upstream(rcv: &[u32], n: usize, values: Vec<u32>) -> Vec<u32> {
+    gathered(rcv, n, values, |least, v| {
+        least.fetch_min(v, Ordering::Relaxed);
+    })
 }
 
 /// The jumps of the nearest-seed search for a reach of `reach` samples:
@@ -453,6 +457,26 @@ mod tests {
 
     fn relief(n: usize) -> Vec<f32> {
         (0..n * n).map(|k| 70.0 + 40.0 * super::super::common::rand01((k % n) as u32 / 3, (k / n) as u32 / 3, 9) + (k % n) as f32 * 0.05).collect()
+    }
+
+    /// The fill found at once is the one its steps come to, over flats,
+    /// lakes and the sea, whatever level it starts from.
+    #[test]
+    fn the_fill_is_where_its_steps_rest() {
+        let never = || false;
+        for (n, sea, eps) in [(64, 62.0, 1e-3), (300, 85.0, 1e-3), (300, f32::MIN, 0.0), (257, 62.0, 0.0)] {
+            let mut h = relief(n);
+            // A flat, and a deep hollow.
+            for z in n / 4..n / 2 {
+                h[z * n + n / 4..z * n + n / 2].fill(if z % 9 < 7 { 66.0 } else { 95.0 });
+            }
+            let init: Vec<f32> = (0..n * n).map(|k| if outlet(&h, k % n, k / n, n, sea) { h[k] } else { 200.0 + (k % 7) as f32 }).collect();
+            let steps = fill_from(&h, init.clone(), n, sea, eps, 3, 8 * n, &never).unwrap();
+            let once = rest(&h, &init, n, sea, eps, 3, 8 * n as u32, &never).expect("short ways");
+            assert!(steps.iter().zip(&once).all(|(a, b)| a.to_bits() == b.to_bits()), "{n} samples, sea {sea}, rise {eps}");
+            // Too few steps to come to rest: not told apart from the steps.
+            assert!(rest(&h, &init, n, sea, eps, 3, 4, &never).is_none());
+        }
     }
 
     #[test]

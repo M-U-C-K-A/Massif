@@ -80,7 +80,12 @@ fn in_lee(p: &P, s: &[f32], n: usize, x: usize, z: usize, dir: [f32; 2]) -> bool
 #[inline]
 fn bilinear(c: &[f32], n: usize, x: f32, z: f32) -> f32 {
     let (fx, fz) = (x.floor(), z.floor());
-    let (tx, tz) = (x - fx, z - fz);
+    mixed(c, n, (fx, fz), (x - fx, z - fz))
+}
+
+/// `c` between the four samples from `(fx, fz)` on, 0 for those outside.
+#[inline]
+fn mixed(c: &[f32], n: usize, (fx, fz): (f32, f32), (tx, tz): (f32, f32)) -> f32 {
     let at = |i: f32, j: f32| if i < 0.0 || j < 0.0 || i >= n as f32 || j >= n as f32 { 0.0 } else { c[j as usize * n + i as usize] };
     let a = at(fx, fz) + (at(fx + 1.0, fz) - at(fx, fz)) * tx;
     let b = at(fx, fz + 1.0) + (at(fx + 1.0, fz + 1.0) - at(fx, fz + 1.0)) * tx;
@@ -100,6 +105,64 @@ fn dir_at(p: &P, wind: Option<&[f32]>, k: usize, n: usize) -> [f32; 2] {
     }
 }
 
+/// Where a wind blowing one way everywhere reads the grid from, found once
+/// for all the steps: a place's column depends on its sample's column alone
+/// and its row on its row, whatever the step.
+struct Steady {
+    /// For each column (then each row) and each of the samples looked at
+    /// upwind of it, the nearest column (row): what [`near`] reads.
+    up: [Vec<u32>; 2],
+    /// The nearest column (row) a sample downwind.
+    ahead: [Vec<u32>; 2],
+    /// The column (row) a hop upwind and how far into it, as [`bilinear`]
+    /// reads it.
+    hop: [Vec<(f32, f32)>; 2],
+    /// How much higher each of the samples upwind stands for a lee.
+    rise: Vec<f32>,
+}
+
+impl Steady {
+    fn new(p: &P, n: usize) -> Self {
+        let nearest = |x: f32| ((x + 0.5).floor() as i32).clamp(0, n as i32 - 1) as u32;
+        let both = |f: &dyn Fn(f32, f32) -> Vec<u32>| [0, 1].map(|a| (0..n).flat_map(|x| f(x as f32, p.dir[a])).collect::<Vec<u32>>());
+        Self {
+            up: both(&|x, d| (1..=p.reach).map(|j| nearest(x - d * j as f32)).collect()),
+            ahead: both(&|x, d| vec![nearest(x + d)]),
+            hop: [0, 1].map(|a| {
+                (0..n)
+                    .map(|x| {
+                        let at = x as f32 - p.dir[a] * p.hop;
+                        (at.floor(), at - at.floor())
+                    })
+                    .collect()
+            }),
+            rise: (1..=p.reach).map(|j| SHADOW * j as f32 * p.sp).collect(),
+        }
+    }
+
+    /// [`in_lee`] at `(x, z)`.
+    #[inline]
+    fn in_lee(&self, s: &[f32], n: usize, x: usize, z: usize) -> bool {
+        let (here, m) = (s[z * n + x], self.rise.len());
+        let (xs, zs) = (&self.up[0][x * m..][..m], &self.up[1][z * m..][..m]);
+        (0..m).any(|j| s[zs[j] as usize * n + xs[j] as usize] - here > self.rise[j])
+    }
+
+    /// [`bilinear`] a hop upwind of `(x, z)`.
+    #[inline]
+    fn landed(&self, c: &[f32], n: usize, x: usize, z: usize) -> f32 {
+        let ((fx, tx), (fz, tz)) = (self.hop[0][x], self.hop[1][z]);
+        let last = (n - 1) as f32;
+        if fx < 0.0 || fz < 0.0 || fx >= last || fz >= last {
+            return mixed(c, n, (fx, fz), (tx, tz));
+        }
+        let k = fz as usize * n + fx as usize;
+        let a = c[k] + (c[k + 1] - c[k]) * tx;
+        let b = c[k + n] + (c[k + n + 1] - c[k + n]) * tx;
+        a + (b - a) * tz
+    }
+}
+
 pub(super) fn wind_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Sync)) -> Option<Vec<Vec<f32>>> {
     let src = inputs[0].expect("wind has its input");
     let n = src.rect.w as usize;
@@ -116,6 +179,7 @@ pub(super) fn wind_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -
     let (mut shed, mut total) = (vec![0.0f32; n * n], vec![0.0f32; n * n]);
     let mut loose = vec![0.0f32; n * n];
     let drop = [REPOSE * p.sp, REPOSE * p.sp * std::f32::consts::SQRT_2];
+    let steady = wind.is_none().then(|| Steady::new(&p, n));
     for it in 0..p.iterations {
         if it % 16 == 0 && cancel() {
             return None;
@@ -125,14 +189,20 @@ pub(super) fn wind_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -
         lee.par_iter_mut().zip(carry.par_iter_mut()).zip(sand.par_iter_mut()).zip(b.par_iter_mut().zip(worn.par_iter_mut())).enumerate().for_each(|(k, (((l, c), sk), (bk, wk)))| {
             let (x, z) = (k % n, k / n);
             let dir = dir_at(&p, wind, k, n);
-            let shadow = in_lee(&p, &s, n, x, z, dir);
+            let shadow = match &steady {
+                Some(w) => w.in_lee(&s, n, x, z),
+                None => in_lee(&p, &s, n, x, z, dir),
+            };
             *l = shadow as u8;
             let q = if shadow { 0.0 } else { sk.min(p.lift) };
             *sk -= q;
             *c = fly[k] + q;
             if !shadow && *sk < 0.05 && p.abrasion > 0.0 {
                 // Bare rock facing the wind.
-                let ahead = near(&s, n, x as f32 + dir[0], z as f32 + dir[1]);
+                let ahead = match &steady {
+                    Some(w) => s[w.ahead[1][z] as usize * n + w.ahead[0][x] as usize],
+                    None => near(&s, n, x as f32 + dir[0], z as f32 + dir[1]),
+                };
                 let face = ((ahead - s[k]) / p.sp).max(0.0);
                 let e = p.abrasion * 0.05 * (0.2 + face);
                 *bk -= e;
@@ -141,9 +211,14 @@ pub(super) fn wind_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -
         });
         // Each sample's landing: what was carried a hop upwind of it.
         fly.par_iter_mut().zip(sand.par_iter_mut()).enumerate().for_each(|(k, (f, sk))| {
-            let (x, z) = ((k % n) as f32, (k / n) as f32);
-            let dir = dir_at(&p, wind, k, n);
-            let landed = bilinear(&carry, n, x - dir[0] * p.hop, z - dir[1] * p.hop);
+            let (x, z) = (k % n, k / n);
+            let landed = match &steady {
+                Some(w) => w.landed(&carry, n, x, z),
+                None => {
+                    let dir = dir_at(&p, wind, k, n);
+                    bilinear(&carry, n, x as f32 - dir[0] * p.hop, z as f32 - dir[1] * p.hop)
+                }
+            };
             let keep = if lee[k] != 0 { 1.0 } else if *sk > 0.05 { 0.6 } else { 0.4 };
             let d = landed * keep;
             *sk += d;

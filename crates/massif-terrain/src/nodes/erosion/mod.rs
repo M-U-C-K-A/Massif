@@ -4,6 +4,7 @@
 //! ([`crate::kernel::GlobalGpuFn`]); its WGSL lives in this folder.
 
 mod common;
+mod drain;
 pub(crate) use water::hold_water;
 mod fine;
 mod flow;
@@ -474,8 +475,12 @@ pub(super) fn thermal_uniform(g: &Gpu, n: u32, strength: f32, drop: [f32; 2], ha
 pub(super) fn thermal_pass(h: &[f32], next: &mut [f32], shed: &mut [f32], total: &mut [f32], n: usize, drop: [f32; 2], strength: f32, hard: Option<&[f32]>, strata: &Strata) {
     const NB: [(i32, i32, usize); 8] = [(-1, -1, 1), (0, -1, 0), (1, -1, 1), (-1, 0, 0), (1, 0, 0), (-1, 1, 1), (0, 1, 0), (1, 1, 1)];
     let inside = |x: i32, z: i32| x >= 0 && z >= 0 && x < n as i32 && z < n as i32;
+    // The samples on the grid's edge look for each neighbour; those within
+    // have all eight, and are done several at a time.
+    let edge = |z: usize| (0..n).step_by(if z == 0 || z + 1 == n || n < 3 { 1 } else { n - 1 });
+    let within = |z: usize| if z == 0 || z + 1 == n || n < 3 { 0 } else { n - 2 };
     shed.par_chunks_mut(n).zip(total.par_chunks_mut(n)).enumerate().for_each(|(z, (srow, trow))| {
-        for x in 0..n {
+        for x in edge(z) {
             let c = h[z * n + x];
             let (mut sum, mut most) = (0.0f32, 0.0f32);
             for (dx, dz, d) in NB {
@@ -489,14 +494,36 @@ pub(super) fn thermal_pass(h: &[f32], next: &mut [f32], shed: &mut [f32], total:
                     most = most.max(e);
                 }
             }
-            let hk = hard.map_or(0.0, |m| m[z * n + x].clamp(0.0, 1.0)).max(strata.at(c, x, z));
-            let s = strength * (1.0 - hk);
-            srow[x] = s * 0.5 * most;
-            trow[x] = sum;
+            (srow[x], trow[x]) = (most, sum);
+        }
+        let m = within(z);
+        if m > 0 {
+            let of = around(h, n, z, m);
+            let (srow, trow) = (&mut srow[1..=m], &mut trow[1..=m]);
+            for i in 0..m {
+                let c = of[8][i];
+                let (mut sum, mut most) = (0.0f32, 0.0f32);
+                for d in 0..8 {
+                    // Nothing for a neighbour not far enough below: adding
+                    // 0 leaves the sum as it is.
+                    let e = c - of[d][i] - drop[NB[d].2];
+                    let e = if e > 0.0 { e } else { 0.0 };
+                    sum += e;
+                    most = if e > most { e } else { most };
+                }
+                (srow[i], trow[i]) = (most, sum);
+            }
+        }
+        for (x, s) in srow.iter_mut().enumerate() {
+            if *s > 0.0 {
+                let hk = hard.map_or(0.0, |m| m[z * n + x].clamp(0.0, 1.0)).max(strata.at(h[z * n + x], x, z));
+                *s *= strength * (1.0 - hk) * 0.5;
+            }
         }
     });
+    let (shed, total) = (&*shed, &*total);
     next.par_chunks_mut(n).enumerate().for_each(|(z, row)| {
-        for (x, out) in row.iter_mut().enumerate() {
+        for x in edge(z) {
             let c = h[z * n + x];
             let mut v = c - shed[z * n + x];
             for (dx, dz, d) in NB {
@@ -511,9 +538,43 @@ pub(super) fn thermal_pass(h: &[f32], next: &mut [f32], shed: &mut [f32], total:
                     v += shed[k] * e / total[k];
                 }
             }
-            *out = v;
+            row[x] = v;
+        }
+        let m = within(z);
+        if m == 0 {
+            return;
+        }
+        // By runs: where nothing around sheds, the relief stays as it is.
+        const RUN: usize = 64;
+        for from in (0..m).step_by(RUN) {
+            let to = (from + RUN).min(m);
+            let still = (z - 1..=z + 1).all(|z| total[z * n + from..z * n + to + 2].iter().fold(0.0f32, |a, &b| if b > a { b } else { a }) == 0.0);
+            let row = &mut row[1 + from..1 + to];
+            if still {
+                row.copy_from_slice(&h[z * n + 1 + from..z * n + 1 + to]);
+                continue;
+            }
+            let len = to - from;
+            let [hs, ss, ts] = [h, shed, total].map(|v| around(v, n, z, m).map(|r| &r[from..to]));
+            for (i, out) in row.iter_mut().enumerate().take(len) {
+                let c = hs[8][i];
+                let mut v = c - ss[8][i];
+                for d in 0..8 {
+                    let e = hs[d][i] - c - drop[NB[d].2];
+                    let more = v + ss[d][i] * e / ts[d][i];
+                    v = if e > 0.0 && ts[d][i] > 0.0 { more } else { v };
+                }
+                *out = v;
+            }
         }
     });
+}
+
+/// Row `z` of `v` (`n` a side), its `m` samples from the second on, last;
+/// before it the same samples' eight neighbours, in the order of NB.
+#[inline(always)]
+fn around(v: &[f32], n: usize, z: usize, m: usize) -> [&[f32]; 9] {
+    [(0usize, 0usize), (1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2), (2, 2), (1, 1)].map(|(x, dz)| &v[(z + dz - 1) * n + x..][..m])
 }
 
 fn thermal_cpu(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Sync)) -> Option<Vec<Vec<f32>>> {
