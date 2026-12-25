@@ -54,3 +54,5 @@ mod tests;
 mod smooth_tests;
 #[cfg(test)]
 mod look_tests;
+#[cfg(test)]
+mod speed_tests;

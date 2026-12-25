@@ -11560,6 +11560,9 @@ mod view3d_structure_shots;
 #[cfg(test)]
 #[path = "player_tests.rs"]
 mod player_tests;
+#[cfg(test)]
+#[path = "render_times_tests.rs"]
+mod render_times_tests;
 
 #[cfg(test)]
 #[path = "structure_hand_tests.rs"]
@@ -13933,7 +13936,7 @@ mod tests {
     }
 
     /// [`harness_with`] on a map `tiles` tiles a side.
-    fn harness_sized(theme: ThemeChoice, ppp: f32, tiles: i32) -> egui_kittest::Harness<'static, MassifApp> {
+    pub(super) fn harness_sized(theme: ThemeChoice, ppp: f32, tiles: i32) -> egui_kittest::Harness<'static, MassifApp> {
         egui_kittest::Harness::builder()
             .with_size(vec2(1600.0, 1000.0))
             .with_pixels_per_point(ppp)
