@@ -676,6 +676,8 @@ pub struct Veins {
     seed: u64,
 }
 
+use crate::caves::noise::Walk;
+
 /// The heights of the copper veins and of the iron veins.
 const COPPER: (i32, i32) = (0, 50);
 const IRON: (i32, i32) = (-60, -8);
@@ -692,13 +694,14 @@ impl Veins {
 
     /// The slow noise: which metal, and whether a vein is there at all.
     #[inline]
-    fn veininess(&self, x: f32, y: f32, z: f32) -> f32 {
-        crate::caves::noise::gradient(self.seed, x / 170.0, y / 170.0, z / 170.0) * 1.6
+    fn veininess(slow: &mut Walk, x: f32, y: f32, z: f32) -> f32 {
+        slow.get(x / 170.0, y / 170.0, z / 170.0) * 1.6
     }
 
-    /// The vein's block at `(x, y, z)` given the slow noise `v` there.
+    /// The vein's block at `(x, y, z)` given the slow noise `v` there, `fine`
+    /// being the walks of the two noises of the ribbons and of the gaps.
     #[inline]
-    fn block(&self, x: i32, y: i32, z: i32, v: f32) -> Option<VeinBlock> {
+    fn block(&self, fine: &mut [Walk; 3], x: i32, y: i32, z: i32, v: f32) -> Option<VeinBlock> {
         let copper = v > 0.0;
         let (lo, hi) = if copper { COPPER } else { IRON };
         if y < lo || y > hi {
@@ -714,13 +717,12 @@ impl Veins {
             return None;
         }
         let (fx, fy, fz) = (x as f32 / 32.0, y as f32 / 32.0, z as f32 / 32.0);
-        let a = crate::caves::noise::gradient(self.seed ^ 0xA, fx, fy, fz);
-        let b = crate::caves::noise::gradient(self.seed ^ 0xB, fx, fy, fz);
-        if a.abs().max(b.abs()) - 0.08 >= 0.0 {
+        // Both near 0: most blocks are out by the first.
+        if fine[0].get(fx, fy, fz).abs() - 0.08 >= 0.0 || fine[1].get(fx, fy, fz).abs() - 0.08 >= 0.0 {
             return None;
         }
         let ore = 0.1 + 0.2 * ((e - 0.4) / 0.2).clamp(0.0, 1.0);
-        let gap = crate::caves::noise::gradient(self.seed ^ 0x6A9, fx, fy, fz);
+        let gap = fine[2].get(fx, fy, fz);
         Some(if r(2) < ore && gap > -0.3 {
             match (copper, r(3) < 0.02) {
                 (true, false) => VeinBlock::CopperOre,
@@ -748,10 +750,11 @@ impl Veins {
         let ly0 = y0.div_euclid(4);
         let ny = ((y1 - 1).div_euclid(4) - ly0 + 2) as usize;
         let mut lattice = vec![0f32; 5 * 5 * ny];
+        let mut slow = Walk::new(self.seed);
         for j in 0..5 {
             for i in 0..5 {
                 for k in 0..ny {
-                    lattice[(j * 5 + i) * ny + k] = self.veininess((x0 + i as i32 * 4) as f32, ((ly0 + k as i32) * 4) as f32, (z0 + j as i32 * 4) as f32);
+                    lattice[(j * 5 + i) * ny + k] = Self::veininess(&mut slow, (x0 + i as i32 * 4) as f32, ((ly0 + k as i32) * 4) as f32, (z0 + j as i32 * 4) as f32);
                 }
             }
         }
@@ -759,24 +762,40 @@ impl Veins {
         if lattice.iter().all(|v| v.abs() < 0.3) {
             return;
         }
+        let at = |i: usize, j: usize, k: usize| lattice[(j * 5 + i) * ny + k];
+        // The boxes of the lattice where a vein may be. One needs the slow
+        // noise at 0.4 or more from 0 (see [`Self::block`]), on its metal's
+        // side at its metal's heights, and blended in it never passes the
+        // box's corners (a hundredth is left for the rounding).
+        const LEAST: f32 = 0.39;
+        let boxes: Vec<bool> = (0..4 * 4 * (ny - 1))
+            .map(|b| {
+                let (j, i, k) = (b / (4 * (ny - 1)), b / (ny - 1) % 4, b % (ny - 1));
+                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                for c in 0..8 {
+                    let v = at(i + (c & 1), j + (c >> 1 & 1), k + (c >> 2));
+                    (lo, hi) = (lo.min(v), hi.max(v));
+                }
+                let y = (ly0 + k as i32) * 4;
+                let reaches = |(from, to): (i32, i32)| y <= to && y + 3 >= from;
+                hi > LEAST && reaches(COPPER) || lo < -LEAST && reaches(IRON)
+            })
+            .collect();
+        let mut fine = [0xA, 0xB, 0x6A9].map(|salt| Walk::new(self.seed ^ salt));
         for lz in 0..16 {
             for lx in 0..16 {
                 let (ci, cj) = (lx as usize / 4, lz as usize / 4);
                 let (fx, fz) = ((lx % 4) as f32 / 4.0, (lz % 4) as f32 / 4.0);
-                for y in y0..y1 {
-                    let t = (y as f32 / 4.0) - ly0 as f32;
-                    let k = (t.floor() as usize).min(ny - 2);
-                    let fy = t - k as f32;
-                    let at = |i: usize, j: usize, k: usize| lattice[(j * 5 + i) * ny + k];
+                for k in (0..ny - 1).filter(|k| boxes[(cj * 4 + ci) * (ny - 1) + k]) {
                     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
                     let v0 = lerp(lerp(at(ci, cj, k), at(ci + 1, cj, k), fx), lerp(at(ci, cj + 1, k), at(ci + 1, cj + 1, k), fx), fz);
                     let v1 = lerp(lerp(at(ci, cj, k + 1), at(ci + 1, cj, k + 1), fx), lerp(at(ci, cj + 1, k + 1), at(ci + 1, cj + 1, k + 1), fx), fz);
-                    let v = lerp(v0, v1, fy);
-                    if v.abs() < 0.2 {
-                        continue;
-                    }
-                    if let Some(b) = self.block(x0 + lx, y, z0 + lz, v) {
-                        put(x0 + lx, y, z0 + lz, b);
+                    let low = (ly0 + k as i32) * 4;
+                    for y in low.max(y0)..(low + 4).min(y1) {
+                        let v = lerp(v0, v1, (y - low) as f32 / 4.0);
+                        if let Some(b) = self.block(&mut fine, x0 + lx, y, z0 + lz, v) {
+                            put(x0 + lx, y, z0 + lz, b);
+                        }
                     }
                 }
             }
@@ -787,6 +806,43 @@ impl Veins {
 #[cfg(test)]
 mod vein_tests {
     use super::*;
+
+    /// The boxes passed over and the noises kept from block to block leave
+    /// every vein as working out each block on its own finds it.
+    #[test]
+    fn veins_are_those_of_every_block_on_its_own() {
+        use crate::caves::noise::gradient;
+        let mut found = 0;
+        for (seed, n) in [(42, 5), (-7, 5), (123_456_789, 5)] {
+            let veins = Veins::new(seed);
+            for c in 0..n * n {
+                let (x0, z0) = ((c % n - 2) * 16 * 9, (c / n - 2) * 16 * 9);
+                let (y0, y1) = if c % 2 == 0 { (-64, 120) } else { (-37, 30) };
+                let mut got = Vec::new();
+                veins.chunk(x0, z0, (y0, y1), |x, y, z, b| got.push((x, y, z, b)));
+                let slow = |i: i32, j: i32, k: i32| gradient(veins.seed, (x0 + i * 4) as f32 / 170.0, (k * 4) as f32 / 170.0, (z0 + j * 4) as f32 / 170.0) * 1.6;
+                let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+                let mut want = Vec::new();
+                let (low, high) = (y0.max(IRON.0), y1.min(COPPER.1 + 1));
+                let quiet = (0..5).all(|j| (0..5).all(|i| (low.div_euclid(4)..=(high - 1).div_euclid(4) + 1).all(|k| slow(i, j, k).abs() < 0.3)));
+                for (lz, lx) in (0..16).flat_map(|z| (0..16).map(move |x| (z, x))).filter(|_| !quiet) {
+                    let (i, j, fx, fz) = (lx / 4, lz / 4, (lx % 4) as f32 / 4.0, (lz % 4) as f32 / 4.0);
+                    for y in low..high {
+                        let (k, fy) = (y.div_euclid(4), y.rem_euclid(4) as f32 / 4.0);
+                        let level = |k: i32| lerp(lerp(slow(i, j, k), slow(i + 1, j, k), fx), lerp(slow(i, j + 1, k), slow(i + 1, j + 1, k), fx), fz);
+                        let v = lerp(level(k), level(k + 1), fy);
+                        let mut fresh = [0xA, 0xB, 0x6A9].map(|salt| Walk::new(veins.seed ^ salt));
+                        if let Some(b) = veins.block(&mut fresh, x0 + lx, y, z0 + lz, v) {
+                            want.push((x0 + lx, y, z0 + lz, b));
+                        }
+                    }
+                }
+                assert_eq!(got, want, "seed {seed}, chunk {x0} {z0}");
+                found += got.len();
+            }
+        }
+        assert!(found > 1000, "{found}");
+    }
 
     /// Copper veins in granite over y 0, iron in tuff under −8, with ores
     /// in them and a few raw blocks; nothing outside their heights.

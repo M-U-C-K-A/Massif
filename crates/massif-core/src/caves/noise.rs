@@ -66,6 +66,50 @@ pub fn gradient(seed: u64, x: f32, y: f32, z: f32) -> f32 {
     lerp(lerp(x00, x10, v), lerp(x01, x11, v), w)
 }
 
+/// [`gradient`] read point after point, close together: the gradients at the
+/// corners of the lattice's cell are kept while the points stay in it, and
+/// the values are [`gradient`]'s to the last bit.
+pub struct Walk {
+    seed: u64,
+    cell: Option<(i32, i32, i32)>,
+    corners: [[f32; 3]; 8],
+}
+
+impl Walk {
+    pub fn new(seed: u64) -> Self {
+        Self { seed, cell: None, corners: [[0.0; 3]; 8] }
+    }
+
+    #[inline]
+    pub fn get(&mut self, x: f32, y: f32, z: f32) -> f32 {
+        let (fx, fy, fz) = (x.floor(), y.floor(), z.floor());
+        let cell = (fx as i32, fy as i32, fz as i32);
+        if self.cell != Some(cell) {
+            self.enter(cell);
+        }
+        let (dx, dy, dz) = (x - fx, y - fy, z - fz);
+        let corner = |i: usize, j: usize, k: usize| {
+            let g = self.corners[k * 4 + j * 2 + i];
+            g[0] * (dx - i as f32) + g[1] * (dy - j as f32) + g[2] * (dz - k as f32)
+        };
+        let (u, v, w) = (fade(dx), fade(dy), fade(dz));
+        let x00 = lerp(corner(0, 0, 0), corner(1, 0, 0), u);
+        let x10 = lerp(corner(0, 1, 0), corner(1, 1, 0), u);
+        let x01 = lerp(corner(0, 0, 1), corner(1, 0, 1), u);
+        let x11 = lerp(corner(0, 1, 1), corner(1, 1, 1), u);
+        lerp(lerp(x00, x10, v), lerp(x01, x11, v), w)
+    }
+
+    #[cold]
+    fn enter(&mut self, (x, y, z): (i32, i32, i32)) {
+        for (n, g) in self.corners.iter_mut().enumerate() {
+            let (i, j, k) = ((n & 1) as i32, (n >> 1 & 1) as i32, (n >> 2) as i32);
+            *g = GRADIENTS[(hash3(self.seed, x + i, y + j, z + k) >> 60) as usize];
+        }
+        self.cell = Some((x, y, z));
+    }
+}
+
 /// 2D gradient noise, about −1 to 1 (a slice of [`gradient`]).
 #[inline]
 pub fn gradient2(seed: u64, x: f32, z: f32) -> f32 {
@@ -175,6 +219,19 @@ mod tests {
         }
         assert!(max <= 1.2 && max > 0.5, "{max}");
         assert_eq!(gradient(3, 5.0, 6.0, 7.0), 0.0, "0 at lattice points");
+    }
+
+    /// Read block after block or here and there, the walk gives the noise's
+    /// own values, to the last bit.
+    #[test]
+    fn a_walk_is_the_noise_to_the_last_bit() {
+        let mut walk = Walk::new(77);
+        for i in 0..60_000i32 {
+            let h = hash3(5, i / 40, 0, 0);
+            let at = |s: u32| ((h >> s) & 0xFFFF) as f32 / 16.0 - 2048.0;
+            let (x, y, z) = (at(0), at(16) + (i % 40) as f32 / 13.0, at(32) - (i % 7) as f32 * 0.31);
+            assert_eq!(walk.get(x, y, z).to_bits(), gradient(77, x, y, z).to_bits(), "{x} {y} {z}");
+        }
     }
 
     /// The pockets' noise, as it was: the same blocks in maps made before.
