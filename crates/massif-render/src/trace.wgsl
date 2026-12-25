@@ -358,67 +358,169 @@ fn quad_texel(q: Quad, uv: vec2<f32>, t: f32) -> vec4<f32> {
     return textureSampleLevel(atlas, atlas_sampler, uv, i32(q.layer), texture_lod(t, 1.0));
 }
 
-// The nearest of the `count` faces from `first` of the model of the block
-// at `owner` that a ray from ro along rd crosses between t0 and t1 (holes
-// in their texture let it through): (t, the face's number), or y < 0.
-fn faces_hit(first: u32, count: u32, ro: vec3<f32>, rd: vec3<f32>, owner: vec3<i32>, t0: f32, t1: f32, cell: vec3<i32>) -> vec2<f32> {
-    let o = ro - vec3<f32>(owner);
-    var best = vec2<f32>(t1, -1.0);
-    for (var k = 0u; k < count; k++) {
-        let q = quad_at(first + k);
-        let n = cross(q.u, q.v);
-        let denom = dot(rd, n);
-        if (abs(denom) < 1e-12) {
-            continue;
-        }
-        let t = dot(q.origin - o, n) / denom;
-        // A face on the side the ray came in by counts (t at t0).
-        if (t <= 1e-5 || t < t0 - 1e-3 || t >= best.x) {
-            continue;
-        }
-        let ab = quad_coords(q, o + rd * t);
-        if (!quad_inside(q, ab)) {
-            continue;
-        }
-        if (q.holes && !covers(quad_texel(q, quad_uv(q, ab), t).a, cell)) {
-            continue;
-        }
-        best = vec2<f32>(t, f32(k));
-    }
-    return best;
-}
-
 // The face of a model met in a cell: how far, its number in the model
-// (-1: none), the model's material and its block.
+// (-1: none), the model's material and its block; and which of the models
+// that show in the cell it is of (0: the cell's own, then the neighbours' by
+// their bits, one more).
 struct ShapedHit {
     t: f32,
     quad: i32,
     mat: u32,
     cell: vec3<i32>,
+    order: u32,
 }
 
 // What a block at `cell` shows of its state's looks (a mod's leaves turned
-// every way, in a few textures), as the game picks it by place: its first
-// face, counted from the state's, and how many it has. The same as in the 3D
-// View (`look_of_place` in models.rs).
-fn look_of_place(w: vec4<u32>, cell: vec3<i32>) -> vec2<u32> {
-    let count = w.z & 0xffffu;
-    let looks = w.z >> 16u;
+// every way, in a few textures), as the game picks it by place: the number of
+// the look. The same as in the 3D View (`look_of_place` in models.rs).
+fn look_of_place(looks: u32, cell: vec3<i32>) -> u32 {
     if (looks < 2u) {
-        return vec2<u32>(0u, count);
+        return 0u;
     }
-    return vec2<u32>((turn_hash(cell + P.place.xyz) % looks) * count, count);
+    return turn_hash(cell + P.place.xyz) % looks;
+}
+
+// The nearest face that a ray from ro along rd crosses between t0 and what
+// was met before (`best`, taken in its place), of the model w (words 4 to 7 of
+// its material, mat) of the block at `owner`; holes in their texture let it
+// through. Only the faces that come in the cell the ray is in, `cell`, the
+// one at `part` of the 27 around the owner (see reach_bit in materials.rs),
+// are looked at, and of these only those whose plane is crossed there
+// (face_tables): some three quarters of a leaf's sheets are not. The first of
+// two as near is kept. With `any_face`, the first met will do: true if one was.
+fn faces_hit(w: vec4<u32>, mat: u32, owner: vec3<i32>, part: u32, order: u32, ro: vec3<f32>, rd: vec3<f32>, t0: f32, cell: vec3<i32>, any_face: bool, best: ptr<function, ShapedHit>) -> bool {
+    let count = w.z & 0xffffu;
+    let looks = max(w.z >> 16u, 1u);
+    let first = look_of_place(looks, owner) * count;
+    let planes = u32(P.lens.z) + (w.y + count * looks) * 4u;
+    let words = (count + 31u) >> 5u;
+    let bits_at = (planes + count * looks) * 4u + ((first / count) * 27u + part) * words;
+    let o = ro - vec3<f32>(owner);
+    // More than the numbers' rounding, here and below, that far off.
+    let slack = 2e-4 + 4e-6 * (abs(o.x) + abs(o.y) + abs(o.z));
+    for (var j = 0u; j < words; j++) {
+        let at = bits_at + j;
+        var bits = materials[at >> 2u][at & 3u];
+        while (bits != 0u) {
+            var k = first + j * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let plane = bitcast<vec4<f32>>(materials[planes + k]);
+            let along = dot(plane.xyz, rd);
+            let away = select(-1.0, 1.0, along >= 0.0) * (plane.w - dot(plane.xyz, o));
+            if (away < (t0 - 1e-3) * abs(along) - slack || away > (*best).t * abs(along) + slack) {
+                continue;
+            }
+            // The face, and those after it in the same plane.
+            var more = (materials[u32(P.lens.z) + (w.y + k) * 4u].w >> 22u) & 15u;
+            loop {
+                let q = quad_at(w.y + k);
+                let n = cross(q.u, q.v);
+                let denom = dot(rd, n);
+                if (abs(denom) >= 1e-12) {
+                    let t = dot(q.origin - o, n) / denom;
+                    // A face on the side the ray came in by counts (t at t0).
+                    if (t > 1e-5 && t >= t0 - 1e-3 && (t < (*best).t || (t == (*best).t && order < (*best).order))) {
+                        let ab = quad_coords(q, o + rd * t);
+                        if (quad_inside(q, ab) && !(q.holes && !covers(quad_texel(q, quad_uv(q, ab), t).a, cell))) {
+                            (*best).t = t;
+                            (*best).quad = i32(k);
+                            (*best).mat = mat;
+                            (*best).cell = owner;
+                            (*best).order = order;
+                            if (any_face) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if (more == 0u) {
+                    break;
+                }
+                more -= 1u;
+                k += 1u;
+            }
+        }
+    }
+    return false;
+}
+
+// A brick of 4 x 4 x 4 blocks of the scene: which of them hold something, and
+// UNIFORM | the material of them all, or where their materials start.
+struct Brick {
+    lo: u32,
+    hi: u32,
+    data: u32,
+}
+
+// The brick whose first block is at `v` (its sides multiples of 4).
+fn brick_at(v: vec3<i32>) -> Brick {
+    let dims = vec3<i32>(P.grid.x * 16, P.grid.z, P.grid.y * 16);
+    if (any(v < vec3<i32>(0)) || any(v >= dims)) {
+        return Brick(0u, 0u, 0u);
+    }
+    let slot = grid[u32(v.z >> 4u) * u32(P.grid.x) + u32(v.x >> 4u)];
+    if (slot == 0u) {
+        return Brick(0u, 0u, 0u);
+    }
+    let rec = (slot - 1u) * P.info.x;
+    let entry = records[rec + 4u + u32(v.y >> 4u)];
+    if (entry == 0u) {
+        return Brick(0u, 0u, 0u);
+    }
+    if ((entry & UNIFORM) != 0u) {
+        return Brick(0xffffffffu, 0xffffffffu, entry);
+    }
+    let base = records[rec + 1u];
+    let root = base + entry - 1u;
+    let b = (v & vec3<i32>(15)) >> vec3<u32>(2u);
+    let bi = u32(b.x + b.z * 4 + b.y * 16);
+    let mlo = tree[root];
+    let mhi = tree[root + 1u];
+    if (!has_bit(mlo, mhi, bi)) {
+        return Brick(0u, 0u, 0u);
+    }
+    let brick = base + tree[root + 2u] + rank(mlo, mhi, bi) * 3u;
+    let data = tree[brick + 2u];
+    return Brick(tree[brick], tree[brick + 1u], select(records[rec + 2u] + data, data, (data & UNIFORM) != 0u));
+}
+
+// The material of the block at v, in its brick (0: air, or nothing kept there).
+fn in_brick(brick: Brick, v: vec3<i32>) -> u32 {
+    let w = v & vec3<i32>(3);
+    let vi = u32(w.x + w.z * 4 + w.y * 16);
+    if (!has_bit(brick.lo, brick.hi, vi)) {
+        return 0u;
+    }
+    if ((brick.data & UNIFORM) != 0u) {
+        return brick.data & 0xffffu;
+    }
+    return voxel_material(brick.data + rank(brick.lo, brick.hi, vi));
+}
+
+// Of the 27 blocks around one at `w` along an axis of its brick (0 to 3),
+// those in the brick `side` away (-1, 0 or 1) along it; low, mid and high: the
+// bits of the blocks one before, beside and one after along that axis.
+fn beside(w: i32, side: i32, low: u32, mid: u32, high: u32) -> u32 {
+    if (side < 0) {
+        return low;
+    }
+    if (side > 0) {
+        return high;
+    }
+    return mid | select(low, 0u, w == 0) | select(high, 0u, w == 3);
+}
+
+// The block at a bit of the 27 around one, from it (see reach_bit).
+fn around(bit: u32) -> vec3<i32> {
+    return vec3<i32>(i32(bit % 3u) - 1, i32((bit / 3u) % 3u) - 1, i32(bit / 9u) - 1);
 }
 
 // The nearest face a ray from ro along rd crosses in the cell at `cell`,
 // of material mat, between t0 and t1: of its own model, or of the models
-// of the neighbours that reach into it.
-fn shaped_hit(mat: u32, ro: vec3<f32>, rd: vec3<f32>, cell: vec3<i32>, t0: f32, t1: f32) -> ShapedHit {
-    var best: ShapedHit;
-    best.t = t1;
-    best.quad = -1;
-    best.mat = mat;
-    best.cell = cell;
+// of the neighbours that reach into it. With `any_face` (a shadow's ray), any
+// that it crosses there.
+fn shaped_hit(mat: u32, ro: vec3<f32>, rd: vec3<f32>, cell: vec3<i32>, t0: f32, t1: f32, any_face: bool) -> ShapedHit {
+    var best = ShapedHit(t1, -1, mat, cell, 0u);
     let w = materials[mat * 3u + 1u];
     // The box around the model's faces first: most rays miss a carpet.
     let o = ro - vec3<f32>(cell);
@@ -431,30 +533,33 @@ fn shaped_hit(mat: u32, ro: vec3<f32>, rd: vec3<f32>, cell: vec3<i32>, t0: f32, 
     let near = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z));
     let far = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
     if (w.z > 0u && far >= max(near, 0.0) && near <= t1) {
-        let look = look_of_place(w, cell);
-        let own = faces_hit(w.y + look.x, look.y, ro, rd, cell, t0, t1, cell);
-        if (own.y >= 0.0) {
-            best.t = own.x;
-            best.quad = i32(look.x) + i32(own.y);
+        if (faces_hit(w, mat, cell, 13u, 0u, ro, rd, t0, cell, any_face, &best)) {
+            return best;
         }
     }
+    // The neighbours a brick at a time.
     var ghosts = materials[mat * 3u + 2u].w;
+    let own = cell >> vec3<u32>(2u);
+    let place = cell & vec3<i32>(3);
     while (ghosts != 0u) {
-        let bit = firstTrailingBit(ghosts);
-        ghosts &= ghosts - 1u;
-        let n = cell + vec3<i32>(i32(bit % 3u) - 1, i32((bit / 3u) % 3u) - 1, i32(bit / 9u) - 1);
-        let nm = material_at(n);
-        if (nm == 0u || class_of(materials[nm * 3u]) != CLASS_SHAPED) {
-            continue;
-        }
-        let nw = materials[nm * 3u + 1u];
-        let look = look_of_place(nw, n);
-        let g = faces_hit(nw.y + look.x, look.y, ro, rd, n, t0, best.t, cell);
-        if (g.y >= 0.0) {
-            best.t = g.x;
-            best.quad = i32(look.x) + i32(g.y);
-            best.mat = nm;
-            best.cell = n;
+        let at = (cell + around(firstTrailingBit(ghosts))) >> vec3<u32>(2u);
+        let side = at - own;
+        var here = ghosts & beside(place.x, side.x, 0x1249249u, 0x2492492u, 0x4924924u) & beside(place.y, side.y, 0x01c0e07u, 0x0e07038u, 0x70381c0u) & beside(place.z, side.z, 0x00001ffu, 0x003fe00u, 0x7fc0000u);
+        ghosts &= ~here;
+        let brick = brick_at(at * 4);
+        while (here != 0u) {
+            let bit = firstTrailingBit(here);
+            here &= here - 1u;
+            let n = cell + around(bit);
+            let nm = in_brick(brick, n);
+            if (nm == 0u) {
+                continue;
+            }
+            // (Only a shaped block has faces.)
+            let nw = materials[nm * 3u + 1u];
+            if ((nw.z & 0xffffu) != 0u && faces_hit(nw, nm, n, 26u - bit, bit + 1u, ro, rd, t0, cell, any_face, &best)) {
+                return best;
+            }
         }
     }
     return best;
@@ -739,7 +844,7 @@ fn trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, mode: u32) -> Hit {
         } else if (mat != 0u && class_of(materials[mat * 3u]) == CLASS_SHAPED) {
             // A model's faces, inside the cell.
             let exit = (select(vec3<f32>(v), vec3<f32>(v + 1), rd > vec3<f32>(0.0)) - ro) * inv;
-            let q = shaped_hit(mat, ro, rd, v, t, min(min(exit.x, exit.y), exit.z) + 1e-4);
+            let q = shaped_hit(mat, ro, rd, v, t, min(min(exit.x, exit.y), exit.z) + 1e-4, mode == SHADOW);
             if (q.quad >= 0) {
                 h.found = true;
                 h.t = q.t;

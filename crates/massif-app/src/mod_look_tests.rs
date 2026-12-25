@@ -167,6 +167,12 @@ fn a_maps_trees_before_and_after() {
     }
     in_3d(&mut h);
     say_woods(h.state());
+    let keep = |h: &Harness<'_, MassifApp>, name: &str| {
+        if let Some(dir) = std::env::var_os("MASSIF_LOOK_SAVE").map(PathBuf::from) {
+            massif_format::save(&h.state().doc.world, &dir.join(name)).unwrap();
+        }
+    };
+    keep(&h, "before.massif");
     look_round(&mut h, &out, "-before");
     let reg = &h.state().doc.world.registry;
     let old: Vec<usize> = (0..reg.object_layers.len()).filter(|&k| crate::populate_ui::old_trees(reg, k)).collect();
@@ -174,6 +180,7 @@ fn a_maps_trees_before_and_after() {
         let n = crate::populate_ui::conquest_layer(&mut h.state_mut().doc, k);
         eprintln!("{}: {n} trees grown anew", h.state().doc.world.registry.object_layers[k].name);
     }
+    keep(&h, "after.massif");
     h.run_steps(5);
     look_round(&mut h, &out, "-after");
 }
@@ -560,5 +567,50 @@ fn a_dense_forest_costs() {
         }
         let over = cpu.iter().filter(|t| **t > 16.0).count();
         eprintln!("{ppp}x flown over: interface {} ms ({over} frames over 16 ms); graphics card {} ms", say(&mut cpu), say(&mut gpu));
+    }
+}
+
+/// (A bench.) Every species of Grow trees on a square of 64 blocks of a flat
+/// map (MASSIF_INGAME_WOODS, a folder), in the game's blocks and in Conquest
+/// Reforged's: exports to look at in the game.
+#[test]
+fn woods_to_check_in_the_game() {
+    let Some(dir) = std::env::var_os("MASSIF_INGAME_WOODS").map(PathBuf::from) else { return };
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, conquest, version) in [("woods-game", false, "1.21.11"), ("woods-conquest", true, "1.20.1")] {
+        let mut world = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: massif_core::generate::Landform::Flat, relief: 0.0, level: Some(66.0), ..GenParams::default() });
+        let mut reg = world.registry.clone();
+        if conquest {
+            massif_core::species::renew(&mut reg, crate::grow_trees::conquest_set());
+        }
+        let all = massif_core::species::offered(&reg.species);
+        let layers: Vec<u16> = all.iter().map(|s| massif_core::species::install(s, &mut reg)).collect();
+        for l in &layers {
+            let l = &mut reg.object_layers[*l as usize - 1];
+            (l.rotate, l.mirror, l.density) = (true, true, 1.0);
+        }
+        let mut list = String::new();
+        for (k, s) in all.iter().enumerate() {
+            let (x, z) = ((k % 8) as i32 * 64 - 256, (k / 8) as i32 * 64 - 256);
+            list += &format!("{x} {z} {} {}\n", s.id, reg.object_layers[layers[k] as usize - 1].objects.len());
+        }
+        std::fs::write(dir.join(format!("{name}.txt")), list).unwrap();
+        world.registry = reg;
+        let positions: Vec<_> = world.dims[0].ground().positions().collect();
+        for pos in positions {
+            let (ox, oz) = pos.origin();
+            let tile = world.dims[0].ground_mut().tile_mut(pos).unwrap();
+            for i in 0..massif_core::TILE_AREA {
+                let (x, z) = (ox + (i % 128) as i32 + 256, oz + (i / 128) as i32 + 256);
+                let k = (x / 64 + z / 64 * 8) as usize;
+                if (10..54).contains(&(x % 64)) && (10..54).contains(&(z % 64)) && k < layers.len() {
+                    tile.objects.set(i, layers[k]);
+                }
+            }
+        }
+        massif_format::save(&world, &dir.join(format!("{name}.massif"))).unwrap();
+        let options = massif_anvil::ExportOptions { target: massif_anvil::Target::release(version).expect("a version Massif exports to"), surroundings: massif_anvil::level_dat::Surroundings::Void, overwrite: true, ..Default::default() };
+        let stats = massif_anvil::export(&world, &dir.join(name), &options, &massif_anvil::Progress::default()).unwrap();
+        eprintln!("{name} for {version}: {} species, {} chunks", all.len(), stats.chunks);
     }
 }

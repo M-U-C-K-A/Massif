@@ -7,7 +7,7 @@
 //! order they are met; 0 is air. The textures come from the game's jar, the
 //! mods and the resource packs `massif_assets` read, as the 3D view's do.
 
-use crate::models::texture_of;
+use crate::models::{Quad, texture_of};
 use massif_assets::{Catalogue, Texture, Tint};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -102,16 +102,100 @@ pub type GpuMaterial = [u32; 12];
 ///
 /// * 0..3: its corner (the block's space, 0 to 1), its texture layer |
 ///   tinted << 18 | its texture has holes << 19 | a triangle << 20 | its
-///   layer is a fine one (see [`FINE`]) << 21
+///   layer is a fine one (see [`FINE`]) << 21 | how many of the faces after
+///   it lie in the same plane << 22 (4 bits, see [`face_tables`])
 /// * 4..6: its first edge, 7: the texture's s at the corner
 /// * 8..10: its second edge, 11: the texture's t at the corner
 /// * 12..15: how far s and t go along the first edge, then the second
+///
+/// After the faces of a block's looks come its tables ([`face_tables`]), in
+/// rows of as many words.
 pub type GpuQuad = [u32; 16];
 
 /// The bit of the neighbour `d` away (each of x, y, z from −1 to 1) in a
 /// mask of the 27 blocks around one.
 pub fn reach_bit(d: [i32; 3]) -> u32 {
     1 << ((d[0] + 1) + 3 * (d[1] + 1) + 9 * (d[2] + 1))
+}
+
+/// The bits of all the blocks around one.
+const ALL_AROUND: u32 = (1 << 27) - 1 - (1 << 13);
+
+/// How many materials are made for the blocks that models around reach into
+/// (see [`Materials::with_ghosts`]), of the 65,535 there can be.
+const MOST_GHOSTED: usize = 40_000;
+
+/// The plane a face lies in: its normal, one long, and how far along it the
+/// plane is from the block's corner; none for a face of no size.
+fn plane_of(q: &Quad) -> Option<[f32; 4]> {
+    let n = cross(q.u, q.v);
+    let long = n.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let n = n.map(|c| c / long);
+    (long > 1e-12).then(|| [n[0] as f32, n[1] as f32, n[2] as f32, (0..3).map(|k| n[k] * q.origin[k] as f64).sum::<f64>() as f32])
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f64; 3] {
+    let [a, b] = [a, b].map(|v| v.map(f64::from));
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Whether a face comes within the block `d` away from its own, or within
+/// [`HAIR`] of it: unless some direction parts the two (those of the block's
+/// edges, the face's normal, and what is square to an edge of each).
+fn comes_in(q: &Quad, d: [i32; 3]) -> bool {
+    let corners = q.corners();
+    let edges = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0f32]];
+    let square = edges.iter().flat_map(|&e| [cross(e, q.u), cross(e, q.v)]);
+    !edges.iter().map(|e| e.map(f64::from)).chain([cross(q.u, q.v)]).chain(square).any(|way| {
+        let half = (0.5 + HAIR) * way.iter().map(|c| c.abs()).sum::<f64>();
+        let far = |p: &[f32; 3]| (0..3).map(|k| way[k] * (p[k] as f64 - d[k] as f64 - 0.5)).sum::<f64>();
+        half > 1e-9 && (corners.iter().all(|p| far(p) > half) || corners.iter().all(|p| far(p) < -half))
+    })
+}
+
+/// How far from a block a face still counts as in it: more than a ray's
+/// place is ever out by.
+const HAIR: f64 = 1.0 / 64.0;
+
+/// What spares a ray most of a model's faces, `count` for each of `looks`
+/// (`faces_hit` in trace.wgsl): for each face how many of those after it lie
+/// in its plane (the two sides of a leaf's sheet: one look at their plane
+/// does for both), and the tables laid after the faces, in rows of sixteen
+/// words:
+///
+/// * the plane of each face, four words: its normal and how far along it;
+/// * for each look and each of the 27 blocks around the model's (in the order
+///   of [`reach_bit`]), a bit for each face that comes within that block, of
+///   those in one plane the first only: as many words as `count` bits take.
+fn face_tables(looks: &[Vec<Quad>], count: usize) -> (Vec<u32>, Vec<GpuQuad>) {
+    let mut after = vec![0u32; looks.len() * count];
+    let mut words: Vec<u32> = Vec::new();
+    let mut within = vec![0u32; looks.len() * 27 * count.div_ceil(32)];
+    for (l, look) in looks.iter().enumerate() {
+        let planes: Vec<Option<[f32; 4]>> = (0..count).map(|k| look.get(k).and_then(plane_of)).collect();
+        words.extend(planes.iter().flat_map(|p| p.unwrap_or_default().map(f32::to_bits)));
+        let mut k = 0;
+        while k < count.min(look.len()) {
+            let Some(p) = planes[k] else {
+                k += 1;
+                continue;
+            };
+            // (To a tenth of what the shader leaves for rounding.)
+            let level = |q: &Quad| q.corners().iter().all(|c| ((0..3).map(|i| p[i] * c[i]).sum::<f32>() - p[3]).abs() < 2e-5);
+            let n = (k + 1..look.len().min(k + 16)).take_while(|&i| planes[i].is_some() && level(&look[i])).count();
+            after[l * count + k] = n as u32;
+            for (b, bits) in within[l * 27 * count.div_ceil(32)..].chunks_mut(count.div_ceil(32)).take(27).enumerate() {
+                let d = [b % 3, b / 3 % 3, b / 9].map(|c| c as i32 - 1);
+                if look[k..=k + n].iter().any(|q| comes_in(q, d)) {
+                    bits[k / 32] |= 1 << (k % 32);
+                }
+            }
+            k += n + 1;
+        }
+    }
+    words.extend(within);
+    words.resize(words.len().next_multiple_of(16), 0);
+    (after, words.chunks(16).map(|row| row.try_into().unwrap()).collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -212,6 +296,10 @@ struct Inner {
     /// The fine layer of each layer, `u16::MAX` where it has none: a
     /// resource pack's textures larger than the game's on whole blocks.
     fine_by_layer: Vec<u16>,
+    /// The materials of blocks that models around reach into, by the block's
+    /// own material and the neighbours' bits; and the own one of each.
+    ghosted: HashMap<(u16, u32), u16>,
+    ghosted_of: HashMap<u16, u16>,
     /// Changes whenever a material or a layer is added.
     revision: u64,
 }
@@ -260,7 +348,7 @@ impl Materials {
 
     /// Materials whose models and packs come from `library`.
     pub fn with_library(cat: Option<Arc<Catalogue>>, library: Option<crate::models::Library>, most_layers: usize) -> Self {
-        let inner = Inner { by_state: HashMap::new(), list: vec![Material::AIR], quads: Vec::new(), layers: vec![[255; LAYER_BYTES]], normals: vec![FLAT], speculars: vec![[0; LAYER_BYTES]], pbr: false, layer_of: HashMap::new(), fine: Vec::new(), fine_of: HashMap::new(), fine_small: Vec::new(), fine_by_layer: vec![u16::MAX], revision: 1 };
+        let inner = Inner { by_state: HashMap::new(), list: vec![Material::AIR], quads: Vec::new(), layers: vec![[255; LAYER_BYTES]], normals: vec![FLAT], speculars: vec![[0; LAYER_BYTES]], pbr: false, layer_of: HashMap::new(), fine: Vec::new(), fine_of: HashMap::new(), fine_small: Vec::new(), fine_by_layer: vec![u16::MAX], ghosted: HashMap::new(), ghosted_of: HashMap::new(), revision: 1 };
         Self { blades: RwLock::new(Blades::default()), cat, library, inner: Mutex::new(inner), classes: RwLock::new(vec![Class::Air]), lights: RwLock::new(vec![0]), most_layers: most_layers.clamp(1, u16::MAX as usize) }
     }
 
@@ -439,24 +527,38 @@ impl Materials {
     /// The material `base` (air or a shaped block) with the faces of the
     /// neighbours in `ghosts` (see [`reach_bit`]) reaching into its block;
     /// `base` itself when it can show none (a whole block hides them).
+    ///
+    /// In the crowns of great trees nearly every block has neighbours of its
+    /// own: past [`MOST_GHOSTED`] of these materials, one that looks at all
+    /// 26 does for the others. The image is the same (a model that does not
+    /// reach into the block has no face there), and the list keeps room for
+    /// the blocks of the map.
     pub fn with_ghosts(&self, base: u16, ghosts: u32) -> u16 {
         let mut inner = self.inner.lock().unwrap();
         let Some(&m) = inner.list.get(base as usize) else { return base };
         if !matches!(m.class, Class::Air | Class::Shaped) || m.ghosts & ghosts == ghosts {
             return base;
         }
-        let material = Material { class: Class::Shaped, ghosts: m.ghosts | ghosts, ..m };
-        if let Some(k) = inner.list.iter().position(|x| *x == material) {
-            return k as u16;
+        let own = inner.ghosted_of.get(&base).copied().unwrap_or(base);
+        let mut key = (own, m.ghosts | ghosts);
+        if inner.ghosted.len() >= MOST_GHOSTED && !inner.ghosted.contains_key(&key) {
+            key.1 = ALL_AROUND;
+        }
+        if let Some(&k) = inner.ghosted.get(&key) {
+            return k;
         }
         if inner.list.len() >= u16::MAX as usize {
             return base;
         }
+        let material = Material { class: Class::Shaped, ghosts: key.1, ..m };
+        let k = inner.list.len() as u16;
         inner.list.push(material);
         inner.revision += 1;
         self.classes.write().unwrap().push(material.class);
         self.lights.write().unwrap().push(material.light);
-        (inner.list.len() - 1) as u16
+        inner.ghosted.insert(key, k);
+        inner.ghosted_of.insert(k, own);
+        k
     }
 
     /// Changes whenever a material or a texture is added.
@@ -627,9 +729,10 @@ impl Materials {
             return None;
         }
         let first = inner.quads.len() as u32;
+        let (after, tables) = face_tables(&looks, count);
         // (One with fewer faces than another: the rest of no size, which no ray
         // meets.)
-        for q in looks.iter().flat_map(|l| (0..count).map(move |k| l.get(k))) {
+        for (q, after) in looks.iter().flat_map(|l| (0..count).map(move |k| l.get(k))).zip(after) {
             let Some(q) = q else {
                 inner.quads.push([0; 16]);
                 continue;
@@ -649,7 +752,7 @@ impl Materials {
                 f(q.origin[0]),
                 f(q.origin[1]),
                 f(q.origin[2]),
-                layer | (q.tinted as u32) << 18 | (holes as u32) << 19 | (q.triangle as u32) << 20 | (fine.is_some() as u32) << 21,
+                layer | (q.tinted as u32) << 18 | (holes as u32) << 19 | (q.triangle as u32) << 20 | (fine.is_some() as u32) << 21 | after << 22,
                 f(q.u[0]),
                 f(q.u[1]),
                 f(q.u[2]),
@@ -664,6 +767,7 @@ impl Materials {
                 f(s2[1] - s0[1]),
             ]);
         }
+        inner.quads.extend(tables);
         inner.revision += 1;
         // The box around the faces of all its looks, in whole pixels, within
         // the block; the blocks around it they reach into.
@@ -1060,6 +1164,86 @@ fn guess_color(short: &str) -> [u8; 3] {
 
 #[cfg(test)]
 mod tests {
+    /// However many blocks models around reach into, each in its own way, the
+    /// materials made for them leave room for the map's: past a number, one
+    /// that looks at every neighbour does for the others.
+    #[test]
+    fn blocks_that_models_reach_into_leave_room_for_the_map_s() {
+        let m = Materials::new(None, 64);
+        let ghosts = |k: u16| m.snapshot().1[k as usize][11];
+        let one = m.with_ghosts(AIR, reach_bit([1, 0, 0]));
+        assert_eq!(m.with_ghosts(AIR, reach_bit([1, 0, 0])), one, "made once");
+        let two = m.with_ghosts(one, reach_bit([0, 1, 0]));
+        assert_eq!(m.with_ghosts(AIR, reach_bit([1, 0, 0]) | reach_bit([0, 1, 0])), two, "whichever was told first");
+        assert_eq!(ghosts(two), reach_bit([1, 0, 0]) | reach_bit([0, 1, 0]));
+        assert_eq!(m.with_ghosts(two, reach_bit([0, 1, 0])), two, "told already");
+        let made: Vec<u16> = (0..70_000).map(|k| m.with_ghosts(AIR, k << 14 | k & 0xfff | 1)).collect();
+        assert_eq!(m.with_ghosts(AIR, 1), made[0]);
+        let last = *made.last().unwrap();
+        assert_eq!((ghosts(made[5]), ghosts(last)), (5 << 14 | 5, ALL_AROUND));
+        assert!(m.classes()[last as usize] == Class::Shaped && m.classes().len() < 50_000);
+        assert_ne!(m.id("minecraft:stone", &[]), AIR, "the map's own blocks are drawn");
+    }
+
+    /// The tables of a model's faces leave out no face that comes within a
+    /// block, whichever way it lies, and do spare the others.
+    #[test]
+    fn the_tables_of_a_model_s_faces_leave_none_out() {
+        let mut seed = 7u32;
+        let mut any = |far: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            far * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0)
+        };
+        let face = |origin, u, v, triangle| Quad { origin, u, v, texture: "leaf".into(), st: Default::default(), triangle, tinted: false, unshaded: false };
+        // Sheets that lean every way, small ones and ones of two blocks, both
+        // sides of most, one side of some; a look with fewer than the others.
+        let looks: Vec<Vec<Quad>> = [18, 25, 9]
+            .map(|n| {
+                (0..n)
+                    .flat_map(|k| {
+                        let size = if k % 3 == 0 { 0.2 } else { 1.7 };
+                        let origin = std::array::from_fn(|_| 0.4 + any(1.2));
+                        let [u, v]: [[f32; 3]; 2] = std::array::from_fn(|_| std::array::from_fn(|_| any(size)));
+                        let sides = if k % 4 == 1 { 1 } else { 2 };
+                        [face(origin, u, v, k % 5 == 0), face(origin, v, u, k % 5 == 0)].into_iter().take(sides)
+                    })
+                    .collect()
+            })
+            .into();
+        let count = looks.iter().map(Vec::len).max().unwrap();
+        let (after, rows) = face_tables(&looks, count);
+        let words: Vec<u32> = rows.into_iter().flatten().collect();
+        let (planes, within) = words.split_at(looks.len() * count * 4);
+        let most = count.div_ceil(32);
+        let mut led = 0;
+        for (l, look) in looks.iter().enumerate() {
+            let mut first = 0;
+            for (k, q) in look.iter().enumerate() {
+                if k > first + after[l * count + first] as usize {
+                    first = k;
+                }
+                led += (k > first) as usize;
+                let plane: [f32; 4] = std::array::from_fn(|i| f32::from_bits(planes[(l * count + first) * 4 + i]));
+                for (a, b) in (0..=40).flat_map(|a| (0..=40).map(move |b| (a as f32 / 40.0, b as f32 / 40.0))).filter(|(a, b)| !q.triangle || a + b <= 1.0) {
+                    let p: [f32; 3] = std::array::from_fn(|i| q.origin[i] + q.u[i] * a + q.v[i] * b);
+                    let off = (0..3).map(|i| plane[i] * p[i]).sum::<f32>() - plane[3];
+                    assert!(off.abs() < 1e-4, "face {k} of look {l} lies {off} off the plane of face {first}");
+                    let cell = p.map(|c| c.floor() as i32);
+                    if cell.iter().any(|c| c.abs() > 1) {
+                        continue;
+                    }
+                    let block = reach_bit(cell).trailing_zeros() as usize;
+                    let bits = within[(l * 27 + block) * most + first / 32];
+                    assert!(bits >> (first % 32) & 1 == 1, "face {k} of look {l} comes in the block {cell:?} away and is not listed there");
+                }
+            }
+        }
+        let set = within.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+        let all = looks.iter().map(Vec::len).sum::<usize>();
+        assert!(led > all / 4, "the second sides follow the first: {led} of {all}");
+        assert!(set * 4 < (all - led) * 27, "most blocks have few of the faces: {set} listed, of {}", (all - led) * 27);
+    }
+
     #[test]
     fn natural_ground_and_turns_reach_the_shader() {
         let Some(jar) = massif_assets::find_jars().into_iter().next() else { return };
