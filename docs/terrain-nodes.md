@@ -385,9 +385,11 @@ Outputs:
 
 ## Shapes
 
-### Mountain — `mountain.single@2`
+### Mountain — `mountain.single@3`
 
-One mountain in the middle of the terrain, a summit with ridges running down its flanks: light, fast, and a base for erosion. Scale is how wide the mountain is at its foot, Height how high its summit rises; Style gives it its character and Bulk how massive it is. It stands in the middle of the terrain and rises from 0: move, turn and copy it with Transform, set several side by side with Combine (Max), and give it its valleys with erosion. Reduce details leaves out the finest relief, for a faster preview or for erosion to make it.
+One mountain in the middle of the terrain, as water wore it: ridges that branch down from the summit, valleys that join between them. Scale is how wide the mountain is at its foot, Height how high its summit rises; Style gives it its character and Bulk how massive it is. Its valleys are made with it: every slope drains to its foot, so that it needs no erosion after. It stands in the middle of the terrain and rises from 0: move, turn and copy it with Transform, set several side by side with Combine (Max). Roughness lays rock and scree over its slopes; Reduce details leaves them out and makes it coarser, for a faster preview or for erosion to work on.
+
+A simulation: it works over the whole terrain at the simulations' resolution.
 
 Outputs:
 
@@ -397,9 +399,10 @@ Outputs:
 | Setting | Kind | Default | Range | What it does |
 |---|---|---|---|---|
 | `scale` | number | 2600 | 32 to 65536 blocks | How wide the mountain is at its foot, in blocks. Usually 128 to 8000. |
-| `height` | number | 240 | 0 to 4096 blocks | How high its summit rises, in blocks. Usually 0 to 600. A field connected to the input `@height` drives it place by place. |
-| `style` | choice | `basic` | `basic`, `eroded`, `old`, `alpine`, `strata` | The mountain's character. `basic`: A summit with ridges running down from it. `eroded`: Gullies between the ridges, as water would wear them. `old`: Worn down: a rounded top and broad shoulders. `alpine`: Sharp crests and steep faces around a pointed summit. `strata`: Laid in beds of rock: ledges along its flanks. |
+| `height` | number | 320 | 0 to 4096 blocks | How high its summit rises, in blocks. Usually 0 to 600. A field connected to the input `@height` drives it place by place. |
+| `style` | choice | `basic` | `basic`, `eroded`, `old`, `alpine`, `strata` | The mountain's character. `basic`: A summit with ridges branching down from it, valleys joining between them. `eroded`: Cut by many ravines, as soft rock is. `old`: Worn down: a rounded top, broad shoulders and wide valleys. `alpine`: Hollowed by ice: cirques at the heads of its valleys, knife-edge crests between them. `strata`: Laid in beds of rock: ledges along its flanks. Not worn by water; Roughness changes nothing there. |
 | `bulk` | choice | `medium` | `low`, `medium`, `high` | How massive it is, from a slender peak to a broad massif. `low`: A slender peak: the flanks fall away from the summit. `medium`: Between the two. `high`: A massive mountain: high all the way to its edges. |
+| `roughness` | number | 0.5 | 0 to 1 | How much rock and scree the slopes carry: ribs and chutes on the steep ones, small relief elsewhere. |
 | `reduce_details` | boolean | false |  | Leaves out the finest relief: faster, and smoother for erosion to work on. |
 | `seed` | seed | — | 0 to 4294967295 | Another seed gives another variation of the same settings. Left out, it comes from the node's name. |
 
@@ -407,7 +410,7 @@ Outputs:
 {
   "nodes": {
     "out": { "type": "output.map", "inputs": { "height": "single" } },
-    "single": { "type": "mountain.single@2" }
+    "single": { "type": "mountain.single@3" }
   }
 }
 ```
@@ -546,9 +549,11 @@ Outputs:
 }
 ```
 
-### Peaks — `mountain.peaks@2`
+### Peaks — `mountain.peaks@3`
 
-Summits placed by hand, each with its height and reach: horns with ridges (arêtes) running down from the top. Place the peaks on the viewer; each has its own height and radius. Arêtes is how many main ridges run down from each summit (3 or 4 for a horn like the Matterhorn), Arête strength how deep the faces between them are cut. Where peaks meet, the higher one wins, with a saddle between. Add them to a range or a massif for the mountain everyone must recognise.
+Summits placed by hand, each with its height and reach: horns with ridges (arêtes) running down from the top, valleys joining between them. Place the peaks on the viewer; each has its own height and radius. Arêtes is how many main ridges run down from each summit (3 or 4 for a horn like the Matterhorn), Arête strength how sharp they stand over the faces between them. Peaks that meet are one mountain: their ridges join at a saddle and the water between them drains out by one valley. Add them to a range or a massif for the mountain everyone must recognise.
+
+A simulation: it works over the whole terrain at the simulations' resolution.
 
 Outputs:
 
@@ -559,20 +564,16 @@ Outputs:
 |---|---|---|---|---|
 | `peaks` | points | none | up to 64; each `x`, `z`, `height`, `radius` | The summits, placed on the viewer, each with its height and radius. |
 | `base` | number | 70 | -2048 to 4096 blocks | The height of the ground at the mountains' feet, in blocks (0 to add them to another relief). Usually -64 to 320. |
-| `profile` | profile | `[[0.0,0.0],[0.25,0.14],[0.6,0.62],[1.0,1.0]]` |  | The shape of the flanks, from the foot (left) to the crest (right). |
 | `aretes` | integer | 4 | 2 to 8 | How many main ridges run down from each summit. |
-| `arete_strength` | number | 0.7 | 0 to 1 | How deep the faces between the ridges are hollowed: 0 a round cone, 1 sharp ridges over deep cirques. |
-| `sharpness` | number | 0.8 | 0 to 1 | 0 gives rounded crests and smooth valleys, 1 knife-edge arêtes. |
-| `roughness` | number | 0.5 | 0 to 1 | How much small relief the slopes carry. |
-| `detail` | number | 120 | 16 to 8000 blocks | The size of the largest relief on the slopes (ridges, gullies), in blocks. Usually 32 to 2000. |
-| `warp` | number | 0.35 | 0 to 1 | How far the mountains' lines wander from straight. |
+| `arete_strength` | number | 0.7 | 0 to 1 | How sharp the ridges stand over the faces between them: 0 a worn mountain, 1 knife edges over deep hollows. |
+| `roughness` | number | 0.5 | 0 to 1 | How much rock and scree the slopes carry: ribs and chutes on the steep ones, small relief elsewhere. |
 | `seed` | seed | — | 0 to 4294967295 | Another seed gives another variation of the same settings. Left out, it comes from the node's name. |
 
 ```json
 {
   "nodes": {
     "out": { "type": "output.map", "inputs": { "height": "peaks" } },
-    "peaks": { "type": "mountain.peaks@2", "params": { "peaks": [{ "x": 0.35, "z": 0.4 }, { "x": 0.65, "z": 0.6 }] } }
+    "peaks": { "type": "mountain.peaks@3", "params": { "peaks": [{ "x": 0.35, "z": 0.4 }, { "x": 0.65, "z": 0.6 }] } }
   }
 }
 ```
@@ -688,13 +689,15 @@ Outputs:
 }
 ```
 
-### Glacial valley — `valley.glacial`
+### Glacial valley — `valley.glacial@2`
 
-A U-shaped valley a glacier carved, along a line drawn on the terrain: a wide flat floor gently descending between steep walls. Draw the Path on the viewer (each point can make it wider there). Floor height is the height of its flat floor where the path starts, Drop how much lower it lies at the end; Width is the valley's width from rim to rim, Floor the share of it that is flat, Steepness how sheer its walls are. Cut it into mountains through Height for a valley like Yosemite or Lauterbrunnen; a floor under the sea level makes a fjord.
+A valley a glacier carved, along a line drawn on the terrain: a trough between gullied walls, shoulders above them, side valleys left hanging, moraines and fans on its floor. Draw the Path on the viewer (each point can make it wider there). Floor height is the height of its floor where the path starts, Drop how much lower it lies at the end; Width is the valley's width from rim to rim, Floor the share of it that is flat, Steepness how sheer its walls are. With Height unconnected it runs through mountains of its own: Shoulders is how high the benches over its walls stand and Mountains how high the summits rise, both over the floor. Through Height it cuts that relief instead, its side streams running down the walls in gorges. Moraines lays the ridges of gravel the ice left across the floor and along its sides, Uneven floor its basins and terraces. A floor under the sea level makes a fjord.
+
+A simulation: it works over the whole terrain at the simulations' resolution.
 
 Inputs:
 
-- `height` (height, optional) — The relief to cut into (a ground at Base when unconnected).
+- `height` (height, optional) — The relief to cut into (mountains of its own when unconnected).
 
 Outputs:
 
@@ -704,19 +707,23 @@ Outputs:
 | Setting | Kind | Default | Range | What it does |
 |---|---|---|---|---|
 | `path` | curve | none | each `x`, `z`, `width` | The valley's course, drawn on the viewer. |
-| `floor_height` | number | 75 | -2048 to 4096 blocks | The height of the valley's flat floor where the path starts, in blocks. Usually -64 to 320. A field connected to the input `@floor_height` drives it place by place. |
-| `drop` | number | 20 | -2048 to 2048 blocks | How much lower the floor lies at the path's end than at its start, in blocks. Usually -50 to 150. |
-| `width` | number | 700 | 16 to 16000 blocks | How wide the valley is from rim to rim, in blocks. Usually 50 to 4000. |
-| `floor` | number | 0.35 | 0 to 0.95 | The share of the width that is flat floor. |
-| `steepness` | number | 0.75 | 0 to 1 | How sheer the walls are. |
+| `floor_height` | number | 90 | -2048 to 4096 blocks | The height of the valley's floor where the path starts, in blocks. Usually -64 to 320. A field connected to the input `@floor_height` drives it place by place. |
+| `drop` | number | 25 | -2048 to 2048 blocks | How much lower the floor lies at the path's end than at its start, in blocks. Usually -50 to 150. |
+| `width` | number | 780 | 16 to 16000 blocks | How wide the valley is from rim to rim, in blocks. Usually 50 to 4000. |
+| `shoulders` | number | 120 | 1 to 2048 blocks | How high the benches over the valley's walls stand above its floor, in blocks. Usually 10 to 400. |
+| `mountains` | number | 330 | 0 to 4096 blocks | How high the summits rise above the valley's floor when Height is unconnected, in blocks. Usually 50 to 800. |
+| `floor` | number | 0.28 | 0 to 0.8 | The share of the width that is floor. |
+| `steepness` | number | 0.45 | 0 to 1 | How sheer the walls are. |
 | `meander` | number | 0.2 | 0 to 1 | How much the valley winds. |
-| `base` | number | 140 | -2048 to 4096 blocks | The height of the ground cut into when Height is unconnected, in blocks. Usually -64 to 320. |
+| `uneven` | number | 0.6 | 0 to 1 | How uneven the floor is: basins, bars and terraces. |
+| `moraines` | number | 0.6 | 0 to 1 | How high the ridges of gravel the ice left stand, across the floor and along its sides. |
+| `roughness` | number | 0.5 | 0 to 1 | How much rock and scree the slopes carry: ribs and chutes on the steep ones, small relief elsewhere. |
 | `seed` | seed | — | 0 to 4294967295 | Another seed gives another variation of the same settings. Left out, it comes from the node's name. |
 
 ```json
 {
   "nodes": {
-    "glacial": { "type": "valley.glacial", "params": { "path": [{ "x": 0.2, "z": 0.55 }, { "x": 0.5, "z": 0.45 }, { "x": 0.8, "z": 0.5 }] } },
+    "glacial": { "type": "valley.glacial@2", "params": { "path": [{ "x": 0.2, "z": 0.55 }, { "x": 0.5, "z": 0.45 }, { "x": 0.8, "z": 0.5 }] } },
     "out": { "type": "output.map", "inputs": { "height": "glacial" } }
   }
 }

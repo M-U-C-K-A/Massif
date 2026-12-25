@@ -2692,6 +2692,7 @@ version = "1.6.1"
 dependencies = [
  "bytemuck",
  "image",
+ "libm",
  "log",
  "massif-core",
  "massif-structures",

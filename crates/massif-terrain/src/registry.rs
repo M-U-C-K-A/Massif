@@ -557,6 +557,10 @@ pub struct NodeSpec {
     pub rasterize: Option<crate::kernel::RasterizeFn>,
     /// New and still changing: the node menu says so.
     pub experimental: bool,
+    /// A version that makes another land than those before it: new nodes
+    /// take it, but a graph opened keeps the older one, whose author alone
+    /// can ask for it (see [`crate::update`]).
+    pub redrawn: bool,
 }
 
 impl NodeSpec {
@@ -583,6 +587,7 @@ impl NodeSpec {
         refines: None,
         rasterize: None,
         experimental: false,
+        redrawn: false,
     };
 
     /// Whether this node refines its result window by window over tiles

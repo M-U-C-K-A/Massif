@@ -291,6 +291,31 @@ wide as **Size** says (at 1 it spans the terrain) and its summit as high as
 **Height** says over **Ground level**, the plain it stands on. Graphs set to
 a collapsed caldera keep the version they have.
 
+#### Landforms made by their drainage
+
+New **Mountain** (version 3), **Peaks** (3) and **Glacial valley** (2) nodes
+start from the water: which way it runs comes first and the heights follow
+from it, so that ridges branch, valleys join on their way down and nothing
+is left without a way out, with no Erosion node after them. Rainfall and rock vary from place to
+place, so that some valleys grow broad at the cost of others, and fans of
+debris die out unevenly at a mountain's foot. **Roughness** lays rock and
+scree over the slopes, down to the block.
+
+- **Mountain**: the Alpine style is hollowed by ice, cirques at the heads of
+  its valleys; Strata alone is not worn by water: it keeps the
+  ledges of version 2.
+- **Peaks**: the summits placed are one mountain, their ridges joined at
+  saddles.
+- **Glacial valley**: with no Height it runs through mountains of its own,
+  under **Shoulders**, with side valleys left hanging, **Moraines** and an
+  **Uneven floor**; through a Height it only takes away.
+
+They are other landscapes than the versions before, so a graph opened keeps
+the nodes it was made with and makes the same terrain; right-click a node ▸
+**Update to the latest version** to take the new one. They are made whole,
+at 1,024 samples a side at most, and kept: changing Height does not make
+them again.
+
 ### SatMap
 
 **SatMap** (in the Colour family) colours the ground as satellite pictures
@@ -739,7 +764,8 @@ Mountain 1 keeps its foot of 1,500 blocks, and Peaks 1 its one summit), a
 setting the new version offers of what the old one fixed starts at the old
 value (an Eroded Massif 2 updated keeps its size of 1,800), and a node whose new
 version no longer has a setting it sets or an input it is given (renamed,
-or gone) keeps its version, which still works. The canvas then says how many
+or gone) keeps its version, which still works, as does one whose new
+version makes another landscape (Mountain 3), taken only when you ask. The canvas then says how many
 nodes were updated, as the relief (and the blocks, and the export) may
 differ. A copy of a Workshop composite follows its package the same way:
 when the package brings a new version of it (Caldera 1.1.0's Size, where 1

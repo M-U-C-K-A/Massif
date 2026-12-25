@@ -18,6 +18,9 @@ log.workspace = true
 wgpu = { version = "30", default-features = false, features = ["wgsl", "std", "metal", "dx12", "vulkan", "gles"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = { version = "1" }
+# The same powers and exponentials on every system: which way water runs
+# may hang on their last bit.
+libm = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tiff"] }
 
 [dev-dependencies]

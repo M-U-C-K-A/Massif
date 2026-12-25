@@ -16,7 +16,7 @@ const fn height(default: f64) -> ParamSpec {
     ParamSpec::float("height", "Height", Unit::Blocks, default, 0.0, 4096.0, "How high the summits rise over Base, in blocks (a Minecraft world stops at 320 unless a data pack raises it).").soft(0.0, 600.0).drivable()
 }
 
-const BASE: ParamSpec = ParamSpec::float("base", "Base", Unit::Blocks, 70.0, -2048.0, 4096.0, "The height of the ground at the mountains' feet, in blocks (0 to add them to another relief).").soft(-64.0, 320.0);
+pub(super) const BASE: ParamSpec = ParamSpec::float("base", "Base", Unit::Blocks, 70.0, -2048.0, 4096.0, "The height of the ground at the mountains' feet, in blocks (0 to add them to another relief).").soft(-64.0, 320.0);
 
 const fn sharpness(default: f64) -> ParamSpec {
     ParamSpec::float("sharpness", "Sharpness", Unit::Ratio, default, 0.0, 1.0, "0 gives rounded crests and smooth valleys, 1 knife-edge arêtes.").section(Section::Detail)
@@ -53,7 +53,7 @@ const STYLES: &[Choice] = &[
     Choice { value: "strata", label: "Strata", help: "Laid in beds of rock: ledges along its flanks." },
 ];
 
-const BULK: &[Choice] = &[
+pub(super) const BULK: &[Choice] = &[
     Choice { value: "low", label: "Low", help: "A slender peak: the flanks fall away from the summit." },
     Choice { value: "medium", label: "Medium", help: "Between the two." },
     Choice { value: "high", label: "High", help: "A massive mountain: high all the way to its edges." },
@@ -94,7 +94,7 @@ pub static MOUNTAIN_2: NodeSpec = NodeSpec {
     ..MOUNTAIN
 };
 
-fn mountain_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+pub(super) fn mountain_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
     let p = ctx.params;
     let seed = ctx.seed;
     let radius = p.num("scale").max(32.0) * 0.5;
@@ -705,7 +705,7 @@ fn default_peaks() -> Vec<Point> {
 
 /// Version 2's, when none are placed: three summits around the middle,
 /// together about two thirds of a terrain of 4,096 blocks.
-fn default_peaks_2() -> Vec<Point> {
+pub(super) fn default_peaks_2() -> Vec<Point> {
     vec![Point { x: 0.5, z: 0.45, values: vec![260.0, 1500.0] }, Point { x: 0.3, z: 0.63, values: vec![180.0, 1000.0] }, Point { x: 0.71, z: 0.6, values: vec![200.0, 1100.0] }]
 }
 
@@ -716,7 +716,7 @@ pub fn implicit_peaks(version: u16) -> serde_json::Value {
     peaks.iter().map(|p| serde_json::json!({ "x": p.x, "z": p.z, "height": p.values[0], "radius": p.values[1] })).collect()
 }
 
-const PEAK_FIELDS_2: &[Field] = &[
+pub(super) const PEAK_FIELDS_2: &[Field] = &[
     Field { name: "height", label: "Height", unit: Unit::Blocks, default: 240.0, min: 0.0, max: 4096.0, help: "The summit's height over Base, in blocks." },
     Field { name: "radius", label: "Radius", unit: Unit::Blocks, default: 1100.0, min: 32.0, max: 32000.0, help: "How far its flanks reach, in blocks." },
 ];

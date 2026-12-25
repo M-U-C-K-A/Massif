@@ -2105,7 +2105,7 @@ fn node_menu(p: &TerrainPanel, handle: &egui::Response, n: &Placed, is_output: b
             acts.push(Act::SetActive(n.id.clone()));
             ui.close();
         }
-        if p.graph.nodes.get(&n.id).is_some_and(|node| massif_terrain::update::update_of(node).is_some())
+        if p.graph.nodes.get(&n.id).is_some_and(|node| massif_terrain::update::offered(node).is_some())
             && ui.button(t!("Update to the latest version")).on_hover_text(t!("Its settings are kept and the new ones take their defaults; the relief and the blocks it makes will change. Undo puts it back.")).clicked()
         {
             acts.push(Act::Update(n.id.clone()));

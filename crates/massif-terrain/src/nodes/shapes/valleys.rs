@@ -11,7 +11,7 @@ use crate::registry::{Choice, Family, Field, Kernel, NodeSpec, ParamSpec, PortKi
 
 const HEIGHT_IN: PortSpec = PortSpec::new("height", "Height", PortKind::Height, "The relief to cut into (a ground at Base when unconnected).").optional();
 const BASE: ParamSpec = ParamSpec::float("base", "Base", Unit::Blocks, 140.0, -2048.0, 4096.0, "The height of the ground cut into when Height is unconnected, in blocks.").soft(-64.0, 320.0);
-const WIDTH_FIELDS: &[Field] = &[Field { name: "width", label: "Width", unit: Unit::Ratio, default: 1.0, min: 0.1, max: 3.0, help: "How wide it is here, as a share of Width." }];
+pub(super) const WIDTH_FIELDS: &[Field] = &[Field { name: "width", label: "Width", unit: Unit::Ratio, default: 1.0, min: 0.1, max: 3.0, help: "How wide it is here, as a share of Width." }];
 const PATH_FIELDS: &[Field] = &[
     Field { name: "depth", label: "Depth", unit: Unit::Ratio, default: 1.0, min: 0.0, max: 3.0, help: "How deep it is here, as a share of Depth." },
     Field { name: "width", label: "Width", unit: Unit::Ratio, default: 1.0, min: 0.1, max: 3.0, help: "How wide it is here, as a share of Width." },

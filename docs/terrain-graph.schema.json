@@ -16518,6 +16518,179 @@
       "title": "Peaks",
       "type": "object"
     },
+    "mountain.peaks@3": {
+      "additionalProperties": false,
+      "description": "Summits placed by hand, each with its height and reach: horns with ridges (arêtes) running down from the top, valleys joining between them. Place the peaks on the viewer; each has its own height and radius. Arêtes is how many main ridges run down from each summit (3 or 4 for a horn like the Matterhorn), Arête strength how sharp they stand over the faces between them. Peaks that meet are one mountain: their ridges join at a saddle and the water between them drains out by one valley. Add them to a range or a massif for the mountain everyone must recognise.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "arete_strength": {
+              "default": 0.7,
+              "description": "How sharp the ridges stand over the faces between them: 0 a worn mountain, 1 knife edges over deep hollows.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Arête strength",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "aretes": {
+              "default": 4,
+              "description": "How many main ridges run down from each summit.",
+              "maximum": 8,
+              "minimum": 2,
+              "title": "Arêtes",
+              "type": "integer",
+              "x-section": "shape"
+            },
+            "base": {
+              "default": 70.0,
+              "description": "The height of the ground at the mountains' feet, in blocks (0 to add them to another relief). Usually -64 to 320.",
+              "maximum": 4096.0,
+              "minimum": -2048.0,
+              "title": "Base",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "peaks": {
+              "default": [],
+              "description": "The summits, placed on the viewer, each with its height and radius.",
+              "items": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "height": {
+                        "default": 240.0,
+                        "description": "The summit's height over Base, in blocks. In blocks.",
+                        "maximum": 4096.0,
+                        "minimum": 0.0,
+                        "title": "Height",
+                        "type": "number"
+                      },
+                      "radius": {
+                        "default": 1100.0,
+                        "description": "How far its flanks reach, in blocks. In blocks.",
+                        "maximum": 32000.0,
+                        "minimum": 32.0,
+                        "title": "Radius",
+                        "type": "number"
+                      },
+                      "x": {
+                        "description": "West to east, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      "z": {
+                        "description": "North to south, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "z"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "maxItems": 4,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "description": "West to east, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      {
+                        "description": "North to south, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      {
+                        "default": 240.0,
+                        "description": "The summit's height over Base, in blocks. In blocks.",
+                        "maximum": 4096.0,
+                        "minimum": 0.0,
+                        "title": "Height",
+                        "type": "number"
+                      },
+                      {
+                        "default": 1100.0,
+                        "description": "How far its flanks reach, in blocks. In blocks.",
+                        "maximum": 32000.0,
+                        "minimum": 32.0,
+                        "title": "Radius",
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  }
+                ]
+              },
+              "maxItems": 64,
+              "title": "Peaks",
+              "type": "array",
+              "x-section": "main"
+            },
+            "roughness": {
+              "default": 0.5,
+              "description": "How much rock and scree the slopes carry: ribs and chutes on the steep ones, small relief elsewhere.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Roughness",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "seed": {
+              "description": "Another seed gives another variation of the same settings. Left out, it comes from the node's name.",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "title": "Seed",
+              "type": "integer",
+              "x-section": "detail"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "mountain.peaks@3"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Peaks",
+      "type": "object"
+    },
     "mountain.range": {
       "additionalProperties": false,
       "description": "A range of mountains along a line drawn on the terrain: a crest of summits and saddles, with side ridges running down to its feet. Draw the Spine on the viewer: the crest follows it, summits about Peak spacing apart with saddles between (Saddles: how deep), and side ridges (Spurs) run down the flanks every Spur spacing, valleys between them. Width is the range's width from foot to foot; each point of the spine can make it higher or wider there. Asymmetry makes one side steeper (positive: the left of the way the spine runs). Edges can ease the relief down before the terrain's edges. Combine with a coastline or a plain with Max, or Add with Base 0.",
@@ -17748,6 +17921,174 @@
         },
         "type": {
           "const": "mountain.single@2"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Mountain",
+      "type": "object"
+    },
+    "mountain.single@3": {
+      "additionalProperties": false,
+      "description": "One mountain in the middle of the terrain, as water wore it: ridges that branch down from the summit, valleys that join between them. Scale is how wide the mountain is at its foot, Height how high its summit rises; Style gives it its character and Bulk how massive it is. Its valleys are made with it: every slope drains to its foot, so that it needs no erosion after. It stands in the middle of the terrain and rises from 0: move, turn and copy it with Transform, set several side by side with Combine (Max). Roughness lays rock and scree over its slopes; Reduce details leaves them out and makes it coarser, for a faster preview or for erosion to work on.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "@height": {
+              "$ref": "#/$defs/source",
+              "description": "A field driving “Height”: each place takes the value it has there."
+            }
+          },
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "bulk": {
+              "default": "medium",
+              "description": "How massive it is, from a slender peak to a broad massif.",
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "title": "Bulk",
+              "x-options": [
+                {
+                  "help": "A slender peak: the flanks fall away from the summit.",
+                  "label": "Low",
+                  "value": "low"
+                },
+                {
+                  "help": "Between the two.",
+                  "label": "Medium",
+                  "value": "medium"
+                },
+                {
+                  "help": "A massive mountain: high all the way to its edges.",
+                  "label": "High",
+                  "value": "high"
+                }
+              ],
+              "x-section": "main"
+            },
+            "height": {
+              "default": 320.0,
+              "description": "How high its summit rises, in blocks. Usually 0 to 600. A field connected to the input `@height` drives it place by place.",
+              "maximum": 4096.0,
+              "minimum": 0.0,
+              "title": "Height",
+              "type": "number",
+              "x-drivable": true,
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                600.0
+              ],
+              "x-unit": "blocks"
+            },
+            "reduce_details": {
+              "default": false,
+              "description": "Leaves out the finest relief: faster, and smoother for erosion to work on.",
+              "title": "Reduce details",
+              "type": "boolean",
+              "x-section": "main"
+            },
+            "roughness": {
+              "default": 0.5,
+              "description": "How much rock and scree the slopes carry: ribs and chutes on the steep ones, small relief elsewhere.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Roughness",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "scale": {
+              "default": 2600.0,
+              "description": "How wide the mountain is at its foot, in blocks. Usually 128 to 8000.",
+              "maximum": 65536.0,
+              "minimum": 32.0,
+              "title": "Scale",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                128.0,
+                8000.0
+              ],
+              "x-unit": "blocks"
+            },
+            "seed": {
+              "description": "Another seed gives another variation of the same settings. Left out, it comes from the node's name.",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "title": "Seed",
+              "type": "integer",
+              "x-section": "detail"
+            },
+            "style": {
+              "default": "basic",
+              "description": "The mountain's character.",
+              "enum": [
+                "basic",
+                "eroded",
+                "old",
+                "alpine",
+                "strata"
+              ],
+              "title": "Style",
+              "x-options": [
+                {
+                  "help": "A summit with ridges branching down from it, valleys joining between them.",
+                  "label": "Basic",
+                  "value": "basic"
+                },
+                {
+                  "help": "Cut by many ravines, as soft rock is.",
+                  "label": "Eroded",
+                  "value": "eroded"
+                },
+                {
+                  "help": "Worn down: a rounded top, broad shoulders and wide valleys.",
+                  "label": "Old",
+                  "value": "old"
+                },
+                {
+                  "help": "Hollowed by ice: cirques at the heads of its valleys, knife-edge crests between them.",
+                  "label": "Alpine",
+                  "value": "alpine"
+                },
+                {
+                  "help": "Laid in beds of rock: ledges along its flanks. Not worn by water; Roughness changes nothing there.",
+                  "label": "Strata",
+                  "value": "strata"
+                }
+              ],
+              "x-section": "main"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "mountain.single@3"
         }
       },
       "required": [
@@ -19184,6 +19525,21 @@
           "if": {
             "properties": {
               "type": {
+                "const": "mountain.single@3"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/mountain.single@3"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "mountain.single@2"
               }
             },
@@ -19283,6 +19639,21 @@
           },
           "then": {
             "$ref": "#/$defs/mountain.range"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mountain.peaks@3"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/mountain.peaks@3"
           }
         },
         {
@@ -19463,6 +19834,21 @@
           },
           "then": {
             "$ref": "#/$defs/valley.canyon"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "valley.glacial@2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/valley.glacial@2"
           }
         },
         {
@@ -21375,6 +21761,7 @@
                 "noise.cells",
                 "pattern.gradient",
                 "pattern.shape",
+                "mountain.single@3",
                 "mountain.single@2",
                 "mountain.single",
                 "mountain.alpine",
@@ -21382,6 +21769,7 @@
                 "mountain.full_range",
                 "mountain.range@2",
                 "mountain.range",
+                "mountain.peaks@3",
                 "mountain.peaks@2",
                 "mountain.peaks",
                 "mountain.volcano@4",
@@ -21394,6 +21782,7 @@
                 "valley.canyon@3",
                 "valley.canyon@2",
                 "valley.canyon",
+                "valley.glacial@2",
                 "valley.glacial",
                 "fault.scarp@2",
                 "fault.scarp",
@@ -25682,6 +26071,277 @@
         },
         "type": {
           "const": "valley.glacial"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Glacial valley",
+      "type": "object"
+    },
+    "valley.glacial@2": {
+      "additionalProperties": false,
+      "description": "A valley a glacier carved, along a line drawn on the terrain: a trough between gullied walls, shoulders above them, side valleys left hanging, moraines and fans on its floor. Draw the Path on the viewer (each point can make it wider there). Floor height is the height of its floor where the path starts, Drop how much lower it lies at the end; Width is the valley's width from rim to rim, Floor the share of it that is flat, Steepness how sheer its walls are. With Height unconnected it runs through mountains of its own: Shoulders is how high the benches over its walls stand and Mountains how high the summits rise, both over the floor. Through Height it cuts that relief instead, its side streams running down the walls in gorges. Moraines lays the ridges of gravel the ice left across the floor and along its sides, Uneven floor its basins and terraces. A floor under the sea level makes a fjord.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {
+            "@floor_height": {
+              "$ref": "#/$defs/source",
+              "description": "A field driving “Floor height”: each place takes the value it has there."
+            },
+            "height": {
+              "$ref": "#/$defs/source",
+              "description": "The relief to cut into (mountains of its own when unconnected). (height)",
+              "title": "Height"
+            }
+          },
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "drop": {
+              "default": 25.0,
+              "description": "How much lower the floor lies at the path's end than at its start, in blocks. Usually -50 to 150.",
+              "maximum": 2048.0,
+              "minimum": -2048.0,
+              "title": "Drop",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -50.0,
+                150.0
+              ],
+              "x-unit": "blocks"
+            },
+            "floor": {
+              "default": 0.28,
+              "description": "The share of the width that is floor.",
+              "maximum": 0.8,
+              "minimum": 0.0,
+              "title": "Floor",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                0.8
+              ],
+              "x-unit": "ratio"
+            },
+            "floor_height": {
+              "default": 90.0,
+              "description": "The height of the valley's floor where the path starts, in blocks. Usually -64 to 320. A field connected to the input `@floor_height` drives it place by place.",
+              "maximum": 4096.0,
+              "minimum": -2048.0,
+              "title": "Floor height",
+              "type": "number",
+              "x-drivable": true,
+              "x-section": "main",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "meander": {
+              "default": 0.2,
+              "description": "How much the valley winds.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Meander",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "moraines": {
+              "default": 0.6,
+              "description": "How high the ridges of gravel the ice left stand, across the floor and along its sides.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Moraines",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "mountains": {
+              "default": 330.0,
+              "description": "How high the summits rise above the valley's floor when Height is unconnected, in blocks. Usually 50 to 800.",
+              "maximum": 4096.0,
+              "minimum": 0.0,
+              "title": "Mountains",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                50.0,
+                800.0
+              ],
+              "x-unit": "blocks"
+            },
+            "path": {
+              "default": [],
+              "description": "The valley's course, drawn on the viewer.",
+              "items": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "width": {
+                        "default": 1.0,
+                        "description": "How wide it is here, as a share of Width.",
+                        "maximum": 3.0,
+                        "minimum": 0.1,
+                        "title": "Width",
+                        "type": "number"
+                      },
+                      "x": {
+                        "description": "West to east, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      "z": {
+                        "description": "North to south, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "z"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "maxItems": 3,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "description": "West to east, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      {
+                        "description": "North to south, as a fraction of the terrain's side (0 to 1).",
+                        "type": "number"
+                      },
+                      {
+                        "default": 1.0,
+                        "description": "How wide it is here, as a share of Width.",
+                        "maximum": 3.0,
+                        "minimum": 0.1,
+                        "title": "Width",
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  }
+                ]
+              },
+              "title": "Path",
+              "type": "array",
+              "x-closed": false,
+              "x-section": "main"
+            },
+            "roughness": {
+              "default": 0.5,
+              "description": "How much rock and scree the slopes carry: ribs and chutes on the steep ones, small relief elsewhere.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Roughness",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "seed": {
+              "description": "Another seed gives another variation of the same settings. Left out, it comes from the node's name.",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "title": "Seed",
+              "type": "integer",
+              "x-section": "detail"
+            },
+            "shoulders": {
+              "default": 120.0,
+              "description": "How high the benches over the valley's walls stand above its floor, in blocks. Usually 10 to 400.",
+              "maximum": 2048.0,
+              "minimum": 1.0,
+              "title": "Shoulders",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                10.0,
+                400.0
+              ],
+              "x-unit": "blocks"
+            },
+            "steepness": {
+              "default": 0.45,
+              "description": "How sheer the walls are.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Steepness",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "uneven": {
+              "default": 0.6,
+              "description": "How uneven the floor is: basins, bars and terraces.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Uneven floor",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "width": {
+              "default": 780.0,
+              "description": "How wide the valley is from rim to rim, in blocks. Usually 50 to 4000.",
+              "maximum": 16000.0,
+              "minimum": 16.0,
+              "title": "Width",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                50.0,
+                4000.0
+              ],
+              "x-unit": "blocks"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "valley.glacial@2"
         }
       },
       "required": [

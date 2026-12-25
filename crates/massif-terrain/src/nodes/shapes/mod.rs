@@ -8,11 +8,14 @@
 //! its layout on a larger terrain, which then holds more of them.
 
 mod coasts;
+mod forms;
+mod land;
 mod landforms;
 mod mountains;
 pub(crate) use mountains::implicit_peaks;
 mod valleys;
 mod volcano;
+mod worn;
 
 use crate::kernel::Ctx;
 use crate::noise::{Fbm, ROW};
@@ -20,6 +23,7 @@ use crate::registry::NodeSpec;
 
 /// The node types of this family, in the library's order.
 pub static NODES: &[&NodeSpec] = &[
+    &worn::MOUNTAIN_3,
     &mountains::MOUNTAIN_2,
     &mountains::MOUNTAIN,
     &mountains::ALPINE,
@@ -27,6 +31,7 @@ pub static NODES: &[&NodeSpec] = &[
     &mountains::FULL_RANGE,
     &mountains::RANGE_2,
     &mountains::RANGE,
+    &worn::PEAKS_3,
     &mountains::PEAKS_2,
     &mountains::PEAKS,
     &volcano::VOLCANO_4,
@@ -39,6 +44,7 @@ pub static NODES: &[&NodeSpec] = &[
     &valleys::CANYON_3,
     &valleys::CANYON_2,
     &valleys::CANYON,
+    &worn::GLACIAL_2,
     &valleys::GLACIAL,
     &valleys::FAULT_2,
     &valleys::FAULT,

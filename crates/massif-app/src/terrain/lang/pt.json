@@ -467,5 +467,8 @@
   "On this map": "Neste mapa",
   "On this area": "Nesta área",
   "Stretch": "Esticar",
-  "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so.": "Tomar o valor mais baixo do arquivo como preto e o mais alto como branco, sejam quais forem. Um arquivo de alturas é sempre lido assim."
+  "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so.": "Tomar o valor mais baixo do arquivo como preto e o mais alto como branco, sejam quais forem. Um arquivo de alturas é sempre lido assim.",
+  "Uneven floor": "Fundo irregular",
+  "Moraines": "Morenas",
+  "Shoulders": "Ombreiras"
 }

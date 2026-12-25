@@ -6,15 +6,25 @@
 //! A node keeps what it looked like where it can: a setting left at its
 //! default, which the new version gives another default but means the same
 //! by (the same help), keeps the old default, so that an update never
-//! narrows a range, shrinks a mountain nor moves a snow line unasked.
+//! narrows a range, shrinks a mountain nor moves a snow line unasked. A
+//! version that makes another land altogether ([`NodeSpec::redrawn`]) is
+//! taken only when asked for on that node ([`offered`], [`asked`]).
+//!
+//! [`NodeSpec::redrawn`]: crate::registry::NodeSpec::redrawn
 
 use crate::model::{Graph, Node, is_component_type};
 use crate::registry::{self, Family};
 
 /// The type a node of `kind` becomes when brought up to date: the latest
 /// version of its node type, or of the composite Massif ships, when newer
-/// than its own. A composite of the document has none.
+/// than its own, short of a version redrawn. A composite of the document
+/// has none.
 pub fn newer(kind: &str) -> Option<String> {
+    newest(kind, false)
+}
+
+/// [`newer`], those redrawn too when `any`.
+fn newest(kind: &str, any: bool) -> Option<String> {
     let (base, version) = match kind.split_once('@') {
         Some((base, v)) => (base, v.parse::<u16>().ok()?),
         None => (kind, 1),
@@ -26,8 +36,12 @@ pub fn newer(kind: &str) -> Option<String> {
     if is_component_type(base) {
         return None;
     }
-    let spec = registry::latest(base).filter(|s| s.family != Family::Internal)?;
-    (spec.version > version).then(|| spec.type_name())
+    if registry::latest(base)?.family == Family::Internal {
+        return None;
+    }
+    let later = || registry::all().iter().filter(|s| s.id == base && s.version > version);
+    let stop = later().filter(|s| s.redrawn && !any).map(|s| s.version).min().unwrap_or(u16::MAX);
+    later().filter(|s| s.version < stop).max_by_key(|s| s.version).map(|s| s.type_name())
 }
 
 /// The names of the settings and of the inputs (a drivable setting's as
@@ -44,7 +58,17 @@ fn names(kind: &str) -> Option<(Vec<String>, Vec<String>)> {
 /// linked that its version has and the new one has not (renamed, or gone)
 /// would be lost, so such a node keeps its version, which still works.
 pub fn update_of(node: &Node) -> Option<String> {
-    let kind = newer(&node.kind)?;
+    takes(node, newer(&node.kind)?)
+}
+
+/// The type `node` can be brought to when its author asks for the latest
+/// of it, one that makes another land included.
+pub fn offered(node: &Node) -> Option<String> {
+    newest(&node.kind, true).and_then(|k| takes(node, k)).or_else(|| update_of(node))
+}
+
+/// `kind`, if it takes all that `node` is given.
+fn takes(node: &Node, kind: String) -> Option<String> {
     let (params, inputs) = names(&kind)?;
     if let Some((had, fed)) = names(&node.kind) {
         let lost = node.params.keys().any(|k| had.contains(k) && !params.contains(k)) || node.inputs.keys().any(|k| fed.contains(k) && !inputs.contains(k));
@@ -102,7 +126,18 @@ pub fn repair(node: &mut Node) -> bool {
 /// settings and inputs are kept (those its version did not know either
 /// dropped). Whether it changed.
 pub fn node(node: &mut Node) -> bool {
-    let Some(kind) = update_of(node) else { return false };
+    let kind = update_of(node);
+    bring(node, kind)
+}
+
+/// Brings `node` to the type [`offered`] it. Whether it changed.
+pub fn asked(node: &mut Node) -> bool {
+    let kind = offered(node);
+    bring(node, kind)
+}
+
+fn bring(node: &mut Node, kind: Option<String>) -> bool {
+    let Some(kind) = kind else { return false };
     let Some((params, inputs)) = names(&kind) else { return false };
     node.params.retain(|k, _| params.contains(k));
     node.inputs.retain(|k, _| inputs.contains(k));
@@ -266,6 +301,29 @@ mod tests {
         let mut strato = Node::new("mountain.volcano");
         strato.params.insert("kind".into(), serde_json::json!("strato"));
         assert!(node(&mut strato));
+    }
+
+    /// The landforms made by their drainage are other mountains: a graph
+    /// opened keeps those it was made with, and takes them when asked.
+    #[test]
+    fn a_shape_redrawn_is_taken_only_when_asked() {
+        for (old, new, kept) in [("mountain.single@2", "mountain.single@3", "height"), ("mountain.peaks@2", "mountain.peaks@3", ""), ("valley.glacial", "valley.glacial@2", "")] {
+            let mut n = Node::new(old);
+            assert!(!node(&mut n) && n.kind == old, "{old} became {}", n.kind);
+            assert_eq!(offered(&n).as_deref(), Some(new));
+            assert!(asked(&mut n) && n.kind == new);
+            assert!(kept.is_empty() || n.params.contains_key(kept), "{new}: {:?}", n.params);
+            assert_eq!(offered(&n), None);
+        }
+        // Opened, a graph of them is the same to the letter.
+        let mut g = Graph::from_json(r#"{ "nodes": { "m": { "type": "mountain.single@2" }, "p": { "type": "mountain.peaks@2" }, "r": { "type": "mountain.rounded" }, "v": { "type": "mountain.volcano@4" }, "g": { "type": "valley.glacial", "inputs": { "height": "m" } } } }"#).unwrap();
+        let was = g.to_json();
+        assert_eq!((outdated(&g), all(&mut g)), (0, 0));
+        assert_eq!(g.to_json(), was);
+        // One set to what the new version has not keeps its version.
+        let mut n = Node::new("mountain.peaks@2");
+        n.params.insert("sharpness".into(), serde_json::json!(0.2));
+        assert_eq!(offered(&n), None);
     }
 
     #[test]

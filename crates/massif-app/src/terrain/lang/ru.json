@@ -27,5 +27,8 @@
   "The land and the water of the map's edge go on: no step where the map ends.": "Земля и вода края карты продолжаются: без уступа там, где карта кончается.",
   "Flat, dry ground at the sea level, as the first Map node gave it.": "Плоская сухая земля на уровне моря, как давал первый узел «Карта».",
   "Stretch": "Растянуть",
-  "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so.": "Считать низшее значение файла чёрным, а высшее — белым, какими бы они ни были. Файл высот всегда читается так."
+  "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so.": "Считать низшее значение файла чёрным, а высшее — белым, какими бы они ни были. Файл высот всегда читается так.",
+  "Uneven floor": "Неровное дно",
+  "Moraines": "Морены",
+  "Shoulders": "Плечи долины"
 }
