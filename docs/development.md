@@ -158,6 +158,26 @@ Two tests drive the whole app offscreen with the recorder on (run them with
 The machine is shared: compare processor time, best of several runs, and
 run the binaries before and after a change one after the other.
 
+### The terrain graph
+
+`crates/massif-terrain/examples/speed.rs` times every node type and every
+graph Massif ships on the processor, one a process so that its memory can
+be told: wall and processor time (best of three), peak memory, the slowest
+nodes, and a sum of all the values. Two builds with the same sums give the
+same terrain bit for bit.
+
+```bash
+tools/task.sh cargo build --release -p massif-terrain --example speed
+tools/terrain_speed.sh target/release/examples/speed 1024
+target/release/examples/speed apply graph:alpine-massif 9088
+```
+
+The second line runs the whole list at 1,024 samples a side (two numbers
+after it, as in `4096 0 3`, take the first of three shares); the last one
+writes a graph over a map 9,088 blocks wide, as Apply does.
+`MASSIF_PERF=1 cargo test --release -p massif-app the_interface_waits` tells
+how long a frame's work waits while the viewer's terrain is made.
+
 ## In the game itself
 
 `tools/minecraft_check.py` checks an export in Minecraft: it exports a
