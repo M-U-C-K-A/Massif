@@ -77,9 +77,11 @@ impl Tone {
     /// Linear light (three floats a pixel) to sRGB bytes, opaque, as the
     /// shader's `tone`.
     pub fn map(&self, linear: &[f32]) -> Vec<u8> {
+        use rayon::prelude::*;
         let [gamma, contrast, saturation, grey] = self.params();
-        let mut out = Vec::with_capacity(linear.len() / 3 * 4);
-        for p in linear.as_chunks::<3>().0 {
+        let pixels = linear.as_chunks::<3>().0;
+        let mut out = vec![255; pixels.len() * 4];
+        out.as_chunks_mut::<4>().0.par_iter_mut().zip(pixels).with_min_len(4096).for_each(|(out, p)| {
             let x = p.map(|c| (c * self.exposure).max(0.0));
             let mut v = match self.view {
                 0 => x.map(|c| srgb_encode(c.min(1.0))),
@@ -94,11 +96,10 @@ impl Tone {
                 let l = luminance(v);
                 v = [l; 3];
             }
-            for c in v {
-                out.push((c.clamp(0.0, 1.0).powf(1.0 / gamma) * 255.0 + 0.5) as u8);
+            for (o, c) in out.iter_mut().zip(v) {
+                *o = (c.clamp(0.0, 1.0).powf(1.0 / gamma) * 255.0 + 0.5) as u8;
             }
-            out.push(255);
-        }
+        });
         out
     }
 }
@@ -167,6 +168,19 @@ fn false_color(l: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mapped side by side, each pixel is what it is alone, in every view.
+    #[test]
+    fn pixels_are_mapped_the_same_side_by_side() {
+        let linear: Vec<f32> = (0..60_001 * 3).map(|k| ((k * 7919) % 10_007) as f32 / 10_007.0 * 0.02 * 1.6f32.powi(k % 17)).collect();
+        for view in 0..7 {
+            for look in 0..looks(view).len() as u32 {
+                let tone = Tone { view, look, exposure: 1.3, gamma: 1.1 };
+                let one: Vec<u8> = linear.as_chunks::<3>().0.iter().flat_map(|p| tone.map(p)).collect();
+                assert!(one == tone.map(&linear), "view {view}, look {look}");
+            }
+        }
+    }
 
     /// Mid grey comes out as each view puts it, black stays black, and the
     /// brightest light runs to white (not to a hue) in AgX and Filmic.
