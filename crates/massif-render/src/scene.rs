@@ -132,8 +132,9 @@ impl Patch {
         }
         let reaches = |m: u16| reach.get(m as usize).copied().unwrap_or(0);
         let (w, d, h) = (self.width as i32 * 16, self.depth as i32 * 16, self.sections as i32 * 16);
-        // The blocks reached, and from where (the bit toward the model).
-        let mut ghosts: HashMap<(i32, i32, i32), u32> = HashMap::new();
+        // The blocks reached, by section, each with where from (the bits
+        // toward the models).
+        let mut ghosts: Vec<Option<Box<[u32; VOLUME]>>> = (0..self.chunks.len() * self.sections).map(|_| None).collect();
         for (k, chunk) in self.chunks.iter().enumerate() {
             let Some(chunk) = chunk else { continue };
             let (bx, bz) = ((k % self.width) as i32 * 16, (k / self.width) as i32 * 16);
@@ -156,22 +157,27 @@ impl Patch {
                                 if n.0 < 0 || n.1 < 0 || n.2 < 0 || n.0 >= w || n.1 >= h || n.2 >= d {
                                     continue;
                                 }
-                                *ghosts.entry(n).or_default() |= reach_bit([-dx, -dy, -dz]);
+                                let of = ((n.2 >> 4) as usize * self.width + (n.0 >> 4) as usize) * self.sections + (n.1 >> 4) as usize;
+                                let bits = ghosts[of].get_or_insert_with(|| Box::new([0; VOLUME]));
+                                bits[((n.1 & 15) * 256 + (n.2 & 15) * 16 + (n.0 & 15)) as usize] |= reach_bit([-dx, -dy, -dz]);
                             }
                         }
                     }
                 }
             }
         }
-        for ((x, y, z), mask) in ghosts {
-            let k = (z >> 4) as usize * self.width + (x >> 4) as usize;
-            let Some(chunk) = self.chunks[k].as_mut() else { continue };
-            let section = &mut chunk.sections[(y >> 4) as usize];
-            let (lx, ly, lz) = ((x & 15) as usize, (y & 15) as usize, (z & 15) as usize);
-            let base = section.get(lx, ly, lz);
-            let m = with_ghosts(base, mask);
-            if m != base {
-                section.set(lx, ly, lz, m);
+        // (Asked once for each kind of block: the materials are every thread's.)
+        let mut made: HashMap<(u16, u32), u16> = HashMap::new();
+        for (of, bits) in ghosts.iter().enumerate().filter_map(|(k, b)| Some((k, b.as_ref()?))) {
+            let Some(chunk) = self.chunks[of / self.sections].as_mut() else { continue };
+            let section = &mut chunk.sections[of % self.sections];
+            for (i, &mask) in bits.iter().enumerate().filter(|(_, m)| **m != 0) {
+                let (x, y, z) = (i % 16, i / 256, i / 16 % 16);
+                let base = section.get(x, y, z);
+                let m = *made.entry((base, mask)).or_insert_with(|| with_ghosts(base, mask));
+                if m != base {
+                    section.set(x, y, z, m);
+                }
             }
         }
     }
