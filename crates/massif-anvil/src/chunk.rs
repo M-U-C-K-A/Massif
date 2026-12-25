@@ -147,6 +147,8 @@ pub struct ExportContext<'a> {
     /// Of each state, the half of a two-block plant it is: 1 the lower,
     /// 2 the upper, 4 more when waterlogged; 0 for every other block.
     halves: Vec<u8>,
+    /// The first and last of the states that are one.
+    halves_in: (u16, u16),
     /// The states of the mods' plants with no `layers` property (Conquest
     /// Reforged's reeds): on layers, they stand on them all the same, the
     /// layers kept under them, as WorldPainter lays them.
@@ -258,6 +260,8 @@ pub struct ExportContext<'a> {
     /// The states of the paths and of the farmland, which a solid block over
     /// them turns to dirt; whether each state is such a block.
     trodden: Vec<bool>,
+    /// The first and last of them.
+    trodden_in: (u16, u16),
     smothers: Vec<bool>,
     /// The block entity each state needs, by its id.
     entity_ids: Vec<Option<&'static str>>,
@@ -901,7 +905,7 @@ impl<'a> ExportContext<'a> {
                 if !plant { 0 } else { 1 + massif_core::structures::of_sand(&s.0) as u8 }
             })
             .collect();
-        let trodden = states.iter().map(|(name, _)| matches!(name.as_str(), "minecraft:dirt_path" | "minecraft:grass_path" | "minecraft:farmland")).collect();
+        let trodden: Vec<bool> = states.iter().map(|(name, _)| matches!(name.as_str(), "minecraft:dirt_path" | "minecraft:grass_path" | "minecraft:farmland")).collect();
         let smothers = states.iter().map(|s| massif_core::connect::smothers(&text(s))).collect();
         let entity_ids = states.iter().map(|(name, _)| if era == Era::Numbered { None } else { target.block_entity(name) }).collect();
         let smothered = (
@@ -910,7 +914,7 @@ impl<'a> ExportContext<'a> {
         );
         let bands = mat.substrate_bands().map(|(y0, y1, b)| (y0, y1, b.map(|b| b.0)));
         let eighths = states.iter().map(|(name, props)| state_eighths(name, props)).collect();
-        let halves = states.iter().map(|(name, props)| {
+        let halves: Vec<u8> = states.iter().map(|(name, props)| {
             if !is_tall_plant(name) {
                 return 0;
             }
@@ -953,6 +957,7 @@ impl<'a> ExportContext<'a> {
             snowy,
             plant_layers,
             plant_wet,
+            halves_in: range_of(halves.len(), |s| halves[s] & 3 != 0),
             halves,
             perched,
             sitting,
@@ -985,6 +990,7 @@ impl<'a> ExportContext<'a> {
             built,
             grounds,
             wild,
+            trodden_in: range_of(trodden.len(), |s| trodden[s]),
             trodden,
             smothers,
             entity_ids,
@@ -1676,6 +1682,10 @@ fn mend_halves(ctx: &ExportContext, blocks: &mut [u16], top: i32) {
     let half = |s: u16| ctx.halves.get(s as usize).copied().unwrap_or(0);
     let rows = (blocks.len() / 256).min((top - ctx.min_y).max(0) as usize + 1);
     for y in 0..rows {
+        // Rock, air and water, most layers hold none.
+        if !any_in(&blocks[y << 8..(y + 1) << 8], ctx.halves_in) {
+            continue;
+        }
         for c in 0..256 {
             let at = (y << 8) | c;
             let h = half(blocks[at]);
@@ -1754,11 +1764,30 @@ fn smother_paths(ctx: &ExportContext, blocks: &mut [u16], from: i32, top: i32) {
         return;
     }
     let rows = |y: i32| (y.clamp(ctx.min_y, ctx.max_y) - ctx.min_y) as usize * 256;
-    for i in rows(from)..rows(top.min(ctx.max_y - 1)) {
-        if ctx.trodden[blocks[i] as usize] && ctx.smothers[blocks[i + 256] as usize] {
-            blocks[i] = dirt;
+    for row in (rows(from)..rows(top.min(ctx.max_y - 1))).step_by(256) {
+        if !any_in(&blocks[row..row + 256], ctx.trodden_in) {
+            continue;
+        }
+        for i in row..row + 256 {
+            if ctx.trodden[blocks[i] as usize] && ctx.smothers[blocks[i + 256] as usize] {
+                blocks[i] = dirt;
+            }
         }
     }
+}
+
+/// The first and last of the states `is` says yes to; none: a range that
+/// holds no state.
+fn range_of(states: usize, is: impl Fn(usize) -> bool) -> (u16, u16) {
+    let first = (0..states).find(|&s| is(s));
+    let last = (0..states).rev().find(|&s| is(s));
+    first.zip(last).map_or((u16::MAX, 0), |(a, b)| (a as u16, b as u16))
+}
+
+/// Whether one of `blocks` lies between the two states: all of them looked
+/// at, which the compiler turns into wide comparisons.
+fn any_in(blocks: &[u16], (first, last): (u16, u16)) -> bool {
+    blocks.iter().fold(false, |any, &b| any | ((first <= b) & (b <= last)))
 }
 
 /// Lay the structures' blocks over the chunk whose corner is `(x0, z0)`;
