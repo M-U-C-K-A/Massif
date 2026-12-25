@@ -157,3 +157,5 @@ Thank you to **Chonky cow cat** for supporting Massif’s development.
 ## License
 
 Massif is licensed under the [GNU General Public License v3.0 or later](https://www.gnu.org/licenses/gpl-3.0.html), as declared in [Cargo.toml](Cargo.toml).
+
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.

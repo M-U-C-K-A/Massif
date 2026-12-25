@@ -289,7 +289,7 @@ function footer() {
       <div><h2>Community</h2>${community}<a href="${REPO}/issues" rel="noopener">Report a bug</a></div>
     </div>
   </div>
-  <div class="foot-base"><span>Massif is not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang Synergies AB.</span></div>
+  <div class="foot-base"><span>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</span></div>
 </footer>`;
 }
 
