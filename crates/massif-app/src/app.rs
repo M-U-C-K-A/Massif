@@ -5087,9 +5087,15 @@ impl MassifApp {
         if self.team.is_live() {
             return self.team_undo(ctx, redo);
         }
+        // A stroke's undo draws its own tiles again, as the stroke did
+        // (see `Document::take_dirty`), and not the whole map.
+        let in_place = self.doc.history.next_is_in_place(redo, self.doc.dim);
         let said = if redo { self.doc.redo().map(|label| tr!("Redid {label}", label)) } else { self.doc.undo().map(|label| tr!("Undid {label}", label)) };
         if let Some(said) = said {
             self.say(ctx, said, false, None);
+            if in_place {
+                return;
+            }
             self.map_cache.invalidate_all();
             self.view3d.invalidate_all();
             self.sculpt3d.invalidate_all();
@@ -11588,6 +11594,9 @@ mod grow_trees_tests;
 #[cfg(test)]
 #[path = "perf_tests.rs"]
 mod perf_tests;
+#[cfg(test)]
+#[path = "undo_views_tests.rs"]
+mod undo_views_tests;
 #[cfg(test)]
 #[path = "memory_use_tests.rs"]
 mod memory_use_tests;

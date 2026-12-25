@@ -7252,6 +7252,13 @@ impl View3d {
         self.frame
     }
 
+    /// How long the last tiles took no longer written over the view: two
+    /// pictures of it then differ by the map alone.
+    #[cfg(test)]
+    pub fn forget_timing(&mut self) {
+        self.build_ms = 0.0;
+    }
+
     /// The last rendered image, read back from the GPU.
     #[cfg(test)]
     pub fn read_back(&self) -> Option<(u32, u32, Vec<u8>)> {

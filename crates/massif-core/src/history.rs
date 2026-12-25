@@ -251,6 +251,13 @@ impl Step {
         self
     }
 
+    /// Whether it changed nothing but columns and sculpted chunks of
+    /// dimension `dim`: undone or redone, the tiles that look different are
+    /// those marked as changed, as when a stroke edits them.
+    fn is_in_place(&self, dim: usize) -> bool {
+        self.dim == dim && self.structure.is_none() && self.selection.is_none() && self.caves.is_none() && self.placed.is_none() && self.areas.is_none() && self.settlements.is_none() && self.forest.is_none() && self.rivers.is_none() && self.meta.is_none() && self.registry.is_none() && self.whole.is_none()
+    }
+
     fn is_empty(&self) -> bool {
         self.tiles.is_empty() && self.structure.is_none() && self.voxels.is_empty() && self.selection.is_none() && self.caves.is_none() && self.placed.is_none() && self.areas.is_none() && self.settlements.is_none() && self.forest.is_none() && self.rivers.is_none() && self.meta.is_none() && self.registry.is_none() && self.whole.is_none()
     }
@@ -472,6 +479,14 @@ impl History {
 
     pub fn redo_label(&self) -> Option<&str> {
         self.redo.last().map(|s| s.label.as_str())
+    }
+
+    /// Whether the next undo (or redo) changes only tiles of dimension
+    /// `dim` that it marks as changed: a view need draw those again, and
+    /// not the whole map, as after a step that touched the levels, the
+    /// caves, the settings…
+    pub fn next_is_in_place(&self, redo: bool, dim: usize) -> bool {
+        self.open.is_none() && if redo { &self.redo } else { &self.undo }.last().is_some_and(|s| s.is_in_place(dim))
     }
 
     /// Undo the last step. Returns its label.
@@ -1512,6 +1527,53 @@ mod tests {
         assert_eq!(w.dims[0].ground().view(POS).unwrap().top.get(0), 64.0);
         h.redo(&mut w);
         assert_eq!(w.dims[0].bounds(), Some((TilePos::new(-1, -1), TilePos::new(1, 1))));
+    }
+
+    /// Only a step of tiles and sculpted chunks is undone in place: what else
+    /// a step changes may show anywhere on the map.
+    #[test]
+    fn only_tiles_and_sculpture_are_undone_in_place() {
+        type Change = fn(&mut History, &mut World);
+        let changes: [(&str, bool, Change); 9] = [
+            ("tiles", true, |h, w| h.edit(w, 0).tile_mut(POS).unwrap().top.set(0, 80.0)),
+            ("sculpture", true, |h, w| {
+                h.edit(w, 0).voxel_chunk_mut(crate::voxel::ChunkPos::new(0, 4, 0)).set(1, 2, 3, 0);
+            }),
+            ("caves", false, |h, w| h.edit(w, 0).set_caves(crate::caves::CaveLayers::new(vec![crate::caves::CaveDef::vanilla("Caves", 3, -64, 320, 63)]))),
+            ("structures", false, |h, w| h.edit(w, 0).structures_mut().clear()),
+            ("trees", false, |h, w| {
+                let tree = crate::forest::Tree { x: 3, z: 3, object: 0, layer: 1, turn: 0, mirror: false };
+                h.edit(w, 0).set_forest(crate::forest::Forest::new([tree]));
+            }),
+            ("villages", false, |h, w| h.edit(w, 0).set_settlements(crate::settlements::Settlements { next_id: 9, ..Default::default() })),
+            ("rivers", false, |h, w| {
+                h.edit(w, 0).rivers_mut();
+            }),
+            ("areas", false, |h, w| h.edit(w, 0).areas_mut().clear()),
+            ("registry", false, |h, w| {
+                let mut reg = w.registry.clone();
+                reg.terrains[0].color = [1, 2, 3];
+                h.set_settings(w, None, Some(reg));
+            }),
+        ];
+        for (name, in_place, change) in changes {
+            let (mut w, mut h) = (world(), History::default());
+            h.begin(name, 0);
+            h.edit(&mut w, 0).tile_mut(POS).unwrap().top.set(1, 70.0);
+            change(&mut h, &mut w);
+            assert!(!h.next_is_in_place(false, 0), "{name}: not while the step is open");
+            h.commit();
+            assert_eq!(h.next_is_in_place(false, 0), in_place, "{name}");
+            assert!(!h.next_is_in_place(false, 1) && !h.next_is_in_place(true, 0), "{name}: of another dimension, or nothing to redo");
+            w.dims[0].ground_mut().take_dirty();
+            h.undo(&mut w);
+            assert_eq!(h.next_is_in_place(true, 0), in_place, "{name}, redone");
+            assert_eq!(w.dims[0].ground_mut().take_dirty(), [POS], "{name}: its tile marked");
+        }
+        let (mut w, mut h) = (world(), History::default());
+        let bigger = w.dims[0].snapshot();
+        h.replace_dimension(&mut w, 0, bigger, "resize");
+        assert!(!h.next_is_in_place(false, 0), "a dimension replaced");
     }
 
     /// Sculpture dropped with the ground it stood on comes back on undo.

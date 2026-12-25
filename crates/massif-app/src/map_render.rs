@@ -1950,6 +1950,12 @@ impl MapCache {
         }
     }
 
+    /// The tiles whose columns it keeps read.
+    #[cfg(test)]
+    pub fn read_tiles(&self) -> HashSet<TilePos> {
+        self.grids.keys().chain(self.summaries.keys()).copied().collect()
+    }
+
     /// Everything is out of date (level visibility or order changed).
     pub fn invalidate_all(&mut self) {
         self.columns.clear();
