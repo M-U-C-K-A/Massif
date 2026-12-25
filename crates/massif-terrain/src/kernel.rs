@@ -405,12 +405,38 @@ pub struct MapPlanes<'a> {
 /// A decoded image, as file inputs read it: rows from the north,
 /// `channels` values per pixel, each from 0 to 1 (or as stored, for
 /// floating-point images).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
     pub channels: u8,
     pub data: Vec<f32>,
+    /// The file's own values 0 and 1 stand for, where `data` was fitted
+    /// from its lowest to its highest (an OpenEXR).
+    pub fitted: Option<[f32; 2]>,
+    /// The lowest and highest brightness of `data`, once asked for.
+    pub extent: std::sync::OnceLock<[f32; 2]>,
+}
+
+impl Image {
+    /// The lowest and highest brightness of its pixels.
+    pub fn extent(&self) -> [f32; 2] {
+        *self.extent.get_or_init(|| match self.channels {
+            0..=2 => massif_core::heightmap::lowest_highest(&self.data),
+            n => massif_core::heightmap::lowest_highest(&self.data.chunks_exact(n as usize).map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]).collect::<Vec<f32>>()),
+        })
+    }
+
+    /// `v`, a value of `data`, as the file holds it.
+    pub fn own(&self, v: f32) -> f32 {
+        self.fitted.map_or(v, |[lo, hi]| lo + (hi - lo) * v)
+    }
+
+    /// Whether the file holds heights (or other measures) rather than
+    /// fractions, 0 for black and 1 for white.
+    pub fn measures(&self) -> bool {
+        self.fitted.is_some_and(|r| !massif_core::heightmap::fractions(r))
+    }
 }
 
 /// The world outside the graph, as the host (the app, a test) gives it.

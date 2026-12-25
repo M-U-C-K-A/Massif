@@ -144,7 +144,13 @@ fn surprise_pool() -> Vec<Land> {
 pub struct HeightmapPick {
     pub path: PathBuf,
     pub map: Arc<Heightmap>,
+    /// As the page sets it: `low` and `high` are the heights of black and
+    /// white, or of the file's lowest and highest (see [`Self::measures`]).
     pub how: FromHeightmap,
+    /// The file's own lowest and highest values.
+    values: [f32; 2],
+    /// Its lowest value taken as black and its highest as white.
+    pub stretch: bool,
     pub picture: Option<TextureHandle>,
     /// How tall its settings were last laid out (see [`NewMap`]).
     rows: f32,
@@ -165,11 +171,13 @@ impl HeightmapPick {
         // An EXR of heights (blocks or metres): its lowest and highest at
         // their own heights, fitted into the world's.
         let (low, high) = match map.range {
-            Some([lo, hi]) if hi - lo > 1.5 => (lo.clamp(min_y as f32 + 1.0, max_y as f32 - 2.0), hi.clamp(min_y as f32 + 2.0, max_y as f32 - 1.0)),
+            Some([lo, hi]) => (lo.clamp(min_y as f32 + 1.0, max_y as f32 - 2.0), hi.clamp(min_y as f32 + 2.0, max_y as f32 - 1.0)),
             _ => (20.0, 230.0),
         };
         Ok(Self {
             path,
+            values: map.lowest_highest(),
+            stretch: false,
             map: Arc::new(map),
             how: FromHeightmap {
                 name,
@@ -183,6 +191,29 @@ impl HeightmapPick {
             picture: Some(picture),
             rows: 5.0 * (ROW_H + 14.0) - 14.0,
         })
+    }
+
+    /// Whether the heights set are those of the file's lowest and highest
+    /// values: a file of heights, or one stretched.
+    fn measures(&self) -> bool {
+        self.stretch || self.map.range.is_some()
+    }
+
+    /// How the map is made: `low` and `high` where [`Heightmap::data`] is 0
+    /// and 1.
+    pub fn how(&self) -> FromHeightmap {
+        let mut how = self.how.clone();
+        if self.stretch && self.map.range.is_none() {
+            let [lo, hi] = self.values;
+            let slope = if hi > lo { (how.high - how.low) / (hi - lo) } else { 0.0 };
+            (how.low, how.high) = (self.how.low - slope * lo, self.how.low + slope * (1.0 - lo));
+        }
+        how
+    }
+
+    /// The heights the file's lowest and highest values land at.
+    fn relief(&self) -> [f32; 2] {
+        if self.measures() { [self.how.low, self.how.high] } else { self.values.map(|v| self.how.low + (self.how.high - self.how.low) * v) }
     }
 }
 
@@ -875,6 +906,7 @@ impl Home {
                 let r = setting(ui, name, add);
                 rows = Some(rows.map_or(r, |all| all.union(r)));
             };
+            let measures = pick.measures();
             let h = &mut pick.how;
             let file = pick.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let file = shorten(&file, 34);
@@ -890,9 +922,15 @@ impl Home {
                 ui.add(Field::new(&mut h.scale, 0.25..=16.0).logarithmic(true).text(tr!("Blocks a pixel")).max_decimals(2).width(w * 2.0 + 6.0));
             });
             row(ui, tr!("Heights"), &mut |ui| {
-                ui.add(Field::new(&mut h.low, bottom as f32..=(top - 1) as f32).text(tr!("Black is Y")).max_decimals(0).width(w));
-                ui.add(Field::new(&mut h.high, bottom as f32..=(top - 1) as f32).text(tr!("White is Y")).max_decimals(0).width(w));
+                ui.add(Field::new(&mut h.low, bottom as f32..=(top - 1) as f32).text(if measures { tr!("Lowest is Y") } else { tr!("Black is Y") }).max_decimals(0).width(w));
+                ui.add(Field::new(&mut h.high, bottom as f32..=(top - 1) as f32).text(if measures { tr!("Highest is Y") } else { tr!("White is Y") }).max_decimals(0).width(w));
             });
+            // A file of heights is always read so.
+            if pick.map.range.is_none() {
+                row(ui, tr!("Stretch"), &mut |ui| {
+                    crate::widgets::checkbox(ui, &mut pick.stretch, tr!("To the file's lowest and highest"));
+                });
+            }
             row(ui, tr!("Water"), &mut |ui| {
                 ui.add(Field::new(&mut h.sea_level, bottom..=top - 1).text(tr!("Level")).width(w));
             });
@@ -916,8 +954,9 @@ impl Home {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let (w, d) = (pick.map.width as f32 * pick.how.scale, pick.map.height as f32 * pick.how.scale);
-            let mut about = tr!("{width} × {height} pixels  →  {w:.0} × {d:.0} blocks, Y {low:.0} to {high:.0}", width = pick.map.width, height = pick.map.height, low = pick.how.low, high = pick.how.high, w, d);
-            if let Some([lo, hi]) = pick.map.range {
+            let mut about = tr!("{width} × {height} pixels  →  {w:.0} × {d:.0} blocks, Y {low:.0} to {high:.0}", width = pick.map.width, height = pick.map.height, low = pick.relief()[0], high = pick.relief()[1], w, d);
+            if pick.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exr")) {
+                let [lo, hi] = pick.values;
                 about += &tr!(" · the file's values {low} to {high}", low = format!("{lo:.2}"), high = format!("{hi:.2}"));
             }
             art_label(
@@ -930,7 +969,7 @@ impl Home {
                 let create = primary(ui, tr!("Create map"), "⏎").on_hover_text(tr!("Enter"));
                 let enter = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if create.clicked() || enter {
-                    *action = Some(HomeAction::FromHeightmap(pick.map.clone(), pick.how.clone()));
+                    *action = Some(HomeAction::FromHeightmap(pick.map.clone(), pick.how()));
                 }
             });
         });

@@ -56,7 +56,7 @@ impl FileSource {
         } else {
             let map = massif_core::heightmap::read(&path)?;
             // An EXR's own values, metres most often.
-            let [low, high] = map.range.filter(|[lo, hi]| hi - lo > 1.5).unwrap_or([0.0, 1000.0]);
+            let [low, high] = map.range.unwrap_or([0.0, 1000.0]);
             Ok(Self {
                 path,
                 map: Arc::new(map),

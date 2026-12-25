@@ -70,6 +70,65 @@ fn a_16_bit_heightmap_reads_back_to_within_half_a_block() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An OpenEXR of fractions gives the relief of the same picture as a PNG;
+/// one of heights its own heights; the nodes of the graphs saved before
+/// stretch both, as they did.
+#[test]
+fn an_exr_gives_the_relief_of_a_png_and_old_graphs_keep_theirs() {
+    let dir = folder("exr");
+    let n = 128usize;
+    let relief: Vec<f32> = (0..n * n).map(|k| 0.45 + 0.25 * ((k % n) as f32 * 0.07).sin() * ((k / n) as f32 * 0.05).sin()).collect();
+    let [lo, hi] = massif_core::heightmap::lowest_highest(&relief);
+    let blocks: Vec<f32> = relief.iter().map(|v| -50.0 + 400.0 * v).collect();
+    massif_core::heightmap::write_png16(&dir.join("relief.png"), n, n, &relief).unwrap();
+    massif_core::heightmap::write_exr(&dir.join("relief.exr"), n, n, &relief).unwrap();
+    massif_core::heightmap::write_exr(&dir.join("blocks.exr"), n, n, &blocks).unwrap();
+    let env = Arc::new(DiskEnv::new(&dir));
+    let made = |kind: &str, params: &str| grid(&compiled(&format!(r#"{{ "nodes": {{ "a": {{ "type": "{kind}", "params": {{ {params} }} }} }} }}"#), env.clone()), "a", None, 3).data;
+    let close = |a: &[f32], b: &[f32], by: f32| a.iter().zip(b).all(|(a, b)| (a - b).abs() < by);
+    let range = |d: &[f32]| massif_core::heightmap::lowest_highest(d);
+    let ends = r#""low": -2000, "high": 2000"#;
+    let png = made("input.heightmap@2", &format!(r#""file": "relief.png", {ends}"#));
+    let exr = made("input.heightmap@2", &format!(r#""file": "relief.exr", {ends}"#));
+    assert!(close(&png, &exr, 0.1), "0 black and 1 white in both");
+    let top = -2000.0 + 4000.0 * hi;
+    assert!(range(&exr)[1] <= top + 0.01 && range(&exr)[1] > top - 60.0, "{:?} under {top}", range(&exr));
+    // Stretched on request, alike too.
+    let stretched = made("input.heightmap@2", &format!(r#""file": "relief.exr", "stretch": true, {ends}"#));
+    assert!(close(&stretched, &made("input.heightmap@2", &format!(r#""file": "relief.png", "stretch": true, {ends}"#)), 0.3));
+    assert!(range(&stretched)[1] > 1900.0);
+    // Heights: Low and High at the file's lowest and highest give them back.
+    let own = made("input.heightmap@2", &format!(r#""file": "blocks.exr", "low": {}, "high": {}"#, -50.0 + 400.0 * lo, -50.0 + 400.0 * hi));
+    let same = made("input.heightmap@2", r#""file": "relief.png", "low": -50, "high": 350"#);
+    assert!(close(&own, &same, 0.02));
+    // A graph saved before: each value stretched from the lowest to the
+    // highest, then laid from Low to High, bit for bit.
+    let fitted: Vec<f32> = relief.iter().map(|v| (v - lo) / (hi - lo)).collect();
+    let old = made("input.heightmap", &format!(r#""file": "relief.exr", {ends}"#));
+    assert_eq!(old, stretched);
+    assert!(range(&fitted) == [0.0, 1.0]);
+    // Sample i of row j lies at pixels i − 0.5 and j − 0.5: the middle of
+    // four, by Catmull-Rom.
+    let px = |x: usize, z: usize| fitted[z * n + x];
+    let w = [-0.0625f32, 0.5625, 0.5625, -0.0625];
+    for (i, j) in [(20usize, 30usize), (64, 100), (101, 77)] {
+        let mut v = 0.0;
+        for (b, wb) in w.iter().enumerate() {
+            v += wb * (w[0] * px(i - 2, j - 2 + b) + w[1] * px(i - 1, j - 2 + b) + w[2] * px(i, j - 2 + b) + w[3] * px(i + 1, j - 2 + b));
+        }
+        let around = [px(i - 1, j - 1), px(i, j - 1), px(i - 1, j), px(i, j)];
+        let v = v.clamp(around.iter().copied().fold(f32::MAX, f32::min), around.iter().copied().fold(f32::MIN, f32::max));
+        assert_eq!(old[j * (old.len() as f32).sqrt() as usize + i], -2000.0 + 4000.0 * v, "at {i}, {j}");
+    }
+    // As a mask: the file's own values between Low and High; stretched by
+    // the node of before.
+    let mask = made("input.image@2", r#""file": "relief.exr""#);
+    assert!(close(&mask, &made("input.image@2", r#""file": "relief.png""#), 1e-4) && range(&mask)[1] < hi + 1e-4);
+    assert!(range(&made("input.image", r#""file": "relief.exr""#))[1] > 0.95);
+    assert!(close(&made("input.image@2", r#""file": "blocks.exr", "low": -50, "high": 350"#), &mask, 1e-4));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn an_image_gives_a_channel_as_a_mask_and_its_colours() {
     let dir = folder("image");

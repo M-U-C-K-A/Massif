@@ -1017,6 +1017,42 @@ fn set(p: &mut TerrainPanel, id: &str, q: &ParamSpec, v: &Value) {
     }
 }
 
+/// The lowest and highest values of an OpenEXR.
+fn exr_values(file: &std::path::Path) -> Option<[f32; 2]> {
+    file.extension().filter(|e| e.eq_ignore_ascii_case("exr"))?;
+    massif_core::heightmap::cached(file).ok()?.range
+}
+
+/// The settings Low and High of node `id` when they stand for the lowest
+/// and highest values `range` of the OpenEXR it reads: on a Heightmap for a
+/// file of heights, on an Image (which reads the file's own values since
+/// its version 2) for any.
+fn low_and_high(p: &TerrainPanel, id: &str, range: [f32; 2]) -> Option<[&'static ParamSpec; 2]> {
+    let spec = p.graph.nodes.get(id).and_then(|n| massif_terrain::registry::spec(&n.kind))?;
+    let stand = match spec.id {
+        "input.heightmap" => !massif_core::heightmap::fractions(range),
+        "input.image" => spec.version >= 2,
+        _ => false,
+    };
+    stand.then(|| Some([spec.param("low")?.1, spec.param("high")?.1]))?
+}
+
+fn set_low_and_high(p: &mut TerrainPanel, id: &str, range: [f32; 2]) {
+    let Some(settings) = low_and_high(p, id, range) else { return };
+    for (q, v) in settings.into_iter().zip(range) {
+        set(p, id, q, &Value::Num(v as f64));
+    }
+}
+
+/// Once `file` is chosen for node `id`: an OpenEXR of heights comes in at
+/// its own values, unless Low or High were set already.
+fn own_values(p: &mut TerrainPanel, id: &str, file: &std::path::Path) {
+    let untouched = p.graph.nodes.get(id).is_some_and(|n| !n.params.contains_key("low") && !n.params.contains_key("high"));
+    if untouched && let Some(range) = exr_values(file).filter(|r| !massif_core::heightmap::fractions(*r)) {
+        set_low_and_high(p, id, range);
+    }
+}
+
 /// The value a setting takes when left out.
 fn default_of(q: &ParamSpec) -> Option<Value> {
     Some(match q.kind {
@@ -1273,21 +1309,19 @@ fn param_row(p: &mut TerrainPanel, ui: &mut Ui, id: &str, q: &'static ParamSpec,
                     }
                     if let Some(path) = d.pick_file() {
                         set(p, id, q, &Value::Text(path.to_string_lossy().into_owned()));
+                        own_values(p, id, &path);
                     }
                 }
                 let shown = if s.is_empty() { t!("none").to_owned() } else { std::path::Path::new(s).file_name().map_or(s.clone(), |f| f.to_string_lossy().into_owned()) };
-                // An EXR's own lowest and highest values (read as 0 and 1):
-                // on a Heightmap, a click makes them its Low and High.
-                let file = std::path::Path::new(s);
-                let range = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("exr")).then(|| massif_core::heightmap::cached(file).ok()).flatten().and_then(|m| m.range);
+                // An EXR's own lowest and highest values: where Low and High
+                // stand for them, a click makes them so.
+                let range = exr_values(std::path::Path::new(s));
                 if let Some([lo, hi]) = range {
-                    let node: Option<&'static NodeSpec> = p.graph.nodes.get(id).and_then(|n| massif_terrain::registry::spec(&n.kind)).filter(|sp| sp.id == "input.heightmap");
-                    let spec = |name: &str| node.and_then(|sp| sp.params.iter().find(|q| q.name == name));
-                    let text = format!("{lo:.1} – {hi:.1}");
-                    if let (Some(low), Some(high)) = (spec("low"), spec("high")) {
+                    let places = if hi - lo < 10.0 { 3 } else { 1 };
+                    let text = format!("{lo:.places$} – {hi:.places$}");
+                    if low_and_high(p, id, [lo, hi]).is_some() {
                         if ui.add(egui::Button::new(egui::RichText::new(text).size(12.0).color(pal.accent)).frame(false)).on_hover_text(t!("The file's lowest and highest values: click to make them Low and High")).clicked() {
-                            set(p, id, low, &Value::Num(lo as f64));
-                            set(p, id, high, &Value::Num(hi as f64));
+                            set_low_and_high(p, id, [lo, hi]);
                         }
                     } else {
                         ui.label(egui::RichText::new(text).size(12.0).color(pal.weak));

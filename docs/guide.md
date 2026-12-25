@@ -3194,11 +3194,22 @@ Massif brings in what you already have:
   terrains are painted from height and slope. The home screen offers it
   too.
 - **OpenEXR** (`.exr`) height maps keep their floats whole, half or 32-bit:
-  Massif reads their `Y` channel (or the luminance of `R`, `G` and `B`),
-  shows the file's lowest and highest values, and starts with black and
-  white at those very heights (within the world's limits), so that heights
-  in blocks come back where they were; an EXR of fractions from 0 to 1
-  starts at the usual heights.
+  Massif reads their `Y` channel (or the luminance of `R`, `G` and `B`) and
+  shows the file's lowest and highest values.
+  - **Values from 0 to 1**, as Gaea and World Machine write them, are read as
+    in a PNG: 0 is black and 1 is white, whatever the file's own lowest and
+    highest. With black at Y −2000 and white at Y 2000, a peak of 0.7 stands
+    at Y 800. Values a little outside, down to −0.5 and up to 1.5, are not
+    cut: they go below black or above white in proportion.
+  - **Heights**, in blocks or metres (any value beyond those), come in at
+    their own heights (within the world's limits). There is no black or white
+    in such a file: the page asks which heights its lowest and highest values
+    stand for, **Lowest is Y** and **Highest is Y**, and starts with those two
+    values, so that heights in blocks come back where they were.
+  - What is not a number, or is infinite, counts as the lowest value.
+- **Stretch: To the file's lowest and highest** (off to start with) lays any
+  height map between the two heights set whatever its values are: its lowest
+  at one, its highest at the other.
 - **File ▸ Share Image…** draws pictures of the map ready to post on
   Discord or Reddit, and shows them as a carousel to pick from (the arrows,
   the thumbnails or ← →): **Diorama**, the whole map as a block with its
@@ -3232,9 +3243,13 @@ Massif brings in what you already have:
   across a border of the width and falloff you set, leaving everything
   outside its outline as it was; a **protected** area keeps every Apply
   out. See [Terrain graphs](terrain-graphs.md#graph-areas).
-- The Terrain Generator's **Heightmap** node reads OpenEXR too, its lowest
-  value as black and its highest as white; beside the file, the two values
-  are shown, and a click on them makes them **Low** and **High**.
+- The Terrain Generator's **Heightmap** node reads OpenEXR
+  the same way: 0 to 1 as a PNG, a file of heights from its lowest value at
+  **Low** to its highest at **High**. Beside the file, the two values are
+  shown; those of a file of heights become **Low** and **High** when it is
+  chosen, or by a click on them. **Stretch** reads any file from its lowest
+  value to its highest. A graph saved before keeps its relief: its node reads
+  every OpenEXR stretched until you update it, which turns **Stretch** on.
 
 ![The home screen's From a height map page with a 16-bit PNG chosen](images/from-height-map.png)
 
@@ -3392,8 +3407,9 @@ Import mask does: a plan drawn in an image editor, a forest mask from
 another tool, a biome map, a heightmap of a part of the map. Massif reads
 PNG (8 or 16 bits, grey, colour or palette, with or without alpha), TIFF
 (8, 16 or 32-bit integers or floats, in strips or tiles), BMP (1 to 32
-bits), JPEG and OpenEXR (as greys, its floats as they are; black and white
-of a height then start at its lowest and highest values). The image is read
+bits), JPEG and OpenEXR (as greys, its floats as they are: 0 is black and 1
+white, but for an image of heights, read from its lowest value to its highest,
+where black and white of a height then start). The image is read
 once in the background, for the range of its values and a picture of it,
 then the dialog opens.
 
@@ -3431,7 +3447,9 @@ each block takes the average of its pixels (colours: the middle one).
 is at or over the threshold; **Strength, scattered** paints that share of
 the columns (a grey of 30 % about 30 % of them), as a spray does, the same
 columns every time. The **Range** runs from black to white, or from the
-image's lowest value to its highest (floating point images start there).
+image's lowest value to its highest (where floating point images of heights,
+with values under −0.5 or over 1.5, start). Values past either end count as
+black or white.
 **Invert** turns it over; **Black leaves the map as it is** skips black
 pixels (and a JPEG's near-blacks), so that only what is drawn counts.
 Transparent pixels always leave the map as it is.

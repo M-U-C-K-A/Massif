@@ -6,7 +6,7 @@ use crate::params::Params;
 use crate::registry::{Choice, Family, Kernel, NodeSpec, ParamSpec, PortKind, PortSpec, Reads, Section, Unit};
 
 /// The node types of this family, in the library's order.
-pub static NODES: &[&NodeSpec] = &[&MAP, &MAP_2, &HEIGHTMAP, &IMAGE, &BAKED];
+pub static NODES: &[&NodeSpec] = &[&MAP, &MAP_2, &HEIGHTMAP, &HEIGHTMAP_2, &IMAGE, &IMAGE_2, &BAKED];
 
 // ------------------------------------------------------------------ map --
 
@@ -228,12 +228,56 @@ pub static HEIGHTMAP: NodeSpec = NodeSpec {
     inputs: &[],
     outputs: &[PortSpec::new("height", "Height", PortKind::Height, "The relief the image gives."), PortSpec::new("mask", "Mask", PortKind::Mask, "1 where the image lies, fading at its edges.")],
     params: &HEIGHTMAP_PARAMS,
-    kernel: Kernel::Point { cpu: heightmap_cpu, gpu: None },
+    kernel: Kernel::Point { cpu: |ctx, _, out| heightmap_cpu(ctx, |_, _| [0.0, 1.0], out), gpu: None },
     reads: Reads::Files,
     ..NodeSpec::BASE
 };
 
-fn heightmap_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+const HEIGHTMAP_2_PARAMS: [ParamSpec; 13] = {
+    let [_, low, high, x, z, width, depth, rotation, fit, edge, tile, invert] = HEIGHTMAP_PARAMS;
+    [
+        ParamSpec::file("file", "File", &["png", "tif", "tiff", "jpg", "jpeg", "bmp", "raw", "r16", "exr"], "The heightmap: an image (16-bit greys keep their precision), an OpenEXR of floats or a square RAW of 16-bit samples."),
+        low,
+        high,
+        ParamSpec::flag("stretch", "Stretch", false, "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so."),
+        x,
+        z,
+        width,
+        depth,
+        rotation,
+        fit,
+        edge,
+        tile,
+        invert,
+    ]
+};
+
+/// Version 2: an OpenEXR of fractions is read as a PNG is, 0 black and 1
+/// white, where version 1 stretched it from its lowest value to its highest.
+pub static HEIGHTMAP_2: NodeSpec = NodeSpec {
+    version: 2,
+    help: "Choose the file (PNG, TIFF, JPEG, BMP, OpenEXR or a square RAW of 16-bit samples; 16-bit greys and EXR floats keep their precision), then where it lies: X, Z, Width and Depth as shares of the terrain, Rotation, and how its shape fits. An OpenEXR of values from 0 to 1 is read as a PNG is: 0 is black, 1 is white, and values a little outside go below Low or above High. One of heights (values under −0.5 or over 1.5) has its lowest value at Low and its highest at High: set them to those two values, shown beside the file, for its own heights. Stretch reads any file from its lowest value to its highest. Outside the image, the relief is Low (or the image repeats when Tile is on); the Mask output says where the image lies, fading over Edge fade, to blend several heightmaps or a heightmap into a generated relief.",
+    params: &HEIGHTMAP_2_PARAMS,
+    kernel: Kernel::Point { cpu: |ctx, _, out| heightmap_cpu(ctx, |p, img| shades(img, p.flag("stretch")), out), gpu: None },
+    ..HEIGHTMAP
+};
+
+/// What 0 and 1 of an image's samples are between black (0) and white (1):
+/// its own values, or from its lowest to its highest (`stretch`, and always
+/// for a file of heights). An OpenEXR's samples come fitted that way.
+fn shades(img: &Image, stretch: bool) -> [f32; 2] {
+    match (stretch || img.measures(), img.fitted) {
+        (true, Some(_)) | (false, None) => [0.0, 1.0],
+        (false, Some(range)) => range,
+        (true, None) => {
+            let [lo, hi] = img.extent();
+            let span = if hi > lo { hi - lo } else { f32::INFINITY };
+            [-lo / span, (1.0 - lo) / span]
+        }
+    }
+}
+
+fn heightmap_cpu(ctx: &Ctx, shades: fn(&Params, &Image) -> [f32; 2], out: &mut [Vec<f32>]) {
     let p = ctx.params;
     let (low, high) = (p.f("low"), p.f("high"));
     let Some(img) = ctx.env.image(p.text("file")) else {
@@ -241,6 +285,7 @@ fn heightmap_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
         out[1].fill(0.0);
         return;
     };
+    let [from, to] = shades(p, &img);
     let laid = Laid::new(p, ctx.space.size as f64, &img);
     let (tile, invert, edge) = (p.flag("tile"), p.flag("invert"), p.num("edge"));
     let w = ctx.rect.w as usize;
@@ -249,7 +294,7 @@ fn heightmap_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
         let (x, z) = ctx.world(ctx.rect.x + (k % w) as i32, ctx.rect.z + (k / w) as i32);
         let (u, v, inside) = laid.at(x, z);
         let mask = if tile { 1.0 } else if edge > 0.0 { (inside / edge).clamp(0.0, 1.0) as f32 } else if inside >= 0.0 { 1.0 } else { 0.0 };
-        let value = if tile || inside >= 0.0 { luminance(&img, u, v, tile) } else { 0.0 };
+        let value = if tile || inside >= 0.0 { from + (to - from) * luminance(&img, u, v, tile) } else { 0.0 };
         let value = if invert { 1.0 - value } else { value };
         *h = if tile || inside >= 0.0 { low + (high - low) * value } else { low };
         *m = mask;
@@ -293,12 +338,21 @@ pub static IMAGE: NodeSpec = NodeSpec {
     inputs: &[],
     outputs: &[PortSpec::new("mask", "Mask", PortKind::Mask, "The channel read, from 0 to 1."), PortSpec::new("color", "Colour", PortKind::Color, "The image's colours.")],
     params: &IMAGE_PARAMS,
-    kernel: Kernel::Point { cpu: image_cpu, gpu: None },
+    kernel: Kernel::Point { cpu: |ctx, _, out| image_cpu(ctx, false, out), gpu: None },
     reads: Reads::Files,
     ..NodeSpec::BASE
 };
 
-fn image_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
+/// Version 2: an OpenEXR's values are the file's own, as Low and High name
+/// them, where version 1 stretched them from its lowest to its highest.
+pub static IMAGE_2: NodeSpec = NodeSpec {
+    version: 2,
+    help: "Choose the file and where it lies, as for a heightmap. Channel picks which of its values becomes the mask, Low and High the values read as 0 and 1, in the file's own units for an OpenEXR (a temperature map stored from −30 to 45 °C reads with Low −30 and High 45 into a temperature mask). The Colour output gives its colours, for the Map Output's Albedo.",
+    kernel: Kernel::Point { cpu: |ctx, _, out| image_cpu(ctx, true, out), gpu: None },
+    ..IMAGE
+};
+
+fn image_cpu(ctx: &Ctx, own: bool, out: &mut [Vec<f32>]) {
     let p = ctx.params;
     let n = ctx.rect.area();
     let outside = p.f("outside");
@@ -337,8 +391,12 @@ fn image_cpu(ctx: &Ctx, _: &[Option<&[f32]>], out: &mut [Vec<f32>]) {
             ("blue", _) => rgb[2],
             _ => if img.channels >= 4 { sample(&img, 3, u, v, tile) } else { 1.0 },
         };
+        let value = if own { img.own(value) } else { value };
         let m = ((value - lo) / span).clamp(0.0, 1.0);
         out[0][k] = if invert { 1.0 - m } else { m };
+        // Fractions are their own colours, other values go from black at
+        // the lowest to white at the highest.
+        let rgb = if own && !img.measures() { rgb.map(|v| img.own(v)) } else { rgb };
         // Image files hold sRGB.
         let lin = crate::params::linear(rgb);
         for q in 0..3 {

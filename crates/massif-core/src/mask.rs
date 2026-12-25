@@ -604,6 +604,14 @@ pub struct ImageInfo {
     pub guide: Preview,
 }
 
+impl ImageInfo {
+    /// Whether it holds heights (or other measures) in floats rather than
+    /// greys from black to white: read from its lowest to its highest.
+    pub fn measures(&self) -> bool {
+        self.header.float && !crate::heightmap::fractions([self.low, self.high])
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Preview {
     pub width: usize,
@@ -664,7 +672,7 @@ pub fn survey(path: &Path, steps: &Steps) -> Result<ImageInfo, String> {
                 continue;
             }
             let g = row.grey[x];
-            if g.is_nan() {
+            if !g.is_finite() {
                 continue;
             }
             low = low.min(g);
@@ -2225,6 +2233,7 @@ mod tests {
         let info = survey(&path, &Steps::default()).unwrap();
         assert_eq!((info.header.format, info.header.bits, info.header.float), ("OpenEXR", 32, true));
         assert_eq!((info.low, info.high), (70.0, 133.5));
+        assert!(info.measures(), "heights");
         let mut s = settings(Target::Height { black: info.low, white: info.high });
         s.mapping.black_is_none = false;
         s.mapping.full_range = false;
@@ -2232,6 +2241,26 @@ mod tests {
         assert_eq!(at(&w, 0, 0, |t| &t.top), 70.0);
         let h = at(&w, 127, 5, |t| &t.top);
         assert!((h - 133.5).abs() < 0.01, "{h}");
+    }
+
+    /// Fractions in an EXR, 0.2 to 0.7: black is 0 and white 1, as in a PNG.
+    #[test]
+    fn an_exr_of_fractions_sets_the_heights_a_png_does() {
+        let relief: Vec<f32> = (0..128 * 128).map(|k| 0.2 + 0.5 * (k % 128) as f32 / 127.0).collect();
+        let (png, exr) = (dir().join("fractions.png"), dir().join("fractions.exr"));
+        crate::heightmap::write_png16(&png, 128, 128, &relief).unwrap();
+        crate::heightmap::write_exr(&exr, 128, 128, &relief).unwrap();
+        let tops = [&png, &exr].map(|path| {
+            let info = survey(path, &Steps::default()).unwrap();
+            let mut w = world(1);
+            let mut s = settings(Target::Height { black: 0.0, white: 200.0 });
+            s.mapping.black_is_none = false;
+            s.mapping.full_range = !info.measures();
+            import(&mut w, path, s);
+            [0, 64, 127].map(|x| at(&w, x, 9, |t| &t.top))
+        });
+        assert!(tops[0].iter().zip(&tops[1]).all(|(a, b)| (a - b).abs() < 0.01), "{tops:?}");
+        assert!((tops[1][0] - 40.0).abs() < 0.01 && (tops[1][2] - 140.0).abs() < 0.01, "{tops:?}");
     }
 
     #[test]

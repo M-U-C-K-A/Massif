@@ -465,5 +465,7 @@
   "Y {low} to {high}, slopes {n}× gentler": "Y {low} bis {high}, Hänge {n}× sanfter",
   "Y {low} to {high}, slopes kept": "Y {low} bis {high}, Hänge wie im Gelände",
   "On this map": "Auf dieser Karte",
-  "On this area": "In diesem Bereich"
+  "On this area": "In diesem Bereich",
+  "Stretch": "Strecken",
+  "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so.": "Den tiefsten Wert der Datei als Schwarz und den höchsten als Weiß nehmen, wie auch immer sie lauten. Eine Datei mit Höhen wird immer so gelesen."
 }

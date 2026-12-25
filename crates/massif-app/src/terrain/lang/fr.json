@@ -868,5 +868,6 @@
   "Shrink the heights as much as the sides, so that the slopes are the terrain's: {there}": "Réduit les hauteurs autant que les côtés, pour garder les pentes du terrain : {there}",
   "Lay the heights in the world's blocks, whatever the map's size: {there}": "Pose les hauteurs en blocs du monde, quelle que soit la taille de la carte : {there}",
   "How much steeper the relief is drawn than it is: 1× is true. Low reliefs are drawn steeper by themselves, to be read": "De combien le relief est dessiné plus raide qu'il ne l'est : 1× est exact. Les reliefs bas sont dessinés plus raides d'eux-mêmes, pour rester lisibles",
-  "Stretched ×{by} over the map (or the area): the terrain's {size} blocks cover its {side}.": "Étiré ×{by} sur la carte (ou la zone) : les {size} blocs du terrain couvrent ses {side}."
+  "Stretched ×{by} over the map (or the area): the terrain's {size} blocks cover its {side}.": "Étiré ×{by} sur la carte (ou la zone) : les {size} blocs du terrain couvrent ses {side}.",
+  "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so.": "Prendre la valeur la plus basse du fichier pour noir et la plus haute pour blanc, quelles qu'elles soient. Un fichier de hauteurs est toujours lu ainsi."
 }

@@ -182,13 +182,13 @@ impl MaskForm {
         // A colour image is a map of annotations, a grey one of strength.
         let kind = if info.colour { Kind::Annotations } else { Kind::Layer };
         let mapping = Mapping {
-            full_range: !info.header.float,
+            full_range: !info.measures(),
             threshold: if info.header.bits <= 8 && !info.header.float { Some(0.5) } else { None },
             ..Mapping::default()
         };
         // Floats over more than 0 to 1 (an EXR of heights in blocks or
         // metres): black and white at the image's lowest and highest.
-        let (black, white) = if info.header.float && info.high - info.low > 1.5 {
+        let (black, white) = if info.measures() {
             (info.low.clamp(heights.0 as f32, heights.1 as f32), info.high.clamp(heights.0 as f32, heights.1 as f32))
         } else {
             (heights.0.max(0) as f32, (heights.0.max(0) + 128).min(heights.1) as f32)
@@ -353,7 +353,7 @@ impl MaskForm {
             let mut e = base.clone();
             e.kind = if info.colour { Kind::Annotations } else { Kind::Layer };
             e.mapping = Mapping {
-                full_range: !info.header.float,
+                full_range: !info.measures(),
                 threshold: if info.header.bits <= 8 && !info.header.float { Some(0.5) } else { None },
                 ..Mapping::default()
             };

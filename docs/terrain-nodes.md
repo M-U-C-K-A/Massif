@@ -72,9 +72,9 @@ Outputs:
 }
 ```
 
-### Heightmap — `input.heightmap`
+### Heightmap — `input.heightmap@2`
 
-A heightmap image turned into relief: black at Low, white at High, laid over a rectangle of the terrain. Choose the file (PNG, TIFF, JPEG, BMP, OpenEXR or a square RAW of 16-bit samples; 16-bit greys and EXR floats keep their precision, an EXR's lowest value black and its highest white), then where it lies: X, Z, Width and Depth as shares of the terrain, Rotation, and how its shape fits. Outside it, the relief is Low (or the image repeats when Tile is on); the Mask output says where the image lies, fading over Edge fade, to blend several heightmaps or a heightmap into a generated relief.
+A heightmap image turned into relief: black at Low, white at High, laid over a rectangle of the terrain. Choose the file (PNG, TIFF, JPEG, BMP, OpenEXR or a square RAW of 16-bit samples; 16-bit greys and EXR floats keep their precision), then where it lies: X, Z, Width and Depth as shares of the terrain, Rotation, and how its shape fits. An OpenEXR of values from 0 to 1 is read as a PNG is: 0 is black, 1 is white, and values a little outside go below Low or above High. One of heights (values under −0.5 or over 1.5) has its lowest value at Low and its highest at High: set them to those two values, shown beside the file, for its own heights. Stretch reads any file from its lowest value to its highest. Outside the image, the relief is Low (or the image repeats when Tile is on); the Mask output says where the image lies, fading over Edge fade, to blend several heightmaps or a heightmap into a generated relief.
 
 It reads the files its settings name, and follows them when they change.
 
@@ -85,9 +85,10 @@ Outputs:
 
 | Setting | Kind | Default | Range | What it does |
 |---|---|---|---|---|
-| `file` | file | — | .png, .tif, .tiff, .jpg, .jpeg, .bmp, .raw, .r16, .exr | The heightmap: an image (16-bit greys keep their precision), an OpenEXR of floats (its lowest value black, its highest white) or a square RAW of 16-bit samples. |
+| `file` | file | — | .png, .tif, .tiff, .jpg, .jpeg, .bmp, .raw, .r16, .exr | The heightmap: an image (16-bit greys keep their precision), an OpenEXR of floats or a square RAW of 16-bit samples. |
 | `low` | number | 40 | -2048 to 4096 blocks | The height black stands for, in blocks. Usually -64 to 320. |
 | `high` | number | 200 | -2048 to 4096 blocks | The height white stands for, in blocks. Usually -64 to 320. |
+| `stretch` | boolean | false |  | Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so. |
 | `x` | number | 0 | -4 to 4 fraction of the terrain's side | Where the image's west edge lies, as a share of the terrain. In fraction of the terrain's side. Usually -0.5 to 1.5. |
 | `z` | number | 0 | -4 to 4 fraction of the terrain's side | Where the image's north edge lies, as a share of the terrain. In fraction of the terrain's side. Usually -0.5 to 1.5. |
 | `width` | number | 1 | 0.001 to 16 fraction of the terrain's side | How wide the image is, as a share of the terrain. In fraction of the terrain's side. Usually 0.01 to 2. |
@@ -101,15 +102,15 @@ Outputs:
 ```json
 {
   "nodes": {
-    "heightmap": { "type": "input.heightmap", "params": { "file": "heightmap.png" } },
+    "heightmap": { "type": "input.heightmap@2", "params": { "file": "heightmap.png" } },
     "out": { "type": "output.map", "inputs": { "height": "heightmap" } }
   }
 }
 ```
 
-### Image — `input.image`
+### Image — `input.image@2`
 
-An image read as a mask (one of its channels, over a range) and as colours: a temperature or rainfall map, a painted mask, a satellite colour map. Choose the file and where it lies, as for a heightmap. Channel picks which of its values becomes the mask, Low and High the values read as 0 and 1 (a temperature map stored from −30 to 45 °C reads with Low −30 and High 45 into a temperature mask). The Colour output gives its colours, for the Map Output's Albedo.
+An image read as a mask (one of its channels, over a range) and as colours: a temperature or rainfall map, a painted mask, a satellite colour map. Choose the file and where it lies, as for a heightmap. Channel picks which of its values becomes the mask, Low and High the values read as 0 and 1, in the file's own units for an OpenEXR (a temperature map stored from −30 to 45 °C reads with Low −30 and High 45 into a temperature mask). The Colour output gives its colours, for the Map Output's Albedo.
 
 It reads the files its settings name, and follows them when they change.
 
@@ -137,7 +138,7 @@ Outputs:
 ```json
 {
   "nodes": {
-    "image": { "type": "input.image", "params": { "file": "heightmap.png" } },
+    "image": { "type": "input.image@2", "params": { "file": "heightmap.png" } },
     "out": { "type": "output.map", "inputs": { "height": "relief", "mask.mask": "image" } },
     "relief": { "type": "noise.fbm", "params": { "height": 250, "scale": 1500 } }
   }

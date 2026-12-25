@@ -465,5 +465,7 @@
   "Y {low} to {high}, slopes {n}× gentler": "Y {low} a {high}, pendientes {n}× más suaves",
   "Y {low} to {high}, slopes kept": "Y {low} a {high}, pendientes conservadas",
   "On this map": "En este mapa",
-  "On this area": "En esta zona"
+  "On this area": "En esta zona",
+  "Stretch": "Estirar",
+  "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so.": "Tomar el valor más bajo del archivo como negro y el más alto como blanco, sean cuales sean. Un archivo de alturas siempre se lee así."
 }

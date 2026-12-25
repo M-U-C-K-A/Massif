@@ -57,12 +57,22 @@ pub fn update_of(node: &Node) -> Option<String> {
     if node.kind == "mountain.volcano@2" && kind == "mountain.volcano@3" && node.params.get("volcanoes").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()) {
         return None;
     }
+    // The first Image node stretched an OpenEXR, whose own values the
+    // second reads: Low and High would mean something else.
+    if node.kind == "input.image" && reads_exr(node) {
+        return None;
+    }
     // A choice the new version no longer offers (a Volcano's Caldera)
     // would not read either.
     if registry::spec(&kind).is_some_and(|spec| !accepts(spec, node)) {
         return None;
     }
     Some(kind)
+}
+
+/// Whether the file `node` reads is an OpenEXR.
+fn reads_exr(node: &Node) -> bool {
+    node.params.get("file").and_then(|v| v.as_str()).is_some_and(|f| f.to_ascii_lowercase().ends_with(".exr"))
 }
 
 /// Whether every choice `node` sets is one `spec` offers.
@@ -103,6 +113,10 @@ pub fn node(node: &mut Node) -> bool {
     // writes with it.
     if node.kind == "input.map" {
         node.params.entry("beyond".to_owned()).or_insert("flat".into());
+    }
+    // The first Heightmap node stretched every OpenEXR.
+    if node.kind == "input.heightmap" && reads_exr(node) {
+        node.params.insert("stretch".to_owned(), true.into());
     }
     node.kind = kind;
     true
@@ -185,6 +199,19 @@ pub fn outdated(graph: &Graph) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The nodes that stretched an OpenEXR go on doing so once updated.
+    #[test]
+    fn a_node_reading_an_exr_keeps_its_relief() {
+        let g = |file: &str| Graph::from_json(&format!(r#"{{ "nodes": {{ "h": {{ "type": "input.heightmap", "params": {{ "file": "{file}" }} }}, "i": {{ "type": "input.image", "params": {{ "file": "{file}" }} }} }} }}"#)).unwrap();
+        let mut exr = g("relief.EXR");
+        assert_eq!(all(&mut exr), 1);
+        assert_eq!((exr.nodes["h"].kind.as_str(), exr.nodes["h"].params.get("stretch")), ("input.heightmap@2", Some(&true.into())));
+        assert_eq!(exr.nodes["i"].kind, "input.image");
+        let mut png = g("relief.png");
+        assert_eq!(all(&mut png), 2);
+        assert_eq!((png.nodes["h"].params.get("stretch"), png.nodes["i"].kind.as_str()), (None, "input.image@2"));
+    }
 
     fn latest(id: &str) -> String {
         registry::latest(id).unwrap().type_name()

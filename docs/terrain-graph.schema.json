@@ -11527,6 +11527,221 @@
       "title": "Heightmap",
       "type": "object"
     },
+    "input.heightmap@2": {
+      "additionalProperties": false,
+      "description": "A heightmap image turned into relief: black at Low, white at High, laid over a rectangle of the terrain. Choose the file (PNG, TIFF, JPEG, BMP, OpenEXR or a square RAW of 16-bit samples; 16-bit greys and EXR floats keep their precision), then where it lies: X, Z, Width and Depth as shares of the terrain, Rotation, and how its shape fits. An OpenEXR of values from 0 to 1 is read as a PNG is: 0 is black, 1 is white, and values a little outside go below Low or above High. One of heights (values under −0.5 or over 1.5) has its lowest value at Low and its highest at High: set them to those two values, shown beside the file, for its own heights. Stretch reads any file from its lowest value to its highest. Outside the image, the relief is Low (or the image repeats when Tile is on); the Mask output says where the image lies, fading over Edge fade, to blend several heightmaps or a heightmap into a generated relief.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "depth": {
+              "default": 1.0,
+              "description": "How deep (north to south) the image is, as a share of the terrain. In fraction of the terrain's side. Usually 0.01 to 2.",
+              "maximum": 16.0,
+              "minimum": 0.001,
+              "title": "Depth",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.01,
+                2.0
+              ],
+              "x-unit": "fraction"
+            },
+            "edge": {
+              "default": 0.0,
+              "description": "How far inside its edges the image's mask fades out, in blocks. Usually 0 to 1000.",
+              "maximum": 16000.0,
+              "minimum": 0.0,
+              "title": "Edge fade",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1000.0
+              ],
+              "x-unit": "blocks"
+            },
+            "file": {
+              "description": "The heightmap: an image (16-bit greys keep their precision), an OpenEXR of floats or a square RAW of 16-bit samples.",
+              "title": "File",
+              "type": "string",
+              "x-extensions": [
+                "png",
+                "tif",
+                "tiff",
+                "jpg",
+                "jpeg",
+                "bmp",
+                "raw",
+                "r16",
+                "exr"
+              ],
+              "x-section": "main"
+            },
+            "fit": {
+              "default": "stretch",
+              "description": "How the image's shape meets the rectangle's.",
+              "enum": [
+                "stretch",
+                "contain",
+                "cover"
+              ],
+              "title": "Fit",
+              "x-options": [
+                {
+                  "help": "The image fills the rectangle, stretched if its shape differs.",
+                  "label": "Stretch",
+                  "value": "stretch"
+                },
+                {
+                  "help": "The whole image within the rectangle, its shape kept.",
+                  "label": "Contain",
+                  "value": "contain"
+                },
+                {
+                  "help": "The rectangle filled, the image's shape kept, its edges cut.",
+                  "label": "Cover",
+                  "value": "cover"
+                }
+              ],
+              "x-section": "shape"
+            },
+            "high": {
+              "default": 200.0,
+              "description": "The height white stands for, in blocks. Usually -64 to 320.",
+              "maximum": 4096.0,
+              "minimum": -2048.0,
+              "title": "High",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "invert": {
+              "default": false,
+              "description": "Read white as low and black as high.",
+              "title": "Invert",
+              "type": "boolean",
+              "x-section": "detail"
+            },
+            "low": {
+              "default": 40.0,
+              "description": "The height black stands for, in blocks. Usually -64 to 320.",
+              "maximum": 4096.0,
+              "minimum": -2048.0,
+              "title": "Low",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                -64.0,
+                320.0
+              ],
+              "x-unit": "blocks"
+            },
+            "rotation": {
+              "default": 0.0,
+              "description": "How far the image is turned around its middle, in degrees.",
+              "maximum": 180.0,
+              "minimum": -180.0,
+              "title": "Rotation",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                -180.0,
+                180.0
+              ],
+              "x-unit": "degrees"
+            },
+            "stretch": {
+              "default": false,
+              "description": "Take the file's lowest value as black and its highest as white, whatever they are. A file of heights is always read so.",
+              "title": "Stretch",
+              "type": "boolean",
+              "x-section": "main"
+            },
+            "tile": {
+              "default": false,
+              "description": "Repeat the image beyond its rectangle.",
+              "title": "Tile",
+              "type": "boolean",
+              "x-section": "detail"
+            },
+            "width": {
+              "default": 1.0,
+              "description": "How wide the image is, as a share of the terrain. In fraction of the terrain's side. Usually 0.01 to 2.",
+              "maximum": 16.0,
+              "minimum": 0.001,
+              "title": "Width",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.01,
+                2.0
+              ],
+              "x-unit": "fraction"
+            },
+            "x": {
+              "default": 0.0,
+              "description": "Where the image's west edge lies, as a share of the terrain. In fraction of the terrain's side. Usually -0.5 to 1.5.",
+              "maximum": 4.0,
+              "minimum": -4.0,
+              "title": "X",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                -0.5,
+                1.5
+              ],
+              "x-unit": "fraction"
+            },
+            "z": {
+              "default": 0.0,
+              "description": "Where the image's north edge lies, as a share of the terrain. In fraction of the terrain's side. Usually -0.5 to 1.5.",
+              "maximum": 4.0,
+              "minimum": -4.0,
+              "title": "Z",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                -0.5,
+                1.5
+              ],
+              "x-unit": "fraction"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "input.heightmap@2"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Heightmap",
+      "type": "object"
+    },
     "input.image": {
       "additionalProperties": false,
       "description": "An image read as a mask (one of its channels, over a range) and as colours: a temperature or rainfall map, a painted mask, a satellite colour map. Choose the file and where it lies, as for a heightmap. Channel picks which of its values becomes the mask, Low and High the values read as 0 and 1 (a temperature map stored from −30 to 45 °C reads with Low −30 and High 45 into a temperature mask). The Colour output gives its colours, for the Map Output's Albedo.",
@@ -11765,6 +11980,252 @@
         },
         "type": {
           "const": "input.image"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Image",
+      "type": "object"
+    },
+    "input.image@2": {
+      "additionalProperties": false,
+      "description": "An image read as a mask (one of its channels, over a range) and as colours: a temperature or rainfall map, a painted mask, a satellite colour map. Choose the file and where it lies, as for a heightmap. Channel picks which of its values becomes the mask, Low and High the values read as 0 and 1, in the file's own units for an OpenEXR (a temperature map stored from −30 to 45 °C reads with Low −30 and High 45 into a temperature mask). The Colour output gives its colours, for the Map Output's Albedo.",
+      "properties": {
+        "bypass": {
+          "description": "Left out of the graph: what it feeds takes its first input instead.",
+          "type": "boolean"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": {
+          "description": "What the editor calls the node (its type's label when left out); its id never changes.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for whoever reads the graph.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "default": "luminance",
+              "description": "Which of the image's values makes the mask.",
+              "enum": [
+                "luminance",
+                "red",
+                "green",
+                "blue",
+                "alpha"
+              ],
+              "title": "Channel",
+              "x-options": [
+                {
+                  "help": "The image's brightness.",
+                  "label": "Brightness",
+                  "value": "luminance"
+                },
+                {
+                  "help": "The red channel.",
+                  "label": "Red",
+                  "value": "red"
+                },
+                {
+                  "help": "The green channel.",
+                  "label": "Green",
+                  "value": "green"
+                },
+                {
+                  "help": "The blue channel.",
+                  "label": "Blue",
+                  "value": "blue"
+                },
+                {
+                  "help": "The alpha (opacity) channel.",
+                  "label": "Alpha",
+                  "value": "alpha"
+                }
+              ],
+              "x-section": "main"
+            },
+            "depth": {
+              "default": 1.0,
+              "description": "How deep (north to south) the image is, as a share of the terrain. In fraction of the terrain's side. Usually 0.01 to 2.",
+              "maximum": 16.0,
+              "minimum": 0.001,
+              "title": "Depth",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.01,
+                2.0
+              ],
+              "x-unit": "fraction"
+            },
+            "file": {
+              "description": "The image: a climate map, a painted mask, a colour map.",
+              "title": "File",
+              "type": "string",
+              "x-extensions": [
+                "png",
+                "tif",
+                "tiff",
+                "jpg",
+                "jpeg",
+                "bmp",
+                "exr"
+              ],
+              "x-section": "main"
+            },
+            "fit": {
+              "default": "stretch",
+              "description": "How the image's shape meets the rectangle's.",
+              "enum": [
+                "stretch",
+                "contain",
+                "cover"
+              ],
+              "title": "Fit",
+              "x-options": [
+                {
+                  "help": "The image fills the rectangle, stretched if its shape differs.",
+                  "label": "Stretch",
+                  "value": "stretch"
+                },
+                {
+                  "help": "The whole image within the rectangle, its shape kept.",
+                  "label": "Contain",
+                  "value": "contain"
+                },
+                {
+                  "help": "The rectangle filled, the image's shape kept, its edges cut.",
+                  "label": "Cover",
+                  "value": "cover"
+                }
+              ],
+              "x-section": "shape"
+            },
+            "high": {
+              "default": 1.0,
+              "description": "The value read as 1. Usually 0 to 1.",
+              "maximum": 1000.0,
+              "minimum": -1000.0,
+              "title": "High",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "invert": {
+              "default": false,
+              "description": "Turn the mask over.",
+              "title": "Invert",
+              "type": "boolean",
+              "x-section": "main"
+            },
+            "low": {
+              "default": 0.0,
+              "description": "The value read as 0. Usually 0 to 1.",
+              "maximum": 1000.0,
+              "minimum": -1000.0,
+              "title": "Low",
+              "type": "number",
+              "x-section": "main",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "outside": {
+              "default": 0.0,
+              "description": "The mask's value outside the image.",
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Outside",
+              "type": "number",
+              "x-section": "detail",
+              "x-soft": [
+                0.0,
+                1.0
+              ],
+              "x-unit": "ratio"
+            },
+            "rotation": {
+              "default": 0.0,
+              "description": "How far the image is turned around its middle, in degrees.",
+              "maximum": 180.0,
+              "minimum": -180.0,
+              "title": "Rotation",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                -180.0,
+                180.0
+              ],
+              "x-unit": "degrees"
+            },
+            "tile": {
+              "default": false,
+              "description": "Repeat the image beyond its rectangle.",
+              "title": "Tile",
+              "type": "boolean",
+              "x-section": "detail"
+            },
+            "width": {
+              "default": 1.0,
+              "description": "How wide the image is, as a share of the terrain. In fraction of the terrain's side. Usually 0.01 to 2.",
+              "maximum": 16.0,
+              "minimum": 0.001,
+              "title": "Width",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                0.01,
+                2.0
+              ],
+              "x-unit": "fraction"
+            },
+            "x": {
+              "default": 0.0,
+              "description": "Where the image's west edge lies, as a share of the terrain. In fraction of the terrain's side. Usually -0.5 to 1.5.",
+              "maximum": 4.0,
+              "minimum": -4.0,
+              "title": "X",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                -0.5,
+                1.5
+              ],
+              "x-unit": "fraction"
+            },
+            "z": {
+              "default": 0.0,
+              "description": "Where the image's north edge lies, as a share of the terrain. In fraction of the terrain's side. Usually -0.5 to 1.5.",
+              "maximum": 4.0,
+              "minimum": -4.0,
+              "title": "Z",
+              "type": "number",
+              "x-section": "shape",
+              "x-soft": [
+                -0.5,
+                1.5
+              ],
+              "x-unit": "fraction"
+            }
+          },
+          "type": "object"
+        },
+        "type": {
+          "const": "input.image@2"
         }
       },
       "required": [
@@ -18573,6 +19034,21 @@
           "if": {
             "properties": {
               "type": {
+                "const": "input.heightmap@2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/input.heightmap@2"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "input.image"
               }
             },
@@ -18582,6 +19058,21 @@
           },
           "then": {
             "$ref": "#/$defs/input.image"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "input.image@2"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/input.image@2"
           }
         },
         {
@@ -20874,7 +21365,9 @@
                 "input.map",
                 "input.map@2",
                 "input.heightmap",
+                "input.heightmap@2",
                 "input.image",
+                "input.image@2",
                 "input.baked",
                 "pattern.constant",
                 "noise.fbm",

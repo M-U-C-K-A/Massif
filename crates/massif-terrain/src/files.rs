@@ -42,16 +42,16 @@ pub fn stamp(path: &Path) -> u64 {
 /// (RGBA); integers from 0 to 1, floating-point values as stored. A
 /// `.raw` or `.r16` file is a square of little-endian 16-bit samples. An
 /// OpenEXR file is read as one grey channel (its `Y`, or its colours'
-/// luminance) fitted from its lowest to its highest value to 0–1, as
-/// [`massif_core::heightmap::read`] does.
+/// luminance) fitted from its lowest to its highest value to 0–1, those
+/// two in [`Image::fitted`].
 pub fn decode(path: &Path) -> Option<Image> {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     if ext == BAKE_EXT {
         return read_bake(path).ok();
     }
     if ext == "exr" {
-        let map = massif_core::heightmap::read(path).ok()?;
-        return Some(Image { width: map.width as u32, height: map.height as u32, channels: 1, data: map.data });
+        let map = massif_core::heightmap::read_stretched(path).ok()?;
+        return Some(Image { width: map.width as u32, height: map.height as u32, channels: 1, data: map.data, fitted: map.range, ..Image::default() });
     }
     if ext == "raw" || ext == "r16" {
         let bytes = std::fs::read(path).ok()?;
@@ -60,14 +60,14 @@ pub fn decode(path: &Path) -> Option<Image> {
             return None;
         }
         let data = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b) as f32 / 65535.0).collect();
-        return Some(Image { width: n as u32, height: n as u32, channels: 1, data });
+        return Some(Image { width: n as u32, height: n as u32, channels: 1, data, ..Image::default() });
     }
     let img = image::open(path).ok()?;
     let (width, height) = (img.width(), img.height());
     use image::DynamicImage::*;
     match img {
-        ImageLuma8(_) | ImageLumaA8(_) | ImageLuma16(_) | ImageLumaA16(_) => Some(Image { width, height, channels: 1, data: img.to_luma32f().into_raw() }),
-        other => Some(Image { width, height, channels: 4, data: other.to_rgba32f().into_raw() }),
+        ImageLuma8(_) | ImageLumaA8(_) | ImageLuma16(_) | ImageLumaA16(_) => Some(Image { width, height, channels: 1, data: img.to_luma32f().into_raw(), ..Image::default() }),
+        other => Some(Image { width, height, channels: 4, data: other.to_rgba32f().into_raw(), ..Image::default() }),
     }
 }
 
@@ -120,7 +120,7 @@ fn read_bake(path: &Path) -> std::io::Result<Image> {
     }
     let data = raw.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     // A baked image's height says its level: n rows, plus the level.
-    Ok(Image { width: n, height: n + lod, channels: 1, data })
+    Ok(Image { width: n, height: n + lod, channels: 1, data, ..Image::default() })
 }
 
 /// The level a baked image was made at (see [`read_bake`]), and its
