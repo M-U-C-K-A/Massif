@@ -559,6 +559,10 @@ pub fn seal_level(level: &mut crate::level::Level, rect: crate::coords::BlockRec
     seal_parts(level, &parts, rise, mine, floor)
 }
 
+/// Tiles kept decoded while a map being imported is worked over: 300 to
+/// 600 KB each, where the largest maps have over 100,000.
+pub const IMPORT_HOT: usize = 2048;
+
 /// Columns changed by sealing: `(x, z, top, water)`.
 type Changes = Vec<(i32, i32, f32, i16)>;
 
@@ -600,6 +604,7 @@ pub fn seal_parts(level: &mut crate::level::Level, parts: &[crate::coords::Block
                         }
                         tile.compact();
                     }
+                    level.trim_now_and_then(IMPORT_HOT);
                 }
             }
         }

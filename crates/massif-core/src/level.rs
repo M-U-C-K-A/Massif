@@ -624,6 +624,16 @@ impl Level {
         self.hot = max_hot;
     }
 
+    /// [`Level::trim`] for work that goes over a whole map, called after each
+    /// tile edited: nothing until a quarter more than `most` tiles are hot,
+    /// then many are cooled at once, in parallel. They come back as they
+    /// were, their heights being on the grid the codec stores.
+    pub fn trim_now_and_then(&mut self, most: usize) {
+        if self.hot > most + most / 4 {
+            self.trim(most);
+        }
+    }
+
     /// Drop slab tiles in which no column exists any more.
     pub fn prune_empty(&mut self, candidates: impl IntoIterator<Item = TilePos>) {
         if !self.kind.has_bottom() {

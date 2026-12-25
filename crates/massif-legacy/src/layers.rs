@@ -18,6 +18,7 @@ use massif_core::TilePos;
 use massif_core::registry::{BlockId, CoverDef, Registry, Stratum, TerrainDef, TerrainId};
 use massif_core::tile::{NO_FLUID, Tile};
 use massif_core::treepack::TreeKind;
+use massif_core::water::IMPORT_HOT;
 use massif_core::world::Dimension;
 use std::collections::{HashMap, HashSet};
 
@@ -1008,6 +1009,7 @@ pub fn apply_after(dim: &mut Dimension, painted: &[(TilePos, After)], conv: &Con
                 }
             }
             tile.compact();
+            dim.ground_mut().trim_now_and_then(IMPORT_HOT);
         }
     }
 
@@ -1117,6 +1119,7 @@ pub fn apply_after(dim: &mut Dimension, painted: &[(TilePos, After)], conv: &Con
                 tile.caves.set(i, n);
             }
             tile.compact();
+            dim.ground_mut().trim_now_and_then(IMPORT_HOT);
         }
         dim.caves = massif_core::caves::CaveLayers::new(defs);
     }
@@ -1295,6 +1298,7 @@ pub fn dig_painted_rivers(dim: &mut Dimension, tiles: &[(TilePos, &Vec<u8>)], re
             }
         }
         tile.compact();
+        dim.ground_mut().trim_now_and_then(IMPORT_HOT);
     }
     // Down a slope, the water two blocks under each column's ground stands
     // over the lower bank beside it, and the game would run it out over the
@@ -1304,6 +1308,38 @@ pub fn dig_painted_rivers(dim: &mut Dimension, tiles: &[(TilePos, &Vec<u8>)], re
     if lo.x <= hi.x {
         let rect = massif_core::coords::BlockRect::new(lo.x * 128 - 1, lo.z * 128 - 1, (hi.x + 1) * 128 + 1, (hi.z + 1) * 128 + 1);
         massif_core::water::seal_level(dim.ground_mut(), rect, &|x, z| dug.get(&(x, z)).copied().unwrap_or(f32::MIN), &|x, z| river(x, z), i16::MIN);
+    }
+}
+
+/// A height for some columns of a tile only (those not [`f32::MIN`]): the
+/// rivers of a large map cross tens of thousands of tiles, 64 KB each were
+/// every column kept.
+struct Sparse {
+    /// Which columns have one, a bit each, and how many come before each 64.
+    has: [u64; massif_core::TILE_AREA / 64],
+    before: [u16; massif_core::TILE_AREA / 64],
+    heights: Vec<f32>,
+}
+
+impl Sparse {
+    fn new(whole: &[f32]) -> Self {
+        let mut s = Self { has: [0; massif_core::TILE_AREA / 64], before: [0; massif_core::TILE_AREA / 64], heights: whole.iter().copied().filter(|&h| h != f32::MIN).collect() };
+        let mut n = 0;
+        for (k, columns) in whole.chunks(64).enumerate() {
+            s.before[k] = n;
+            s.has[k] = columns.iter().enumerate().fold(0, |bits, (b, &h)| bits | u64::from(h != f32::MIN) << b);
+            n += s.has[k].count_ones() as u16;
+        }
+        s
+    }
+
+    fn get(&self, column: usize) -> Option<f32> {
+        let (k, b) = (column / 64, column % 64);
+        (self.has[k] >> b & 1 != 0).then(|| self.heights[self.before[k] as usize + (self.has[k] & ((1 << b) - 1)).count_ones() as usize])
+    }
+
+    fn whole(&self) -> Vec<f32> {
+        (0..massif_core::TILE_AREA).map(|i| self.get(i).unwrap_or(f32::MIN)).collect()
     }
 }
 
@@ -1323,7 +1359,7 @@ fn lay_water(dim: &mut Dimension, waters: &[(TilePos, Conv, &Vec<u8>)]) -> HashS
     use massif_core::compose::block_top;
     const AREA: usize = massif_core::TILE_AREA;
     // The ground each column painted had: its banks may rise back to it.
-    let mut dug: HashMap<TilePos, Vec<f32>> = HashMap::new();
+    let mut dug: HashMap<TilePos, Sparse> = HashMap::new();
     let depths = water_depths(waters);
     // The water standing over the ground: how high it is to be, the water
     // that was there, and the cover it is painted with.
@@ -1331,7 +1367,7 @@ fn lay_water(dim: &mut Dimension, waters: &[(TilePos, Conv, &Vec<u8>)]) -> HashS
     for (&(pos, conv, strength), depths) in waters.iter().zip(&depths) {
         let Conv::Water { sink, rise, cover, .. } = conv else { continue };
         let Some(tile) = dim.ground_mut().tile_mut(pos) else { continue };
-        let was = dug.entry(pos).or_insert_with(|| vec![f32::MIN; AREA]);
+        let mut was = dug.get(&pos).map_or_else(|| vec![f32::MIN; AREA], Sparse::whole);
         let (ox, oz) = pos.origin();
         for (i, &s) in strength.iter().enumerate() {
             let (x, z) = (ox + (i & 127) as i32, oz + (i >> 7) as i32);
@@ -1352,9 +1388,11 @@ fn lay_water(dim: &mut Dimension, waters: &[(TilePos, Conv, &Vec<u8>)]) -> HashS
                 standing.push((pos, i as u16, cover, level, f));
             }
         }
+        dug.insert(pos, Sparse::new(&was));
         tile.compact();
+        dim.ground_mut().trim_now_and_then(IMPORT_HOT);
     }
-    let painted = |x: i32, z: i32| dug.get(&TilePos::containing(x, z)).map(|w| w[massif_core::coords::local_index(x, z)]).filter(|&h| h != f32::MIN);
+    let painted = |x: i32, z: i32| dug.get(&TilePos::containing(x, z)).and_then(|w| w.get(massif_core::coords::local_index(x, z)));
     // A part of eight tiles a side at a time, where water was laid.
     const PART: i32 = 8;
     let mut parts: Vec<(i32, i32)> = dug.keys().map(|p| (p.x.div_euclid(PART), p.z.div_euclid(PART))).collect();
@@ -1373,7 +1411,7 @@ fn lay_water(dim: &mut Dimension, waters: &[(TilePos, Conv, &Vec<u8>)]) -> HashS
             for &(_, i, cover, level, was) in &standing[k..end] {
                 let i = i as usize;
                 // (Where a river is painted too, the ground went down.)
-                let holds = tile.fluid.get(i) >= level || tile.top.get(i) != dug[&pos][i];
+                let holds = tile.fluid.get(i) >= level || Some(tile.top.get(i)) != dug[&pos].get(i);
                 if !holds {
                     tile.fluid.set(i, was);
                     left.insert(cover);
@@ -1385,6 +1423,7 @@ fn lay_water(dim: &mut Dimension, waters: &[(TilePos, Conv, &Vec<u8>)]) -> HashS
                 }
             }
             tile.compact();
+            dim.ground_mut().trim_now_and_then(IMPORT_HOT);
         }
         k = end;
     }
@@ -2085,6 +2124,16 @@ mod tests {
     /// An underground pockets layer becomes a pocket layer of the same
     /// block, its frequency a share of the rock in thousandths, its scale
     /// the size of its blobs, between the same heights, in its colour.
+    #[test]
+    fn sparse_heights_are_those_kept() {
+        for share in [0u32, 1, 40, 99, 100] {
+            let whole: Vec<f32> = (0..massif_core::TILE_AREA as i32).map(|i| if massif_core::compose::hash2(i, 3, 7) % 100 < share { i as f32 * 0.25 - 60.0 } else { f32::MIN }).collect();
+            let s = Sparse::new(&whole);
+            assert_eq!(s.whole(), whole);
+            assert_eq!(s.heights.len(), whole.iter().filter(|&&h| h != f32::MIN).count());
+        }
+    }
+
     #[test]
     fn underground_pockets_are_read() {
         use crate::javaser::tests::StreamWriter;

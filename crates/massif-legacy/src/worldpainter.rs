@@ -954,7 +954,7 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
         damaged_tiles = hook.damaged;
         result
     })?;
-    let converted = converted.into_inner().expect("workers finished");
+    let mut converted = converted.into_inner().expect("workers finished");
 
     // ---- the world --------------------------------------------------------
     let world2 = tops.iter().copied().find(|v| arena.class_name(*v) == Some(WORLD_CLASS));
@@ -1063,11 +1063,12 @@ pub fn import_stream<R: Read + Send>(reader: R, progress: &ImportProgress) -> Re
         let mut after = Vec::new();
         for (_, tile) in tiles {
             let Value::Ref(h) = tile else { continue };
-            if let Some((pos, blob, later)) = converted.get(&h) {
-                ground.insert_blob(*pos, blob.clone());
+            // Taken, not copied: what is painted there is 16 KB a layer.
+            if let Some((pos, blob, later)) = converted.remove(&h) {
+                ground.insert_blob(pos, blob);
                 count += 1;
                 if !later.is_empty() {
-                    after.push((*pos, later.clone()));
+                    after.push((pos, later));
                 }
             }
         }
