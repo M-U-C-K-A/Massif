@@ -7,12 +7,14 @@ use crate::replace::Replacement;
 use crate::version::{Era, Target};
 use massif_core::TilePos;
 use massif_core::compose::TileStack;
+use massif_core::objects::Placement;
 use massif_core::world::{Dimension, World};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A region file covers 4×4 tiles (512×512 blocks).
@@ -225,6 +227,54 @@ pub(crate) fn tiles_by_region(dim: &Dimension, options: &ExportOptions) -> HashM
     regions
 }
 
+/// How many regions still have to read a tile's objects, and these once found.
+type Shared = (usize, Option<Arc<Vec<Placement>>>);
+
+/// The objects standing on the tiles several regions read (each region
+/// reads a ring of tiles around its own): found by the first region to
+/// come, kept for the others, and let go with the last.
+struct SharedPlacements {
+    tiles: HashMap<TilePos, Mutex<Shared>>,
+}
+
+impl SharedPlacements {
+    /// For regions reading the tiles of `reads` each.
+    fn new(reads: impl Iterator<Item = HashSet<TilePos>>) -> Self {
+        let mut times: HashMap<TilePos, usize> = HashMap::new();
+        for t in reads.flatten() {
+            *times.entry(t).or_insert(0) += 1;
+        }
+        Self { tiles: times.into_iter().map(|(t, n)| (t, Mutex::new((n, None)))).collect() }
+    }
+
+    /// The objects of tile `t` for one of the regions that read it.
+    ///
+    /// The lock is never held while they are found: finding them may work
+    /// out the tile's caves, on every thread, and a thread that waits for
+    /// the others there takes up any other job, such as another region's
+    /// that wants this very tile. It would wait for itself, for good. Two
+    /// regions may find the same tile at once instead: they find the same.
+    fn take(&self, t: TilePos, find: impl FnOnce() -> Vec<Placement>) -> Arc<Vec<Placement>> {
+        let Some(slot) = self.tiles.get(&t) else { return Arc::new(find()) };
+        let slot = || slot.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut slot = slot();
+            slot.0 = slot.0.saturating_sub(1);
+            let kept = if slot.0 == 0 { slot.1.take() } else { slot.1.clone() };
+            if let Some(kept) = kept {
+                return kept;
+            }
+        }
+        let found = Arc::new(find());
+        let mut slot = slot();
+        // Kept only for a region still to come, the last of which takes it.
+        if slot.0 > 0 && slot.1.is_none() {
+            slot.1 = Some(found.clone());
+        }
+        found
+    }
+}
+
 /// Write the world to `dir`, new or empty. With a `sample`, only those of its
 /// tiles, their water worked out on its own: to measure the export (see
 /// [`crate::estimate`]), not to play in.
@@ -317,21 +367,20 @@ pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, pr
     } else {
         HashMap::new()
     };
+    // The objects of the tiles within their reach of each tile: those of a
+    // region's edges stand on its neighbours too.
+    let ring = (ctx.reach + 127) / 128;
+    let near = |tiles: &[TilePos]| -> HashSet<TilePos> {
+        if ctx.reach <= 0 {
+            return HashSet::new();
+        }
+        tiles.iter().flat_map(|p| (p.z - ring..=p.z + ring).flat_map(move |tz| (p.x - ring..=p.x + ring).map(move |tx| TilePos::new(tx, tz)))).collect()
+    };
+    let shared = SharedPlacements::new(regions.iter().map(|(_, tiles)| near(tiles)));
     regions
         .par_iter()
         .try_for_each(|((rx, rz), tiles)| -> Result<(), ExportError> {
-            // The objects of the tiles within their reach of each tile:
-            // those of the region's edges stand on its neighbours too.
-            let ring = (ctx.reach + 127) / 128;
-            let placed: HashMap<TilePos, Vec<massif_core::objects::Placement>> = if ctx.reach > 0 {
-                let near: HashSet<TilePos> = tiles
-                    .iter()
-                    .flat_map(|p| (p.z - ring..=p.z + ring).flat_map(move |tz| (p.x - ring..=p.x + ring).map(move |tx| TilePos::new(tx, tz))))
-                    .collect();
-                near.into_par_iter().map(|t| (t, tile_placements(&ctx, world, dim, t))).collect()
-            } else {
-                HashMap::new()
-            };
+            let placed: HashMap<TilePos, Arc<Vec<Placement>>> = near(tiles).into_par_iter().map(|t| (t, shared.take(t, || tile_placements(&ctx, world, dim, t)))).collect();
             // The region's tiles side by side, each its chunks built and
             // compressed: the threads that ran out of regions help with
             // those left, whatever their size.
@@ -686,6 +735,64 @@ pub fn default_saves_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `work` on `threads` threads of its own; fails when it has not
+    /// ended after two minutes.
+    fn ends<R: Send + 'static>(threads: usize, work: impl FnOnce() -> R + Send + 'static) -> R {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let _ = tx.send(pool.install(work));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(120)).expect("the threads wait for each other")
+    }
+
+    /// A thread that finds a tile's objects with the help of the others may
+    /// take up, while it waits for them, another region that wants the same.
+    #[test]
+    fn regions_wanting_a_tile_at_once_never_wait_for_each_other() {
+        use std::sync::atomic::AtomicBool;
+        let t = TilePos::new(0, 0);
+        let shared = Arc::new(SharedPlacements::new((0..3).map(|_| HashSet::from([t]))));
+        let of = shared.clone();
+        ends(2, move || {
+            let helped = AtomicBool::new(false);
+            // Half of it on the other thread, which takes its time: this one
+            // has nothing left but the other region.
+            let find = || {
+                rayon::join(
+                    || {
+                        while !helped.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                    },
+                    || {
+                        helped.store(true, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    },
+                );
+                Vec::new()
+            };
+            rayon::join(|| of.take(t, find), || of.take(t, Vec::new));
+        });
+        let kept = |s: &SharedPlacements| s.tiles[&t].lock().unwrap().1.is_some();
+        assert!(kept(&shared), "one region is still to come");
+        shared.take(t, || panic!("found already"));
+        assert!(!kept(&shared), "let go with the last");
+    }
+
+    /// Two regions finding a tile at once, the last of all: neither leaves it.
+    #[test]
+    fn a_tile_found_twice_is_not_kept() {
+        let t = TilePos::new(0, 0);
+        let shared = SharedPlacements::new((0..2).map(|_| HashSet::from([t])));
+        shared.take(t, || {
+            shared.take(t, Vec::new);
+            Vec::new()
+        });
+        let left = shared.tiles[&t].lock().unwrap();
+        assert!(left.0 == 0 && left.1.is_none(), "{} still to come", left.0);
+    }
 
     #[test]
     fn worlds_names_make_folders() {

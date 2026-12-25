@@ -965,6 +965,58 @@ fn underground_pockets_lie_in_the_rock() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A map with objects over the edges of its regions and caves under them is
+/// exported to its end whatever the threads, few of them and the caves never
+/// worked out before (each seed its own), and always the same. MASSIF_RUNS
+/// (9) is the number of times.
+#[test]
+fn objects_and_caves_across_regions_export_to_the_end() {
+    use massif_core::generate::{GenParams, generate};
+    let files = |dir: &std::path::Path| {
+        let mut all: Vec<(std::ffi::OsString, Vec<u8>)> = std::fs::read_dir(dir.join("region")).unwrap().map(|f| f.unwrap()).map(|f| (f.file_name(), std::fs::read(f.path()).unwrap())).collect();
+        // Less the times the chunks were written at.
+        all.iter_mut().for_each(|(_, b)| b[4096..8192].fill(0));
+        all.sort();
+        all
+    };
+    let mut world = generate(&GenParams { tiles_x: 4, tiles_z: 4, seed: 5, ..GenParams::default() });
+    let first = world.registry.objects.len() as u32;
+    world.registry.objects.push(ObjectDef::new("Beam", [9, 3, 9], vec!["minecraft:air".into(), "minecraft:oak_log[axis=y]".into()], vec![1; 243]));
+    let mut beams = ObjectLayerDef::new("Beams", &[first], &world.registry);
+    (beams.soil_only, beams.density, beams.spacing) = (false, 1.0, 12);
+    let beams = world.registry.add_object_layer(beams);
+    let runs: i32 = std::env::var("MASSIF_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(9);
+    let sea = world.meta.sea_level;
+    let dim = &mut world.dims[0];
+    dim.caves = massif_core::caves::CaveLayers::new(vec![massif_core::caves::CaveDef::vanilla("Caves", 1, dim.min_y, dim.max_y, sea)]);
+    let mut history = History::default();
+    history.begin("beams and caves", 0);
+    ops::paint_objects(&mut history.edit(&mut world, 0), &hard(400.0), 0.0, 0.0, beams, 1);
+    ops::fill_caves(&mut history.edit(&mut world, 0), 1);
+    history.commit();
+    for run in 0..runs {
+        let dim = &mut world.dims[0];
+        dim.caves = massif_core::caves::CaveLayers::new(vec![massif_core::caves::CaveDef::vanilla("Caves", 1000 + run as u32, dim.min_y, dim.max_y, sea)]);
+        let mut on = |threads: usize| {
+            let (world, dir) = (world.snapshot(), temp_dir(&format!("beams-and-caves-{run}-{threads}")));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let to = dir.clone();
+            std::thread::spawn(move || {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+                let options = ExportOptions { target: Target::release("1.21.11").unwrap(), ..ExportOptions::default() };
+                let _ = tx.send(pool.install(|| export(&world, &to, &options, &Progress::default())).map(|_| ()));
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(300)).unwrap_or_else(|e| panic!("run {run} on {threads} threads never ends: {e}")).unwrap();
+            let made = files(&dir);
+            std::fs::remove_dir_all(&dir).unwrap();
+            made
+        };
+        let made = on(2 + run as usize % 3);
+        assert_eq!(made.len(), 4, "four regions");
+        assert!(made == on(1), "run {run} is not what one thread makes");
+    }
+}
+
 /// A sub-canopy layer grows in the air the base layer leaves: painted over
 /// the same blocks as oaks, hazels change none of the oaks' blocks, and
 /// stand in the air between them. A tree size painted chooses the objects
