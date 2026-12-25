@@ -92,7 +92,7 @@ export function home({ url, esc, REPO, config, latest, files }) {
   <div class="wrap">
     <header>
       <h2 id="render-title">Take the picture before you export.</h2>
-      <p class="lede">The Render traces the light of the sun, the sky and every lantern over your map, with the game’s own textures. The picture at the top of this page comes from it too.</p>
+      <p class="lede">The Render traces the light of the sun, the sky and every lantern over your map, with the game’s own textures. The picture at the top of this page comes from it too. Its land grew from a graph, its village from the generator, and a script finished the lake, the meadows and the trees.</p>
     </header>
     <div class="stand">${mascot('purple', { face: 'neutral' })}
       <fieldset class="styles">
