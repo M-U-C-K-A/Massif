@@ -209,8 +209,10 @@ pub struct ExportContext<'a> {
     pub reach: i32,
     /// The block state of each decoration of caves (see
     /// [`massif_core::caves::decorate`]), [`SKIP`] where the version has
-    /// nothing like it; empty before 1.13.
-    decos: HashMap<massif_core::caves::decorate::Deco, u16>,
+    /// nothing like it and before 1.13, by its number.
+    decos: Vec<u16>,
+    /// Of those the game keeps a block entity for, its name and their state.
+    entity_decos: Vec<(&'static str, u16)>,
     /// The ores laid in the rock, if any.
     ores: Option<massif_core::ores::Placer>,
     /// The game's large veins, if laid: their blocks' states by
@@ -690,25 +692,22 @@ impl<'a> ExportContext<'a> {
         });
         // The decorations of caves: after the ice, before the ores (they
         // are neither rock an ore takes nor solid ground over one).
-        let decos: HashMap<massif_core::caves::decorate::Deco, u16> = if era == Era::Numbered {
-            HashMap::new()
-        } else {
-            massif_core::caves::decorate::Deco::all()
-                .into_iter()
-                .map(|d| {
-                    if d == massif_core::caves::decorate::Deco::PoolWater {
-                        return (d, wk.water.0);
-                    }
-                    let block = BlockDef { state: d.state(), color: [0; 3] };
-                    let (name, kept) = target.block(block.name());
-                    if name == "minecraft:air" || !name.contains(':') || !kept {
-                        return (d, SKIP);
-                    }
-                    states.push((name.to_owned(), block.properties().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()));
-                    (d, (states.len() - 1).min(SKIP as usize - 1) as u16)
-                })
-                .collect()
-        };
+        use massif_core::caves::decorate::Deco;
+        let mut decos = vec![SKIP; Deco::COUNT];
+        for d in Deco::all().into_iter().filter(|_| era != Era::Numbered) {
+            if d == Deco::PoolWater {
+                decos[d.index()] = wk.water.0;
+                continue;
+            }
+            let block = BlockDef { state: d.state(), color: [0; 3] };
+            let (name, kept) = target.block(block.name());
+            if name == "minecraft:air" || !name.contains(':') || !kept {
+                continue;
+            }
+            states.push((name.to_owned(), block.properties().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()));
+            decos[d.index()] = (states.len() - 1).min(SKIP as usize - 1) as u16;
+        }
+        let entity_decos = Deco::all().into_iter().filter_map(|d| Some((d.entity()?, decos[d.index()]))).collect();
         // The ores, after everything else: in stone and in deepslate.
         let first_ore = states.len().min(SKIP as usize - 1) as u16;
         let ore_states = world
@@ -974,6 +973,7 @@ impl<'a> ExportContext<'a> {
             ores: massif_core::ores::Placer::new(&world.meta.ores, world.meta.seed),
             ore_states,
             decos,
+            entity_decos,
             veins,
             first_ore,
             pockets: massif_core::pockets::Pockets::new(reg, world.meta.seed as u64, dim.min_y),
@@ -2127,7 +2127,7 @@ fn fill_chunk(
             }
             // What grows and forms in the caves (see caves::decorate).
             for (y, deco) in caves.decorations.column(cell) {
-                let state = ctx.decos.get(&deco).copied().unwrap_or(SKIP);
+                let state = ctx.decos[deco.index()];
                 if state == SKIP || !(min_y..max_y).contains(&y) {
                     continue;
                 }
@@ -2544,7 +2544,7 @@ fn fill_chunk(
     // taken their place; a structure's own block entities come after.
     entities.retain(|&(id, x, y, z)| {
         let i = (((y - min_y) as usize) << 8) | ((((z - bz0) << 4) | (x - bx0)) as usize);
-        ctx.decos.iter().any(|(d, &s)| d.entity() == Some(id) && s == blocks[i])
+        ctx.entity_decos.contains(&(id, blocks[i]))
     });
     let placed = ctx.block_entities(bx0, bz0);
     entities.retain(|&(_, x, y, z)| !placed.iter().any(|(_, p)| *p == [x, y, z]));

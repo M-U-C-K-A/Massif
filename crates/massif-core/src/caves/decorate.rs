@@ -138,6 +138,40 @@ impl Deco {
         out
     }
 
+    /// How many there are, all their faces, facings and sizes counted.
+    pub const COUNT: usize = 171;
+
+    /// Its number, from 0 up to [`Self::COUNT`].
+    #[inline]
+    pub fn index(self) -> usize {
+        match self {
+            Deco::MossBlock => 0,
+            Deco::Clay => 1,
+            Deco::RootedDirt => 2,
+            Deco::DripstoneBlock => 3,
+            Deco::Sculk => 4,
+            Deco::PoolWater => 5,
+            Deco::MossCarpet => 6,
+            Deco::ShortGrass => 7,
+            Deco::Azalea => 8,
+            Deco::FloweringAzalea => 9,
+            Deco::SporeBlossom => 10,
+            Deco::HangingRoots => 11,
+            Deco::SculkSensor => 12,
+            Deco::SculkShrieker => 13,
+            Deco::SculkCatalyst => 14,
+            Deco::CaveVines { berries } => 15 + berries as usize,
+            Deco::CaveVinesPlant { berries } => 17 + berries as usize,
+            Deco::BigDripleaf { facing } => 19 + (facing & 3) as usize,
+            Deco::BigDripleafStem { facing } => 23 + (facing & 3) as usize,
+            Deco::SmallDripleaf { upper, facing } => 27 + upper as usize * 4 + (facing & 3) as usize,
+            Deco::PointedDripstone { up, thickness } => 35 + up as usize * 5 + thickness as usize,
+            // (Faces are from 1 to 63.)
+            Deco::GlowLichen { faces } => 44 + (faces & 63) as usize,
+            Deco::SculkVein { faces } => 107 + (faces & 63) as usize,
+        }
+    }
+
     /// The block state of it, as the game names it.
     pub fn state(self) -> String {
         const FACING: [&str; 4] = ["north", "east", "south", "west"];
@@ -278,12 +312,17 @@ pub fn decorate_tile(dim: &Dimension, reg: &Registry, pos: TilePos, hidden: bool
     let ground = stack.ground();
     let painted = ground.cave_biomes.used();
     // The biomes that decorate, by number.
-    let kind_of = |b: u16| match reg.biomes.get(b as usize).map(|d| d.id.as_str()) {
-        Some("minecraft:lush_caves") => Kind::Lush,
-        Some("minecraft:dripstone_caves") => Kind::Dripstone,
-        Some("minecraft:deep_dark") => Kind::DeepDark,
-        _ => Kind::Plain,
-    };
+    let kinds: Vec<Kind> = reg
+        .biomes
+        .iter()
+        .map(|d| match d.id.as_str() {
+            "minecraft:lush_caves" => Kind::Lush,
+            "minecraft:dripstone_caves" => Kind::Dripstone,
+            "minecraft:deep_dark" => Kind::DeepDark,
+            _ => Kind::Plain,
+        })
+        .collect();
+    let kind_of = |b: u16| kinds.get(b as usize).copied().unwrap_or(Kind::Plain);
     let lichen = stack.caves().is_some();
     if !lichen && painted.iter().all(|&b| kind_of(b) == Kind::Plain) {
         return Decorations::default();
@@ -325,10 +364,21 @@ pub fn decorate_tile(dim: &Dimension, reg: &Registry, pos: TilePos, hidden: bool
             stack.fluids(cell, &spans, &mut fluids);
             let c = (j + 1) as usize * SIDE + (i + 1) as usize;
             grid.tops[c] = spans.last().map_or(dim.min_y, |s| s.y1);
-            for y in y0..y1 {
-                let k = c * h + (y - y0) as usize;
-                grid.solid[k] = spans.iter().any(|s| s.y0 <= y && y < s.y1);
-                grid.wet[k] = !grid.solid[k] && fluids.iter().any(|f| f.0 <= y && y < f.1);
+            // Rock in the spans, fluid between them.
+            let (solid, wet) = (&mut grid.solid[c * h..(c + 1) * h], &mut grid.wet[c * h..(c + 1) * h]);
+            let within = |a: i32, b: i32| {
+                let from = (a.max(y0) - y0).min(h as i32);
+                from as usize..(b - y0).clamp(from, h as i32) as usize
+            };
+            solid.fill(false);
+            for s in &spans {
+                solid[within(s.y0, s.y1)].fill(true);
+            }
+            for f in &fluids {
+                let r = within(f.0, f.1);
+                for (w, &s) in wet[r.clone()].iter_mut().zip(&solid[r]) {
+                    *w = !s;
+                }
             }
             if p == pos {
                 for y in seals.column(cell) {
@@ -341,12 +391,13 @@ pub fn decorate_tile(dim: &Dimension, reg: &Registry, pos: TilePos, hidden: bool
         }
     }
 
-    let mut out: HashMap<(u16, i16), Deco> = HashMap::new();
+    // As they come: of those given to one block, the first is kept.
+    let mut out: Vec<(u16, i16, Deco)> = Vec::new();
     // Nothing in the structures, which bring their own.
     let structures = super::kept_dry(dim, pos);
-    let put = |i: i32, y: i32, j: i32, d: Deco, out: &mut HashMap<(u16, i16), Deco>| {
+    let put = |i: i32, y: i32, j: i32, d: Deco, out: &mut Vec<(u16, i16, Deco)>| {
         if (0..n).contains(&i) && (0..n).contains(&j) && !super::in_boxes(&structures, ox + i, y, oz + j, 0) {
-            out.entry((local_index(ox + i, oz + j) as u16, y as i16)).or_insert(d);
+            out.push((local_index(ox + i, oz + j) as u16, y as i16, d));
         }
     };
     // Stalactites and stalagmites, by column, to merge where they meet.
@@ -371,9 +422,9 @@ pub fn decorate_tile(dim: &Dimension, reg: &Registry, pos: TilePos, hidden: bool
             }
         }
     }
-    let mut items: Vec<(u16, i16, Deco)> = out.into_iter().map(|((c, y), d)| (c, y, d)).collect();
-    items.sort_unstable_by_key(|t| (t.0, t.1));
-    Decorations { items }
+    out.sort_by_key(|t| (t.0, t.1));
+    out.dedup_by_key(|t| (t.0, t.1));
+    Decorations { items: out }
 }
 
 /// Decorate the run of air `y..top` of column `(i, j)` of the tile (blocks
@@ -597,6 +648,8 @@ mod tests {
         let all = Deco::all();
         let states: std::collections::HashSet<String> = all.iter().map(|d| d.state()).collect();
         assert_eq!(states.len(), all.len(), "one state each");
+        let numbers: std::collections::HashSet<usize> = all.iter().map(|d| d.index()).collect();
+        assert_eq!((numbers.len(), numbers.iter().max()), (Deco::COUNT, Some(&(Deco::COUNT - 1))), "one number each");
         assert!(Deco::GlowLichen { faces: 0b100100 }.state().contains("north=true,south=false,west=false,east=true"));
         assert_eq!(Deco::all().iter().filter(|d| d.entity().is_some()).count(), 3);
     }
