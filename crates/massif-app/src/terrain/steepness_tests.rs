@@ -267,13 +267,18 @@ fn the_viewer_says_how_the_terrain_will_stand() {
         },
         panel,
     );
-    let t0 = std::time::Instant::now();
-    while h.state().on_map(true).is_none() || !h.state().previews_idle() {
-        assert!(t0.elapsed().as_secs() < 120, "the previews never came");
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    h.run_steps(3);
+    // The finest picture there: the coarse one that comes first misses the
+    // summit, a block lower.
+    let made = |h: &mut egui_kittest::Harness<super::TerrainPanel>| {
+        let t0 = std::time::Instant::now();
+        while h.state().on_map(true).is_none() || !h.state().previews_idle() {
+            assert!(t0.elapsed().as_secs() < 120, "the previews never came");
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.run_steps(3);
+    };
+    made(&mut h);
     let (range, kept) = (h.state().on_map(true).unwrap(), h.state().on_map(false).unwrap());
     println!("World range: {} · Keep proportions: {}", range.text(), kept.text());
     assert!(range.text().contains("5.3× steeper") && kept.text().ends_with("slopes kept"));
@@ -281,6 +286,7 @@ fn the_viewer_says_how_the_terrain_will_stand() {
     h.get_by_label(&format!("On this map · {}", range.text()));
     h.get_by_label("Keep proportions").click();
     h.run_steps(3);
+    made(&mut h);
     // (Without the app, the panel keeps the map's square it was given.)
     assert!(!massif_terrain::compile::world_range(&h.state().graph) && h.state().stand() == 1.0);
     h.get_by_label(&format!("On this map · {}", kept.text()));
