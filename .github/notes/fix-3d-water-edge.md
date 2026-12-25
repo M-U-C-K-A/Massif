@@ -1,0 +1,1 @@
+**The sea at the edge of the map is whole in the 3D View.** Dark triangles and steps showed along the edge, where the map's side was seen through the water in some tiles and over it in others, by the order the tiles were loaded in. The water behind is now always drawn first.

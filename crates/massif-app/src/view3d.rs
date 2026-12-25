@@ -792,6 +792,11 @@ fn smooth_pieces(dim: &Dimension, reg: &Registry, seed: i64, settings: &massif_c
     out
 }
 
+/// The water's faces are drawn three times over, by the vertices: the tops
+/// over the eyes, the sides, the tops under the eyes, each pass only its own
+/// (see `vs_main`). Seen through one another in the order of the tiles on
+/// the graphics card, the map's side showed through the sea in patches.
+const WATER_PASSES: u32 = 3;
 /// How much nearer the water's faces are drawn than they lie, in steps of
 /// the depth's precision (reversed depth: more is nearer); see
 /// `Renderer3d::new`. 4,096 steps are 0.05 % of the distance, under half a
@@ -2622,7 +2627,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, f: FaceIn) -> VertexOut {
     let eighths = (f.xz_dir_len.z >> 3u) & 7u;
     let part = f32(eighths) / 8.0;
     let half = eighths != 0u;
-    let dir = select(f.xz_dir_len.z & 7u, 7u, vi >= 6u);
+    let dir = select(f.xz_dir_len.z & 7u, 7u, PLANTS && vi >= 6u);
     var x = f32(f.xz_dir_len.x);
     var z = f32(f.xz_dir_len.y);
     var len = f32(f.xz_dir_len.w);
@@ -2740,6 +2745,16 @@ fn vs_main(@builtin(vertex_index) vi: u32, f: FaceIn) -> VertexOut {
     let world = p + corner;
     var out: VertexOut;
     out.clip = g.view_proj * vec4<f32>(world, 1.0);
+    // Water is seen through, so what lies behind is drawn first, whatever
+    // the order of the tiles: the tops over the eyes, the sides, then the
+    // tops under the eyes (six vertices each, see `WATER_PASSES`). A face
+    // is nothing in the passes that are not its own.
+    if (WATER) {
+        let own = select(1u, select(2u, 0u, f32(f.y_h.x) > g.eye.y), dir <= 1u);
+        if (vi / 6u != own) {
+            out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+        }
+    }
     out.color = f.color;
     out.normal = n;
     out.world = world;
@@ -5504,14 +5519,21 @@ impl Renderer3d {
                 let (opaque, plants) = (&self.opaque_pipeline[look], &self.plant_pipeline[look]);
                 pass.set_pipeline([opaque, &self.water_pipeline[look], &self.xray_pipeline[look], plants, opaque, opaque, plants][kind]);
                 pass.set_bind_group(1, &self.chunk_group, &[]);
+                // A plant is drawn as two crossed faces, the water in passes.
+                let (passes, vertices) = match kind {
+                    PLANTS | MODELLED_PLANTS => (1, 12),
+                    1 => (WATER_PASSES, 6),
+                    _ => (1, 6),
+                };
                 let mut page = u32::MAX;
-                for r in runs {
-                    if r.page != page {
-                        page = r.page;
-                        pass.set_vertex_buffer(0, self.arenas[kind][page as usize].buffer.slice(..));
+                for k in 0..passes {
+                    for r in runs {
+                        if r.page != page {
+                            page = r.page;
+                            pass.set_vertex_buffer(0, self.arenas[kind][page as usize].buffer.slice(..));
+                        }
+                        pass.draw(k * vertices..(k + 1) * vertices, r.start..r.start + r.count);
                     }
-                    // A plant is drawn as two crossed faces.
-                    pass.draw(if matches!(kind, PLANTS | MODELLED_PLANTS) { 0..12 } else { 0..6 }, r.start..r.start + r.count);
                 }
             }
         }
@@ -9991,6 +10013,69 @@ mod tests {
             assert_eq!((b.heights[c], b.depths[c]), (1, 126));
         }
         assert_eq!((b.heights[10 * 128 + 10], b.depths[10 * 128 + 10]), (20 + 64, 43));
+    }
+
+    /// The sea at the end of a map looks the same whatever order its tiles
+    /// came to the graphics card in. Where the top of one tile was drawn
+    /// after the map's side of another, the side showed dark through it, and
+    /// pale where it was drawn before: triangles and steps along the edge.
+    #[test]
+    fn the_sea_at_the_map_edge_is_drawn_in_one_order() {
+        use massif_core::world::{Dimension, DimensionKind, WorldMeta};
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipping");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let mut w = World::new(WorldMeta::default());
+        let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+        for z in 0..4 {
+            for x in 0..4 {
+                dim.ground_mut().insert(TilePos::new(x, z), massif_core::tile::Tile::ground(40.0, TerrainId::ROCK.0, 63));
+            }
+        }
+        w.dims = vec![dim];
+        let mut tiles: Vec<TilePos> = w.dims[0].ground().positions().collect();
+        tiles.sort_unstable_by_key(|t| (t.z, t.x));
+        let size = [600, 380];
+        // Over the sea, and in it.
+        for (k, camera) in [Camera { target: [256.0, 63.0, 120.0], yaw: 0.7, pitch: 0.3, distance: 120.0 }, Camera { target: [256.0, 52.0, 120.0], yaw: 0.7, pitch: 0.02, distance: 60.0 }].into_iter().enumerate() {
+            let one = flat_look(&device, &queue, &w, &tiles, camera, size);
+            tiles.reverse();
+            let other = flat_look(&device, &queue, &w, &tiles, camera, size);
+            if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from) {
+                std::fs::create_dir_all(&dir).unwrap();
+                one.save(dir.join(format!("sea-edge-{k}-a.png"))).unwrap();
+                other.save(dir.join(format!("sea-edge-{k}-b.png"))).unwrap();
+            }
+            let apart = one.pixels().zip(other.pixels()).filter(|(a, b)| a.0.iter().zip(&b.0).any(|(a, b)| a.abs_diff(*b) > 3)).count();
+            assert!(apart < 60, "view {k}: {apart} pixels hang on the order of the tiles");
+        }
+    }
+
+    /// `world` in the 3D View's own colours, its tiles put on the graphics
+    /// card in the order of `tiles`.
+    fn flat_look(device: &wgpu::Device, queue: &wgpu::Queue, world: &World, tiles: &[TilePos], camera: Camera, size: [u32; 2]) -> image::RgbaImage {
+        let dim = &world.dims[0];
+        let mut renderer = Renderer3d::new(device, queue);
+        let shape = GridShape::of(dim, PAGE_BUDGET).unwrap();
+        renderer.set_grid(shape.stride, shape.page0, shape.pages, &shape.present).unwrap();
+        let mut pairs = Pairs::default();
+        for &t in tiles {
+            let b = build_tile(dim, &world.registry, world.meta.sea_level as f32, world.meta.seed, t, STYLE);
+            renderer.upload_columns(t, &pairs.pack(&b));
+            renderer.upload(t, &b.faces);
+        }
+        renderer.flush();
+        renderer.set_palette(pairs.list());
+        renderer.ensure_target(size);
+        let origin = (camera.target[0].floor() as i32, camera.target[2].floor() as i32);
+        let globals = camera.globals(origin, size[0] as f32 / size[1] as f32, 512.0, Sky::GAME, size[1]);
+        renderer.render(&globals, origin, tiles, dim.min_y, Substrate { stone: [128; 3], deepslate: [80; 3], whole: false }, size);
+        renderer.wait();
+        let (w, h, rgba) = renderer.read_image().expect("the image");
+        image::RgbaImage::from_raw(w, h, rgba).unwrap()
     }
 
     #[test]
