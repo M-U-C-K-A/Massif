@@ -425,8 +425,18 @@ impl Engine {
     /// comes back for the rest; simulations and their windows, which its
     /// tiles share, have the whole of the budget as before.
     pub fn for_one_run(self, bytes: usize) -> Self {
-        self.cache.lock().expect("lock").tile_budget = Some(bytes);
+        self.set_tile_budget(Some(bytes));
         self
+    }
+
+    /// Sets what tiles alone may hold of the cache's budget (`None`: as much
+    /// as the rest), letting the oldest go at once if they hold more; gives
+    /// what they might hold before.
+    pub fn set_tile_budget(&self, bytes: Option<usize>) -> Option<usize> {
+        let mut c = self.cache.lock().expect("lock");
+        let was = std::mem::replace(&mut c.tile_budget, bytes);
+        c.trim();
+        was
     }
 
     /// The memory the cache may hold, in bytes.
@@ -1545,5 +1555,27 @@ mod cache_tests {
         e.set_cache_budget(300 << 10);
         assert_eq!(e.cache_bytes(), 1 << 18, "one left under 300 KB");
         assert_eq!(e.cache_budget(), 300 << 10);
+    }
+
+    /// Tiles kept to a budget of their own go, the oldest first, and leave
+    /// the simulations' windows alone; given back, they stay.
+    #[test]
+    fn tiles_may_have_a_budget_of_their_own() {
+        let e = Engine::new(Settings { cache_mb: 64 });
+        let tile = |x: i32| Key::Tile { hash: 1, port: 0, lod: 0, x, z: 0 };
+        let grid = || Arc::new(Grid::new(0, Rect::new(0, 0, 256, 256), vec![0.0; 65536]));
+        e.put(Key::Window { hash: 2, port: 0, lod: 0, x: 0, z: 0 }, Entry::Whole(grid()));
+        for x in 0..8 {
+            e.put(tile(x), Entry::Whole(grid()));
+        }
+        let full = e.cache_bytes();
+        assert_eq!(e.set_tile_budget(Some(1 << 20)), None);
+        assert!(e.cache_bytes() <= full - (4 << 18), "{} of {full}", e.cache_bytes());
+        assert!(e.get(&tile(0)).is_none() && e.get(&tile(7)).is_some());
+        assert!(e.get(&Key::Window { hash: 2, port: 0, lod: 0, x: 0, z: 0 }).is_some());
+        assert_eq!(e.set_tile_budget(None), Some(1 << 20));
+        let kept = e.cache_bytes();
+        e.put(tile(9), Entry::Whole(grid()));
+        assert_eq!(e.cache_bytes(), kept + (1 << 18));
     }
 }

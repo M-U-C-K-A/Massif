@@ -112,6 +112,8 @@ pub struct Applying {
     /// The engine's cache budget before Apply raised it, given back when
     /// Apply ends.
     budget: usize,
+    /// The same of what its tiles alone might hold.
+    tile_budget: Option<usize>,
     /// The map before, when buildings placed by hand stand on it: they are
     /// set on the new land at the end.
     before: Option<massif_core::World>,
@@ -391,7 +393,9 @@ impl Applying {
         // cache let them go (a window of 2,304² of Caldera's erosion takes
         // 15 to 20 s): the cache holds as many as the computer can.
         let budget = engine.cache_budget();
-        engine.set_cache_budget(apply_budget(budget, crate::report::ram_bytes(), crate::memory::room()));
+        let most = apply_budget(budget, crate::report::ram_bytes(), crate::memory::room());
+        engine.set_cache_budget(most);
+        let tile_budget = engine.set_tile_budget(Some(apply_tiles(most)));
         let making = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let gauge = Arc::new(Gauge::default());
         let refined = {
@@ -411,7 +415,7 @@ impl Applying {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Applying { rx, cancel, made, gauge, making, refined, shown: Default::default(), timings: Timings::default(), under_from: None, windows, written: 0, phase: Phase::Terrain, started: Instant::now(), engine, compiled, folder, revision, geometry: None, trees: None, notes: Vec::new(), heights, levels: None, over: over && heights, overlay: None, under: None, prepared: None, kept, clip, budget, before })
+        Ok(Applying { rx, cancel, made, gauge, making, refined, shown: Default::default(), timings: Timings::default(), under_from: None, windows, written: 0, phase: Phase::Terrain, started: Instant::now(), engine, compiled, folder, revision, geometry: None, trees: None, notes: Vec::new(), heights, levels: None, over: over && heights, overlay: None, under: None, prepared: None, kept, clip, budget, tile_budget, before })
     }
 
     /// Stops it: what was written is taken back.
@@ -971,6 +975,7 @@ pub fn forest_trees(c: &Compiled, points: &Points, reg: &massif_core::registry::
 
 impl Drop for Applying {
     fn drop(&mut self) {
+        self.engine.set_tile_budget(self.tile_budget);
         self.engine.set_cache_budget(self.budget);
     }
 }
@@ -981,6 +986,25 @@ impl Drop for Applying {
 fn apply_budget(had: usize, ram: Option<u64>, room: Option<u64>) -> usize {
     let most = had.max(ram.unwrap_or(0) as usize / 2);
     room.map_or(most, |r| most.min((r as usize / 2).max(crate::memory::LEAST_FOR_APPLY)))
+}
+
+/// What the tiles of its nodes may hold of it (`most`): a quarter, but
+/// 2 GB at least (with 1 GB, a sixth more work). A window
+/// of the map reads its own tiles, and the next ones those along its edges;
+/// kept to the end, they filled the whole budget for nothing (a terrain of
+/// 9,088 blocks peaked at 7.9 GB, and at 2.8 GB with 2 GB of tiles, for the
+/// same work).
+fn apply_tiles(most: usize) -> usize {
+    (most / 4).max(2 << 30).min(most)
+}
+
+/// Its tiles take a part of it only, the simulations' windows the rest.
+#[test]
+fn apply_s_tiles_leave_the_simulations_their_room() {
+    assert_eq!(apply_tiles(8 << 30), 2 << 30, "a Mac of 16 GB");
+    assert_eq!(apply_tiles(16 << 30), 4 << 30);
+    assert_eq!(apply_tiles(4 << 30), 2 << 30, "one of 8 GB");
+    assert_eq!(apply_tiles(512 << 20), 512 << 20);
 }
 
 /// Apply's cache follows what the computer has left, not only what it has.
