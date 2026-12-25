@@ -2461,7 +2461,7 @@ impl RenderSide {
                     let (w, h, rgba) = match data {
                         FrameData::Image(w, h, rgba) => (w, h, rgba),
                         FrameData::Samples(mut s) => {
-                            if let Err(e) = massif_render::oidn::denoise(&mut s.color, Some(&s.albedo), Some(&s.normal), s.width as usize, s.height as usize) {
+                            if let Err(e) = massif_render::oidn::denoise_next(&mut s.color, Some(&s.albedo), Some(&s.normal), s.width as usize, s.height as usize) {
                                 log::warn!("denoising a frame: {e}");
                             }
                             (s.width, s.height, s.tone.map(&s.color))
@@ -2474,6 +2474,7 @@ impl RenderSide {
                     }
                     count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
+                massif_render::oidn::forget();
                 let result = match (failed, sink.finish()) {
                     (Some(e), _) | (None, Err(e)) => Err(tr!("The animation could not be saved: {e}", e)),
                     (None, Ok(())) => Ok(format!("{name} · {} × {} · {:.0} s", size[0], size[1], started.elapsed().as_secs_f64())),

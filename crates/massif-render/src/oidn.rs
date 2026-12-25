@@ -32,9 +32,21 @@ const FILE: &str = "OpenImageDenoise.dll";
 #[cfg(all(unix, not(target_os = "macos")))]
 const FILE: &str = "libOpenImageDenoise.so.2";
 
+/// A filter ready for images of one size, and the buffers it is set on: made
+/// anew for each image, they took a good part of its time.
+struct Kept {
+    /// Width, height, and whether it has the albedo and the normals.
+    shape: (usize, usize, bool, bool),
+    filter: Handle,
+    /// The colour, the albedo and the normals as far as it has them, and the
+    /// image it writes.
+    buffers: Vec<Handle>,
+}
+
 struct Api {
     _lib: Library,
     device: Handle,
+    kept: Option<Kept>,
     new_filter: unsafe extern "C" fn(Handle, *const c_char) -> Handle,
     new_buffer: unsafe extern "C" fn(Handle, usize) -> Handle,
     write_buffer: unsafe extern "C" fn(Handle, usize, usize, *const c_void),
@@ -95,6 +107,7 @@ impl Api {
             let error: unsafe extern "C" fn(Handle, *mut *const c_char) -> i32 = sym!("oidnGetDeviceError");
             let api = Api {
                 device: std::ptr::null_mut(),
+                kept: None,
                 new_filter: sym!("oidnNewFilter"),
                 new_buffer: sym!("oidnNewBuffer"),
                 write_buffer: sym!("oidnWriteBuffer"),
@@ -120,6 +133,39 @@ impl Api {
         }
     }
 
+    /// The filter for images of `shape`, and its buffers.
+    fn filter(&self, shape: (usize, usize, bool, bool)) -> Kept {
+        let (width, height, albedo, normal) = shape;
+        let name = |s: &str| CString::new(s).expect("a name");
+        let keys = [Some("color"), albedo.then_some("albedo"), normal.then_some("normal"), Some("output")];
+        // SAFETY: the buffers are as large as the images set on the filter;
+        // all are released by `forget`.
+        unsafe {
+            let filter = (self.new_filter)(self.device, name("RT").as_ptr());
+            let buffers = keys.into_iter().flatten().map(|key| {
+                let b = (self.new_buffer)(self.device, width * height * 12);
+                (self.set_image)(filter, name(key).as_ptr(), b, FLOAT3, width, height, 0, 0, 0);
+                b
+            }).collect();
+            (self.set_bool)(filter, name("hdr").as_ptr(), true);
+            (self.set_int)(filter, name("quality").as_ptr(), QUALITY_HIGH);
+            (self.commit_filter)(filter);
+            Kept { shape, filter, buffers }
+        }
+    }
+
+    fn forget(&mut self) {
+        if let Some(kept) = self.kept.take() {
+            // SAFETY: made by `filter`, and used no more.
+            unsafe {
+                (self.release_filter)(kept.filter);
+                for b in kept.buffers {
+                    (self.release_buffer)(b);
+                }
+            }
+        }
+    }
+
     /// The device's last error, if any.
     fn check(&self) -> Result<(), String> {
         let mut message: *const c_char = std::ptr::null();
@@ -134,8 +180,9 @@ impl Api {
     }
 }
 
+static API: OnceLock<Option<Mutex<Api>>> = OnceLock::new();
+
 fn api() -> &'static Option<Mutex<Api>> {
-    static API: OnceLock<Option<Mutex<Api>>> = OnceLock::new();
     API.get_or_init(|| {
         let mut why = Vec::new();
         for dir in places() {
@@ -161,48 +208,84 @@ pub fn available() -> bool {
 /// `height`), helped by the albedo and the normals the rays first met (the
 /// same layout, or none), in place. Err: OIDN is missing or failed.
 pub fn denoise(color: &mut [f32], albedo: Option<&[f32]>, normal: Option<&[f32]>, width: usize, height: usize) -> Result<(), String> {
+    let result = denoise_next(color, albedo, normal, width, height);
+    forget();
+    result
+}
+
+/// [`denoise`] for the images of a film, one after the other: what it takes
+/// is kept for the next of the same size, until [`forget`].
+pub fn denoise_next(color: &mut [f32], albedo: Option<&[f32]>, normal: Option<&[f32]>, width: usize, height: usize) -> Result<(), String> {
     let api = api().as_ref().ok_or("Open Image Denoise is not installed")?;
-    let api = api.lock().map_err(|_| "OIDN poisoned")?;
+    let mut guard = api.lock().map_err(|_| "OIDN poisoned")?;
+    let api = &mut *guard;
     let bytes = width * height * 12;
     if color.len() * 4 != bytes || albedo.is_some_and(|a| a.len() * 4 != bytes) || normal.is_some_and(|n| n.len() * 4 != bytes) {
         return Err("images of the wrong size".into());
     }
-    let name = |s: &str| CString::new(s).expect("a name");
-    // SAFETY: the buffers are as large as the images set on the filter;
-    // everything made here is released before returning.
-    unsafe {
-        let mut buffers = Vec::new();
-        let mut image = |filter: Handle, key: &str, data: &[f32]| {
-            let b = (api.new_buffer)(api.device, bytes);
+    // (Images without albedo have no use for their normals.)
+    let normal = normal.filter(|_| albedo.is_some());
+    let shape = (width, height, albedo.is_some(), normal.is_some());
+    if api.kept.as_ref().is_none_or(|k| k.shape != shape) {
+        api.forget();
+        api.kept = Some(api.filter(shape));
+    }
+    let kept = api.kept.as_ref().expect("made above");
+    // SAFETY: the buffers are as large as the images written to them and read
+    // from them.
+    let result = unsafe {
+        for (&b, data) in kept.buffers.iter().zip([Some(&*color), albedo, normal].into_iter().flatten()) {
             (api.write_buffer)(b, 0, bytes, data.as_ptr().cast());
-            (api.set_image)(filter, name(key).as_ptr(), b, FLOAT3, width, height, 0, 0, 0);
-            buffers.push(b);
-            b
-        };
-        let filter = (api.new_filter)(api.device, name("RT").as_ptr());
-        let input = image(filter, "color", color);
-        if let Some(a) = albedo {
-            image(filter, "albedo", a);
-            if let Some(n) = normal {
-                image(filter, "normal", n);
-            }
         }
-        let output = (api.new_buffer)(api.device, bytes);
-        buffers.push(output);
-        (api.set_image)(filter, name("output").as_ptr(), output, FLOAT3, width, height, 0, 0, 0);
-        let _ = input;
-        (api.set_bool)(filter, name("hdr").as_ptr(), true);
-        (api.set_int)(filter, name("quality").as_ptr(), QUALITY_HIGH);
-        (api.commit_filter)(filter);
-        (api.execute)(filter);
-        let result = api.check();
-        if result.is_ok() {
-            (api.read_buffer)(output, 0, bytes, color.as_mut_ptr().cast());
+        (api.execute)(kept.filter);
+        api.check().and_then(|()| {
+            (api.read_buffer)(*kept.buffers.last().expect("its output"), 0, bytes, color.as_mut_ptr().cast());
+            api.check()
+        })
+    };
+    if result.is_err() {
+        api.forget();
+    }
+    result
+}
+
+/// Let go of what [`denoise_next`] keeps, some hundreds of megabytes for a
+/// large image.
+pub fn forget() {
+    // (Not asked for the library: without it nothing is kept.)
+    if let Some(Some(api)) = API.get()
+        && let Ok(mut api) = api.lock()
+    {
+        api.forget();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A filter that served before gives what one made for the image does,
+    /// whatever images came between.
+    #[test]
+    fn a_kept_filter_gives_the_same_image() {
+        if !available() {
+            return;
         }
-        (api.release_filter)(filter);
-        for b in buffers {
-            (api.release_buffer)(b);
-        }
-        result.and_then(|()| api.check())
+        let image = |seed: usize, n: usize, most: f32| -> Vec<f32> { (0..n * 3).map(|k| ((k * 7919 + seed * 104_729) % 10_007) as f32 / 10_007.0 * most).collect() };
+        let (w, h) = (320, 180);
+        let shot = |seed: usize| (image(seed, w * h, 4.0), image(seed + 1, w * h, 1.0), image(seed + 2, w * h, 1.0));
+        let (color, albedo, normal) = shot(1);
+        let mut anew = color.clone();
+        denoise(&mut anew, Some(&albedo), Some(&normal), w, h).unwrap();
+        let (mut other, a, n) = shot(9);
+        denoise_next(&mut other, Some(&a), Some(&n), w, h).unwrap();
+        let mut kept = color.clone();
+        denoise_next(&mut kept, Some(&albedo), Some(&normal), w, h).unwrap();
+        assert!(kept == anew, "after an image of the same size");
+        denoise_next(&mut image(3, 64 * 64, 1.0), None, None, 64, 64).unwrap();
+        let mut again = color;
+        denoise_next(&mut again, Some(&albedo), Some(&normal), w, h).unwrap();
+        assert!(again == anew, "after one of another");
+        forget();
     }
 }

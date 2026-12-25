@@ -323,6 +323,57 @@ fn versions_side_by_side() {
     }
 }
 
+/// The way of a frame of a film from the graphics card to its file, step by
+/// step, at 1920 × 1080 (MASSIF_SPEED_OUT): the best of ten of each.
+#[test]
+fn what_a_frame_takes_on_its_way_out() {
+    if std::env::var_os("MASSIF_SPEED_OUT").is_none() {
+        return;
+    }
+    let Some((device, queue)) = device() else { return };
+    let s = scene("hall", device.limits().max_texture_array_layers as usize).unwrap();
+    let mut r = Renderer::new(&device, &queue, s.extent);
+    r.sync_materials(&s.materials);
+    assert!(r.put(s.chunks));
+    r.resize(1920, 1080);
+    for _ in 0..4 {
+        queue.submit([r.render(&s.camera, &s.light, false).unwrap()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+    let mut best = [f64::MAX; 6];
+    let mut anew = f64::MAX;
+    for _ in 0..10 {
+        let mut t = Instant::now();
+        let mut lap = |k: usize| {
+            best[k] = best[k].min(t.elapsed().as_secs_f64() * 1000.0);
+            t = Instant::now();
+        };
+        let asked = r.ask_samples().unwrap();
+        lap(0);
+        let mut got = asked.take().unwrap();
+        lap(1);
+        if oidn::available() {
+            // Its filter made anew, then kept: the same image.
+            let mut first = got.color.clone();
+            let began = Instant::now();
+            oidn::denoise(&mut first, Some(&got.albedo), Some(&got.normal), 1920, 1080).unwrap();
+            anew = anew.min(began.elapsed().as_secs_f64() * 1000.0);
+            oidn::denoise_next(&mut got.color.clone(), Some(&got.albedo), Some(&got.normal), 1920, 1080).unwrap();
+            lap(5);
+            oidn::denoise_next(&mut got.color, Some(&got.albedo), Some(&got.normal), 1920, 1080).unwrap();
+            assert!(first == got.color, "denoised by a filter that served before, the image is the same");
+        }
+        lap(2);
+        let rgba = got.tone.map(&got.color);
+        lap(3);
+        let mut png = Vec::new();
+        image::write_buffer_with_format(&mut std::io::Cursor::new(&mut png), &rgba, 1920, 1080, image::ColorType::Rgba8, image::ImageFormat::Png).unwrap();
+        lap(4);
+    }
+    let [asked, taken, clean, toned, written, _] = best;
+    eprintln!("a frame of 1920 × 1080: asked {asked:.1} ms, read {taken:.1}, denoised {clean:.1} (its filter made anew: {anew:.1}), toned {toned:.1}, a PNG {written:.1}");
+}
+
 /// The first version of MASSIF_SPEED_AB at 64 samples beside the others at as
 /// many as take as long (MASSIF_SPEED_PAIRS: the views), both denoised by Open
 /// Image Denoise, against an image of MASSIF_SPEED_TRUTH samples: the error,
