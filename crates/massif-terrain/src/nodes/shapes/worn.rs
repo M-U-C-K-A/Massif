@@ -184,12 +184,15 @@ fn mountain_cpu(ctx: &Ctx, _: &[Option<&Grid>], cancel: Cancel) -> Outs {
     let corner = (ctx.space.size as f64 - side) * 0.5;
     let k = 1.0 / forms::top(&land.h).max(1e-6);
     let laid = Laid { land, x: corner, z: corner, side, k };
+    // The debris thins out to the plain before the square ends.
+    let (middle, half) = (ctx.space.size as f64 * 0.5, side * 0.5);
+    let thin = |x: f64, z: f64| smoothstep(1.0, 0.78, (libm::sqrt((x - middle) * (x - middle) + (z - middle) * (z - middle)) / half) as f32);
     // Worn slopes carry less of it.
     let rough = p.f("roughness") * if reduce { 0.0 } else if name == "old" { 0.4 } else { 0.85 };
     let d = dress(ctx, (side / 62.0).min(72.0), rough);
     let e = laid.cell().max(ctx.spacing());
     Some(fill(ctx, |k, x, z| {
-        let h = laid.at(x, z);
+        let h = laid.at(x, z) * thin(x, z);
         if h <= 0.0 {
             return [0.0, 0.0];
         }
@@ -248,6 +251,9 @@ pub static PEAKS_3: NodeSpec = NodeSpec {
 /// A summit placed: where, how high and how far it reaches, in blocks.
 type Stood = (f64, f64, f32, f64);
 
+/// How far from a summit its debris has all thinned out, in its reach.
+const PLAIN: f64 = 1.4;
+
 fn peaks_cpu(ctx: &Ctx, _: &[Option<&Grid>], cancel: Cancel) -> Outs {
     let p = ctx.params;
     let size = ctx.space.size as f64;
@@ -259,8 +265,8 @@ fn peaks_cpu(ctx: &Ctx, _: &[Option<&Grid>], cancel: Cancel) -> Outs {
     // terrain.
     let (lo, hi) = (-MARGIN * size, (1.0 + MARGIN) * size);
     let span = |f: &dyn Fn(&Stood) -> f64| {
-        let a = list.iter().map(|t| f(t) - t.3 * 1.05).fold(f64::MAX, f64::min).max(lo);
-        let b = list.iter().map(|t| f(t) + t.3 * 1.05).fold(f64::MIN, f64::max).min(hi);
+        let a = list.iter().map(|t| f(t) - t.3 * PLAIN).fold(f64::MAX, f64::min).max(lo);
+        let b = list.iter().map(|t| f(t) + t.3 * PLAIN).fold(f64::MIN, f64::max).min(hi);
         (a, b)
     };
     let ((x0, x1), (z0, z1)) = (span(&|t| t.0), span(&|t| t.1));
@@ -274,12 +280,16 @@ fn peaks_cpu(ctx: &Ctx, _: &[Option<&Grid>], cancel: Cancel) -> Outs {
     let (arms, hollow) = (p.int("aretes").max(2) as u32, p.f("arete_strength"));
     let land = kept(format!("peaks {peaks:?} {arms} {hollow} {} {n}", ctx.seed), || forms::peaks(n, &peaks, arms, hollow, ctx.seed, cancel).map(bare))?;
     let laid = Laid { land, x, z, side, k: side as f32 };
+    let thin = |x: f64, z: f64| {
+        let far = list.iter().map(|t| ((x - t.0) * (x - t.0) + (z - t.1) * (z - t.1)) / (t.3 * t.3)).fold(f64::MAX, f64::min);
+        smoothstep(PLAIN as f32, 1.05, libm::sqrt(far) as f32)
+    };
     let tallest = list.iter().map(|t| t.2).fold(0.0, f32::max);
     let widest = list.iter().map(|t| t.3).fold(0.0, f64::max);
     let d = dress(ctx, (widest / 30.0).min(64.0), p.f("roughness"));
     let e = laid.cell().max(ctx.spacing());
     Some(fill(ctx, |_, x, z| {
-        let h = laid.at(x, z);
+        let h = laid.at(x, z) * thin(x, z);
         if h <= 0.0 {
             return [base, 0.0];
         }

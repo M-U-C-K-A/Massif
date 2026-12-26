@@ -101,6 +101,41 @@ fn summits_stand_as_high_as_asked_and_where_placed() {
     assert!(flat.data.iter().all(|v| *v == 33.0));
 }
 
+/// The debris round a form thins out to the plain: no straight step where
+/// the square it is worked out on ends.
+#[test]
+fn no_step_is_left_round_a_form() {
+    let far = |x: f64, z: f64, at: &[(f64, f64, f64)]| at.iter().map(|p| ((x - p.0).powi(2) + (z - p.1).powi(2)).sqrt() / p.2).fold(f64::MAX, f64::min);
+    let mut worst = Vec::new();
+    for seed in [5, 11, 42, 77] {
+        for (kind, params) in &ALL[..5] {
+            // Two peaks of the same reach, and the mountain's foot.
+            let (params, at) = if kind.contains("peaks") {
+                (r#", "peaks": [{ "x": 0.35, "z": 0.4, "height": 260, "radius": 900 }, { "x": 0.62, "z": 0.6, "height": 320, "radius": 1000 }]"#, vec![(1433.6, 1638.4, 900.0), (2539.5, 2457.6, 1000.0)])
+            } else {
+                (*params, vec![(2048.0, 2048.0, 1300.0)])
+            };
+            let g = whole(&node(kind, &format!(r#"{params}, "roughness": 0"#)).replace(r#""seed": 5"#, &format!(r#""seed": {seed}"#)), "height", 4096, 2);
+            let n = g.rect.w as usize;
+            let mut step = (0.0f32, 0, 0);
+            for z in 1..n {
+                for x in 1..n {
+                    let k = z * n + x;
+                    let d = (g.data[k] - g.data[k - 1]).abs().max((g.data[k] - g.data[k - n]).abs());
+                    if d > step.0 && far(x as f64 * 4.0, z as f64 * 4.0, &at) > 1.2 {
+                        step = (d, x * 4, z * 4);
+                    }
+                }
+            }
+            println!("{kind}{params} seed {seed}: {step:?}");
+            worst.push(step.0);
+        }
+    }
+    let worst = worst.into_iter().fold(0.0, f32::max);
+    // Samples stand 4 blocks apart.
+    assert!(worst < 2.5, "a step of {worst} blocks far from the form");
+}
+
 /// Mountain 3's Strata is the land Mountain 2 makes with the same settings,
 /// to the last bit: in both outputs, at every level, its height driven too.
 #[test]
