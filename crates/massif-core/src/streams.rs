@@ -160,6 +160,9 @@ pub fn bake_rect(ground: &mut Level, rect: BlockRect, defs: &[StreamDef]) -> usi
     // The land as it was, the streams painted.
     let mut id = vec![0u16; n];
     let mut land = vec![f32::NAN; n];
+    // The level of the sea or the lake over each column, there before the
+    // streams (no water: below all).
+    let mut lake = vec![f32::NEG_INFINITY; n];
     let mut any = false;
     for pos in read.tiles() {
         let Some(t) = ground.view(pos) else { continue };
@@ -172,6 +175,12 @@ pub fn bake_rect(ground: &mut Level, rect: BlockRect, defs: &[StreamDef]) -> usi
                 let i = local_index(x, z);
                 let k = (z - read.z0) as usize * w + (x - read.x0) as usize;
                 land[k] = t.top.get(i) + t.stream_cut.get(i) as f32 / CUT_SCALE;
+                let fluid = t.fluid.get(i);
+                // Told where no stream came yet, and kept in its marks after.
+                let fresh = t.stream_cut.get(i) == 0 && t.stream_was.get(i) == 0;
+                if fluid != NO_FLUID && (t.stream_marks.get(i) & LAKE != 0 || fresh && fluid as i32 > crate::ops::wet_top(land[k])) {
+                    lake[k] = fluid as f32;
+                }
                 let s = t.streams.get(i);
                 id[k] = if defs.get(s.wrapping_sub(1) as usize).is_some_and(|d| !d.removed) { s } else { 0 };
             }
@@ -181,10 +190,11 @@ pub fn bake_rect(ground: &mut Level, rect: BlockRect, defs: &[StreamDef]) -> usi
         return 0;
     }
     // How far each column of a stream is from its banks, and the height of
-    // the land at the nearest bank (the lowest of those as near).
+    // the land at the nearest bank (the lowest of those as near); where the
+    // bank is under the sea or a lake, the height of that water.
     let inf = f32::INFINITY;
     let mut dist: Vec<f32> = id.iter().map(|&s| if s == 0 { 0.0 } else { inf }).collect();
-    let mut bank: Vec<f32> = (0..n).map(|k| if id[k] == 0 && !land[k].is_nan() { land[k] } else { inf }).collect();
+    let mut bank: Vec<f32> = (0..n).map(|k| if id[k] == 0 && !land[k].is_nan() { land[k].max(lake[k]) } else { inf }).collect();
     chamfer(&mut dist, Some(&mut bank), w, d);
     // How far each column off the streams is from one whose banks are
     // smoothed.
@@ -209,18 +219,26 @@ pub fn bake_rect(ground: &mut Level, rect: BlockRect, defs: &[StreamDef]) -> usi
                 lowest = lowest.min(bank[kk]);
             }
         }
-        if lowest.is_finite() {
-            water[k] = def.water_at(lowest);
+        // In the sea or a lake, its water; elsewhere no lower than the sea
+        // or the lake it touches.
+        if lake[k].is_finite() {
+            water[k] = lake[k];
+        } else if lowest.is_finite() {
+            let beside = beside(k, w, n).map(|kk| lake[kk]).fold(f32::NEG_INFINITY, f32::max);
+            water[k] = def.water_at(lowest).max(beside);
         }
     }
     let wet = |water: &[f32], k: usize| water[k] > bed[k] + 1.0 / 16.0;
     for _ in 0..4 * REACH {
         let mut lowered = false;
         for k in 0..n {
-            if id[k] == 0 || !wet(&water, k) {
+            if id[k] == 0 || lake[k].is_finite() || !wet(&water, k) {
                 continue;
             }
             for kk in beside(k, w, n) {
+                if lake[kk].is_finite() {
+                    continue;
+                }
                 let dry = if id[kk] != 0 { (!wet(&water, kk)).then_some(bed[kk]) } else { (!land[kk].is_nan()).then_some(land[kk]) };
                 let Some(top) = dry else { continue };
                 let smooth = defs[id[k] as usize - 1].smooth_water;
@@ -247,7 +265,7 @@ pub fn bake_rect(ground: &mut Level, rect: BlockRect, defs: &[StreamDef]) -> usi
             for x in r.x0..r.x1 {
                 let i = local_index(x, z);
                 let k = (z - read.z0) as usize * w + (x - read.x0) as usize;
-                if column(t, i, k, &id, &land, &bed, &water, &near, &widths, defs) {
+                if column(t, i, k, &id, &land, &lake, &bed, &water, &near, &widths, defs) {
                     changed += 1;
                 }
             }
@@ -266,7 +284,7 @@ fn beside(k: usize, w: usize, n: usize) -> impl Iterator<Item = usize> {
 /// Make column `i` of `t` (`k` in the arrays of [`apply`]) as its stream
 /// asks, or as it was without one. Whether it changed.
 #[allow(clippy::too_many_arguments)]
-fn column(t: &mut Tile, i: usize, k: usize, id: &[u16], land: &[f32], bed: &[f32], water: &[f32], near: &[f32], widths: &[f32], defs: &[StreamDef]) -> bool {
+fn column(t: &mut Tile, i: usize, k: usize, id: &[u16], land: &[f32], lake: &[f32], bed: &[f32], water: &[f32], near: &[f32], widths: &[f32], defs: &[StreamDef]) -> bool {
     let before = (t.top.get(i), t.terrain.get(i), t.fluid.get(i), t.fluid_eighths.get(i), t.stream_cut.get(i), t.stream_was.get(i), t.stream_marks.get(i));
     let (cut0, was) = (before.4, before.5);
     let land_here = land[k];
@@ -293,16 +311,13 @@ fn column(t: &mut Tile, i: usize, k: usize, id: &[u16], land: &[f32], bed: &[f32
         let top = bed[k];
         t.top.set(i, top);
         t.stream_cut.set(i, ((land_here - top) * CUT_SCALE).round().clamp(0.0, u16::MAX as f32) as u16);
-        let was_before = was;
         let was = if was == 0 { t.terrain.get(i) + 1 } else { was };
         t.stream_was.set(i, was);
         t.terrain.set(i, def.bed.unwrap_or(was - 1));
         let water = water[k];
         // A lake over the land here stays: a stream painted into it only
         // deepens its bed.
-        // Told when the stream first comes (its own water is never over its
-        // land) and kept in its marks.
-        let lake = if cut0 == 0 && was_before == 0 { t.fluid.get(i) != NO_FLUID && (t.fluid.get(i) as i32) > crate::ops::wet_top(land_here) + 1 } else { before.6 & LAKE != 0 };
+        let lake = lake[k].is_finite();
         if lake {
             t.fluid_eighths.set(i, 0);
         } else if water > top + 1.0 / 16.0 {
@@ -641,6 +656,37 @@ mod tests {
             assert_eq!(t.fluid.get(crate::coords::local_index(x, z)), 66, "the lake's water at {x} {z}");
         }
         assert!(g.view(TilePos::containing(0, 0)).unwrap().top.get(crate::coords::local_index(0, 0)) < 63.0, "its bed cut");
+    }
+
+    /// A stream that runs into the sea (Icon: "the water levels don't seem
+    /// to line up"): the sea's surface is its bank there, not the sea's
+    /// floor, so its water comes down to the sea's level and no lower.
+    #[test]
+    fn a_stream_meets_the_sea_at_its_level() {
+        for (floor, shore) in [(50.0, 63.0), (62.0, 63.0), (50.0, 62.0)] {
+            let mut w = flat(shore);
+            for pos in [TilePos::new(0, -1), TilePos::new(0, 0)] {
+                let t = w.dims[0].ground_mut().tile_mut(pos).unwrap();
+                for i in 0..crate::TILE_AREA {
+                    t.top.set(i, floor);
+                    t.fluid.set(i, 62);
+                }
+            }
+            // To the shore, and on into the sea.
+            for end in [0, 12] {
+                let mut w = w.clone();
+                paint_rect(&mut w, BlockRect::new(-40, -3, end, 4), 1);
+                let w = baked(&w, &[StreamDef::default()]);
+                for z in -3..4 {
+                    for x in -39..20 {
+                        let (top, fluid, ..) = at(&w, x, z);
+                        // Water at the sea's level or the shore's, or the edge of
+                        // its bed level with the sea.
+                        assert!(if fluid == NO_FLUID { top >= 62.0 } else { fluid >= 62 && fluid as f32 <= shore }, "floor {floor}, shore {shore}, to {end}: water {fluid} over {top} at {x} {z}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
