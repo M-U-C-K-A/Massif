@@ -1,1 +1,0 @@
-**The land around the map can join its edge.** `massif-cli export --blend` has Minecraft bend the terrain it generates around the map to the map's edge, over about 110 blocks, instead of meeting it at a cliff. For 1.18 and later, off by default; the map itself is not changed.

@@ -2,6 +2,34 @@ Massif is a map editor for Minecraft Java worlds in the spirit of WorldPainter, 
 
 ## New in 1.6.1
 
+**The first update Massif makes by itself.** On 1.6.0, nothing is to be downloaded by hand: Massif says that 1.6.1 is out, fetches it while you work, and restarts with your map open. If it does not, please say so on Discord, with your system. With 1.5.2 or earlier, download it here once.
+
+**Mountains and glacial valleys shaped by their water.** New Mountain, Peaks and Glacial valley nodes start from the drainage, as real land does: ridges branch down from the summits, valleys join on their way out, and debris fans out on the plain, with no Erosion node after them. Graphs made before keep their terrain exactly: right-click a node and choose Update to the latest version to take the new one.
+
+**Rivers that look like rivers, and stay yours to change.** The River tool, the Rivers node and Edit ▸ Whole map ▸ Rivers share one new engine. Rivers wind on gentle land, take tributaries, leave lakes and reach the sea cleanly; on a steep slope they are torrents with a few falls. With the tool you see the river in its real blocks as you lay it out; click it later to change its points, width or bends, or to remove it and get the land back.
+
+**Trees.** Grow trees has a new generator: each species grows its own way, from a sapling to a great tree, in Minecraft's blocks or in Conquest Reforged's own pieces, and the 41 trees of British Columbia join the lists. Its window shows the whole tree at all times, with a person beside it. On a map played with Conquest Reforged, Populate, the Forest node and vegetation groups grow these trees too. Trees and graphs of before are kept.
+
+**Walk your map.** Player, until now only in 3D Sculpt, is in the 3D View and the Render too: press `P` and walk, jump, sneak and climb stairs as in Minecraft. Moving in 3D now follows the pointer, in one way for both views, and the camera no longer ends up inside a house, a cave or a hill.
+
+**Faster.** An export takes about 40 % less work without caves, 20 % less with them, and a third less on a map full of objects, for the same blocks. Terrain graphs are made faster and look the same: Rivers, Lakes, Flow and Sea in a tenth of the time when made on the processor. Undo and redo redraw only what changed. Very large maps need much less memory. Woods of Conquest Reforged's trees open in the Render in about a second instead of minutes.
+
+**Work on one map with others (beta).** File ▸ Work Together… puts several people on one map, each in their own Massif: what one does, the others see a moment later. The host gives a link, to change the map or only to look; the map goes encrypted from their computer to the others', with no server in between. It works as it is on the same network; from elsewhere, see [docs/working-live.md](https://github.com/M-U-C-K-A/Massif/blob/main/docs/working-live.md). Keep a copy of the map. After an idea and a first version by Archietect.
+
+**Live in Minecraft (early beta).** Press G in the world you play alone and Massif opens on the land around you: what you change there comes into the game as you make it, without an export. It needs a mod for Fabric, for Minecraft 26.3 or 26.4, which is not ready to download yet: for now, those who want to try it [build it themselves](https://github.com/M-U-C-K-A/Massif/blob/main/docs/minecraft-link.md). The link and its mod are the work of Archietect.
+
+**Workshop and interface.** Every Workshop card has a picture that says what the package is. Scroll bars keep to a lane of their own, icons are centred, dialogs fit small windows, and shortcuts read Ctrl+S on Windows and Linux.
+
+**The land around the map can join its edge.** From the command line for now: `massif-cli export --blend` has Minecraft bend the terrain it generates to the map's edge instead of meeting it at a cliff, for 1.18 and later.
+
+**Fixed.**
+- OpenEXR height maps from 0 to 1, as Gaea and World Machine write them, come in at their true scale: each was stretched from its lowest value to its highest. A Stretch setting does it on purpose.
+- Conquest Reforged trees that stand turned or mirrored keep their limbs joined, in the 3D View, the Render and the export.
+- In the Render, a mod's leaves take the shape and turn the game gives each block: they were all alike, in rows.
+- The sea is whole at the edge of the map in the 3D View. Thanks to Swift.
+- The keys in the Help are drawn on Linux. Thanks to Swift.
+- Massif no longer hangs now and then as it works out a sculpted mesh or a map with caves.
+
 ## New in 1.6.0
 
 **The last version to download by hand.** From 1.6.0 on, Massif updates itself on Windows, macOS and Linux: it tells you when a version is out, downloads it while you work, and restarts with your map open. A .deb is downloaded, then installed by the system.

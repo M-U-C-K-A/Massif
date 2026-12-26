@@ -1,3 +1,0 @@
-**Mountains and glacial valleys shaped by their water**
-
-New Mountain, Peaks and Glacial valley nodes start from the drainage, as real land does: ridges branch down from the summits, valleys join on their way out, some broad and some narrow, and fans of debris die out unevenly on the plain, with no Erosion node after them. The Alpine mountain is hollowed at the heads of its valleys, and the Strata one keeps the ledges it had; the Glacial valley runs through mountains of its own, with shoulders, hanging side valleys, moraines and an uneven floor. Maps and graphs made before keep their nodes and their terrain exactly as they were: right-click a node and choose Update to the latest version to take the new one.
