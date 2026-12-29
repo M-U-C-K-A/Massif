@@ -52,6 +52,45 @@
     if (asked()) follow();
   }
 
+  // The carousels: a button for each picture, and arrows over them.
+  document.querySelectorAll('.carousel').forEach((box) => {
+    const strip = box.querySelector('.strip');
+    const slides = [...strip.children];
+    let at = 0;
+    const go = (k) => strip.scrollTo({ left: slides[k].offsetLeft - slides[0].offsetLeft });
+    const button = (cls, label, act) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      if (cls) { b.className = cls; b.setAttribute('aria-label', label); } else b.textContent = label;
+      b.addEventListener('click', act);
+      return b;
+    };
+    const steps = document.createElement('div');
+    steps.className = 'picks';
+    const marks = slides.map((s, k) => button('', s.dataset.label, () => go(k)));
+    steps.append(...marks);
+    const back = button('arrow back', 'Previous picture', () => go(Math.max(at - 1, 0)));
+    const next = button('arrow next', 'Next picture', () => go(Math.min(at + 1, slides.length - 1)));
+    box.append(back, next, steps);
+    const mark = (k) => {
+      at = k;
+      marks.forEach((m, i) => m.setAttribute('aria-current', String(i === k)));
+      back.hidden = k === 0;
+      next.hidden = k === slides.length - 1;
+    };
+    mark(0);
+    // A section that is not shown has no width: it keeps its mark.
+    strip.addEventListener('scroll', () => {
+      if (strip.clientWidth) mark(Math.min(Math.round(strip.scrollLeft / strip.clientWidth), slides.length - 1));
+    }, { passive: true });
+    new ResizeObserver(() => {
+      const h = slides[0].querySelector('img').offsetHeight;
+      if (!h) return;
+      box.style.setProperty('--shown', `${h}px`);
+      strip.scrollTo({ left: at * strip.clientWidth, behavior: 'instant' });
+    }).observe(strip);
+  });
+
   // On narrow screens, the menu and the guide's drawer: one open at a time,
   // the page under it still, closed by Escape, a link or the backdrop.
   const panels = [];
