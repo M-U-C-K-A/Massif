@@ -25,9 +25,9 @@
   "one": "{n} Kachel aus Minecraft abgeglichen",
   "other": "{n} Kacheln aus Minecraft abgeglichen"
  },
- "{blocks} blocks, as in Minecraft": "{blocks} Blöcke, wie in Minecraft",
- "{blocks} blocks, the most": "{blocks} Blöcke, das Höchste",
- "{blocks} blocks": "{blocks} Blöcke",
+ "{blocks} blocks, up to Y {top}": "{blocks} Blöcke, bis Y {top}",
+ "{blocks} blocks, up to Y {top}, as in Minecraft": "{blocks} Blöcke, bis Y {top}, wie in Minecraft",
+ "{blocks} blocks, up to Y {top}, the most": "{blocks} Blöcke, bis Y {top}, das Höchste",
  "Surprise me": "Überrasch mich",
  "a surprise": "eine Überraschung",
  "One of the lands below, picked by the map's seed": "Eines der Länder unten, gewählt nach dem Seed der Karte",

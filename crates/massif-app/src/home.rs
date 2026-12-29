@@ -799,12 +799,13 @@ impl Home {
                         let mut chosen = None;
                         art_menu(ui, field, "home height", &thousands(height), &small, ink.text, &pal, |ui| {
                             for h in height_choices(nm.params.min_y) {
+                                let top = thousands(nm.params.min_y + h);
                                 let name = if h == 384 && nm.params.min_y == massif_core::generate::VANILLA_LIMITS.0 {
-                                    tr!("{blocks} blocks, as in Minecraft", blocks = thousands(h))
+                                    tr!("{blocks} blocks, up to Y {top}, as in Minecraft", blocks = thousands(h), top)
                                 } else if h == massif_core::generate::MAX_LIMITS.1 - nm.params.min_y {
-                                    tr!("{blocks} blocks, the most", blocks = thousands(h))
+                                    tr!("{blocks} blocks, up to Y {top}, the most", blocks = thousands(h), top)
                                 } else {
-                                    tr!("{blocks} blocks", blocks = thousands(h))
+                                    tr!("{blocks} blocks, up to Y {top}", blocks = thousands(h), top)
                                 };
                                 if ui.selectable_label(h == height, name).clicked() {
                                     chosen = Some(h);
@@ -1768,11 +1769,12 @@ fn glue_leading_punctuation(chunks: &mut Vec<Vec<Bit>>) {
 }
 
 /// The heights a world may have from `min_y`: the least (its top at
-/// Minecraft's own, 320), 384, 512, 1,024 and 2,048 blocks where they fit,
-/// and the most (its top at 2,032).
+/// Minecraft's own, 320), 512, 1,024 and 2,048 blocks and those that put its
+/// top at 512 and 1,024, where they fit, and the most (its top at 2,032).
 fn height_choices(min_y: i32) -> Vec<i32> {
     let (least, most) = (massif_core::generate::VANILLA_LIMITS.1 - min_y, massif_core::generate::MAX_LIMITS.1 - min_y);
-    let mut all: Vec<i32> = std::iter::once(least).chain([384, 512, 1024, 2048].into_iter().filter(|h| *h > least && *h < most)).chain(std::iter::once(most)).collect();
+    let mut all: Vec<i32> = [least, most].into_iter().chain([512, 1024, 2048, 512 - min_y, 1024 - min_y].into_iter().filter(|h| *h > least && *h < most)).collect();
+    all.sort_unstable();
     all.dedup();
     all
 }
@@ -2308,7 +2310,7 @@ mod prompt_tests {
         h.run();
         h.get(egui_kittest::kittest::by().role(Role::ComboBox).value("384")).click();
         h.run();
-        h.get_by_label("2,048 blocks").click();
+        h.get_by_label("2,048 blocks, up to Y 1,984").click();
         h.run();
         h.get_by_label("Sea level").click();
         h.run();
@@ -2377,8 +2379,10 @@ mod prompt_tests {
         glue_leading_punctuation(&mut more);
         assert_eq!(more.len(), chunks.len() + 3);
         assert_eq!(more[chunks.len() - 1], vec![Bit::Slot(Slot::Terrain), Bit::Word(",".into())]);
-        assert_eq!(height_choices(-64), vec![384, 512, 1024, 2048, 2096]);
-        assert_eq!(height_choices(-2032), vec![2352, 4064]);
+        assert_eq!(height_choices(-64), vec![384, 512, 576, 1024, 1088, 2048, 2096]);
+        // From −128 to 512 is 640 blocks: 512 of them stop at 384 (dARKIE).
+        assert_eq!(height_choices(-128), vec![448, 512, 640, 1024, 1152, 2048, 2160]);
+        assert_eq!(height_choices(-2032), vec![2352, 2544, 3056, 4064]);
     }
 
     /// Renders of the home screen with MASSIF_SNAPSHOT_DIR: light and dark,

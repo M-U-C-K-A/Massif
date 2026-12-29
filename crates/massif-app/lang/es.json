@@ -25,9 +25,9 @@
   "one": "{n} tesela sincronizada desde Minecraft",
   "other": "{n} teselas sincronizadas desde Minecraft"
  },
- "{blocks} blocks, as in Minecraft": "{blocks} bloques, como en Minecraft",
- "{blocks} blocks, the most": "{blocks} bloques, el máximo",
- "{blocks} blocks": "{blocks} bloques",
+ "{blocks} blocks, up to Y {top}": "{blocks} bloques, hasta Y {top}",
+ "{blocks} blocks, up to Y {top}, as in Minecraft": "{blocks} bloques, hasta Y {top}, como en Minecraft",
+ "{blocks} blocks, up to Y {top}, the most": "{blocks} bloques, hasta Y {top}, el máximo",
  "Surprise me": "Sorpréndeme",
  "a surprise": "una sorpresa",
  "One of the lands below, picked by the map's seed": "Uno de los relieves de abajo, elegido por la semilla del mapa",

@@ -27,9 +27,9 @@
   "many": "{n} тайлов синхронизировано из Minecraft",
   "other": "{n} тайла синхронизировано из Minecraft"
  },
- "{blocks} blocks, as in Minecraft": "{blocks} блоков, как в Minecraft",
- "{blocks} blocks, the most": "{blocks} блоков, максимум",
- "{blocks} blocks": "{blocks} блоков",
+ "{blocks} blocks, up to Y {top}": "{blocks} блоков, до Y {top}",
+ "{blocks} blocks, up to Y {top}, as in Minecraft": "{blocks} блоков, до Y {top}, как в Minecraft",
+ "{blocks} blocks, up to Y {top}, the most": "{blocks} блоков, до Y {top}, максимум",
  "Surprise me": "Удиви меня",
  "a surprise": "сюрприз",
  "One of the lands below, picked by the map's seed": "Один из рельефов ниже, выбранный по сиду карты",

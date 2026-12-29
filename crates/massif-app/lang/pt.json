@@ -25,9 +25,9 @@
   "one": "{n} ladrilho sincronizado do Minecraft",
   "other": "{n} ladrilhos sincronizados do Minecraft"
  },
- "{blocks} blocks, as in Minecraft": "{blocks} blocos, como no Minecraft",
- "{blocks} blocks, the most": "{blocks} blocos, o máximo",
- "{blocks} blocks": "{blocks} blocos",
+ "{blocks} blocks, up to Y {top}": "{blocks} blocos, até Y {top}",
+ "{blocks} blocks, up to Y {top}, as in Minecraft": "{blocks} blocos, até Y {top}, como no Minecraft",
+ "{blocks} blocks, up to Y {top}, the most": "{blocks} blocos, até Y {top}, o máximo",
  "Surprise me": "Surpreenda-me",
  "a surprise": "uma surpresa",
  "One of the lands below, picked by the map's seed": "Um dos relevos abaixo, escolhido pela semente do mapa",
