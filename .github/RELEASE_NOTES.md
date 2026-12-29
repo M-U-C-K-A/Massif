@@ -2,7 +2,15 @@ Massif is a map editor for Minecraft Java worlds in the spirit of WorldPainter, 
 
 ## New in 1.6.2
 
-What changed since 1.6.1 is gathered here when it comes out.
+A small update. Massif 1.6.0 and 1.6.1 fetch it by themselves: nothing is to be downloaded by hand. With 1.5.2 or earlier, download it here once.
+
+**Streams meet the sea at its level.** A stream painted down to the sea or a lake joins it at the level of its water, where its own water dropped below or went away near the shore. Maps made before get it without painting anything again. Thanks to Icon.
+
+**The height of a new map says where its top is.** The menu counts all the blocks of a map, from the bottom to the top: 512 blocks from Y −128 stop at Y 384. Each height now tells the Y its top comes to, and the list has those whose top is at 512 and at 1,024 whatever the bottom. Thanks to dARKIE.
+
+**The app is smoother.** Moving the map with the Info panel open, saving, and opening a large map hold up the window for less time. A large terrain is ready in the Generator Viewer's 3D in about a third of the time, and holds less memory once shown.
+
+**The Render is faster.** A film keeps its denoiser from one frame to the next and has its colours worked out on every core of the processor; on a Mac, each sample also takes the graphics card about a tenth less.
 
 ## New in 1.6.1
 
