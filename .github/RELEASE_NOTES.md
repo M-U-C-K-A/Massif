@@ -1,5 +1,9 @@
 Massif is a map editor for Minecraft Java worlds in the spirit of WorldPainter, with a node-based terrain generator in the spirit of Gaea, written in Rust.
 
+## New in 1.6.3
+
+What changed since 1.6.2 is gathered here when it comes out.
+
 ## New in 1.6.2
 
 A small update. Massif 1.6.0 and 1.6.1 fetch it by themselves: nothing is to be downloaded by hand. With 1.5.2 or earlier, download it here once.
