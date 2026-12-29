@@ -230,7 +230,7 @@ The menus hold every command, each item with its shortcut beside it (⌘ on a Ma
 - **File**: **New World…** (⌘N), **Open…** (⌘O), **Import WorldPainter World…**, **Import Minecraft World…**, **Merge Massif Map…**, **New World from Height Map…**, **New World from a Real Place…**, **Open Recent**; **Save** (⌘S), **Save As…**, **Save Point…**, **World Information…**, **Import Report…** (after importing a WorldPainter world), **Game & mods…**; **Share Image…**, **Export Height Map…**, **Export Region…**, **Export Selection as Schematic…**, **Export to Minecraft…** (⌘E); **Run Script…**; **Import Pack…**, **Export Pack…**.
 - **Edit**: **Undo** and **Redo** (naming the step), **Select All**, **Deselect**, **Invert Selection**; **Auto biome: whole map**, **Auto paint: whole map…** (asks the style), **Automatic rules…**, **Smooth terrain…**, **Covers of Layers to Ground…**; **Whole map ▸** (Erosion, Thermal erosion, Rivers, Lakes, Smooth, Sharpen, Terraces, Strata, Scale and raise, then Snowfall… and Caves…), **Replace terrain…**, **Relief of a Real Place…**, **Import Mask…**, **Add Reference Image…**; **Ores…**, **Analyse the map…**.
 - **View**: the theme (**Follow the system**, **Light**, **Dark**), **Fit the whole map**, **Show Annotations**, **Show Water** (⌥W), **Reset workspaces**.
-- **Help**: **Massif Help** (F1), **Keyboard shortcuts**, **Take the tour**, **Where are my WorldPainter tools?**, **Report a Problem…**, **Record Performance…**, **Join the Discord…**, **Home screen**.
+- **Help**: **Massif Help** (F1), **Keyboard shortcuts**, **Take the tour**, **Where are my WorldPainter tools?**, **What's new** (what the last version brought), **Report a Problem…**, **Record Performance…**, **Join the Discord…**, **Home screen**.
 
 ## The map view
 
@@ -4771,6 +4771,11 @@ as it is out and put in place when you quit. Massif never closes by itself.
 program you may be in the middle of a map with; the dialog of any update
 offers the other. The same page turns the check off, or tells of a skipped
 version again. Betas are offered to those who run a beta only.
+
+**After an update**, however it was made, Massif shows **What's new** once: a
+line on each change since the version you had, and the full notes one click
+away. It comes after a map being opened or a backup to restore, and needs no
+connection. **Help ▸ What's new** shows it again.
 
 **What is checked.** The file comes over https, from Massif's own releases on
 GitHub, and its size and SHA-256 must be those GitHub gives for it. It is

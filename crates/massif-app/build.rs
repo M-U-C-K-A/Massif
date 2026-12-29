@@ -1,10 +1,11 @@
 //! Gives massif.exe its icon on Windows, and the build its commit and
-//! version.
+//! version, and the notes of the last versions.
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     commit();
     version();
+    notes();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
@@ -32,6 +33,32 @@ fn version() {
         None => cargo,
     };
     println!("cargo:rustc-env=MASSIF_VERSION={version}");
+}
+
+/// `whats_new.md`: the notes of the last versions, for the dialog after an
+/// update (`whats_new.rs`). The notes waiting in `.github/notes` end the top
+/// section, as `tools/task.sh notes` puts them there for a release: a beta or
+/// a preview has them too.
+fn notes() {
+    const VERSIONS: usize = 8;
+    let github = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../.github");
+    let (all, waiting) = (github.join("RELEASE_NOTES.md"), github.join("notes"));
+    for path in [&all, &waiting] {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let all = std::fs::read_to_string(all).expect("the release notes, .github/RELEASE_NOTES.md").replace("\r\n", "\n");
+    let mut files: Vec<_> = std::fs::read_dir(waiting).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "md") && !p.ends_with("README.md")).collect();
+    files.sort();
+    let mut out = String::new();
+    for (k, section) in all.split("\n## New in ").skip(1).take(VERSIONS).enumerate() {
+        out += &format!("## New in {}\n\n", section.trim_end());
+        if k == 0 {
+            for f in &files {
+                out += &format!("{}\n\n", std::fs::read_to_string(f).unwrap_or_default().trim());
+            }
+        }
+    }
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("whats_new.md"), out).unwrap();
 }
 
 /// `MASSIF_COMMIT`: the commit the app is built from, for a problem report.

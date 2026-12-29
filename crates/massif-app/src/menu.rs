@@ -94,6 +94,8 @@ pub enum Command {
     Shortcuts,
     /// The guided tour of the editor.
     Tour,
+    /// What the last versions brought (see `whats_new`).
+    WhatsNew,
     /// The tour of where WorldPainter's tools are in Massif.
     WorldPainterTour,
     HomeScreen,
@@ -413,6 +415,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
         item(Command::Shortcuts, Icon::Keyboard, tr!("Keyboard shortcuts"), free),
         item(Command::Tour, Icon::Compass, tr!("Take the tour"), free),
         tipped(Command::WorldPainterTour, Icon::Map, tr!("Where are my WorldPainter tools?"), free, tr!("A short tour for those who come from WorldPainter: where each of its tools is in Massif")),
+        item(Command::WhatsNew, Icon::Sparkles, tr!("What's new"), free),
         item(Command::ReportProblem, Icon::Bug, tr!("Report a Problem…"), free),
         if state.recording {
             item(Command::RecordPerformance, Icon::Square, tr!("Stop Recording Performance"), true)

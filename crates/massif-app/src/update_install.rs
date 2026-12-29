@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Whether release.yml built this for a release.
-const RELEASE: bool = option_env!("MASSIF_RELEASE").is_some();
+pub const RELEASE: bool = option_env!("MASSIF_RELEASE").is_some();
 
 /// The port of the server that builds of the tests of whole updates ask in
 /// place of GitHub (tools/update_check.py). Set when the program is built,
@@ -165,7 +165,8 @@ pub struct Installer {
     pub step: Step,
     /// The last update that did not work out here.
     pub failure: Option<Failure>,
-    /// The version this one took the place of, once: to tell.
+    /// The version this one took the place of, once: to tell
+    /// (see `whats_new`).
     pub new_from: Option<String>,
     /// Restart to Update was asked: Massif opens again once it is in place.
     restart: bool,

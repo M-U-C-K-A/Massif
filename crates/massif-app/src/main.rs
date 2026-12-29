@@ -144,6 +144,7 @@ mod update;
 mod update_dialog;
 mod update_install;
 mod versions;
+mod whats_new;
 mod view3d;
 mod view3d_cells;
 mod view3d_models;

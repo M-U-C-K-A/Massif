@@ -116,6 +116,10 @@ were built to: **what 1.6.0 expects stays true for good**, and tests read
   is asked when GitHub gives nothing usable. Nothing is there today. It is
   written as GitHub's answer for a release, or a list of them, and may say
   `files`: an https address the tag and the file's name follow.
+- After an update the app lists the bold titles of the release notes, and the
+  first sentence of each (`whats_new.rs`): the notes built in by `build.rs`,
+  the last eight versions' and those waiting in `.github/notes`. The settings
+  keep the last version run (`last_version`), once its notes were shown.
 - No signature is asked for yet, so none can be lost: a later version can
   start to ask for one.
 

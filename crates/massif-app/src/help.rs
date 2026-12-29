@@ -132,7 +132,7 @@ pub struct HelpState {
 }
 
 /// A line with its bold parts and keys, `size` points high.
-fn rich(ui: &Ui, text: &str, size: f32, color: Color32) -> LayoutJob {
+pub(crate) fn rich(ui: &Ui, text: &str, size: f32, color: Color32) -> LayoutJob {
     let pal = Palette::of(ui);
     let mut job = LayoutJob::default();
     let (mut bold, mut key) = (false, false);

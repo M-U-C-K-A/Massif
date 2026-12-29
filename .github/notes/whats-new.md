@@ -1,0 +1,1 @@
+**What changed is shown once after an update.** The first time a new version opens, a short window lists what it brings. It does so however the version came: put in place as you quit, by **Restart to update**, or by a download of your own. It waits until your map is open or your backup restored, works offline, and is in **Help ▸ What's new** at any time.

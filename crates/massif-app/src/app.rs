@@ -174,6 +174,9 @@ struct Settings {
     update_by_itself: bool,
     /// The version the user chose not to hear about again.
     skipped_version: Option<String>,
+    /// The last version of Massif that ran here, once what it brought was
+    /// shown (see `whats_new`); none in the settings saved before 1.6.3.
+    last_version: Option<String>,
     /// The suggestion of a lighter graphics preset when the 3D views stay
     /// slow was dismissed: it is not made again.
     no_slow_note: bool,
@@ -335,6 +338,7 @@ impl Default for Settings {
             // user's to decide. The dialog of the first update offers it.
             update_by_itself: false,
             skipped_version: None,
+            last_version: None,
             no_slow_note: false,
             pack_author: String::new(),
             map_follows_tool: true,
@@ -670,6 +674,8 @@ enum Dialog {
     Recover,
     /// A newer version is out: its notes, and its page to open.
     Update,
+    /// What this version brought, after an update or from Help ▸ What's new.
+    WhatsNew(Box<crate::whats_new::News>),
     /// Help ▸ Record Performance…: what a recording keeps, and Start.
     RecordPerformance,
     /// Caves to carve: their settings.
@@ -978,6 +984,9 @@ pub struct MassifApp {
     /// The tour asked for (Help ▸ Take the tour, or the first run): shown
     /// once a map is open, with nothing else in the way.
     tour_wanted: bool,
+    /// What this version brought, to show once nothing else is in the way
+    /// (see `note_version`).
+    whats_new: Option<Box<crate::whats_new::News>>,
     /// Which tour: Massif's, or the one for those who come from
     /// WorldPainter.
     tour_kind: crate::tour::Kind,
@@ -1105,6 +1114,7 @@ impl MassifApp {
         }
         // Whether a newer version is out, asked off the main thread.
         app.updates.installer = crate::update_install::Installer::of_this_start();
+        app.note_version(crate::update::RUNNING, crate::whats_new::NOTES);
         timed("whether a newer version is out (asked in the background)", || app.check_updates(&cc.egui_ctx));
         // The first time Massif opens: the tour, once a map is open.
         app.tour_wanted = !app.settings.tour_done;
@@ -1648,6 +1658,7 @@ impl MassifApp {
             menus_in_menu_bar: false,
             tour: None,
             tour_wanted: false,
+            whats_new: None,
             tour_kind: crate::tour::Kind::Massif,
             backdrop_preview: Default::default(),
             sample: None,
@@ -2672,6 +2683,30 @@ impl MassifApp {
         self.updates.offer(crate::update::RUNNING, self.settings.skipped_version.as_deref())
     }
 
+    /// Whether this version, `running`, is new here, and what it brought
+    /// according to `notes`: kept to be shown. The version before stays in
+    /// the settings until it is, so that quitting first loses nothing.
+    fn note_version(&mut self, running: &str, notes: &str) {
+        let replaced = self.updates.installer.new_from.take();
+        let from = crate::whats_new::updated_from(self.settings.last_version.as_deref(), replaced.as_deref(), running);
+        self.whats_new = from.as_deref().and_then(|from| crate::whats_new::News::since(notes, from, running)).map(Box::new);
+        self.settings.last_version = if self.whats_new.is_some() { from } else { Some(running.to_owned()) };
+    }
+
+    /// Show what this version brought, once: after a recovery, a map being
+    /// opened, the tour and any dialog.
+    fn offer_whats_new(&mut self) {
+        let clear = self.dialog.is_none() && self.pack_dialog.is_none() && self.pack_inbox.is_empty() && self.tools.gradient.editor.is_none() && self.tour.is_none();
+        let settled = self.autosave_opening.is_none() && !self.offer_recovery && self.jobs.is_empty() && self.sample.is_none();
+        if clear
+            && settled
+            && let Some(news) = self.whats_new.take()
+        {
+            self.settings.last_version = Some(news.version.clone());
+            self.dialog = Some(Dialog::WhatsNew(news));
+        }
+    }
+
     /// The update's own course: the end of its download, the one that starts
     /// by itself, and what the last one left to tell.
     fn update_tick(&mut self, ctx: &egui::Context) {
@@ -2680,8 +2715,6 @@ impl MassifApp {
         }
         if let Some(failure) = self.updates.installer.failure_to_tell() {
             self.say(ctx, tr!("Massif {version} did not start on this computer: {running} was put back.", version = failure.version, running = crate::update::RUNNING), true, None);
-        } else if self.updates.installer.new_from.take().is_some() {
-            self.say(ctx, tr!("Massif is now {running}.", running = crate::update::RUNNING), false, None);
         }
         let offer = self.update_offer().cloned();
         if let Some(release) = offer.as_ref().filter(|_| self.settings.update_by_itself) {
@@ -6336,6 +6369,10 @@ impl MassifApp {
             Command::ResetWorkspaces => self.layout = Layout::default(),
             Command::Help => self.dialog = Some(Dialog::Help(crate::help::HelpState::default())),
             Command::Tour => self.take_the_tour(ctx, crate::tour::Kind::Massif),
+            Command::WhatsNew => match crate::whats_new::News::latest(crate::whats_new::NOTES, crate::update::RUNNING) {
+                Some(news) => self.dialog = Some(Dialog::WhatsNew(Box::new(news))),
+                None => ctx.open_url(egui::OpenUrl::new_tab(crate::whats_new::page())),
+            },
             Command::WorldPainterTour => self.take_the_tour(ctx, crate::tour::Kind::WorldPainter),
             Command::Shortcuts => {
                 self.dialog = Some(Dialog::Help(crate::help::HelpState {
@@ -7689,6 +7726,7 @@ impl MassifApp {
         if !self.settings.origin_asked && self.dialog.is_none() && self.pack_dialog.is_none() && self.blocking_job().is_none() && self.sample.is_none() {
             self.dialog = Some(Dialog::Origin);
         }
+        self.offer_whats_new();
         if let Some(job) = self.blocking_job() {
             let label = job.label.clone();
             let secs = job.started.elapsed().as_secs_f32();
@@ -9759,6 +9797,23 @@ impl MassifApp {
                 }
                 if keep {
                     self.dialog = Some(Dialog::Update);
+                }
+            }
+            Dialog::WhatsNew(news) => {
+                let window = ctx.content_rect();
+                let width = (window.width() - 160.0).clamp(420.0, 560.0);
+                let height = (window.height() - 260.0).clamp(120.0, 460.0);
+                let mut choice = None;
+                let response = modal(ctx, "what is new").show(ctx, |ui| {
+                    ui.set_width(width);
+                    choice = crate::whats_new::ui(ui, &news, height);
+                });
+                if choice == Some(crate::whats_new::Choice::OpenPage) {
+                    ctx.open_url(egui::OpenUrl::new_tab(crate::whats_new::page()));
+                }
+                // The page opens in the browser: the dialog stays to go on from.
+                if choice != Some(crate::whats_new::Choice::Continue) && !response.should_close() {
+                    self.dialog = Some(Dialog::WhatsNew(news));
                 }
             }
             Dialog::GameAndMods(back) => {
@@ -12491,6 +12546,134 @@ mod tests {
         assert!(h.state().settings.update_by_itself && h.query_by_label_contains("never closes by itself").is_some());
         if let Some(dir) = &out {
             h.render().unwrap().save(dir.join("update-settings-by-itself.png")).unwrap();
+        }
+    }
+
+    /// What a version brought shows once after an update, whether the
+    /// updater says so over settings of before (1.6.2 to 1.6.3) or the
+    /// settings do, and waits for what is in the way. Not at a first
+    /// install, nor over unknown settings. Renders with MASSIF_SNAPSHOT_DIR.
+    #[test]
+    fn what_is_new_shows_once_after_an_update() {
+        use crate::whats_new::tests::FIXTURE;
+        use egui_kittest::kittest::Queryable;
+        type H = egui_kittest::Harness<'static, MassifApp>;
+        // Massif 9.1.0 starting with `settings` as saved.
+        let start = |h: &mut H, settings: &str, replaced: Option<&str>| {
+            let saved: Settings = serde_json::from_str(settings).unwrap();
+            let app = h.state_mut();
+            app.dialog = None;
+            app.settings.last_version = saved.last_version;
+            app.updates.installer.new_from = replaced.map(str::to_owned);
+            app.note_version("9.1.0", FIXTURE);
+        };
+        let shown = |h: &H| matches!(h.state().dialog, Some(Dialog::WhatsNew(_)));
+        let saved = |h: &H| serde_json::to_string(&h.state().settings).unwrap();
+        let mut h = harness(ThemeChoice::Dark);
+        h.run_steps(3);
+        // A first install; settings of a version unknown; a later version.
+        let first = serde_json::to_string(&Settings::default()).unwrap();
+        for settings in [first.as_str(), r#"{"theme":"Dark"}"#, r#"{"last_version":"9.2.0"}"#, r#"{"last_version":"9.1.0"}"#] {
+            start(&mut h, settings, None);
+            h.run_steps(3);
+            assert!(!shown(&h), "nothing to tell: {settings}");
+            assert_eq!(h.state().settings.last_version.as_deref(), Some("9.1.0"), "known from now on");
+        }
+        // The updater, over the settings of a version that kept none.
+        start(&mut h, r#"{"theme":"Dark"}"#, Some("9.0.0"));
+        // Quit before it could show: not lost.
+        assert_eq!(h.state().settings.last_version.as_deref(), Some("9.0.0"));
+        h.run_steps(3);
+        assert!(shown(&h) && h.query_by_label("What's new in Massif 9.1.0").is_some());
+        assert!(h.query_by_label("Streams meet the sea at its level").is_some() && h.query_by_label("Old news").is_none());
+        assert!(h.query_by_label_contains("Massif is now").is_none(), "no toast besides");
+        h.get_by_label("Continue").click();
+        h.run_steps(3);
+        assert!(!shown(&h));
+        // Started again, even as the updater still says it is new.
+        let settings = saved(&h);
+        start(&mut h, &settings, Some("9.0.0"));
+        h.run_steps(3);
+        assert!(!shown(&h), "once");
+        // Updated by hand; a backup to recover, a dialog, then a map being
+        // opened come first. Escape closes it.
+        start(&mut h, r#"{"last_version":"9.0.1"}"#, None);
+        h.state_mut().dialog = Some(Dialog::About);
+        h.run_steps(3);
+        assert!(matches!(h.state().dialog, Some(Dialog::About)), "never over a dialog");
+        h.state_mut().dialog = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.state_mut().autosave_opening = Some(rx);
+        h.run_steps(3);
+        assert!(!shown(&h), "the backups are not read yet");
+        let backups = std::env::temp_dir().join(format!("massif-whats-new-{}", std::process::id()));
+        std::fs::create_dir_all(&backups).unwrap();
+        let lost = generate(&GenParams { tiles_x: 1, tiles_z: 1, ..GenParams::default() });
+        let info = crate::autosave::Info { session: "1-1".into(), generation: 1, name: "Lost".into(), path: None, taken: 1, revision: 3 };
+        crate::autosave::write(&backups, lost, info).unwrap();
+        tx.send(crate::autosave::Autosave::open(backups.clone())).ok().unwrap();
+        h.run_steps(3);
+        assert!(matches!(h.state().dialog, Some(Dialog::Recover)), "the recovery first");
+        h.state_mut().autosave = crate::autosave::Autosave::off();
+        h.state_mut().dialog = None;
+        let _ = std::fs::remove_dir_all(&backups);
+        h.state_mut().sample = Some(SampleStage::Making);
+        h.run_steps(2);
+        assert!(!shown(&h), "a map is being made");
+        h.state_mut().sample = None;
+        h.run_steps(3);
+        assert!(shown(&h) && h.query_by_label("Streams meet the sea at its level").is_none(), "only what came since");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!shown(&h) && h.state().settings.last_version.as_deref() == Some("9.1.0"));
+        // A map given on the command line: once it is open.
+        start(&mut h, r#"{"last_version":"9.0.1"}"#, None);
+        let ctx = h.ctx.clone();
+        h.state_mut().jobs.push(Job::open(&ctx, PathBuf::from("/nowhere/Here.massif")));
+        h.step();
+        assert!(!shown(&h) || h.state().jobs.is_empty(), "not over a map being opened");
+        for _ in 0..200 {
+            if shown(&h) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.step();
+        }
+        assert!(shown(&h), "then it has its turn");
+        h.state_mut().dialog = None;
+        // From the menu, whenever.
+        h.state_mut().command(&ctx, Command::WhatsNew);
+        h.run_steps(3);
+        assert!(shown(&h));
+    }
+
+    /// The dialog of what is new, for the eye (MASSIF_SNAPSHOT_DIR), light
+    /// and dark: a version, several, a big one behind, French, and the
+    /// smallest window.
+    #[test]
+    fn whats_new_snapshots() {
+        use crate::whats_new::{NOTES, News, tests::FIXTURE};
+        let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) else { return };
+        for (theme, shade) in [(ThemeChoice::Light, "light"), (ThemeChoice::Dark, "dark")] {
+            let mut h = harness(theme);
+            let shots = [
+                ("update", News::since(NOTES, "1.6.1", crate::update::RUNNING), vec2(1600.0, 900.0), false),
+                ("several", News::since(FIXTURE, "9.0.0", "9.1.0"), vec2(1600.0, 900.0), false),
+                ("from-1.5.2", News::since(NOTES, "1.5.2", crate::update::RUNNING), vec2(1600.0, 900.0), false),
+                ("menu", News::latest(NOTES, crate::update::RUNNING), vec2(1600.0, 900.0), false),
+                ("french", News::since(FIXTURE, "9.0.1", "9.1.0"), vec2(1600.0, 900.0), true),
+                ("small-french", News::since(NOTES, "1.5.2", crate::update::RUNNING), vec2(960.0, 640.0), true),
+            ];
+            for (name, news, size, french) in shots {
+                crate::i18n::set_language(if french { crate::i18n::Language::French } else { crate::i18n::Language::English });
+                h.set_size(size);
+                h.state_mut().dialog = None;
+                h.run_steps(3);
+                h.state_mut().dialog = news.map(|n| Dialog::WhatsNew(Box::new(n)));
+                h.run_steps(30);
+                h.render().unwrap().save(dir.join(format!("whats-new-{name}-{shade}.png"))).unwrap();
+            }
+            crate::i18n::set_language(crate::i18n::Language::English);
         }
     }
 
@@ -27674,7 +27857,7 @@ mod tests {
         let shown = if face == theme::Typeface::System { String::new() } else { format!("-{}", face.name().to_lowercase().replace(' ', "-")) };
         type Opener = Box<dyn Fn(&mut MassifApp, &egui::Context)>;
         let mut openers: Vec<(String, Opener)> = Vec::new();
-        for command in [Command::Export, Command::ExportPack, Command::ExportRegion, Command::AutoRules, Command::Caves, Command::RealTerrain, Command::Ores, Command::Analyse, Command::Help, Command::Shortcuts, Command::About, Command::ReportProblem, Command::SavePoint, Command::NewWorld, Command::FromHeightMap, Command::Populate] {
+        for command in [Command::Export, Command::ExportPack, Command::ExportRegion, Command::AutoRules, Command::Caves, Command::RealTerrain, Command::Ores, Command::Analyse, Command::Help, Command::Shortcuts, Command::About, Command::WhatsNew, Command::ReportProblem, Command::SavePoint, Command::NewWorld, Command::FromHeightMap, Command::Populate] {
             let name = format!("{command:?}");
             openers.push((name, Box::new(move |app: &mut MassifApp, ctx: &egui::Context| app.command(ctx, command.clone()))));
         }
