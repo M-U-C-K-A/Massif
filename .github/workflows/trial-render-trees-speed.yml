@@ -1,0 +1,69 @@
+# Temporary: the bench that draws the sheets of trees, built for the Mac, and
+# woods of every species exported, to look at in the game (this branch only).
+# Reads the caches the checks leave.
+name: Trial of the sheets of trees
+on:
+  push:
+    branches: ["ci/trial-render-trees-speed"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-render-trees-speed
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  one:
+    name: ${{ matrix.part }}
+    if: github.repository == 'M-U-C-K-A/Massif'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: woods, cache: build }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Libraries
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          [ "$PART" = mac ] || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev libvulkan1 mesa-vulkan-drivers; }
+          [ "$PART" != mac ] || pip install --break-system-packages ziglang==0.13.0
+          # Now and then an install stops halfway: once more from nothing.
+          rustup show active-toolchain || { rustup toolchain uninstall "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"; rustup toolchain install; }
+          echo "DAY=$(date +%F)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: check-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-${{ env.DAY }}
+          restore-keys: check-${{ matrix.cache }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/macos/cross.sh') }}-
+      - name: Make
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          tools/fresh.sh target
+          mkdir "$RUNNER_TEMP/made"
+          case "$PART" in
+            mac)
+              export CROSS_DIR="$HOME/cross"
+              tools/macos/cross.sh build -p massif-render --example speed --example voxels
+              cp target/aarch64-apple-darwin/debug/examples/speed target/aarch64-apple-darwin/debug/examples/voxels "$RUNNER_TEMP/made/" ;;
+            woods)
+              MASSIF_INGAME_WOODS="$RUNNER_TEMP/made" cargo test --locked -p massif-app --bin massif woods_to_check_in_the_game -- --nocapture || MASSIF_INGAME_WOODS="$RUNNER_TEMP/made" cargo test --locked -p massif-app woods_to_check_in_the_game -- --nocapture ;;
+          esac
+          cd "$RUNNER_TEMP/made" && echo "$GITHUB_SHA" > commit && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > ../SHA256SUMS && mv ../SHA256SUMS . && du -sh . && find . -type f | head -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.part }}
+          path: ${{ runner.temp }}/made
+          retention-days: 1
+          if-no-files-found: error
