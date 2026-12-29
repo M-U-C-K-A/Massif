@@ -50,7 +50,9 @@ impl LevelKind {
 #[derive(Debug, Clone)]
 enum Slot {
     Hot {
-        tile: Box<Tile>,
+        /// Shared with the copies made of the level since it was last
+        /// edited: an edit then works on a tile of its own.
+        tile: Arc<Tile>,
         /// Encoding of `tile`, valid until the next mutable access.
         blob: Option<Blob>,
         /// Last mutable access, for LRU eviction.
@@ -162,7 +164,7 @@ fn decode_or_blank(blob: &[u8], kind: LevelKind, pos: TilePos) -> Tile {
 }
 
 enum Taken {
-    Hot(Box<Tile>),
+    Hot(Arc<Tile>),
     Cold(Blob),
     Blank,
 }
@@ -178,7 +180,7 @@ impl CheckedOut {
     /// The tile, decoded if it was stored compressed, or a blank one.
     pub fn into_tile(self) -> Box<Tile> {
         match self.taken {
-            Taken::Hot(tile) => tile,
+            Taken::Hot(tile) => Box::new(Arc::unwrap_or_clone(tile)),
             Taken::Cold(blob) => Box::new(decode_or_blank(&blob, self.kind, self.pos)),
             Taken::Blank => Box::new(if self.kind.has_bottom() {
                 Tile::empty_slab()
@@ -289,7 +291,7 @@ impl Level {
         self.clock += 1;
         let slot = self.tiles.get_mut(&pos)?;
         if let Slot::Cold(blob) = slot {
-            let tile = Box::new(decode_or_blank(blob, kind, pos));
+            let tile = Arc::new(decode_or_blank(blob, kind, pos));
             *slot = Slot::Hot {
                 tile,
                 blob: None,
@@ -303,7 +305,7 @@ impl Level {
             Slot::Hot { tile, blob, stamp } => {
                 *blob = None;
                 *stamp = self.clock;
-                Some(tile)
+                Some(Arc::make_mut(tile))
             }
             Slot::Cold(_) => unreachable!(),
         }
@@ -346,7 +348,7 @@ impl Level {
             return;
         }
         let wanted: HashSet<TilePos> = positions.iter().copied().collect();
-        let mut pending: Vec<(&mut Box<Tile>, &mut Option<Blob>)> = self
+        let mut pending: Vec<(&mut Arc<Tile>, &mut Option<Blob>)> = self
             .tiles
             .iter_mut()
             .filter(|(pos, _)| wanted.contains(pos))
@@ -356,7 +358,7 @@ impl Level {
             })
             .collect();
         pending.par_iter_mut().for_each(|(tile, blob)| {
-            tile.compact();
+            Arc::make_mut(tile).compact();
             **blob = Some(Blob::from(tile.encode()));
         });
     }
@@ -365,7 +367,7 @@ impl Level {
     pub fn check_in(&mut self, pos: TilePos, tile: Box<Tile>) {
         self.clock += 1;
         let slot = Slot::Hot {
-            tile,
+            tile: Arc::from(tile),
             blob: None,
             stamp: self.clock,
         };
@@ -381,7 +383,7 @@ impl Level {
     pub fn insert(&mut self, pos: TilePos, tile: Tile) {
         self.clock += 1;
         let slot = Slot::Hot {
-            tile: Box::new(tile),
+            tile: Arc::new(tile),
             blob: None,
             stamp: self.clock,
         };
@@ -435,7 +437,7 @@ impl Level {
             Slot::Cold(blob) => Some(blob.clone()),
             Slot::Hot { tile, blob, .. } => {
                 if blob.is_none() {
-                    tile.compact();
+                    Arc::make_mut(tile).compact();
                     *blob = Some(Blob::from(tile.encode()));
                 }
                 blob.clone()
@@ -477,7 +479,7 @@ impl Level {
             if let Slot::Hot { tile, blob, .. } = slot
                 && blob.is_none()
             {
-                tile.compact();
+                Arc::make_mut(tile).compact();
                 *blob = Some(Blob::from(tile.encode()));
             }
         });
@@ -514,31 +516,25 @@ impl Level {
 
     /// A copy of the level that encodes nothing, for a copy to take
     /// without holding up the editor: the tiles compressed already share
-    /// their compressed form (an `Arc`), those changed since are copied as
+    /// their compressed form (an `Arc`), those changed since are shared as
     /// they are. [`Level::snapshot`] of the copy, away from the editor,
     /// encodes them; the level itself is left as it was.
     pub fn copy_unfrozen(&self) -> Level {
-        // The tiles changed since they were encoded, copied whole: side by
-        // side (a map painted at length has hundreds, and the Diorama takes
-        // a copy a few times a second while a stroke goes on).
-        let fresh: Vec<(TilePos, Box<Tile>, u64)> = self
-            .tiles
-            .par_iter()
-            .filter_map(|(pos, slot)| match slot {
-                Slot::Hot { tile, blob: None, stamp } => Some((*pos, tile.clone(), *stamp)),
-                _ => None,
-            })
-            .collect();
-        let hot = fresh.len();
+        // Those changed are shared too, until either level edits them (a map
+        // painted at length has hundreds, and the Diorama takes a copy a few
+        // times a second while a stroke goes on).
+        let mut hot = 0;
         let mut tiles: HashMap<TilePos, Slot> = HashMap::with_capacity(self.tiles.len());
-        for (pos, slot) in &self.tiles {
-            if let Slot::Cold(b) | Slot::Hot { blob: Some(b), .. } = slot {
-                tiles.insert(*pos, Slot::Cold(b.clone()));
-            }
-        }
-        for (pos, tile, stamp) in fresh {
-            tiles.insert(pos, Slot::Hot { tile, blob: None, stamp });
-        }
+        tiles.extend(self.tiles.iter().map(|(pos, slot)| {
+            let slot = match slot {
+                Slot::Cold(b) | Slot::Hot { blob: Some(b), .. } => Slot::Cold(b.clone()),
+                Slot::Hot { tile, blob: None, stamp } => {
+                    hot += 1;
+                    Slot::Hot { tile: tile.clone(), blob: None, stamp: *stamp }
+                }
+            };
+            (*pos, slot)
+        }));
         Level {
             id: self.id,
             name: self.name.clone(),
@@ -565,10 +561,10 @@ impl Level {
                 _ => None,
             })
             .collect();
-        let decoded: Vec<(TilePos, Blob, Box<Tile>)> = cold
+        let decoded: Vec<(TilePos, Blob, Arc<Tile>)> = cold
             .into_par_iter()
             .map(|(pos, blob)| {
-                let tile = Box::new(decode_or_blank(&blob, kind, pos));
+                let tile = Arc::new(decode_or_blank(&blob, kind, pos));
                 (pos, blob, tile)
             })
             .collect();
@@ -609,7 +605,7 @@ impl Level {
                         blob: Some(b), ..
                     } => b.clone(),
                     Slot::Hot { tile, .. } => {
-                        let mut tile = tile.clone();
+                        let mut tile = (**tile).clone();
                         tile.compact();
                         Blob::from(tile.encode())
                     }
@@ -800,6 +796,40 @@ mod tests {
         assert_eq!(l.view(TilePos::new(0, 0)).unwrap().top.get(0), -10.0);
     }
 
+    /// Whichever way a tile shared with a copy is edited, on either side, the
+    /// other keeps it as it was.
+    #[test]
+    fn a_tile_shared_with_a_copy_is_edited_apart() {
+        let pos = TilePos::new(1, -1);
+        type Change = fn(&mut Level, TilePos);
+        let ways: [(&str, Change); 3] = [
+            ("in place", |l, p| l.tile_mut(p).unwrap().top.fill(-10.0)),
+            ("checked out", |l, p| {
+                let mut t = l.check_out(p, false).unwrap().into_tile();
+                t.top.fill(-10.0);
+                l.check_in(p, t);
+            }),
+            ("encoded, then edited", |l, p| {
+                l.encode_blobs(&[p]);
+                l.tile_mut(p).unwrap().top.fill(-10.0);
+            }),
+        ];
+        for (way, change) in ways {
+            for of_the_copy in [false, true] {
+                let mut l = level_with(3);
+                l.tile_mut(pos).unwrap().top.set(3, 5.0);
+                let mut copy = l.copy_unfrozen();
+                let (edited, kept) = if of_the_copy { (&mut copy, &mut l) } else { (&mut l, &mut copy) };
+                change(edited, pos);
+                assert_eq!(edited.view(pos).unwrap().top.get(3), -10.0, "{way}");
+                assert_eq!((kept.view(pos).unwrap().top.get(3), kept.view(pos).unwrap().top.get(0)), (5.0, 61.0), "{way}");
+                kept.freeze();
+                kept.trim(0);
+                assert_eq!(kept.view(pos).unwrap().top.get(3), 5.0, "{way}, encoded");
+            }
+        }
+    }
+
     #[test]
     fn an_unfrozen_copy_encodes_what_a_snapshot_does() {
         let mut l = level_with(3);
@@ -807,6 +837,8 @@ mod tests {
         l.tile_mut(TilePos::new(1, -1)).unwrap().top.fill(-10.0);
         let mut copy = l.copy_unfrozen();
         assert_eq!(copy.stats().hot_tiles, 1, "only the tile changed since it was encoded is copied whole");
+        // Shared, not copied, until one of the two edits it.
+        assert!(std::ptr::eq(&*copy.view(TilePos::new(1, -1)).unwrap(), &*l.view(TilePos::new(1, -1)).unwrap()));
         // The level is left as it was: its edited tile is still not encoded.
         assert!(l.blobs().is_none());
         l.tile_mut(TilePos::new(0, 0)).unwrap().top.fill(5.0);
