@@ -132,7 +132,6 @@ export function home({ url, esc, REPO, config, latest, files }) {
     ${carousel('What we are working on', [
       slide('soon-arch', '3D rock shapes', 'A great arch of red rock standing in a desert.', '<strong>3D rock shapes.</strong> Arches, cliffs and stone pillars you place and pull.'),
       slide('soon-cave', 'Caves', 'Light falling through the roof of a red cave.', '<strong>Caves.</strong> Chambers and galleries carved with the same tool.'),
-      slide('soon-city', 'Cities', 'A walled city under a citadel, on a cape above the sea.', '<strong>Cities.</strong> Walls, streets and houses laid over the relief. <small>Blocks and textures: Conquest Reforged</small>'),
     ])}
   </div>
 </section>
