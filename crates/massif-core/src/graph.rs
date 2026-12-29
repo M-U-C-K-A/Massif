@@ -2622,6 +2622,15 @@ fn chosen_terrain(outputs: &Outputs, color: Option<u16>, paint: &Painting, seed:
             chosen = Some(terrain.0);
         }
     }
+    // Where several terrains meet, each may lose its own draw: a column that
+    // terrains cover whole takes the one that covers most of it, rather than
+    // the ground of a new tile, which would show as specks along every edge.
+    if chosen.is_none() {
+        let hard = || outputs.terrains.iter().filter(|(_, m)| matches!(m, Mask::Hard { .. })).map(|(t, m)| (t.0, m.sample(u, v)));
+        if hard().map(|(_, share)| share).sum::<f32>() > 0.999 {
+            chosen = hard().reduce(|a, b| if b.1 > a.1 { b } else { a }).map(|(t, _)| t);
+        }
+    }
     noise(&mut chosen, outputs.terrains.len());
     chosen
 }

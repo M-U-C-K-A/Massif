@@ -1601,3 +1601,21 @@ fn a_mask_of_bits_is_the_mask_of_floats() {
         assert_eq!(hard.sample(u, v).to_bits(), soft.sample(u, v).to_bits(), "{u} {v}");
     }
 }
+
+/// Where terrains that cover the whole ground meet, a column between their
+/// samples always gets one of them, never the ground of a new tile; where
+/// they leave a gap, nothing is chosen, so that a map keeps its own.
+#[test]
+fn terrains_that_meet_leave_no_specks() {
+    let n = 24;
+    let ids: Vec<f32> = (0..n * n).map(|c| (3 + (c % n / 3 + c / n / 4 * 2) % 4) as f32).collect();
+    let painting = Painting { palette: &[], climate: None };
+    let outputs = |ids: &[f32]| Outputs { terrains: (3..7).map(|id| (TerrainId(id), Mask::of_id(ids, n, id))).collect(), ..Default::default() };
+    let chosen = |out: &Outputs| -> Vec<Option<u16>> {
+        (0..9216).map(|k| chosen_terrain(out, None, &painting, 1, k % 96, k / 96, (k % 96) as f32 * 0.23 + 0.11, (k / 96) as f32 * 0.23 + 0.07)).collect()
+    };
+    let whole = chosen(&outputs(&ids));
+    assert!(whole.iter().all(|t| t.is_some_and(|t| (3..7).contains(&t))), "{} bare", whole.iter().filter(|t| t.is_none()).count());
+    let bare: Vec<f32> = ids.iter().enumerate().map(|(c, v)| if c / n < 8 { 0.0 } else { *v }).collect();
+    assert!(chosen(&outputs(&bare))[..96 * 28].iter().all(|t| t.is_none()));
+}
