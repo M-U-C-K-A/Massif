@@ -13,6 +13,45 @@
     try { localStorage.setItem('massif-theme', t); } catch (e) {}
   });
 
+  // The home page's three sides, one at a time under their tabs. Without this
+  // they follow each other, and the tiles lead to them.
+  const sides = document.querySelector('.sides');
+  if (sides) {
+    const tabs = [...sides.querySelectorAll('.side-tile')];
+    const show = (tab, focus) => {
+      tabs.forEach((t) => {
+        const on = t === tab;
+        t.setAttribute('aria-selected', String(on));
+        t.tabIndex = on ? 0 : -1;
+        document.querySelector(t.hash).hidden = !on;
+      });
+      if (focus) tab.focus();
+    };
+    const asked = () => tabs.find((t) => t.hash === location.hash);
+    sides.classList.add('picked');
+    sides.setAttribute('role', 'tablist');
+    tabs.forEach((t, k) => {
+      const side = document.querySelector(t.hash);
+      t.id = `tab-${side.id}`;
+      t.setAttribute('role', 'tab');
+      t.setAttribute('aria-controls', side.id);
+      side.setAttribute('role', 'tabpanel');
+      side.setAttribute('aria-labelledby', t.id);
+      t.addEventListener('click', (e) => { e.preventDefault(); show(t); history.replaceState(null, '', t.hash); });
+      t.addEventListener('keydown', (e) => {
+        const to = { ArrowRight: k + 1, ArrowLeft: k - 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (e.key === ' ') { e.preventDefault(); t.click(); }
+        if (to === undefined) return;
+        e.preventDefault();
+        show(tabs[(to + tabs.length) % tabs.length], true);
+      });
+    });
+    show(asked() || tabs[0]);
+    const follow = () => { const t = asked(); if (t) { show(t); sides.scrollIntoView(); } };
+    addEventListener('hashchange', follow);
+    if (asked()) follow();
+  }
+
   // On narrow screens, the menu and the guide's drawer: one open at a time,
   // the page under it still, closed by Escape, a link or the backdrop.
   const panels = [];

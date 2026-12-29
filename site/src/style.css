@@ -160,6 +160,17 @@ html.locked, html.locked body { overflow: hidden; }
 .side-tile span { align-self: center; padding-bottom: 20px; max-width: 270px; }
 .side-tile strong { display: block; color: var(--accent); font-size: 1.75rem; font-weight: 750; letter-spacing: -.03em; line-height: 1.1; }
 .side-tile:focus-visible { outline-color: var(--accent); outline-offset: -6px; }
+/* As tabs: the side shown is of one piece with its tile, the two others wait. */
+.sides { scroll-margin-top: 60px; }
+.picked .side-tile { transition: background .2s, color .2s; }
+.picked .side-tile[aria-selected="true"] { background: var(--ground); color: var(--text); }
+.picked .side-tile[aria-selected="true"] strong { color: var(--accent-text); }
+.picked .side-tile:not([aria-selected="true"]) { background: #161513; color: #b9b3aa; }
+.picked .side-tile:not([aria-selected="true"]):hover { background: color-mix(in srgb, var(--tile) 55%, #161513); color: #fff; }
+.picked .side-tile:not([aria-selected="true"]) .mascot { opacity: .55; }
+.picked .side-tile:hover .mascot { opacity: 1; }
+.picked ~ .universe[hidden] { display: none; }
+.picked ~ .universe .stand > .mascot { display: none; }
 
 .universe { padding: clamp(72px, 9vw, 132px) 0; background: var(--ground); scroll-margin-top: 60px; }
 .universe header, .coming header { max-width: 860px; }
@@ -487,6 +498,12 @@ figcaption small { display: block; font-size: .875rem; }
   .side-tile { justify-content: start; min-height: 104px; padding: 12px 16px 0; }
   .side-tile span { padding-bottom: 12px; max-width: none; }
   .stand { margin-top: 124px; }
+  .picked { grid-template-columns: repeat(3, 1fr); }
+  .picked .side-tile { flex-direction: column; align-items: center; justify-content: end; gap: 6px; min-height: 0; padding: 14px 6px 12px; font-size: 0; text-align: center; }
+  .picked .side-tile .mascot { width: 60px; }
+  .picked .side-tile span { padding: 0; }
+  .picked .side-tile strong { font-size: 1.125rem; }
+  .picked ~ .universe .stand { margin-top: 28px; }
   .universe .points { margin-top: 32px; }
   .facts { grid-template-columns: 1fr; gap: 28px; margin-top: 32px; }
   .tabs { gap: 6px; } .tabs label { padding: 0 13px; }
