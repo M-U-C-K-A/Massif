@@ -13,6 +13,7 @@ use massif_core::filter::{Match, Painted};
 use massif_core::registry::{BiomeId, TerrainId};
 use massif_core::tile::NO_FLUID;
 use massif_core::TilePos;
+use rayon::prelude::*;
 
 /// A layer painted on the column.
 #[derive(Debug, Clone, PartialEq)]
@@ -474,39 +475,41 @@ pub fn legend(doc: &crate::doc::Document, mode: crate::map_render::MapMode, area
     let first = |start: i32, from: i32| if stride > 1 { from + step / 2 } else { start + (from - start + step - 1).div_euclid(step) * step };
     let auto = AutoBiome::new(reg);
     let sea = doc.world.meta.sea_level as f32;
-    let mut counts: std::collections::HashMap<LegendKey, u32> = std::collections::HashMap::new();
-    let mut sampler = ColumnSampler::default();
-    for tz in (t0.z + offset..=t1.z).step_by(stride as usize) {
-        for tx in (t0.x + offset..=t1.x).step_by(stride as usize) {
-            let pos = TilePos::new(tx, tz);
-            let (ox, oz) = pos.origin();
-            let (zs, xs) = (first(z0, oz.max(z0)), first(x0, ox.max(x0)));
-            let (ze, xe) = (z1.min(oz + TILE_SIZE - 1), x1.min(ox + TILE_SIZE - 1));
-            // No column of the grid in it: not read.
-            if zs > ze || xs > xe {
-                continue;
-            }
-            let Some(stack) = TileStack::new(dim, pos, false) else {
-                continue;
-            };
-            let mut z = zs;
-            while z <= ze {
-                let mut x = xs;
-                while x <= xe {
-                    let s = sampler.sample(&stack, local_index(x, z));
-                    if !s.is_empty() {
-                        let key = match mode {
-                            MapMode::Biome => LegendKey::Biome(auto.resolve(reg, &s, sea)),
-                            _ => LegendKey::Terrain(s.terrain),
-                        };
-                        *counts.entry(key).or_default() += 1;
-                    }
-                    x += step;
+    // The tiles side by side: decoding them is nearly all the time, and the
+    // legend is read again each time the view moves.
+    type Counts = std::collections::HashMap<LegendKey, u32>;
+    let tiles: Vec<TilePos> = (t0.z + offset..=t1.z).step_by(stride as usize).flat_map(|tz| (t0.x + offset..=t1.x).step_by(stride as usize).map(move |tx| TilePos::new(tx, tz))).collect();
+    let read = |pos: TilePos| -> Counts {
+        let mut counts = Counts::new();
+        let (ox, oz) = pos.origin();
+        let (zs, xs) = (first(z0, oz.max(z0)), first(x0, ox.max(x0)));
+        let (ze, xe) = (z1.min(oz + TILE_SIZE - 1), x1.min(ox + TILE_SIZE - 1));
+        // No column of the grid in it: not read.
+        if zs > ze || xs > xe {
+            return counts;
+        }
+        let Some(stack) = TileStack::new(dim, pos, false) else {
+            return counts;
+        };
+        let mut sampler = ColumnSampler::default();
+        for z in (zs..=ze).step_by(step as usize) {
+            for x in (xs..=xe).step_by(step as usize) {
+                let s = sampler.sample(&stack, local_index(x, z));
+                if !s.is_empty() {
+                    let key = match mode {
+                        MapMode::Biome => LegendKey::Biome(auto.resolve(reg, &s, sea)),
+                        _ => LegendKey::Terrain(s.terrain),
+                    };
+                    *counts.entry(key).or_default() += 1;
                 }
-                z += step;
             }
         }
-    }
+        counts
+    };
+    let counts = tiles.par_iter().map(|&pos| read(pos)).reduce(Counts::new, |mut all, one| {
+        one.into_iter().for_each(|(key, n)| *all.entry(key).or_default() += n);
+        all
+    });
     let total = counts.values().sum::<u32>().max(1) as f32;
     let mut rows: Vec<LegendRow> = counts
         .into_iter()

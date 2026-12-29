@@ -75,6 +75,38 @@ fn the_legend_lists_what_shows() {
     assert!(legend(&doc, MapMode::Biome, [5000.0, 5000.0, 6000.0, 6000.0]).unwrap().is_empty());
 }
 
+/// Read tile by tile side by side, the legend counts the columns of one
+/// grid across the view, tiles cut by its edges included.
+#[test]
+fn the_legend_counts_the_columns_of_its_grid() {
+    use massif_core::compose::TileStack;
+    let doc = doc();
+    let dim = doc.dimension();
+    let (lo, hi) = dim.bounds().unwrap();
+    let ((x0, z0), (hx, hz)) = (lo.origin(), hi.origin());
+    let (w, d) = (hx + massif_core::TILE_SIZE - x0, hz + massif_core::TILE_SIZE - z0);
+    for [ax, az, bx, bz] in [[0, 0, w - 1, d - 1], [37, 51, w - 60, d - 13], [5, 9, 40, 33]] {
+        let step = ((bx - ax).max(bz - az) / 160 + 1).max(1);
+        let mut counts = std::collections::HashMap::<u16, u32>::new();
+        for z in (z0 + az..=z0 + bz).step_by(step as usize) {
+            for x in (x0 + ax..=x0 + bx).step_by(step as usize) {
+                let Some(stack) = TileStack::new(dim, massif_core::TilePos::containing(x, z), false) else { continue };
+                let s = crate::map_render::ColumnSampler::default().sample(&stack, massif_core::coords::local_index(x, z));
+                if !s.is_empty() {
+                    *counts.entry(s.terrain).or_default() += 1;
+                }
+            }
+        }
+        let total = counts.values().sum::<u32>() as f32;
+        let rows = legend(&doc, MapMode::Terrain, [(x0 + ax) as f64, (z0 + az) as f64, (x0 + bx) as f64, (z0 + bz) as f64]).unwrap();
+        assert_eq!(rows.len(), counts.len());
+        for r in rows {
+            let LegendKey::Terrain(t) = r.key else { panic!("a terrain") };
+            assert_eq!(r.share, counts[&t] as f32 / total, "terrain {t}");
+        }
+    }
+}
+
 /// The Info panel in the Biome view: the column under the cursor, then
 /// the Legend, the cursor's biome marked.
 #[test]
