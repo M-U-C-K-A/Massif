@@ -18,6 +18,8 @@ pub enum Outcome {
     World {
         world: World,
         path: Option<PathBuf>,
+        /// What the file at `path` holds, for the next save over it.
+        held: Option<massif_format::Held>,
         /// What to say besides (a real place's data that could not be had).
         note: Option<String>,
     },
@@ -393,6 +395,7 @@ impl Job {
             note: None,
             world: generate(&params),
             path: None,
+            held: None,
         })
     }
 
@@ -501,8 +504,9 @@ impl Job {
         // copy: its folder stays as it was installed.
         let installed = crate::workshop::is_installed_file(&path);
         Job::spawn(JobKind::Open, label, None, ctx, move || match massif_format::load(&path) {
-            Ok(world) if installed => Outcome::World { world, path: None, note: Some(tr!("A copy of the Workshop’s map: save it to keep your changes").to_owned()) },
-            Ok(world) => Outcome::World { world, path: Some(path), note: None },
+            Ok(world) if installed => Outcome::World { world, path: None, held: None, note: Some(tr!("A copy of the Workshop’s map: save it to keep your changes").to_owned()) },
+            // (Before the map's check changes anything of it.)
+            Ok(world) => Outcome::World { held: massif_format::Held::of(&path, &world), world, path: Some(path), note: None },
             Err(e) => Outcome::Failed(tr!("Could not open {file}: {e}", file = display_name(&path), e)),
         })
     }
@@ -1248,7 +1252,7 @@ impl Job {
                     if painted.cancelled {
                         return Outcome::Cancelled;
                     }
-                    Outcome::World { world, path: None, note }
+                    Outcome::World { world, path: None, held: None, note }
                 }
                 Some(mut snapshot) => {
                     let rect = match (job.target, job.resize) {
@@ -1558,9 +1562,10 @@ mod tests {
         }
 
         let job = Job::open(&ctx, path.clone());
-        let Outcome::World { world: back, path: Some(p), .. } = wait(&job) else {
+        let Outcome::World { world: back, path: Some(p), held, .. } = wait(&job) else {
             panic!("open failed")
         };
+        assert!(held.is_some(), "what the file holds, for the next save");
         assert_eq!(p, path);
         assert_eq!(back.dims[0].ground().len(), 4);
 
