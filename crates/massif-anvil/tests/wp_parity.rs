@@ -11,6 +11,8 @@
 //! of it (`tools/wp-layers/ExportWorld.java`). A second export of it in
 //! `wp-again/` is compared with the first too: WorldPainter draws the blocks
 //! of a noise mix anew each time, so that it differs from itself as much.
+//! With `MASSIF_WP_OUT=<folder>` Massif's exports go there, not beside the
+//! map.
 
 use fastanvil::Region;
 use fastnbt::Value;
@@ -120,6 +122,12 @@ fn mods(inst: &Path) -> Mods {
 /// A kind of difference: how many, by the covers there, and a few places.
 type Differences = (usize, BTreeMap<String, usize>, Vec<String>);
 
+/// By what WorldPainter lays on the ground of a column: how far the second
+/// export's surface is from its own, in eighths, and its highest whole
+/// block, in blocks, each with its columns; and where the surface is
+/// neither level nor a whole block off, what the second export has on top.
+type Heights = BTreeMap<&'static str, (BTreeMap<i32, usize>, BTreeMap<i32, usize>, BTreeMap<String, usize>)>;
+
 /// Compares two exports over every column of the map: per kind of
 /// difference, a count and a few places. Returns the columns compared and
 /// those that differ.
@@ -153,6 +161,7 @@ fn compare(world: &massif_core::world::World, wp: &Path, ms: &Path) -> (usize, u
     let (mut columns, mut skipped, mut differ) = (0usize, 0usize, 0usize);
     let mut under = (0usize, 0usize);
     let mut trunks = [0usize; 2];
+    let mut heights = Heights::default();
     let mut same: BTreeMap<Kind, usize> = BTreeMap::new();
     let mut kinds: BTreeMap<String, Differences> = BTreeMap::new();
     let mut positions: Vec<_> = dim.ground().positions().collect();
@@ -185,6 +194,37 @@ fn compare(world: &massif_core::world::World, wp: &Path, ms: &Path) -> (usize, u
                 continue;
             }
             columns += 1;
+            // Its surface in each, in eighths, by what WorldPainter lays on
+            // the ground there.
+            let (lower_a, lower_b): (Vec<String>, Vec<String>) = ((top - 3..top).map(|y| a.at(x, y, z)).collect(), (top - 3..top).map(|y| b.at(x, y, z)).collect());
+            let read = |low: &[String], up: &[String]| {
+                let (mut e, mut whole) = (0, 0);
+                for s in low.iter().chain(up) {
+                    match kind(s) {
+                        _ if name(s).contains("leaves") => break,
+                        Kind::Block => (e, whole) = (e + 8, e + 8),
+                        Kind::Layers => e += prop(s, "layers").and_then(|n| n.parse::<i32>().ok()).unwrap_or(if prop(s, "type") == Some("double") { 8 } else { 4 }),
+                        _ => break,
+                    }
+                }
+                (e, whole)
+            };
+            let ((ea, wa), (eb, wb)) = (read(&lower_a, &sa), read(&lower_b, &sb));
+            let on = match kind(&sa[1]) {
+                Kind::Layers => "layers laid",
+                Kind::Plant => "bare, a plant on it",
+                Kind::Water => "under water",
+                Kind::Air => "bare",
+                Kind::Block => "a block over it",
+            };
+            let h = heights.entry(on).or_default();
+            *h.0.entry(eb - ea).or_default() += 1;
+            *h.1.entry((wb - wa) / 8).or_default() += 1;
+            if (eb - ea) % 8 != 0 {
+                let k = lower_b.iter().chain(&sb).take_while(|s| matches!(kind(s), Kind::Block | Kind::Layers)).count();
+                let at = |k: usize| lower_b.iter().chain(&sb).nth(k).map_or("", |s| name(s)).to_owned();
+                *h.2.entry(format!("{} under {}", at(k.saturating_sub(1)), at(k))).or_default() += 1;
+            }
             let mut off = false;
             for (k, (p, q)) in sa.iter().zip(&sb).enumerate() {
                 let (kp, kq) = (kind(p), kind(q));
@@ -218,6 +258,15 @@ fn compare(world: &massif_core::world::World, wp: &Path, ms: &Path) -> (usize, u
     eprintln!("left out: trunks four blocks over the ground {trunks:?}");
     eprintln!("blocks of layers in the columns left out: {}, {} differ", under.0, under.1);
     eprintln!("blocks the same: {same:?}");
+    for (on, (surface, whole, tops)) in &heights {
+        let n = surface.values().sum::<usize>().max(1) as f64;
+        let share = |m: &BTreeMap<i32, usize>| m.iter().map(|(d, k)| format!("{d:+}: {k} ({:.2} %)", *k as f64 * 100.0 / n)).collect::<Vec<_>>().join(", ");
+        eprintln!("SURFACE {on}: {n} columns; eighths from WorldPainter's {}", share(surface));
+        eprintln!("SURFACE {on}: highest whole block, in blocks {}", share(whole));
+        let mut tops: Vec<_> = tops.iter().collect();
+        tops.sort_by_key(|t| std::cmp::Reverse(t.1));
+        eprintln!("SURFACE {on}: parts of a block off, by the top {:?}", &tops[..tops.len().min(6)]);
+    }
     let mut kinds: Vec<_> = kinds.into_iter().collect();
     kinds.sort_by_key(|k| std::cmp::Reverse(k.1.0));
     for (what, (n, by, places)) in kinds {
@@ -257,7 +306,9 @@ fn a_real_map_exports_as_worldpainter_exports_it() {
         eprintln!("--- WorldPainter against itself");
         compare(&world, &wp, &again);
     }
-    let out = dir.join("massif");
+    // Beside the map, or in a folder of its own (MASSIF_WP_OUT).
+    let outs = std::env::var_os("MASSIF_WP_OUT").map_or_else(|| dir.clone(), PathBuf::from);
+    let out = outs.join("massif");
     let _ = std::fs::remove_dir_all(&out);
     let options = ExportOptions { target: m.target.clone(), mod_blocks: std::sync::Arc::new(m.mods.clone()), families: std::sync::Arc::new(m.families.clone()), surroundings: massif_anvil::Surroundings::Void, ..Default::default() };
     export(&world, &out, &options, &Progress::default()).expect("exported");
@@ -265,7 +316,39 @@ fn a_real_map_exports_as_worldpainter_exports_it() {
     eprintln!("smooth terrain on: {}", world.meta.smooth.on);
     let (columns, _) = compare(&world, &wp, &out);
     assert!(columns > 0);
-    lowered(&world, &wp, &dir.join("massif-ground"), &m, &options);
+    // Whole blocks and layers where WorldPainter has them, the bare ground
+    // added to.
+    let mut added = world.clone();
+    (added.meta.smooth.on, added.meta.smooth.added) = (true, true);
+    let out = outs.join("massif-added");
+    let _ = std::fs::remove_dir_all(&out);
+    export(&added, &out, &options, &Progress::default()).expect("exported");
+    // Every block of the map as imported is there, in every column, objects
+    // and water with them: only air took a block.
+    let (mut before, mut after) = (Blocks::new(&outs.join("massif")), Blocks::new(&out));
+    let (mut columns, mut higher, mut moved) = (0usize, BTreeMap::<usize, usize>::new(), 0usize);
+    for pos in world.dims[0].ground().positions() {
+        let Some(tile) = world.dims[0].ground().view(pos) else { continue };
+        let (ox, oz) = pos.origin();
+        for i in 0..massif_core::TILE_AREA {
+            let (x, z, top) = (ox + (i % 128) as i32, oz + (i / 128) as i32, massif_core::compose::block_top(tile.top.get(i)));
+            let mut added = 0;
+            for y in top - 8..top + 40 {
+                let (p, q) = (before.at(x, y, z), after.at(x, y, z));
+                if p != q {
+                    moved += (p != "minecraft:air") as usize;
+                    added += 1;
+                }
+            }
+            columns += 1;
+            *higher.entry(added).or_default() += 1;
+        }
+    }
+    eprintln!("ADDED: {columns} columns, by the blocks added over them {higher:?}; blocks that were there and changed: {moved}");
+    assert_eq!(moved, 0, "only added to");
+    eprintln!("--- WorldPainter against Massif, only added to");
+    compare(&world, &wp, &out);
+    lowered(&world, &wp, &outs.join("massif-ground"), &m, &options);
 }
 
 /// The same map with its covers of layers made the ground's own, as the
@@ -281,6 +364,8 @@ fn lowered(world: &massif_core::world::World, wp: &Path, out: &Path, m: &Mods, o
     (ground.dims[0], ground.meta, ground.registry) = (g.dimension, g.meta, g.registry);
     let _ = std::fs::remove_dir_all(out);
     export(&ground, out, options, &Progress::default()).expect("exported");
+    eprintln!("--- WorldPainter against Massif, both switches on");
+    compare(world, wp, out);
     let (mut a, mut b) = (Blocks::new(wp), Blocks::new(out));
     let layers = |s: &str| if name(s) == "minecraft:snow" || name(s).ends_with("_layer") || name(s).ends_with("_slab") { prop(s, "layers").and_then(|n| n.parse::<i32>().ok()).unwrap_or(8) } else { 0 };
     let whole: HashSet<u16> = found.iter().filter(|c| c.all_layers()).map(|c| c.cover).collect();

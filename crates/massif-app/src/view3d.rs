@@ -699,8 +699,8 @@ fn runs_with(dim: &Dimension, s: Standing, models: Option<&crate::view3d_models:
 /// block lowers the column in `grid` a block. Pieces of a terrain's mix
 /// take the column's own top block's, as the export does.
 fn smooth_pieces(dim: &Dimension, reg: &Registry, seed: i64, settings: &massif_core::shapes::SmoothSettings, tile: TilePos, grid: &mut Grid) -> Vec<(usize, usize, i32, u8, [u8; 3], u16)> {
-    use massif_core::shapes::{Shape, ShapeSet, choose, family, plan_tile, surface_block};
-    let plan = plan_tile(dim, settings, tile);
+    use massif_core::shapes::{Piece, Shape, ShapeSet, choose, family, laid_over, plan_tile, surface_block};
+    let plan = plan_tile(dim, reg, seed as u64, settings, tile);
     if plan.is_empty() {
         return Vec::new();
     }
@@ -736,7 +736,7 @@ fn smooth_pieces(dim: &Dimension, reg: &Registry, seed: i64, settings: &massif_c
         // only, in the cover's colour.
         let cell = grid.cell(x, z);
         let cover = reg.cover(grid.cover[cell]);
-        if let Some(d) = cover {
+        if let Some(d) = cover.filter(|_| c.over.is_none()) {
             // The game's plants cannot sit on layers: the top stays whole
             // under them, as the export leaves it.
             if !d.is_laid() && !d.changes_water() && !d.on_water && !d.plants.iter().all(|(s, _)| s.contains("layers=")) {
@@ -744,7 +744,12 @@ fn smooth_pieces(dim: &Dimension, reg: &Registry, seed: i64, settings: &massif_c
             }
             may = may.and(ShapeSet::of(&[Shape::Layers, Shape::Slab]));
         }
-        let Some(piece) = choose(&c, may, f.slab_layers) else { continue };
+        let added = c.over.map(|n| laid_over(n, may, f.slab_layers));
+        let first = match added {
+            Some([kind, _]) => kind.map(|kind| Piece { y: c.y1, kind, replaces: false }),
+            None => choose(&c, may, f.slab_layers),
+        };
+        let Some(piece) = first else { continue };
         // The ground's own span whose top is the column's, wherever the
         // objects stand over it: a tree's crown over the column (its leaves,
         // the blocks of an object beside) leaves the ground under it smooth,
@@ -790,6 +795,9 @@ fn smooth_pieces(dim: &Dimension, reg: &Registry, seed: i64, settings: &massif_c
         };
         let mat = material(block.0 as u32);
         out.push((i, j, piece.y, piece.kind.eighths(), color, mat));
+        if let Some([_, Some(rest)]) = added {
+            out.push((i, j, piece.y + 1, rest.eighths(), color, mat));
+        }
     }
     out
 }
@@ -8471,7 +8479,7 @@ impl View3d {
         };
         // The far land's columns, read as the 2D map reads them: the water
         // over the layers under its waterline on a smoothed map.
-        let smooth_changed = crate::map_render::set_layered_water(doc.world.meta.smooth.on) | set_smooth(&doc.world.meta.smooth) | set_cover_steep(doc.world.meta.cover_steep);
+        let smooth_changed = crate::map_render::set_layered_water(doc.world.meta.smooth.cuts()) | set_smooth(&doc.world.meta.smooth) | set_cover_steep(doc.world.meta.cover_steep);
         if self.style != Some(style) || smooth_changed {
             self.style = Some(style);
             self.invalidate_all();
@@ -10457,7 +10465,7 @@ mod tests {
         let tile = TilePos::new(0, 0);
         // Half a block over the top block: a slab on each.
         w.dims[0].ground_mut().insert(tile, massif_core::tile::Tile::ground(64.6, t, massif_core::NO_FLUID));
-        let settings = massif_core::shapes::SmoothSettings { on: true, terrains: [("Mixed".to_owned(), massif_core::shapes::ShapeSet::of(&[massif_core::shapes::Shape::Slab]))].into() };
+        let settings = massif_core::shapes::SmoothSettings { on: true, added: false, terrains: [("Mixed".to_owned(), massif_core::shapes::ShapeSet::of(&[massif_core::shapes::Shape::Slab]))].into() };
         let mut grid = compose_area(&w.dims[0], -1, -1, 130, 130, MapMode::Terrain, false, massif_core::compose::Caves::Openings, None);
         let pieces = smooth_pieces(&w.dims[0], &w.registry, w.meta.seed, &settings, tile, &mut grid);
         assert!(pieces.len() > 10_000, "{}", pieces.len());
@@ -10476,7 +10484,7 @@ mod tests {
         let t = w.registry.terrain_by_name("Stone").unwrap();
         let tile = TilePos::new(0, 0);
         w.dims[0].ground_mut().insert(tile, massif_core::tile::Tile::ground(64.6, t.0, massif_core::NO_FLUID));
-        let settings = massif_core::shapes::SmoothSettings { on: true, terrains: [("Stone".to_owned(), massif_core::shapes::ShapeSet::of(&[massif_core::shapes::Shape::Slab]))].into() };
+        let settings = massif_core::shapes::SmoothSettings { on: true, added: false, terrains: [("Stone".to_owned(), massif_core::shapes::ShapeSet::of(&[massif_core::shapes::Shape::Slab]))].into() };
         let mut grid = compose_area(&w.dims[0], -1, -1, 130, 130, MapMode::Terrain, false, massif_core::compose::Caves::Openings, None);
         // A Conquest trunk whose foot reaches down into the block under it.
         w.registry.objects.push(massif_core::objects::ObjectDef::new("Alder", [1, 7, 1], vec!["minecraft:air".into(), "conquest:alder_log_pillar[down=true,layer=3]".into()], vec![1; 7]));
@@ -10493,6 +10501,26 @@ mod tests {
         assert!(pieces.iter().any(|p| (p.0, p.1) == (10, 10)), "the ground under a crown is smooth");
         assert!(!pieces.iter().any(|p| (p.0, p.1) == (20, 20)), "the ground under a trunk stays whole");
         assert!(pieces.iter().any(|p| (p.0, p.1) == (30, 30)), "a trunk reaching down stands on the layers");
+    }
+
+    /// A map only added to (Never lower the ground): the view lays the
+    /// pieces over the whole blocks, as the export does, and takes none
+    /// away.
+    #[test]
+    fn a_map_only_added_to_keeps_its_whole_blocks_in_the_view() {
+        let mut w = World::new(massif_core::world::WorldMeta::default());
+        let snow = w.registry.terrain_by_name("Snow").unwrap();
+        let tile = TilePos::new(0, 0);
+        w.dims[0].ground_mut().insert(tile, massif_core::tile::Tile::ground(63.7, snow.0, massif_core::NO_FLUID));
+        let area = || compose_area(&w.dims[0], -1, -1, 130, 130, MapMode::Terrain, false, massif_core::compose::Caves::Openings, None);
+        let tops = |g: &Grid| g.spans.iter().map(|s| s.y1).collect::<Vec<_>>();
+        let (before, mut grid) = (tops(&area()), area());
+        let settings = massif_core::shapes::SmoothSettings { on: true, added: true, ..Default::default() };
+        let pieces = smooth_pieces(&w.dims[0], &w.registry, w.meta.seed, &settings, tile, &mut grid);
+        // 0.3 of a block under its top, half a block over that: 2 eighths.
+        assert_eq!(pieces.len(), massif_core::TILE_AREA);
+        assert!(pieces.iter().all(|p| (p.2, p.3) == (64, 2)), "{:?}", pieces.first());
+        assert_eq!(tops(&grid), before, "no top taken away");
     }
 
     /// Jack (1.5.0): ground covers hidden in the Layers panel still showed
@@ -11811,7 +11839,7 @@ mod gradient_shots {
             ops::flood_fill(e, 0, 0, ops::Flood::Fill(65), usize::MAX).unwrap();
         });
         assert_eq!(ops::water_at(&w.dims[0], 0, 0), Some(65));
-        let settings = massif_core::shapes::SmoothSettings { on: true, terrains: [("Snow".to_owned(), massif_core::shapes::ShapeSet::of(&[massif_core::shapes::Shape::Layers]))].into() };
+        let settings = massif_core::shapes::SmoothSettings { on: true, added: false, terrains: [("Snow".to_owned(), massif_core::shapes::ShapeSet::of(&[massif_core::shapes::Shape::Layers]))].into() };
         SMOOTH_HERE.with(|s| *s.borrow_mut() = Some(std::sync::Arc::new(settings.clone())));
         let mut grid = compose_area(&w.dims[0], -1, -1, 130, 130, MapMode::Terrain, true, massif_core::compose::Caves::Openings, None);
         let pieces = smooth_pieces(&w.dims[0], &w.registry, w.meta.seed, &settings, TilePos::new(0, 0), &mut grid);

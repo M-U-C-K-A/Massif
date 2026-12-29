@@ -202,7 +202,7 @@ pub fn extract(world: &World, selection: &Selection, options: &ExtractOptions, p
                 }
                 scratch.lay_ores(&ctx, &stack, pos);
                 let steady: &[massif_core::water::Steady] = settled.get(&pos).map_or(&[], |s| s.as_slice());
-                let slabs = massif_core::shapes::plan_tile(dim, &world.meta.smooth, pos);
+                let slabs = massif_core::shapes::plan_tile(dim, &world.registry, world.meta.seed as u64, &world.meta.smooth, pos);
                 let caves = CaveWork::of(world, dim, pos, true);
                 let (ox, oz) = pos.origin();
                 let mut column = vec![0u16; height];

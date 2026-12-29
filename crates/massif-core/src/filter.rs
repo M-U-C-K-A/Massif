@@ -329,7 +329,7 @@ impl Filter {
     /// columns, after the palettes changed; and whether the map is smoothed
     /// with layers, for its water.
     pub fn resolve(&mut self, world: &crate::world::World) {
-        self.layered = world.meta.smooth.on;
+        self.layered = world.meta.smooth.cuts();
         let reg = &world.registry;
         let near = [&mut self.keep_away, &mut self.only_near].into_iter().flatten().flat_map(|k| k.near.iter_mut()).filter_map(|n| if let crate::keep_away::Near::Column(m) = n { Some(m) } else { None });
         let lists = [&mut self.only_on, &mut self.except_on].into_iter().flatten().flat_map(|l| l.iter_mut());

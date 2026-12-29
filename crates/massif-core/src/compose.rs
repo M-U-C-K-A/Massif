@@ -853,7 +853,7 @@ impl<'a> Materializer<'a> {
     /// The same, knowing which terrains Smooth terrain lays in layers, for
     /// the objects standing on them (see [`Self::layered_top`]).
     pub fn with_smooth(mut self, settings: &crate::shapes::SmoothSettings) -> Self {
-        if settings.on {
+        if settings.cuts() {
             self.layered = (0..self.reg.terrains.len()).map(|t| settings.shapes_of(self.reg, TerrainId(t as u16)).has(crate::shapes::Shape::Layers)).collect();
         }
         self

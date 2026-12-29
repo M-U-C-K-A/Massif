@@ -2747,7 +2747,7 @@ mod tests {
         }
         let dim = &w.dims[0];
         let (lo, hi) = dim.bounds().unwrap();
-        let style = MapStyle { layered: w.meta.smooth.on, ..MapStyle::default() };
+        let style = MapStyle { layered: w.meta.smooth.cuts(), ..MapStyle::default() };
         let blocks = ((hi.x - lo.x + 1) * 128).max((hi.z - lo.z + 1) * 128);
         let lod = (0..8u8).find(|&l| blocks >> l <= 3072).unwrap_or(8);
         let chunks = |n: i32| (((n * 128) >> lod) as u32).div_ceil(CHUNK_PX as u32) as i32;

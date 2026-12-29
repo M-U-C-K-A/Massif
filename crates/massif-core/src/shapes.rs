@@ -3,7 +3,8 @@
 //! blocks: layers (eighths of a block, as snow's), slabs, stairs, vertical
 //! slabs and corner pieces, each the shape of the block at the surface.
 //!
-//! One switch for the whole map ([`SmoothSettings::on`]) and, for each
+//! One switch for the whole map ([`SmoothSettings::on`], which may be set
+//! to add to the land only: [`SmoothSettings::added`]) and, for each
 //! terrain, the shapes it may use ([`SmoothSettings::shapes_of`]): set by
 //! hand, or the defaults of its top block. The smoothing follows the
 //! terrain painted: repainted, a column takes the shapes of its new block,
@@ -116,6 +117,13 @@ pub struct SmoothSettings {
     /// Smooth the whole map.
     #[serde(default)]
     pub on: bool,
+    /// Only add to the land: every whole block and every cover stays where
+    /// it is with the map not smoothed, and the ground with nothing on it
+    /// takes layers (or a slab) over its whole blocks, never in place of
+    /// one (see [`Column::over`]). For a map whose blocks must stay where
+    /// another program puts them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
     /// The shapes of the terrains set by hand, by terrain name; the others
     /// take the defaults of their top block.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -127,10 +135,19 @@ impl SmoothSettings {
         !self.on && self.terrains.is_empty()
     }
 
+    /// Whether pieces may take the place of the land's top blocks: the land
+    /// then lies at its precise height rather than in whole blocks.
+    pub fn cuts(&self) -> bool {
+        self.on && !self.added
+    }
+
     /// The shapes terrain `t` may use.
     pub fn shapes_of(&self, reg: &Registry, t: TerrainId) -> ShapeSet {
         let def = reg.terrain(t);
+        const FLAT: ShapeSet = ShapeSet(Shape::Layers.bit() | Shape::Slab.bit());
         match self.terrains.get(&def.name) {
+            Some(s) if self.added => s.and(FLAT),
+            None if self.added => FLAT,
             Some(s) => *s,
             None => top_block(reg, t).map_or(ShapeSet::NONE, |b| default_shapes(reg.block(b).name())),
         }
@@ -607,6 +624,55 @@ pub struct Column {
     /// The game's snow, which holds no water, does not last there: water
     /// runs into it.
     pub wet: u8,
+    /// Where the map is only added to ([`SmoothSettings::added`]), the
+    /// eighths laid over the top block, which stays ([`laid_over`]); `None`
+    /// where the piece is [`choose`]'s.
+    pub over: Option<u8>,
+}
+
+/// How far from a smooth cover of layers the ground beside it is raised to
+/// meet it, in columns (see [`SmoothSettings::added`]).
+const BLEND: i32 = 3;
+
+/// The pieces of `n` eighths laid over a column's top block, from the
+/// first block over it up: layers (a whole block of them, then the rest),
+/// or one slab, by eighths or by halves, where its block has no layers.
+pub fn laid_over(n: u8, may: ShapeSet, slab_layers: bool) -> [Option<Kind>; 2] {
+    if n == 0 {
+        [None, None]
+    } else if may.has(Shape::Layers) {
+        [Some(Kind::Layers(n.min(8))), (n > 8).then(|| Kind::Layers((n - 8).min(8)))]
+    } else if may.has(Shape::Slab) && slab_layers {
+        [Some(Kind::Slab(n.min(7))), None]
+    } else {
+        [(may.has(Shape::Slab) && n >= 3).then_some(Kind::Slab(4)), None]
+    }
+}
+
+/// What the covers painted on a column lay there: nothing, layers of a
+/// smooth cover (the land beside is raised to meet them), or anything else
+/// (plants, whole blocks).
+#[derive(Clone, Copy, PartialEq)]
+enum Laid {
+    Nothing,
+    Layers,
+    Other,
+}
+
+/// What lies on column `i` of `tile`, at `(x, z)`, its ground's top at `y1`.
+fn laid_on(tile: &crate::tile::Tile, reg: &Registry, seed: u64, i: usize, (x, y1, z): (i32, i32, i32)) -> Laid {
+    let under = if tile.stacked.has(i) { tile.stacked.covers_under(i) } else { Vec::new() };
+    let mut on = Laid::Nothing;
+    for c in under.into_iter().chain([tile.cover.get(i)]) {
+        let Some(def) = reg.cover(c).filter(|d| !d.removed) else { continue };
+        let Some(g) = def.growth_at(x, y1, z, seed) else { continue };
+        let Some((state, _)) = def.plants.get(g.plant).filter(|p| !p.0.ends_with(":air")) else { continue };
+        if def.smooth && def.is_laid() && crate::surface_layers::is_ground_layer(state) {
+            return Laid::Layers;
+        }
+        on = Laid::Other;
+    }
+    on
 }
 
 /// Whether the block of layers `id` gives way to water beside it or over it
@@ -757,7 +823,7 @@ pub fn decode(v: u16) -> Option<Option<(Option<BlockId>, bool)>> {
 /// The columns of the ground tile at `pos` to smooth, by cell, as the map
 /// (`settings`) and the brush ask, from the ground's heights, its own and
 /// its neighbours' (across tiles). Empty where nothing is smoothed.
-pub fn plan_tile(dim: &Dimension, settings: &SmoothSettings, pos: TilePos) -> Vec<Column> {
+pub fn plan_tile(dim: &Dimension, reg: &Registry, seed: u64, settings: &SmoothSettings, pos: TilePos) -> Vec<Column> {
     let ground = dim.ground();
     let Some(here) = ground.view(pos) else { return Vec::new() };
     // A stream's bed and banks are smoothed when its profile asks, whatever
@@ -790,6 +856,8 @@ pub fn plan_tile(dim: &Dimension, settings: &SmoothSettings, pos: TilePos) -> Ve
         }
     }
     let mut surface: Vec<Option<(i32, u8)>> = vec![None; side * side];
+    // The same surface, not rounded, over the top block's top.
+    let mut fine = vec![0.0f32; if settings.added { side * side } else { 0 }];
     for lz in -1..TILE_SIZE + 1 {
         for lx in -1..TILE_SIZE + 1 {
             let Some(h) = raw[at(lx, lz)] else { continue };
@@ -813,10 +881,50 @@ pub fn plan_tile(dim: &Dimension, settings: &SmoothSettings, pos: TilePos) -> Ve
             let y1 = crate::compose::block_top(h);
             let eighths = ((sum / weight - (y1 - 1) as f32) * 8.0).round().clamp(4.0, 12.0) as u8;
             surface[at(lx, lz)] = Some((y1, eighths));
+            if let Some(f) = fine.get_mut(at(lx, lz)) {
+                *f = sum / weight - y1 as f32;
+            }
         }
     }
     // A neighbour's surface over the column's top block's top, in eighths.
     let rel = |y1: i32, lx: i32, lz: i32| surface[at(lx, lz)].map_or(i8::MIN, |(t, e)| ((t - 1 - y1) * 8 + e as i32).clamp(-127, 127) as i8);
+    // Where the map is only added to: what lies on the columns, as far
+    // around as the ground is raised to meet it.
+    let wide = (TILE_SIZE + 2 * BLEND) as usize;
+    let beyond = |lx: i32, lz: i32| (lz + BLEND) as usize * wide + (lx + BLEND) as usize;
+    let mut laid = vec![(Laid::Nothing, 0.0f32); if settings.added { wide * wide } else { 0 }];
+    if settings.added {
+        let (ox, oz) = pos.origin();
+        for lz in -BLEND..TILE_SIZE + BLEND {
+            for lx in -BLEND..TILE_SIZE + BLEND {
+                let Some((h, _)) = neighbour_height(ground, &here, pos, &mut near, lx, lz) else { continue };
+                let (tx, tz) = (lx.div_euclid(TILE_SIZE), lz.div_euclid(TILE_SIZE));
+                let there = if (tx, tz) == (0, 0) { Some(&here) } else { near.get(&(tx, tz)).and_then(|t| t.as_ref()) };
+                let Some(tile) = there else { continue };
+                let (x, z) = (ox + lx, oz + lz);
+                laid[beyond(lx, lz)] = (laid_on(tile, reg, seed, local_index(x, z), (x, crate::compose::block_top(h), z)), h);
+            }
+        }
+    }
+    // The eighths laid over a column with nothing on it: its surface half a
+    // block over its precise height, so that it is never under its whole
+    // blocks and as smooth as the land; a smooth cover of layers lies a
+    // block over it, so beside one the ground rises to it by an eighth a
+    // column, on land as high as a walk from there.
+    let over = |lx: i32, lz: i32| -> u8 {
+        let (_, h) = laid[beyond(lx, lz)];
+        let mut lift = 0.5f32;
+        for dz in -BLEND..=BLEND {
+            for dx in -BLEND..=BLEND {
+                let k = ((dx * dx + dz * dz) as f32).sqrt().ceil();
+                if k <= BLEND as f32 && let (Laid::Layers, there) = laid[beyond(lx + dx, lz + dz)] && (there - h).abs() <= k {
+                    lift = lift.max(1.0 - k / 8.0);
+                }
+            }
+        }
+        let n = ((fine[at(lx, lz)] + lift) * 8.0).round() as i32;
+        n.clamp(0, if lift > 0.5 { 16 } else { 7 }) as u8
+    };
     let mut out = Vec::new();
     for lz in 0..TILE_SIZE {
         for lx in 0..TILE_SIZE {
@@ -862,7 +970,16 @@ pub fn plan_tile(dim: &Dimension, settings: &SmoothSettings, pos: TilePos) -> Ve
                 beside[k] = rel(y1, lx + dx, lz + dz);
                 across[k] = rel(y1, lx + dx + ex, lz + dz + ez);
             }
-            out.push(Column { cell: i as u16, y1, eighths, up, diag, cliff, down, down2, beside, across, terrain: TerrainId(here.terrain.get(i)), block, water: here.fluid.get(i), wet: touched });
+            // Only added to: nothing under water, beside water as high as the
+            // land or on a column that has something on it.
+            let over = if !settings.added {
+                None
+            } else if touched & 4 != 0 || laid[beyond(lx, lz)].0 != Laid::Nothing {
+                continue;
+            } else {
+                Some(over(lx, lz))
+            };
+            out.push(Column { over, cell: i as u16, y1, eighths, up, diag, cliff, down, down2, beside, across, terrain: TerrainId(here.terrain.get(i)), block, water: here.fluid.get(i), wet: touched });
         }
     }
     out
@@ -963,7 +1080,7 @@ mod tests {
         let c = |e: u8, up: u8, diag: u8, cliff: u8| {
             let beside = std::array::from_fn(|k| if up & (1 << k) != 0 { 8 } else if cliff & (1 << k) != 0 { 16 } else { 0 });
             let across = std::array::from_fn(|k| if diag & (1 << k) != 0 { 8 } else { 0 });
-            Column { cell: 0, y1: 64, eighths: e, up, diag, cliff, down: 0, down2: 0, beside, across, terrain: TerrainId(0), block: None, water: crate::NO_FLUID, wet: 0 }
+            Column { over: None, cell: 0, y1: 64, eighths: e, up, diag, cliff, down: 0, down2: 0, beside, across, terrain: TerrainId(0), block: None, water: crate::NO_FLUID, wet: 0 }
         };
         let layers = ShapeSet::of(&[Shape::Layers]);
         // Three eighths under the top block's top: three eighths in its place.
@@ -1086,7 +1203,7 @@ mod tests {
         // A block no rule names: its height, where it has layers or a slab.
         assert_eq!(default_shapes("minecraft:glowstone"), ShapeSet::of(&[Shape::Layers, Shape::Slab]));
         // Written as their names.
-        let json = serde_json::to_string(&SmoothSettings { on: true, terrains: BTreeMap::from([("Grass".into(), ShapeSet::of(&[Shape::Layers, Shape::Stairs]))]) }).unwrap();
+        let json = serde_json::to_string(&SmoothSettings { on: true, added: false, terrains: BTreeMap::from([("Grass".into(), ShapeSet::of(&[Shape::Layers, Shape::Stairs]))]) }).unwrap();
         assert_eq!(json, r#"{"on":true,"terrains":{"Grass":["layers","stairs"]}}"#);
         let back: SmoothSettings = serde_json::from_str(&json).unwrap();
         assert!(back.on && back.terrains["Grass"].has(Shape::Stairs));
@@ -1102,7 +1219,7 @@ mod tests {
         dim.ground_mut().insert(a, Tile::ground(63.7, 1, crate::NO_FLUID));
         dim.ground_mut().insert(b, Tile::ground(65.0, 1, crate::NO_FLUID));
         let settings = SmoothSettings { on: true, ..Default::default() };
-        let plan = plan_tile(&world.dims[0], &settings, a);
+        let plan = plan_tile(&world.dims[0], &world.registry, 0, &settings, a);
         assert_eq!(plan.len(), (TILE_SIZE * TILE_SIZE) as usize);
         let edge = plan.iter().find(|c| c.cell as usize == local_index(TILE_SIZE - 1, 5)).unwrap();
         assert_eq!((edge.y1, edge.eighths, edge.up, edge.diag), (64, 6, 0b0010, 0b0011));
@@ -1111,7 +1228,61 @@ mod tests {
         h.begin("off", 0);
         fill_slabs(&mut h.edit(&mut world, 0), OFF);
         h.commit();
-        assert!(plan_tile(&world.dims[0], &settings, a).is_empty());
-        assert!(plan_tile(&world.dims[0], &SmoothSettings::default(), b).is_empty());
+        assert!(plan_tile(&world.dims[0], &world.registry, 0, &settings, a).is_empty());
+        assert!(plan_tile(&world.dims[0], &world.registry, 0, &SmoothSettings::default(), b).is_empty());
+    }
+
+    /// A map only added to ([`SmoothSettings::added`]): on a slope with a
+    /// smooth cover of layers on half of it, no piece takes the place of a
+    /// top block nor lies on a column with a cover, the bare ground is a
+    /// ramp half a block over the land, and by the cover it rises to within
+    /// an eighth of its layers. Nothing is added under water.
+    #[test]
+    fn ground_only_added_to_keeps_its_blocks_and_meets_the_covers() {
+        use crate::registry::CoverDef;
+        let mut world = World::new(WorldMeta::default());
+        let mut c = CoverDef::new("Layers", [0; 3], &[("conquest:grass_block_layer[layers=8]", 1)], 1.0);
+        (c.soil_only, c.height, c.smooth) = (false, [1, 1], true);
+        let layers = world.registry.add_cover(c);
+        let plant = world.registry.add_cover(CoverDef::new("Plants", [0; 3], &[("minecraft:poppy", 1)], 1.0));
+        let height = |lx: i32| 60.0 + 0.125 * lx as f32;
+        // The cover's edge is at the seam between two tiles.
+        for t in 0..2 {
+            let mut tile = Tile::ground(60.0, 1, crate::NO_FLUID);
+            for lz in 0..TILE_SIZE {
+                for lx in 0..TILE_SIZE {
+                    let i = local_index(lx, lz);
+                    tile.top.set(i, height(lx + t * TILE_SIZE));
+                    if t == 1 {
+                        tile.cover.set(i, layers);
+                    } else if lz == 40 {
+                        tile.cover.set(i, plant);
+                    } else if lz > 100 {
+                        tile.fluid.set(i, 90);
+                    }
+                }
+            }
+            world.dims[0].ground_mut().insert(TilePos::new(t, 0), tile);
+        }
+        let settings = SmoothSettings { on: true, added: true, ..Default::default() };
+        assert!(!settings.cuts());
+        assert!(plan_tile(&world.dims[0], &world.registry, 0, &settings, TilePos::new(1, 0)).is_empty(), "the covers as they are");
+        let plan = plan_tile(&world.dims[0], &world.registry, 0, &settings, TilePos::new(0, 0));
+        let at = |lx: i32, lz: i32| plan.iter().find(|c| c.cell as usize == local_index(lx, lz)).map(|c| c.y1 * 8 + c.over.expect("only added") as i32);
+        assert_eq!((at(50, 40), at(50, 110)), (None, None), "nothing over a plant, nor under water");
+        for lx in 1..TILE_SIZE {
+            let land = (height(lx) * 8.0) as i32;
+            // From the cover, a block over the land: 7, 6, 5 eighths, then 4
+            // (3 where the fourth would be a whole block).
+            let want = land + (8 - (TILE_SIZE - lx)).max(4);
+            let got = at(lx, 10).unwrap();
+            assert!(got == want || TILE_SIZE - lx > BLEND && got == want - 1, "at {lx}: {got} eighths, {want} wanted");
+        }
+        assert_eq!(at(TILE_SIZE - 1, 10).unwrap() + 2, (height(TILE_SIZE) * 8.0) as i32 + 8, "an eighth under the layers beside, on land an eighth higher");
+        // Its pieces: layers past a block in two, a slab by halves in one.
+        let (l, s) = (ShapeSet::of(&[Shape::Layers, Shape::Slab]), ShapeSet::of(&[Shape::Slab]));
+        assert_eq!(laid_over(11, l, false), [Some(Kind::Layers(8)), Some(Kind::Layers(3))]);
+        assert_eq!(laid_over(5, l, false), [Some(Kind::Layers(5)), None]);
+        assert_eq!((laid_over(2, s, false), laid_over(5, s, false), laid_over(11, s, true)), ([None, None], [Some(Kind::Slab(4)), None], [Some(Kind::Slab(7)), None]));
     }
 }

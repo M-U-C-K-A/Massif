@@ -3678,6 +3678,95 @@ fn layer_covers_made_ground_meet_the_bare_ground_level() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What each choice of a WorldPainter import does to heights, on a hill with
+/// a cover of grass layers on its upper half: with neither option, layers a
+/// block over the land and bare ground in whole blocks, as WorldPainter lays
+/// them; with Smooth terrain alone, the same layers, the bare ground alone
+/// within half a block of there; with the covers made ground, the layers
+/// exactly a block lower, level with the same bare ground. The layers lie on stone, which is
+/// not their block: it stays under them but in the last case, where the top
+/// block of the land is grass. Only added to, every block of the first is
+/// there, and the bare ground is a ramp that meets the layers.
+#[test]
+fn the_heights_of_each_worldpainter_import() {
+    let mut world = generate(&GenParams { tiles_x: 1, tiles_z: 1, landform: Landform::Hills, seed: 3, ..GenParams::default() });
+    world.meta.ores.on = false;
+    let grass = world.registry.terrain_by_name("Grass").unwrap();
+    let stone = world.registry.terrain_by_name("Stone").unwrap();
+    let stone = world.registry.terrain_by_name("Stone").unwrap();
+    let mut c = CoverDef::new("Grass Layer", [60, 120, 40], &[("conquest:grass_block_layer[layers=8]", 1)], 1.0);
+    (c.soil_only, c.height, c.smooth) = (false, [1, 1], true);
+    let layer = world.registry.add_cover(c);
+    let pos = world.dims[0].ground().positions().next().unwrap();
+    let (ox, oz) = pos.origin();
+    // A quarter of a block down a column, the layers on the first 64.
+    let height = |x: i32| 92.0 - 0.25 * (x - ox) as f32;
+    let tile = world.dims[0].ground_mut().tile_mut(pos).unwrap();
+    for i in 0..massif_core::TILE_AREA {
+        tile.top.set(i, height(ox + (i % 128) as i32));
+        tile.fluid.set(i, massif_core::NO_FLUID);
+        tile.terrain.set(i, if i % 128 < 64 { stone.0 } else { grass.0 });
+        tile.cover.set(i, if i % 128 < 64 { layer } else { 0 });
+        tile.objects.set(i, 0);
+    }
+    let mods: HashMap<String, Vec<String>> = [("conquest:grass_block_layer".to_owned(), vec!["layers".to_owned()])].into_iter().collect();
+    let target = Target::release("1.20.1").unwrap();
+    let vanilla = |id: &str| id.strip_prefix("minecraft:").is_some_and(|s| target.has_block(s));
+    let known = massif_core::shapes::Known { vanilla: &vanilla, mods: &mods, families: massif_core::block_families::none() };
+    let mut same = world.clone();
+    let mut bare = world.clone();
+    bare.meta.smooth.on = true;
+    let mut added = bare.clone();
+    added.meta.smooth.added = true;
+    let found: Vec<_> = massif_core::surface_layers::surface_covers(&world.registry, &known).into_iter().filter(|c| c.cover == layer).collect();
+    let g = massif_core::surface_layers::to_ground(&world.dims[0], &world.meta, &world.registry, &found);
+    (world.dims[0], world.meta, world.registry) = (g.dimension, g.meta, g.registry);
+    let options = ExportOptions { target, mod_blocks: std::sync::Arc::new(mods), ..ExportOptions::default() };
+    // The height of each column's surface, in eighths.
+    let surfaces = [("same", &mut same), ("bare", &mut bare), ("smooth", &mut world), ("added", &mut added)].map(|(name, world)| {
+        let dir = temp_dir(&format!("wp-heights-{name}"));
+        export(&world.snapshot(), &dir, &options, &Progress::default()).unwrap();
+        let mut r = Reader::new(&dir);
+        let out: Vec<i32> = (0..128)
+            .map(|k| {
+                let mut y = 120;
+                while r.block(ox + k, y, oz + 64) == "minecraft:air" {
+                    y -= 1;
+                }
+                let s = r.state(ox + k, y, oz + 64);
+                let column: Vec<String> = (0..6).map(|d| r.state(ox + k, y - d, oz + 64)).collect();
+                if (48..76).contains(&k) {
+                    eprintln!("{name}\t{k}\t{y}\t{}", column.join("\t"));
+                }
+                y * 8 + s.split_once("layers=").map_or(8, |(_, n)| n.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i32>().unwrap())
+            })
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        out
+    });
+    let [same, bare, smooth, added] = surfaces;
+    let mut moved = std::collections::BTreeSet::new();
+    for k in 1..127 {
+        let land = height(ox + k as i32);
+        if k < 64 {
+            assert_eq!(same[k], (land * 8.0) as i32 + 8, "at {k}: WorldPainter's layers, a block over the land");
+            assert_eq!(bare[k], same[k], "at {k}: Smooth terrain alone leaves the layers");
+            assert_eq!(smooth[k], same[k] - 8, "at {k}: a block lower");
+            assert_eq!(added[k], same[k], "at {k}: only added to, the layers stay");
+        } else {
+            assert_eq!(same[k], massif_core::compose::block_top(land) * 8, "at {k}: whole blocks");
+            assert_eq!((bare[k], smooth[k]), ((land * 8.0) as i32, (land * 8.0) as i32), "at {k}: the land's precise height");
+            moved.insert(bare[k] - same[k]);
+            // Only added to: 7, 6, 5 then 4 eighths over the land from the
+            // layers on (a whole block is left to the layers of the next).
+            let over = (8 - (k as i32 - 63)).max(4);
+            assert_eq!(added[k], (land * 8.0) as i32 + over, "at {k}: over the whole blocks");
+            assert!(added[k] >= same[k], "at {k}: nothing taken");
+        }
+    }
+    assert_eq!((moved.first(), moved.last()), (Some(&-4), Some(&2)), "bare ground up to half a block from WorldPainter's: {moved:?}");
+}
+
 /// For the check in the game itself (`tools/minecraft_check.py`): the map
 /// of [`layer_covers_made_ground_meet_the_bare_ground_level`] in the game's
 /// own blocks, a smooth cover of snow layers on half of a slope of snow

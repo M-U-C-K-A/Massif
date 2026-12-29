@@ -329,7 +329,8 @@ pub fn to_ground(dimension: &Dimension, meta: &WorldMeta, registry: &Registry, c
             meta.smooth.terrains.insert(name, shapes);
         }
     }
-    meta.smooth.on = true;
+    // The covers are the land's own top now: its pieces take its place.
+    (meta.smooth.on, meta.smooth.added) = (true, false);
     // The plants that stood on them stand a block lower than WorldPainter's:
     // their blobs keep the plants they had.
     for def in reg.covers.iter_mut().filter(|d| d.perches()) {

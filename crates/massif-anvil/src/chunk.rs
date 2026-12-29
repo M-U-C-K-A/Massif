@@ -2314,7 +2314,7 @@ fn fill_chunk(
     // grow on the top, the land keeps its height in layers or slabs, the
     // plants on them (as WorldPainter lays plants on its layers).
     if !smooth.is_empty() && !ctx.pieces.is_empty() {
-        use massif_core::shapes::{Shape, ShapeSet, choose, usable};
+        use massif_core::shapes::{Shape, ShapeSet, choose, laid_over, usable};
         let grown = |b: u16| b >= ctx.first_extra && b < ctx.first_object;
         for c in smooth {
             let (lx, lz) = (c.cell as usize % massif_core::TILE_SIZE as usize, c.cell as usize / massif_core::TILE_SIZE as usize);
@@ -2339,6 +2339,18 @@ fn fill_chunk(
             // them (Jack); under the game's, which would float, the top
             // stays whole.
             let on_top = blocks[at(c.y1)];
+            // A map only added to: over the top block, in the air.
+            if let Some(n) = c.over {
+                for (y, kind) in (c.y1..).zip(laid_over(n, may, pieces.family.slab_layers).into_iter().flatten()) {
+                    let Some(&[state, _]) = pieces.states.get(&kind) else { break };
+                    if state == UNSET || y + 1 >= max_y || blocks[at(y)] != 0 {
+                        break;
+                    }
+                    blocks[at(y)] = state;
+                    top = top.max(y + 1);
+                }
+                continue;
+            }
             if ctx.smooth_covers.contains(&on_top) {
                 continue;
             }

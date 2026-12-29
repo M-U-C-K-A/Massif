@@ -89,7 +89,7 @@ impl ColumnInfo {
         // Water as the map, the filters and the export have it: on a map
         // smoothed with layers, over the layers under its waterline too
         // (Flood's rule), as deep as down to the block they lie on.
-        let layered = doc.world.meta.smooth.on;
+        let layered = doc.world.meta.smooth.cuts();
         let floor = if layered { massif_core::ops::wet_top(s.height) } else { massif_core::compose::block_top(s.height) };
         // The water level as stored: the map's sampler hides the water
         // over the layers as the 2D map is set to draw it.

@@ -2286,7 +2286,7 @@ impl MapView {
             palette: if self.mode == MapMode::TrueColour { crate::true_color::key(&doc.world.registry) } else { 0 },
             cut: self.cut,
             objects: self.objects_shown(tools.tool),
-            layered: doc.world.meta.smooth.on,
+            layered: doc.world.meta.smooth.cuts(),
             water: self.show_water,
         };
         let ppp = ui.ctx().pixels_per_point();

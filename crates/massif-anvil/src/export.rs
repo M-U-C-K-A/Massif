@@ -409,7 +409,7 @@ pub(crate) fn write_world(world: &World, dir: &Path, options: &ExportOptions, pr
                         }
                         scratch.lay_ores(&ctx, &stack, pos);
                         let steady: &[massif_core::water::Steady] = settled.get(&pos).map_or(&[], |s| s.as_slice());
-                        let slabs = massif_core::shapes::plan_tile(dim, &world.meta.smooth, pos);
+                        let slabs = massif_core::shapes::plan_tile(dim, &world.registry, world.meta.seed as u64, &world.meta.smooth, pos);
                         let caves = crate::chunk::CaveWork::of(world, dim, pos, true);
                         let mut out = Vec::with_capacity(CHUNKS_PER_TILE * CHUNKS_PER_TILE);
                         for cz in 0..CHUNKS_PER_TILE {

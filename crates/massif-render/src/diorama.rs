@@ -413,7 +413,7 @@ impl Builder {
                                     }
                                     scratch.lay_ores(&ctx, &stack, pos);
                                     let steady = if planner.as_ref().is_some_and(|p| p.needs(pos)) { massif_core::water::steady_tile(d, pos, planner.as_ref()) } else { Vec::new() };
-                                    let slabs = massif_core::shapes::plan_tile(d, &world.meta.smooth, pos);
+                                    let slabs = massif_core::shapes::plan_tile(d, &world.registry, world.meta.seed as u64, &world.meta.smooth, pos);
                                     let caves = massif_anvil::chunk::CaveWork::of(&world, d, pos, false);
                                     let mut per_cell: Vec<Vec<Floor>> = vec![Vec::new(); AREA];
                                     for cz in 0..TILE_CHUNKS {

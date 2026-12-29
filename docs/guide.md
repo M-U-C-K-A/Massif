@@ -1341,6 +1341,14 @@ terrain by hand. One switch, **Smooth the whole map**, turns it on; then
 each column takes the pieces of the block painted there, and repainting
 grass as sand makes the smoothing follow.
 
+**Never lower the ground** keeps every whole block and every cover where it is
+with the map not smoothed, for a map whose blocks must stay where another
+program or a build has them. Layers and slabs are then only added, over the
+ground with nothing on it: up to seven eighths of a block, and a little more in
+the three columns beside a smooth cover of layers, to meet it within an eighth.
+Stairs, vertical slabs and corners are not used, and the ground under plants,
+frost, objects and water stays as it is.
+
 - **Layers** (eighths of a block, as snow's): the land's height between two
   blocks picks how many, in place of the top block or over it, so that the
   surface follows the land to the nearest eighth, one continuous slope with
