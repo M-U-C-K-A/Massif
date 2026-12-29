@@ -389,6 +389,9 @@ fn moments_of_a_map() {
         best("the levels copied", &mut || drop(std::hint::black_box(dim.levels.iter().map(|l| l.copy_unfrozen()).collect::<Vec<_>>())));
         best("the sculpture copied", &mut || drop(std::hint::black_box(dim.voxels.clone())));
         best("the save points copied", &mut || drop(std::hint::black_box(doc.world.points.clone())));
+        best("the settings copied", &mut || drop(std::hint::black_box(doc.world.meta.clone())));
+        best("the other dimensions copied", &mut || drop(std::hint::black_box(doc.world.dims.iter().skip(1).map(|d| d.copy_unfrozen()).collect::<Vec<_>>())));
+        best("all of it copied", &mut || drop(std::hint::black_box(doc.world.copy_unfrozen())));
         best("the registry copied", &mut || drop(std::hint::black_box(reg.clone())));
         best("its own terrain", &mut || { std::hint::black_box(massif_core::auto::base_terrain(dim, reg)); });
         best("the covers' key", &mut || { std::hint::black_box(covers_key(reg)); });
@@ -443,4 +446,66 @@ fn moments_of_a_map() {
         None => open(h, None, tiles),
     };
     settle(&mut h, "another map opened", again);
+}
+
+/// Black flashes in the 3D View while it zooms (MASSIF_PERF, on
+/// MASSIF_MOVE_WORLD or a map of MASSIF_PROFILE_TILES²): the wheel in and
+/// out over the view, at both densities of pixels, each frame's image read
+/// back; a frame with far more black than the ones on either side is a
+/// flash, said and, with MASSIF_SNAPSHOT_DIR, saved.
+#[test]
+fn black_flashes_as_the_3d_view_zooms() {
+    if std::env::var_os("MASSIF_PERF").is_none() {
+        return;
+    }
+    let tiles = std::env::var("MASSIF_PROFILE_TILES").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+    let mut flashes = Vec::new();
+    for ppp in [1.0, 2.0] {
+        let mut h = harness(vec2(1100.0, 700.0), ppp);
+        open(&mut h, std::env::var_os("MASSIF_MOVE_WORLD").map(PathBuf::from), tiles);
+        h.state_mut().layout.activate(0);
+        h.run_steps(3);
+        let mut areas = Vec::new();
+        h.state().layout.current().root.areas(&mut areas);
+        let id = areas.iter().find(|(_, e)| *e == EditorKind::View3d).expect("a 3D View").0;
+        let rects: Vec<(AreaId, Rect)> = h.ctx.data(|d| d.get_temp(Id::unique("massif areas"))).unwrap_or_default();
+        let c = rects.iter().find(|a| a.0 == id).expect("its place").1.center();
+        let started = std::time::Instant::now();
+        while h.state().view3d.is_building() && started.elapsed().as_secs() < 120 {
+            h.step();
+        }
+        // Black, of the pixels drawn (a smaller part of the image while the
+        // view moves).
+        let black = |h: &H| {
+            let (w, _, rgba) = h.state().view3d.read_back().expect("an image");
+            let [rw, rh] = h.state().view3d.last_region();
+            let n = (0..rh as usize).flat_map(|y| (0..rw as usize).map(move |x| (y * w as usize + x) * 4)).filter(|&k| rgba[k..k + 3].iter().all(|v| *v < 6)).count();
+            n as f32 / (rw * rh).max(1) as f32
+        };
+        let mut seen = Vec::new();
+        for k in 0..360 {
+            h.event(egui::Event::PointerMoved(c));
+            // In, out, in again, with pauses in which it builds what is near.
+            let dir = match k % 180 {
+                0..60 => 1.0,
+                90..150 => -1.0,
+                _ => 0.0,
+            };
+            if dir != 0.0 {
+                h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, dir), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel });
+            }
+            h.step();
+            seen.push(black(&h));
+            if k >= 2 && seen[k - 1] > seen[k - 2].max(seen[k]) + 0.02 {
+                flashes.push((ppp, k - 1, seen[k - 1]));
+            }
+            if seen[k] > 0.02
+                && let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from)
+            {
+                h.render().unwrap().save(dir.join(format!("black-{ppp}x-{k:03}.png"))).unwrap();
+            }
+        }
+        eprintln!("at {ppp}x: {} frames, black at most {:.2} % of the image", seen.len(), seen.iter().fold(0.0f32, |a, b| a.max(*b)) * 100.0);
+    }
+    assert!(flashes.is_empty(), "flashes (density, frame, part of the image): {flashes:?}");
 }

@@ -2846,7 +2846,7 @@ fn the_viewer_s_relief_is_the_same_on_every_core() {
     let extra = Extra { water: Some(grid(1, &|_, _, _| 55.0)), layers: vec![(grid(1, &|_, x, _| 90.0 + (x * 0.1).sin()), grid(1, &|_, _, z| 89.0 + (z * 0.1).sin()), Some(colors.clone())); 2] };
     let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     for (surface, given) in [(Surface::Colour, true), (Surface::Colour, false), (Surface::Clay, false)] {
-        let make = || relief_3d(&heights, Some(&colors).filter(|_| given), Some(Overlay { mask: &mask, color: [255, 80, 20], opacity: 0.6 }), surface, 50.0, n as f32, 1.5, &extra);
+        let make = || relief_3d(&heights, given.then_some(&colors), Some(Overlay { mask: &mask, color: [255, 80, 20], opacity: 0.6 }), surface, 50.0, n as f32, 1.5, &extra);
         let timed = |f: &dyn Fn() -> crate::terrain_view::ViewData| {
             let runs = if perf { 3 } else { 1 };
             let mut out = None;
