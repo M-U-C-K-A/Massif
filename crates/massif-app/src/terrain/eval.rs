@@ -11,6 +11,7 @@ use massif_terrain::kernel::{Env, Grid, NoEnv};
 use massif_terrain::model::Graph;
 use massif_terrain::registry::PortKind;
 use massif_terrain::space::Space;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -920,9 +921,9 @@ fn picture(engine: &Engine, c: &Compiled, what: &Shown, samples: u32, look: Opti
 /// What the 3D view shows of the map's whole result besides its relief:
 /// the level of its water, and its layers of rock (top, bottom, colours).
 #[derive(Default)]
-struct Extra {
-    water: Option<Grid>,
-    layers: Vec<(Grid, Grid, Option<Grid>)>,
+pub(super) struct Extra {
+    pub water: Option<Grid>,
+    pub layers: Vec<(Grid, Grid, Option<Grid>)>,
 }
 
 /// The mesh the 3D view draws as triangles for `src`: a Mesh output, or the
@@ -970,6 +971,7 @@ fn slabs_of(layers: &[(Grid, Grid, Option<Grid>)], n: usize) -> Vec<crate::terra
             continue;
         }
         let shape: Vec<[f32; 2]> = (0..n * n)
+            .into_par_iter()
             .map(|i| {
                 let k = (i / n) * w + i % n;
                 let (t, b) = (top.data[k], bottom.data[k]);
@@ -977,6 +979,7 @@ fn slabs_of(layers: &[(Grid, Grid, Option<Grid>)], n: usize) -> Vec<crate::terra
             })
             .collect();
         let paint: Vec<[u8; 4]> = (0..n * n)
+            .into_par_iter()
             .map(|i| match colors {
                 Some(c) if c.rect.w == top.rect.w => {
                     let k = (i / n) * w + i % n;
@@ -1001,12 +1004,12 @@ fn slabs_of(layers: &[(Grid, Grid, Option<Grid>)], n: usize) -> Vec<crate::terra
 }
 
 #[allow(clippy::too_many_arguments)]
-fn relief_3d(heights: &Grid, colors: Option<&Grid>, overlay: Option<Overlay>, surface: Surface, sea: f32, side: f32, exaggeration: f32, extra: &Extra) -> crate::terrain_view::ViewData {
+pub(super) fn relief_3d(heights: &Grid, colors: Option<&Grid>, overlay: Option<Overlay>, surface: Surface, sea: f32, side: f32, exaggeration: f32, extra: &Extra) -> crate::terrain_view::ViewData {
     let (w, h) = (heights.rect.w as usize, heights.rect.h as usize);
     let n = w.min(h);
     let at = |x: usize, z: usize| heights.data[z * w + x];
-    let hs: Vec<f32> = (0..n * n).map(|i| at(i % n, i / n)).collect();
-    let (lo, hi) = hs.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+    let hs: Vec<f32> = (0..n * n).into_par_iter().map(|i| at(i % n, i / n)).collect();
+    let (lo, hi) = hs.par_iter().fold(|| (f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v))).reduce(|| (f32::MAX, f32::MIN), |x, y| (x.0.min(y.0), x.1.max(y.1)));
     let spacing = side / n as f32;
     let srgb = |v: f32| {
         let v = v.clamp(0.0, 1.0);
@@ -1019,6 +1022,7 @@ fn relief_3d(heights: &Grid, colors: Option<&Grid>, overlay: Option<Overlay>, su
     };
     let given = colors.filter(|_| surface == Surface::Colour);
     let mut rgb: Vec<[u8; 3]> = (0..n * n)
+        .into_par_iter()
         .map(|i| {
             let (x, z) = (i % n, i / n);
             if let Some(c) = given {
@@ -1046,12 +1050,12 @@ fn relief_3d(heights: &Grid, colors: Option<&Grid>, overlay: Option<Overlay>, su
         })
         .collect();
     if let Some(o) = overlay {
-        let mask = Grid { lod: o.mask.lod, rect: massif_terrain::space::Rect { x: 0, z: 0, w: n as u32, h: n as u32 }, planes: 1, data: (0..n * n).map(|i| o.mask.data[(i / n) * o.mask.rect.w as usize + i % n]).collect() };
+        let mask = Grid { lod: o.mask.lod, rect: massif_terrain::space::Rect { x: 0, z: 0, w: n as u32, h: n as u32 }, planes: 1, data: (0..n * n).into_par_iter().map(|i| o.mask.data[(i / n) * o.mask.rect.w as usize + i % n]).collect() };
         massif_terrain::preview::overlay(&mut rgb, &mask, o.color, o.opacity);
     }
     crate::terrain_view::ViewData {
         n,
-        colors: rgb.iter().map(|c| [c[0], c[1], c[2], 255]).collect(),
+        colors: rgb.par_iter().map(|c| [c[0], c[1], c[2], 255]).collect(),
         light: crate::terrain_view::occlusion(&hs, n, spacing, exaggeration),
         heights: hs,
         size: side,
@@ -1062,7 +1066,7 @@ fn relief_3d(heights: &Grid, colors: Option<&Grid>, overlay: Option<Overlay>, su
             .water
             .as_ref()
             .filter(|g| g.rect.w == heights.rect.w)
-            .map(|g| (0..n * n).map(|i| { let k = (i / n) * w + i % n; if g.data[k] > heights.data[k] + 0.01 { g.data[k] } else { -1.0e4 } }).collect())
+            .map(|g| (0..n * n).into_par_iter().map(|i| { let k = (i / n) * w + i % n; if g.data[k] > heights.data[k] + 0.01 { g.data[k] } else { -1.0e4 } }).collect())
             .unwrap_or_default(),
         coarse: Vec::new(),
         extent: None,

@@ -2661,9 +2661,9 @@ fn a_flat_map_keeps_its_albedo() {
     }
     let picture = h.state().panel.viewer3d.as_ref().expect("the 3D picture");
     assert!(picture.range.1 - picture.range.0 < 6.0, "a relief under 6 blocks: {:?}", picture.range);
-    let relief = h.state().panel.view3d.data().expect("the 3D relief");
-    let n = relief.colors.len() as f64;
-    let mean = |k: usize| relief.colors.iter().map(|c| c[k] as f64).sum::<f64>() / n;
+    let colors = &h.state().panel.view3d.sent_colors;
+    let n = colors.len() as f64;
+    let mean = |k: usize| colors.iter().map(|c| c[k] as f64).sum::<f64>() / n;
     let (r, g, b) = (mean(0), mean(1), mean(2));
     assert!(r > g + 30.0 && r > b + 40.0, "Badlands' orange, not green and white: {r:.0} {g:.0} {b:.0}");
 }
@@ -2827,6 +2827,42 @@ fn two_viewers_render() {
     }
     settle(&mut h);
     h.render().unwrap().save(dir.join(format!("two-viewers-{ppp}x.png"))).unwrap();
+}
+
+/// The relief the 3D viewer draws, made on every core, is the one a single
+/// core makes, to the bit. With MASSIF_PERF, at 4096 samples a side, the
+/// time each takes (the best of three).
+#[test]
+fn the_viewer_s_relief_is_the_same_on_every_core() {
+    use super::eval::{Extra, relief_3d};
+    use massif_terrain::kernel::Grid;
+    use massif_terrain::space::Rect;
+    let perf = std::env::var_os("MASSIF_PERF").is_some();
+    let n = if perf { 4096usize } else { 257 };
+    let grid = |planes: usize, f: &dyn Fn(usize, f32, f32) -> f32| Grid { lod: 0, rect: Rect { x: 0, z: 0, w: n as u32, h: n as u32 }, planes, data: (0..planes).flat_map(|p| (0..n * n).map(move |k| (p, (k % n) as f32, (k / n) as f32))).map(|(p, x, z)| f(p, x, z)).collect() };
+    let heights = grid(1, &|_, x, z| 60.0 + 50.0 * (x * 0.031).sin() * (z * 0.023).cos() + 4.0 * (x * 0.7).sin());
+    let colors = grid(3, &|p, x, z| ((x * 0.013 + z * 0.017 + p as f32) % 1.3) - 0.1);
+    let mask = grid(1, &|_, x, _| (x * 0.05).sin());
+    let extra = Extra { water: Some(grid(1, &|_, _, _| 55.0)), layers: vec![(grid(1, &|_, x, _| 90.0 + (x * 0.1).sin()), grid(1, &|_, _, z| 89.0 + (z * 0.1).sin()), Some(colors.clone())); 2] };
+    let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    for (surface, given) in [(Surface::Colour, true), (Surface::Colour, false), (Surface::Clay, false)] {
+        let make = || relief_3d(&heights, Some(&colors).filter(|_| given), Some(Overlay { mask: &mask, color: [255, 80, 20], opacity: 0.6 }), surface, 50.0, n as f32, 1.5, &extra);
+        let timed = |f: &dyn Fn() -> crate::terrain_view::ViewData| {
+            let runs = if perf { 3 } else { 1 };
+            let mut out = None;
+            let best = (0..runs).map(|_| { let t = std::time::Instant::now(); out = Some(f()); t.elapsed() }).min().unwrap();
+            (out.unwrap(), best.as_secs_f64() * 1e3)
+        };
+        let (a, single) = timed(&|| one.install(make));
+        let (b, every) = timed(&make);
+        if perf {
+            println!("relief of {n}², {surface:?}, colours given {given}: {single:.0} ms on one core, {every:.0} ms on all");
+        }
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert!(a.colors == b.colors && a.light == b.light && bits(&a.heights) == bits(&b.heights) && bits(&a.water) == bits(&b.water), "{surface:?}");
+        assert_eq!(a.slabs.len(), b.slabs.len());
+        assert!(a.slabs.iter().zip(&b.slabs).all(|(a, b)| a.colors == b.colors && a.top_bottom == b.top_bottom));
+    }
 }
 
 /// The process's resident memory, MB.
@@ -4329,7 +4365,12 @@ fn viewer_by_regions() {
                 break;
             }
         }
-        println!("{size}: {:.1} s, {regions:?} regions, resident {before:.0} MB before, {most:.0} MB at most", t0.elapsed().as_secs_f64());
+        // What stays once it is shown and nothing moves.
+        for _ in 0..20 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        println!("{size}: {:.1} s, {regions:?} regions, resident {before:.0} MB before, {most:.0} MB at most; held once shown {:.0} MB", t0.elapsed().as_secs_f64(), crate::devtools::memory_in_use().unwrap_or(0) as f64 / 1048576.0);
     }
 }
 
@@ -5345,11 +5386,11 @@ fn climate_biomes_show_in_3d() {
     if let Some(dir) = snapshot_dir() {
         h.render().unwrap().save(dir.join("climate-biomes-3d.png")).unwrap();
     }
-    let relief = h.state().panel.view3d.data().expect("the 3D relief");
+    let colors = &h.state().panel.view3d.sent_colors;
     // Greens of forests and yellows of deserts and beaches, not one colour.
-    let green = relief.colors.iter().filter(|c| c[1] as i32 > c[0] as i32 + 20 && c[1] as i32 > c[2] as i32 + 20).count();
-    let yellow = relief.colors.iter().filter(|c| c[0] > 180 && c[1] > 150 && (c[2] as i32) < c[1] as i32 - 40).count();
-    let n = relief.colors.len();
+    let green = colors.iter().filter(|c| c[1] as i32 > c[0] as i32 + 20 && c[1] as i32 > c[2] as i32 + 20).count();
+    let yellow = colors.iter().filter(|c| c[0] > 180 && c[1] > 150 && (c[2] as i32) < c[1] as i32 - 40).count();
+    let n = colors.len();
     assert!(green * 20 > n && yellow * 50 > n, "{green} green, {yellow} yellow of {n}");
 }
 

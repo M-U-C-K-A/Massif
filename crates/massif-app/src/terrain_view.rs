@@ -210,6 +210,29 @@ impl ViewData {
     }
 }
 
+impl ViewData {
+    /// The relief once the graphics card holds it: what is asked of it
+    /// from then on (its heights, for the points picked and drawn on it,
+    /// and how many slabs it has), and the rest to let go. At 8192 samples
+    /// a side its colours, light and water are 670 MB, a slab 800 more.
+    fn on_card(mut self) -> (Self, Self) {
+        let kept = Self {
+            n: self.n,
+            heights: std::mem::take(&mut self.heights),
+            colors: Vec::new(),
+            light: Vec::new(),
+            size: self.size,
+            exaggeration: self.exaggeration,
+            slabs: self.slabs.iter().map(|_| Slab { top_bottom: Vec::new(), colors: Vec::new() }).collect(),
+            water: Vec::new(),
+            coarse: Vec::new(),
+            extent: self.extent,
+            mesh: None,
+        };
+        (kept, self)
+    }
+}
+
 /// Rock between two heights over the ground, at the relief's resolution.
 #[derive(Debug, Clone)]
 pub struct Slab {
@@ -247,7 +270,6 @@ pub fn occlusion(heights: &[f32], n: usize, spacing: f32, exaggeration: f32) -> 
 /// The mean of the `(2r + 1)²` samples around each sample.
 fn box_mean(v: &[f32], n: usize, r: usize) -> Vec<f32> {
     let pass = |src: &[f32], horizontal: bool| -> Vec<f32> {
-        let mut out = vec![0f32; n * n];
         let lines: Vec<Vec<f32>> = (0..n)
             .into_par_iter()
             .map(|line| {
@@ -272,15 +294,14 @@ fn box_mean(v: &[f32], n: usize, r: usize) -> Vec<f32> {
                 res
             })
             .collect();
-        for (line, values) in lines.into_iter().enumerate() {
-            for (t, val) in values.into_iter().enumerate() {
-                if horizontal {
-                    out[line * n + t] = val;
-                } else {
-                    out[t * n + line] = val;
-                }
+        let mut out = vec![0f32; n * n];
+        out.par_chunks_mut(n.max(1)).enumerate().for_each(|(z, row)| {
+            if horizontal {
+                row.copy_from_slice(&lines[z]);
+            } else {
+                row.iter_mut().zip(&lines).for_each(|(o, line)| *o = line[z]);
             }
-        }
+        });
         out
     };
     pass(&pass(v, true), false)
@@ -1485,6 +1506,9 @@ fn upload_parts<'a>(data: &'a ViewData, coarse: &'a [f32]) -> Vec<UploadPart<'a>
 struct Relief {
     n: usize,
     group: wgpu::BindGroup,
+    /// Its textures, in the order of [`upload_parts`]: another renderer
+    /// takes them over ([`TerrainRenderer::take_over`]).
+    views: Vec<wgpu::TextureView>,
     indices: wgpu::Buffer,
     count: u32,
     /// The triangles of the top alone, before its sides.
@@ -1738,56 +1762,7 @@ impl TerrainRenderer {
         }
         let up = self.uploading.take().expect("under way");
         let views: Vec<wgpu::TextureView> = up.textures.iter().map(|t| t.create_view(&wgpu::TextureViewDescriptor::default())).collect();
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("massif graph view"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&views[0]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&views[1]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&views[2]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&views[3]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&views[4]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&views[5]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&views[6]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&views[7]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::TextureView(&views[8]),
-                },
-            ],
-        });
+        let group = self.group_of(&views);
         // Reuse the triangles while the size stays.
         let buffer = |label: &str, idx: &[u32]| {
             wgpu::util::DeviceExt::create_buffer_init(
@@ -1824,6 +1799,7 @@ impl TerrainRenderer {
             mesh,
             n: data.n,
             group,
+            views,
             indices,
             count,
             top: ((mesh_side(data.n) - 1) * (mesh_side(data.n) - 1) * 6) as u32,
@@ -1833,6 +1809,20 @@ impl TerrainRenderer {
             water: data.water.len() == data.n * data.n,
         });
             true
+    }
+
+    /// What the shaders read of a relief whose textures are `views`.
+    fn group_of(&self, views: &[wgpu::TextureView]) -> wgpu::BindGroup {
+        // The sampler is binding 4, between the relief's textures.
+        let textures = views.iter().enumerate().map(|(k, v)| wgpu::BindGroupEntry { binding: if k < 3 { k as u32 + 1 } else { k as u32 + 2 }, resource: wgpu::BindingResource::TextureView(v) });
+        let entries: Vec<wgpu::BindGroupEntry> = [wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) }].into_iter().chain(textures).collect();
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("massif graph view"), layout: &self.layout, entries: &entries })
+    }
+
+    /// The relief `before` had on the graphics card, drawn by this renderer
+    /// from now on (the edges smoothed or not, by Settings ▸ Graphics).
+    fn take_over(&mut self, before: Self) {
+        self.relief = before.relief.map(|r| Relief { group: self.group_of(&r.views), ..r });
     }
 
     /// Whether a relief is on the GPU to draw.
@@ -2214,6 +2204,9 @@ pub struct TerrainView {
     /// The left button sculpts a mesh (a Mesh Sculpt's tool is on): it no
     /// longer turns the view.
     pub sculpting: bool,
+    /// The colours of the relief on the graphics card, for the tests.
+    #[cfg(test)]
+    pub sent_colors: Vec<[u8; 4]>,
 }
 
 impl Default for TerrainView {
@@ -2236,6 +2229,8 @@ impl Default for TerrainView {
             backdrop: None,
             sides: true,
             sculpting: false,
+            #[cfg(test)]
+            sent_colors: Vec::new(),
         }
     }
 }
@@ -2259,10 +2254,27 @@ impl TerrainView {
         self.data.as_ref().is_some_and(|d| self.uploaded != Some(Arc::as_ptr(d) as usize))
     }
 
-    /// The relief shown, for the tests.
-    #[cfg(test)]
-    pub fn data(&self) -> Option<&ViewData> {
-        self.data.as_deref()
+    /// The relief is all on the graphics card: what was only sent there
+    /// goes from memory (unless another view has yet to send it).
+    fn uploaded(&mut self, data: Arc<ViewData>) {
+        (self.data, self.drawn) = (None, None);
+        // (Not a large one's, whose memory a test measures.)
+        #[cfg(test)]
+        if data.n <= 2048 {
+            self.sent_colors.clone_from(&data.colors);
+        }
+        let data = match Arc::try_unwrap(data) {
+            Ok(whole) => {
+                let (kept, rest) = whole.on_card();
+                // (Giving back a gigabyte takes a while.)
+                rayon::spawn(move || drop(rest));
+                Arc::new(kept)
+            }
+            Err(shared) => shared,
+        };
+        self.uploaded = Some(Arc::as_ptr(&data) as usize);
+        self.drawn = Some((data.clone(), self.range));
+        self.data = Some(data);
     }
 
     /// Whether the sea is drawn: asked for, and the graph has one.
@@ -2371,13 +2383,18 @@ impl TerrainView {
         };
         let graphics = crate::graphics::get();
         // Edges smoothed or not (Settings ▸ Graphics): another renderer.
-        if self.renderer.as_ref().is_some_and(|r| r.samples != graphics.samples()) {
-            self.renderer = None;
-            self.uploaded = None;
-            self.drawn = None;
-            self.last = None;
-        }
-        let mut renderer = self.renderer.take().unwrap_or_else(|| TerrainRenderer::with_samples(&state.device, &state.queue, graphics.samples()));
+        // The relief it drew stays on the card; one on its way starts over.
+        let mut renderer = match self.renderer.take() {
+            Some(r) if r.samples == graphics.samples() => r,
+            before => {
+                self.last = None;
+                let mut new = TerrainRenderer::with_samples(&state.device, &state.queue, graphics.samples());
+                if let Some(before) = before {
+                    new.take_over(before);
+                }
+                new
+            }
+        };
         // Left drag turns the view, Shift + left drag turns the sun, right
         // or middle drag moves, the wheel or a pinch comes closer.
         let mut moving = false;
@@ -2448,7 +2465,7 @@ impl TerrainView {
             self.shows_small = small;
             fresh = true;
         }
-        let Some(data) = self.data.clone() else {
+        let Some(mut data) = self.data.clone() else {
             painter.rect_filled(rect, 0, pal.canvas);
             self.renderer = Some(renderer);
             return false;
@@ -2457,8 +2474,8 @@ impl TerrainView {
         // drawn meanwhile (none before: the backdrop alone).
         if self.uploaded != Some(Arc::as_ptr(&data) as usize) {
             if renderer.upload_some(&data, if as_before() { u64::MAX } else { UPLOAD_BUDGET }) {
-                self.uploaded = Some(Arc::as_ptr(&data) as usize);
-                self.drawn = Some((data.clone(), self.range));
+                self.uploaded(data);
+                data = self.data.clone().expect("put back");
                 fresh = true;
             } else {
                 ui.ctx().request_repaint();
@@ -2607,12 +2624,12 @@ impl TerrainView {
     }
 
     fn render_at(&mut self, size: [u32; 2], quality: Quality) -> Option<(u32, u32, Vec<u8>)> {
-        let data = self.data.clone()?;
+        let mut data = self.data.clone()?;
         let renderer = self.renderer.as_mut()?;
         if self.uploaded != Some(Arc::as_ptr(&data) as usize) {
             renderer.upload(&data);
-            self.uploaded = Some(Arc::as_ptr(&data) as usize);
-            self.drawn = Some((data.clone(), self.range));
+            self.uploaded(data);
+            data = self.data.clone()?;
         }
         let u = self.uniforms(&data, size[0] as f32 / size[1].max(1) as f32, quality);
         let sea = self.sea();
@@ -2724,6 +2741,44 @@ mod tests {
         let wet = centre(vec![60.0; n * n]);
         let apart: i32 = (0..3).map(|q| (dry[q] - wet[q]).abs()).sum();
         assert!(apart > 30, "the water's side is not drawn: {dry:?} (sky) and {wet:?} (water) look alike");
+    }
+
+    /// Once the relief is on the graphics card, only its heights stay in
+    /// memory; the image is that of a relief kept whole, and so it is by a
+    /// renderer that takes the relief over from the one before it.
+    #[test]
+    fn a_relief_on_the_card_leaves_only_its_heights_in_memory() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let n = 96;
+        let relief = || {
+            let heights: Vec<f32> = (0..n * n).map(|k| 40.0 + 25.0 * ((k % n) as f32 * 0.1).sin() * ((k / n) as f32 * 0.07).cos()).collect();
+            let slab = Slab { top_bottom: heights.iter().map(|h| [h + 30.0, h + 22.0]).collect(), colors: vec![[200, 90, 40, 255]; n * n] };
+            Arc::new(ViewData { n, colors: (0..n * n).map(|k| [(k % n) as u8 * 2, 140, (k / n) as u8 * 2, 255]).collect(), light: vec![[200, 230]; n * n], size: n as f32, exaggeration: 1.0, slabs: vec![slab], water: vec![35.0; n * n], coarse: Vec::new(), extent: None, mesh: None, heights })
+        };
+        for samples in [1, 4] {
+            let with = |samples| Some(TerrainRenderer::with_samples(&device, &queue, samples));
+            // Held elsewhere too: kept whole.
+            let held = relief();
+            let mut whole = TerrainView { renderer: with(samples), ..Default::default() };
+            whole.set(held.clone());
+            let expected = whole.render_image([240, 160]).expect("an image");
+            assert_eq!(held.colors.len(), n * n);
+            let mut v = TerrainView { renderer: with(5 - samples), ..Default::default() };
+            v.set(relief());
+            v.render_image([240, 160]).expect("an image");
+            let kept = v.data.as_ref().expect("the relief").clone();
+            assert_eq!(kept.heights.len(), n * n);
+            assert!(kept.colors.is_empty() && kept.light.is_empty() && kept.water.is_empty() && kept.coarse.is_empty() && kept.slabs.len() == 1 && kept.slabs[0].top_bottom.is_empty() && kept.slabs[0].colors.is_empty());
+            assert!(!v.uploading(), "not sent again");
+            // Edges smoothed or not: another renderer.
+            let before = v.renderer.take().unwrap();
+            let mut renderer = with(samples).unwrap();
+            renderer.take_over(before);
+            v.renderer = Some(renderer);
+            assert!(v.render_image([240, 160]).expect("an image") == expected, "{samples} samples");
+        }
     }
 
     /// Frame times of the view of an 8192² relief, as it is shown and while
