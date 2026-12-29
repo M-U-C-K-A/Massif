@@ -173,7 +173,7 @@ fn jacks_world_imports_as_he_painted_it() {
         }
         let Some(tile) = dim.ground().view(pos) else { continue };
         let (ox, oz) = pos.origin();
-        for c in massif_core::shapes::plan_tile(dim, &meta.smooth, pos) {
+        for c in massif_core::shapes::plan_tile(dim, reg2, meta.seed as u64, &meta.smooth, pos) {
             stages[0] += 1;
             let i = c.cell as usize;
             let (lx, lz) = (i % 128, i / 128);
@@ -375,7 +375,7 @@ fn jacks_slopes_show_no_bands() {
     // every 5th tile.
     use massif_core::shapes::Shape;
     let layered: Vec<bool> = (0..world.registry.terrains.len()).map(|t| world.meta.smooth.shapes_of(&world.registry, massif_core::registry::TerrainId(t as u16)).has(Shape::Layers)).collect();
-    let mut tiles: Vec<(usize, massif_core::coords::TilePos)> = dim.ground().positions().step_by(5).map(|p| (massif_core::shapes::plan_tile(dim, &world.meta.smooth, p).iter().filter(|c| c.up != 0 && layered.get(c.terrain.index()) == Some(&true)).count(), p)).collect();
+    let mut tiles: Vec<(usize, massif_core::coords::TilePos)> = dim.ground().positions().step_by(5).map(|p| (massif_core::shapes::plan_tile(dim, &world.registry, world.meta.seed as u64, &world.meta.smooth, p).iter().filter(|c| c.up != 0 && layered.get(c.terrain.index()) == Some(&true)).count(), p)).collect();
     tiles.sort_by_key(|t| (std::cmp::Reverse(t.0), t.1.x, t.1.z));
     let (mut faces, mut off, mut columns) = (0usize, 0usize, 0usize);
     let mut by: HashMap<String, usize> = HashMap::new();
@@ -495,7 +495,7 @@ fn jacks_trunks_stand_on_the_layers() {
                 trees > massif_core::TILE_AREA / 4 && wet > 50
             })
         })
-        .max_by_key(|&p| (massif_core::shapes::plan_tile(dim, &world.meta.smooth, p).iter().filter(|c| c.up != 0 && layered.get(c.terrain.index()) == Some(&true)).count(), std::cmp::Reverse((p.x, p.z))))
+        .max_by_key(|&p| (massif_core::shapes::plan_tile(dim, &world.registry, world.meta.seed as u64, &world.meta.smooth, p).iter().filter(|c| c.up != 0 && layered.get(c.terrain.index()) == Some(&true)).count(), std::cmp::Reverse((p.x, p.z))))
         .expect("a wooded tile with water");
     let mut lifts: HashMap<(i16, u16, bool), usize> = HashMap::new();
     for l in world.registry.object_layers.iter().filter(|l| !l.removed) {

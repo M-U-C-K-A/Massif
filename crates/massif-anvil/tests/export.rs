@@ -3693,7 +3693,6 @@ fn the_heights_of_each_worldpainter_import() {
     world.meta.ores.on = false;
     let grass = world.registry.terrain_by_name("Grass").unwrap();
     let stone = world.registry.terrain_by_name("Stone").unwrap();
-    let stone = world.registry.terrain_by_name("Stone").unwrap();
     let mut c = CoverDef::new("Grass Layer", [60, 120, 40], &[("conquest:grass_block_layer[layers=8]", 1)], 1.0);
     (c.soil_only, c.height, c.smooth) = (false, [1, 1], true);
     let layer = world.registry.add_cover(c);
