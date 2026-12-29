@@ -113,13 +113,33 @@ becomes a layer of the Layers panel, painted where it was:
   layer over the block takes the place of all of that slot's.
 - **Covers of layers** — ground covers whose blocks are the layers of a
   block (`conquest:grass_block_layer[layers=3]`, snow layers, covers mixing
-  several of them) — are made the ground's own as the world is imported.
-  Before the world is read, the import asks for the mods it uses (the
-  game's version, the mods' jars or a modpack's instance, remembered for
-  next time), with **Make covers of layers the ground's own** (on) and
-  **Smooth terrain** (on, and always with the first): the map opens with
-  its covers of layers already made ground. Left off, they are listed first
-  in the import report, ticked, whether or not Conquest Reforged is read in
+  several of them) — come in at the heights you choose as the world is
+  imported. Before the world is read, the import asks for the mods it uses
+  (the game's version, the mods' jars or a modpack's instance, remembered
+  for next time), then for one of three results:
+
+  | | Layers | Bare ground | Where layers end |
+  | --- | --- | --- | --- |
+  | **Smooth, lower** (at first) | one block lower than in WorldPainter; by up to half a block more or less where the top stays a whole block, mostly in the water and beside it | its precise height, up to half a block over or under WorldPainter's | level |
+  | **Smooth, same heights** | where WorldPainter puts them | WorldPainter's whole blocks, with layers added on top | an eighth of a block |
+  | **As WorldPainter** | where WorldPainter puts them | WorldPainter's whole blocks | a step, half a block to a block and a half |
+
+  Choose one of the last two when builds made on WorldPainter's export are
+  to be joined to Massif's. **Smooth, same heights** never takes a block
+  away nor moves one: bare ground gets up to seven eighths of layers (half
+  slabs where its block has no layers), and up to eleven in the three
+  columns beside a cover, rising to meet it. Ground under a plant, under
+  frost, under an object or under water stays as WorldPainter has it. Its
+  switch **Never lower the ground**, turned off, lets the bare ground
+  follow its precise height instead, up to half a block over or under
+  WorldPainter's; the same switch is in **Edit ▸ Smooth terrain…**.
+
+  With **Smooth, lower**, the covers of layers are made the ground's own:
+  grass layers over stone take the place of the top block of stone, with
+  stone under them, and a grass block where they are more than a block
+  high. With the other two they stay covers, on the blocks you painted
+  under them, and are listed first in the import report, ticked, whether or
+  not Conquest Reforged is read in
   the Blocks panel (the map's own blocks are known). **Make them the
   ground's own** turns those
   you keep ticked into the land itself: the cover's layers take the place
@@ -159,11 +179,12 @@ becomes a layer of the Layers panel, painted where it was:
 
 Massif's export of an imported map is checked block by block against the
 export WorldPainter itself makes of it, on pieces of a real map made for
-Conquest Reforged and on a small one at every test. For the layers of the
-ground and the plants on them to come out block for block where
-WorldPainter puts them, untick **Make covers of layers the ground's own**
-as you import: ticked, the same layers and plants stand a block lower, in
-the land itself. What still differs, and why:
+Conquest Reforged and on a small one at every test. That is what **As
+WorldPainter** gives as you import: both the layers and the bare ground at
+WorldPainter's heights. **Smooth, same heights** keeps all of that and only
+adds layers on the bare ground. With **Smooth, lower**, the layers and the
+plants on them stand a block lower, in the land itself, and the bare ground
+moves by up to half a block. What still differs, and why:
 
 - a mix of **noise** is drawn anew at every WorldPainter export, so that
   two of its own exports differ too: the same blocks in the same shares,

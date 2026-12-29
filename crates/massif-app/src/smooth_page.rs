@@ -98,6 +98,9 @@ impl SmoothForm {
             crate::widgets::row(ui, tr!("Smooth the whole map"), |ui| {
                 crate::widgets::switch(ui, &mut self.settings.on);
             });
+            crate::widgets::row(ui, tr!("Never lower the ground"), |ui| {
+                crate::widgets::switch(ui, &mut self.settings.added).on_hover_text(tr!("Whole blocks and covers all stay where they are: layers and slabs are only added over the ground with nothing on it."));
+            });
             crate::widgets::row(ui, tr!("Every terrain"), |ui| {
                 crate::widgets::switch(ui, &mut self.all);
             });

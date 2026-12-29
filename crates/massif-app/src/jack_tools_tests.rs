@@ -755,8 +755,8 @@ fn the_import_report_offers_to_read_the_worlds_mods() {
 }
 
 /// Jack's import of a Conquest Reforged world (issue 004): opening a
-/// WorldPainter world first asks for its mods, whether to make its covers
-/// of layers the ground's own and whether to smooth it; imported so, the
+/// WorldPainter world first asks for its mods and which heights it is to
+/// have; imported with smooth ground, as it is at first, the
 /// map opens with those covers already made ground at the land's own
 /// height and the whole map smoothed, the report offering nothing more.
 #[test]
@@ -773,12 +773,12 @@ fn a_worldpainter_import_makes_its_covers_of_layers_ground() {
         save(&mut h, "wp-import-options", ppp);
         h.get_by_label("Import").click_accesskit();
         h.run_steps(2);
-        assert_eq!(h.state().wp_import, Some(WpImportOptions { ground: true, smooth: true }));
+        assert_eq!(h.state().wp_import, Some(WpImportOptions { ground: true, smooth: true, added: false }));
         // The file is not there: what its import would bring instead.
         while !h.state().jobs.is_empty() {
             h.step();
         }
-        h.state_mut().wp_import = Some(WpImportOptions { ground: true, smooth: false });
+        h.state_mut().wp_import = Some(WpImportOptions { ground: true, smooth: false, added: false });
         let mut world = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Hills, seed: 3, ..GenParams::default() });
         let mut c = massif_core::registry::CoverDef::new("Grass Layer", [60, 120, 40], &[("conquest:grass_block_layer[layers=8]", 1)], 1.0);
         (c.soil_only, c.height, c.smooth) = (false, [1, 1], true);
@@ -813,6 +813,67 @@ fn a_worldpainter_import_makes_its_covers_of_layers_ground() {
             assert_eq!((t.top.get(0), t.cover.get(0)), (*top, 0), "at the land's own height");
         }
         assert!(app.doc.history.can_undo(), "one step to undo");
+    }
+}
+
+/// The import of a WorldPainter world asks which heights it is to have, by
+/// what they give: smooth and lower (as at first), smooth with
+/// WorldPainter's own, or WorldPainter's land as it is. What was saved
+/// before is shown as what it does, and every one can be reached; the map
+/// is then smoothed as chosen (rendered at 1× and 2×).
+#[test]
+fn a_worldpainter_import_asks_for_its_heights() {
+    use egui_kittest::kittest::Queryable;
+    let opts = |ground, smooth, added| WpImportOptions { ground, smooth, added };
+    // What the settings saved before read as.
+    for (saved, read) in [("{}", opts(true, true, false)), (r#"{"ground":false,"smooth":true}"#, opts(false, true, false)), (r#"{"ground":false,"smooth":false}"#, opts(false, false, false))] {
+        assert_eq!(serde_json::from_str::<WpImportOptions>(saved).unwrap(), read);
+    }
+    for ppp in densities() {
+        let mut h = app(ppp, Tool::PaintTerrain);
+        let ctx = h.ctx.clone();
+        let path = std::env::temp_dir().join("massif-no-such-map").join("My map.world");
+        h.state_mut().dialog = Some(Dialog::WpImport(path.clone()));
+        h.run_steps(3);
+        assert_eq!(h.state().settings.wp_import, opts(true, true, false), "as before at first");
+        let click = |h: &mut Harness<'_, MassifApp>, name: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, name).click_accesskit();
+            h.run_steps(3);
+        };
+        let switch = |h: &Harness<'_, MassifApp>| h.query_by_label("Never lower the ground").is_some();
+        save(&mut h, "wp-import-lower", ppp);
+        assert!(!switch(&h));
+        click(&mut h, "As WorldPainter");
+        assert_eq!(h.state().settings.wp_import, opts(false, false, false));
+        save(&mut h, "wp-import-as-is", ppp);
+        // The ground smoothed both ways, as saved before: pressed again, it
+        // stays.
+        h.state_mut().settings.wp_import = opts(false, true, false);
+        h.run_steps(3);
+        click(&mut h, "Smooth, same heights");
+        assert_eq!(h.state().settings.wp_import, opts(false, true, false));
+        assert!(switch(&h));
+        click(&mut h, "Smooth, lower");
+        assert_eq!(h.state().settings.wp_import, opts(true, true, false));
+        click(&mut h, "Smooth, same heights");
+        assert_eq!(h.state().settings.wp_import, opts(false, true, true));
+        save(&mut h, "wp-import-same", ppp);
+        // Imported so: the map is only added to.
+        click(&mut h, "Import");
+        while !h.state().jobs.is_empty() {
+            h.step();
+        }
+        for (options, on, added) in [(opts(false, true, true), true, true), (opts(false, true, false), true, false), (opts(false, false, false), false, false)] {
+            h.state_mut().wp_import = Some(options);
+            let world = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Hills, seed: 3, ..GenParams::default() });
+            let outcome = jobs::Outcome::Imported { world, report: Box::default(), source: path.clone() };
+            h.state_mut().jobs.push(Job::ready(&ctx, jobs::JobKind::Import, outcome));
+            while !h.state().jobs.is_empty() {
+                h.step();
+            }
+            let smooth = &h.state().doc.world.meta.smooth;
+            assert_eq!((smooth.on, smooth.added), (on, added), "{options:?}");
+        }
     }
 }
 

@@ -233,16 +233,22 @@ struct Settings {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct WpImportOptions {
-    /// Make the covers of layer blocks the ground's own once the world is
-    /// read (see `massif_core::surface_layers`).
+    /// "Smooth, lower": make the covers of layer blocks the ground's own
+    /// once the world is read (see `massif_core::surface_layers`), a block
+    /// lower than WorldPainter lays them.
     ground: bool,
-    /// Smooth terrain on for the map imported (always, with `ground`).
+    /// Smooth terrain on for the map imported (always, with `ground`):
+    /// without it, the ground with no layers only.
     smooth: bool,
+    /// "Smooth, same heights": that ground only added to, never lowered
+    /// (see `massif_core::shapes::SmoothSettings::added`). Not in the
+    /// settings saved before, which smoothed it both ways.
+    added: bool,
 }
 
 impl Default for WpImportOptions {
     fn default() -> Self {
-        WpImportOptions { ground: true, smooth: true }
+        WpImportOptions { ground: true, smooth: true, added: false }
     }
 }
 
@@ -5345,6 +5351,7 @@ impl MassifApp {
                     let options = self.wp_import.take().filter(|_| jobs::is_worldpainter(&source));
                     if options.is_some_and(|o| o.smooth || o.ground) {
                         world.meta.smooth.on = true;
+                        world.meta.smooth.added = options.is_some_and(|o| o.added && !o.ground);
                     }
                     self.next_generation += 1;
                     self.replace_doc(Document::new(world, None, self.next_generation));
@@ -9614,26 +9621,7 @@ impl MassifApp {
                         ui.add_space(8.0);
                     });
                     ui.add_space(8.0);
-                    crate::widgets::well(ui, |ui| {
-                        crate::widgets::row(ui, tr!("Make covers of layers the ground's own"), |ui| {
-                            crate::widgets::switch(ui, &mut options.ground);
-                        });
-                        crate::widgets::row(ui, tr!("Smooth terrain"), |ui| {
-                            let mut on = options.smooth || options.ground;
-                            if ui.add_enabled_ui(!options.ground, |ui| crate::widgets::switch(ui, &mut on)).inner.changed() {
-                                options.smooth = on;
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                    let hint = if options.ground {
-                        tr!("Ground covers of layer blocks (Conquest Reforged's grass layers, a Forest Floor) become the land itself at its own height, and the whole map is smoothed with layers, so that ground with a cover and ground without one meet level.")
-                    } else if options.smooth {
-                        tr!("The top of the land is laid in layers, slabs and stairs on export, following its precise height.")
-                    } else {
-                        tr!("The land is exported in whole blocks, as WorldPainter does.")
-                    };
-                    ui.add(egui::Label::new(RichText::new(hint).size(11.5).color(pal.weak)).wrap());
+                    heights_ui(ui, &mut options);
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(theme::primary_button(ui, tr!("Import"))).clicked() {
@@ -10603,8 +10591,49 @@ fn header_style(ui: &mut Ui) {
     }
 }
 
-/// "Coming from WorldPainter?": what each answer does, and the two
-/// answers. Whether the user comes from WorldPainter, once answered.
+/// The heights an imported WorldPainter world is to have, chosen by what
+/// they give, each with a line on it: smooth ground a block lower where it
+/// has layers, WorldPainter's own heights with layers added on the bare
+/// ground, or WorldPainter's land as it is.
+fn heights_ui(ui: &mut Ui, options: &mut WpImportOptions) {
+    let pal = Palette::of(ui);
+    let names = [tr!("Smooth, lower"), tr!("Smooth, same heights"), tr!("As WorldPainter")];
+    let chosen = if options.ground { 0 } else if options.smooth { 1 } else { 2 };
+    // Ground smoothed both ways, as "Smooth terrain" alone did.
+    let both_ways = chosen == 1 && !options.added;
+    let says = [
+        tr!("Layers and bare ground meet with no step. Your layers take the place of the block under them, so they and the plants on them stand one block lower than in WorldPainter, here and there up to one and a half."),
+        if both_ways {
+            tr!("Every layer stays where WorldPainter puts it. Bare ground follows its precise height, up to half a block over or under WorldPainter's.")
+        } else {
+            tr!("Every whole block and every layer stays where WorldPainter puts it. Bare ground gets layers on top, rising to meet yours. Ground under plants or water stays as it is.")
+        },
+        tr!("Everything stands where WorldPainter puts it, and nothing is added. Bare ground is in whole blocks, with a step where layers end."),
+    ];
+    crate::widgets::well(ui, |ui| {
+        ui.add_space(8.0);
+        // Pressed again, the choice made keeps its switch.
+        match crate::widgets::button_group(ui, "wp import heights", &names, &[chosen == 0, chosen == 1, chosen == 2]).filter(|k| *k != chosen) {
+            Some(0) => *options = WpImportOptions::default(),
+            Some(1) => *options = WpImportOptions { ground: false, smooth: true, added: true },
+            Some(_) => *options = WpImportOptions { ground: false, smooth: false, added: false },
+            None => {}
+        }
+        for (k, (name, says)) in names.into_iter().zip(says).enumerate() {
+            let color = if k == chosen { pal.text } else { pal.weak };
+            ui.add_space(8.0);
+            ui.label(RichText::new(name).strong().size(12.5).color(color));
+            ui.add(egui::Label::new(RichText::new(says).size(12.0).color(color)).wrap());
+        }
+        ui.add_space(8.0);
+        if chosen == 1 {
+            crate::widgets::row(ui, tr!("Never lower the ground"), |ui| {
+                crate::widgets::switch(ui, &mut options.added);
+            });
+        }
+    });
+}
+
 /// The ground covers of layer blocks (Conquest Reforged's grass layers,
 /// snow layers…), each with its box, and the button that makes those
 /// ticked the ground's own. Returns whether it was clicked.
@@ -10614,7 +10643,7 @@ fn layer_covers_ui(ui: &mut Ui, layers: &mut [(massif_core::surface_layers::Surf
     crate::widgets::well(ui, |ui| {
         ui.add_space(8.0);
         ui.label(RichText::new(trn!("{n} ground cover is made of layer blocks", "{n} ground covers are made of layer blocks", n = layers.len())).strong());
-        ui.label(RichText::new(tr!("As Conquest Reforged maps lay them over the land. Made the ground's own, their block is the top of the land at its own height, and the whole map is smoothed with layers (Smooth terrain), so that ground with a cover and ground without one meet level: the map, the 3D view, the brushes and the smoothing then know the land's true height. Plants and frost painted over them stay.")).size(11.5).color(pal.weak));
+        ui.label(RichText::new(tr!("As Conquest Reforged maps lay them over the land. Made the ground's own, their block is the top of the land at its own height, and the whole map is smoothed with layers (Smooth terrain), so that ground with a cover and ground without one meet level: the map, the 3D view, the brushes and the smoothing then know the land's true height. Plants and frost painted over them stay. Layers and plants then stand one block lower than in WorldPainter, here and there up to one and a half.")).size(11.5).color(pal.weak));
         ui.add_space(4.0);
         for (c, on) in layers.iter_mut() {
             let blocks = c.blocks().join(", ");
@@ -10630,6 +10659,8 @@ fn layer_covers_ui(ui: &mut Ui, layers: &mut [(massif_core::surface_layers::Surf
     clicked
 }
 
+/// "Coming from WorldPainter?": what each answer does, and the two
+/// answers. Whether the user comes from WorldPainter, once answered.
 fn origin_ui(ui: &mut Ui) -> Option<bool> {
     let pal = Palette::of(ui);
     let mut choice = None;
