@@ -117,6 +117,7 @@ mod path_preview;
 mod path_styles;
 mod path_works;
 mod river_3d;
+mod river_hand;
 mod curve_draft;
 mod select;
 mod settings_backup;

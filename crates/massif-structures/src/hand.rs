@@ -187,7 +187,7 @@ pub fn recipe_of(s: &Structure) -> Option<Recipe> {
 /// Whether `s` can be changed here: a building placed by hand, neither a
 /// village nor of one, nor the terrain graph's.
 pub fn takes(s: &Structure) -> bool {
-    s.owner.is_none() && s.source.is_user() && !s.is_path() && !s.sections.is_empty() && !recipe_of(s).is_some_and(|r| is_village(&r)) && !s.pieces.iter().any(|p| p.key.is_some())
+    s.owner.is_none() && s.source.is_user() && !s.is_path() && !s.is_river() && !s.sections.is_empty() && !recipe_of(s).is_some_and(|r| is_village(&r)) && !s.pieces.iter().any(|p| p.key.is_some())
 }
 
 /// Whether `s` stands on the land, and so goes up and down with it.

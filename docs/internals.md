@@ -331,7 +331,7 @@ MassifScript (`Climate(...)`).
 
 ## Streams
 
-The Streams tool paints a layer, `Tile::streams` (a profile's number, 0 for
+The River tool's Brush (`Tool::Stream`) paints a layer, `Tile::streams` (a profile's number, 0 for
 none), and nothing else: heights, terrains and water are never changed by
 it. `massif_core::streams::bake` makes the streams of a dimension on a copy:
 for each column of a stream, its depth from a chamfer distance to its banks

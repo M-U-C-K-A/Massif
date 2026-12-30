@@ -130,7 +130,7 @@ pub fn plan(level: &Level, course: &Course, sea: f32, set: &Settings, stop: &dyn
     let step = ((area / MOST as f64).sqrt().ceil() as i32).max(1);
     let land = Land::read(level, rect, step);
     let relief = land.relief();
-    let style = Style { width: set.width, depth: set.depth, bends: set.bends, valley: set.valley, braids: set.braids, delta: set.delta, sea: Some(sea), seed: set.seed };
+    let style = Style { width: set.width, depth: set.depth, bends: set.bends, valley: set.valley, braids: set.braids, delta: set.delta, sea: Some(sea), seed: set.seed, ..Style::default() };
     let total = super::course::length(found).max(1.0);
     // It widens as it runs on, whatever it is told it may come to: a brook
     // of a hundred blocks is no great river. Nor is it wide for its length.
@@ -337,6 +337,9 @@ pub struct Made {
     pub course: Vec<P>,
     /// The widest it is, in blocks.
     pub width: f32,
+    /// The structure of what grows and lies along it (see [`super::dress`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dress: Option<u32>,
     #[serde(with = "packed")]
     before: Before,
 }
@@ -514,7 +517,7 @@ pub fn build(edit: &mut Edit, net: &Net, points: Vec<P>, open: bool, settings: s
     kept.sort_unstable_by_key(|t| (t.0.z, t.0.x));
     let id = edit.dim().next_river_id();
     let course = main.knots.iter().step_by(3).chain(main.knots.last()).map(|k| (k.x, k.z)).collect();
-    let made = Arc::new(Made { id, points, open, settings, course, width: 2.0 * widest, before: Before::pack(&kept) });
+    let made = Arc::new(Made { id, points, open, settings, course, width: 2.0 * widest, dress: None, before: Before::pack(&kept) });
     edit.rivers_mut().push(made.clone());
     Some(made)
 }
@@ -607,6 +610,11 @@ pub fn remove(edit: &mut Edit, id: u32) -> bool {
             }
             tile.compact();
         });
+    }
+    if let Some(id) = made.dress
+        && let Some(n) = edit.dim().structures.iter().position(|s| s.id == id && s.is_river())
+    {
+        edit.structures_mut().remove(n);
     }
     edit.rivers_mut().remove(k);
     true

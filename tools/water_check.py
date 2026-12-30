@@ -12,6 +12,10 @@ as the export wrote it is counted, and the first few are listed (the game
 writes default properties back as it saves, and leaves decay: those are
 counted apart).
 
+At the end one block that holds water back is taken out, and water must
+have run into its place: a game whose time stands still would find every
+map without a fault.
+
 Running a Minecraft server means accepting Mojang's EULA
 (https://aka.ms/MinecraftEULA): the script does not start the server
 unless --accept-eula is given.
@@ -196,6 +200,16 @@ def water_key(state):
     return state.split("[", 1)[0]
 
 
+def holds_back(blocks, p):
+    """Whether the block at `p` keeps still water beside it in its place."""
+    s = blocks[p]
+    if is_water(s) or s.split("[", 1)[0] not in ("minecraft:grass_block", "minecraft:dirt", "minecraft:stone", "minecraft:sand", "minecraft:gravel", "minecraft:coarse_dirt"):
+        return False
+    x, y, z = p
+    beside = [blocks.get(q) for q in ((x + 1, y, z), (x - 1, y, z), (x, y, z + 1), (x, y, z - 1))]
+    return any(water_key(q) == "water level=0" for q in beside)
+
+
 def auto_boxes(cli: Path, world: Path, n: int, seams: bool = False):
     """The `n` boxes holding the most of the places where the water of
     `world` steps, falls or spills, as `massif-cli water` lists them (with
@@ -287,6 +301,8 @@ def main() -> int:
     (work / "server.properties").write_text(
         f"level-name=massif-check\nonline-mode=false\nserver-port={port}\nspawn-protection=0\nmax-players=1\n"
         "enable-rcon=false\nenable-query=false\nview-distance=4\nsimulation-distance=4\nsync-chunk-writes=true\n"
+        # (Since 1.21.2 a server nobody is on stands still after a minute.)
+        "pause-when-empty-seconds=-1\n"
     )
     java = args.java or find_java(args.minecraft, args.version)
     cp = os.pathsep.join(classpath(args.minecraft, args.version))
@@ -334,9 +350,26 @@ def main() -> int:
     for b in boxes:
         x0, y0, z0, x1, y1, z1 = b
         send(f"fill {x0} {y0} {z0} {x1 - 1} {y1 - 1} {z1 - 1} minecraft:air replace minecraft:glass")
+    send("time query gametime")
+    since = wait_for("The time is", 60)
     time.sleep(args.wait)
+    send("time query gametime")
+    until = wait_for("The time is", 60)
+    if since and until:
+        print(f"the game ran {int(until.split()[-1]) - int(since.split()[-1])} ticks in {args.wait:.0f} s")
     send("save-all flush")
     wait_for("Saved the game", 120)
+    after = [blocks_of(region, b) for b in boxes]
+    leak = next((p for blocks in after for p in blocks if holds_back(blocks, p)), None)
+    if leak:
+        send(f"setblock {leak[0]} {leak[1]} {leak[2]} minecraft:air")
+        # (A game behind on its ticks comes to it later.)
+        for _ in range(60):
+            send(f"execute if block {leak[0]} {leak[1]} {leak[2]} minecraft:water run say it ran")
+            if wait_for("it ran", 1):
+                break
+        send("save-all flush")
+        wait_for("Saved the game", 120)
     send("stop")
     try:
         server.wait(timeout=120)
@@ -344,8 +377,7 @@ def main() -> int:
         server.kill()
 
     total = 0
-    for b, was in zip(boxes, before):
-        now = blocks_of(region, b)
+    for b, was, now in zip(boxes, before, after):
         changed = [(p, was.get(p), now.get(p)) for p in was if water_key(was.get(p)) != water_key(now.get(p))]
         wet = [c for c in changed if is_water(c[1]) or is_water(c[2])]
         new_sources = sum(1 for _, a, c in wet if water_key(c) == "water level=0" and water_key(a) != "water level=0")
@@ -360,6 +392,8 @@ def main() -> int:
                     others[(a, c)] = others.get((a, c), 0) + 1
             for (a, c), n in sorted(others.items(), key=lambda kv: -kv[1])[:6]:
                 print(f"   other: {n} × {a} -> {c}")
+    ran = leak and is_water(blocks_of(region, (*leak, leak[0] + 1, leak[1] + 1, leak[2] + 1)).get(leak))
+    print(f"the block at {leak} taken out: " + ("water ran into its place, as it must" if ran else "NO WATER RAN, the check says nothing") if leak else "no block to take out: nothing says that water runs in this check")
     # What the game answered to the fills: each must have changed blocks,
     # or nothing was updated and the check says nothing.
     answers = [l for l in log if "filled" in l.lower() or "could not" in l.lower() or "too many blocks" in l.lower() or "not loaded" in l.lower()]
@@ -369,7 +403,7 @@ def main() -> int:
     for l in problems[:10]:
         print("  game:", l)
     shutil.rmtree(work, ignore_errors=True)
-    return 0 if total == 0 and not problems else 1
+    return 0 if total == 0 and not problems and ran else 1
 
 
 if __name__ == "__main__":

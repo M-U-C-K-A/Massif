@@ -304,6 +304,9 @@ pub struct RoadDraft {
     /// The points picked with it (Shift + click): their widths are set
     /// together.
     pub also: BTreeSet<usize>,
+    /// How wide it may be made, where it is no path (a river): else
+    /// [`WIDEST`].
+    pub widest: Option<f32>,
     /// The edge of the way being dragged.
     stretch: Option<Stretch>,
     /// How far from the pointer the point held is: in blocks on the map, in
@@ -651,7 +654,7 @@ impl RoadDraft {
     /// Give the points picked `width` blocks, or the path's own.
     pub fn widen(&mut self, width: Option<f32>) {
         for k in self.selected() {
-            self.points[k].width = width.map(|w| w.round().clamp(1.0, WIDEST));
+            self.points[k].width = width.map(|w| w.round().clamp(1.0, self.widest.unwrap_or(WIDEST)));
         }
     }
 
@@ -891,7 +894,7 @@ pub fn follow(doc: &mut Document, tools: &mut ToolState, at: Option<(f32, f32)>,
             let far = (at.0 - s.middle.0) * s.aside.0 + (at.1 - s.middle.1) * s.aside.1;
             let from = s.from.unwrap_or(far);
             draft.stretch = Some(Stretch { from: Some(from), ..s });
-            let width = (s.width + 2.0 * (far - from)).round().clamp(1.0, WIDEST);
+            let width = (s.width + 2.0 * (far - from)).round().clamp(1.0, draft.widest.unwrap_or(WIDEST));
             if width != draft.width_at(s.point, tools.road.width) {
                 draft.widen(Some(width));
             }
@@ -1002,7 +1005,7 @@ pub fn wheel(doc: &Document, tools: &mut ToolState, p: Pos2, screen: Screen, wid
         draft.bend(k, scroll * 0.004, tools.road.curve);
     } else if blocks != 0.0 {
         for k in draft.selected() {
-            draft.points[k].width = Some((draft.width_at(k, tools.road.width) + blocks).round().clamp(1.0, WIDEST));
+            draft.points[k].width = Some((draft.width_at(k, tools.road.width) + blocks).round().clamp(1.0, draft.widest.unwrap_or(WIDEST)));
         }
     }
     // (Its turn is still going, however little of it is left.)
@@ -1453,7 +1456,7 @@ fn bar_place(canvas: Rect, size: egui::Vec2, foot: &[Rect]) -> Rect {
 }
 
 /// The same, with the place it takes.
-fn draft_bar_at(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, summary: &str, go: &str, ready: bool) -> (Option<bool>, Rect) {
+pub(crate) fn draft_bar_at(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, summary: &str, go: &str, ready: bool) -> (Option<bool>, Rect) {
     let font = FontId::proportional(12.5);
     let mut text = painter.layout_no_wrap(summary.to_owned(), font.clone(), Color32::from_gray(225));
     let go = painter.layout_no_wrap(go.to_owned(), font.clone(), Color32::WHITE);

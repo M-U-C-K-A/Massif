@@ -565,7 +565,7 @@ pub(super) const RIVERS_HALO: u32 = 2;
 
 fn style_of(ctx: &Ctx) -> Style {
     let p = |n: &str| ctx.params.f(n);
-    Style { width: p("width").max(2.0), depth: p("depth").max(1.0), bends: p("bends").clamp(0.0, 1.0), valley: p("valley").clamp(0.0, 1.0), braids: p("braids").clamp(0.0, 1.0), delta: p("delta").clamp(0.0, 1.0), sea: Some(p("sea").round()), seed: ctx.seed as u64 }
+    Style { width: p("width").max(2.0), depth: p("depth").max(1.0), bends: p("bends").clamp(0.0, 1.0), valley: p("valley").clamp(0.0, 1.0), braids: p("braids").clamp(0.0, 1.0), delta: p("delta").clamp(0.0, 1.0), sea: Some(p("sea").round()), seed: ctx.seed as u64, ..Style::default() }
 }
 
 pub(super) fn rivers_trace(ctx: &Ctx, inputs: &[Option<&Grid>], cancel: &(dyn Fn() -> bool + Sync)) -> Option<Net> {

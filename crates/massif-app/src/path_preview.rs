@@ -5,6 +5,7 @@
 
 use crate::doc::Document;
 use crate::path_draft::{RoadDraft, RoadSettings};
+use crate::river_hand::HandDraft;
 use crate::tools::{RiverDraft, RiverSettings};
 use massif_core::history::Worked;
 use massif_core::level::LevelId;
@@ -20,9 +21,9 @@ use std::time::Duration;
 const CROWN: i32 = 32;
 
 /// The state of the map a copy was taken of.
-type State = (u64, u64, usize);
+pub type State = (u64, u64, usize);
 
-fn state(doc: &Document) -> State {
+pub fn state(doc: &Document) -> State {
     (doc.generation, doc.revision, doc.dim)
 }
 
@@ -87,6 +88,7 @@ enum Plan {
     /// And where the paths laid again over it cross it.
     Path(Box<PathPlan>, Vec<Crossing>),
     River(Arc<massif_core::hydro::shape::Net>),
+    Hand,
 }
 
 /// A path or a river worked out.
@@ -121,6 +123,8 @@ pub struct Preview {
     since: Option<std::time::Instant>,
     /// The time the last one took, away from the frames.
     pub took: Duration,
+    /// The last river asked about that follows the land, and since when.
+    river: Option<(u64, std::time::Instant)>,
 }
 
 impl Clone for Preview {
@@ -147,9 +151,19 @@ impl Preview {
         self.ghost.is_some()
     }
 
+    /// Whether they show the very blocks of what `key` lays out.
+    pub fn shows_now(&self, key: u64) -> bool {
+        self.ghost.is_some() && self.shown == Some(key)
+    }
+
     /// Whether one is being worked out.
     pub fn busy(&self) -> bool {
-        self.work.is_some()
+        self.work.is_some() || self.waits() && self.shown != self.river.map(|r| r.0)
+    }
+
+    /// Whether a river that follows the land is still being moved.
+    fn waits(&self) -> bool {
+        self.took >= crate::river_hand::QUICK && self.river.is_some_and(|r| r.1.elapsed() < crate::river_hand::PAUSE)
     }
 
     /// Whether one has been for long enough to say so.
@@ -185,7 +199,7 @@ impl Preview {
 
     /// Once a frame: take what was worked out, ask for what is not. The
     /// tiles to draw again.
-    pub fn tick(&mut self, doc: &Document, draft: Option<&mut RoadDraft>, settings: &RoadSettings, river: Option<(&mut RiverDraft, &RiverSettings)>, ctx: &egui::Context) -> Vec<TilePos> {
+    pub fn tick(&mut self, doc: &Document, draft: Option<&mut RoadDraft>, settings: &RoadSettings, river: Option<(&mut RiverDraft, &RiverSettings)>, hand: Option<(&HandDraft, &RiverSettings)>, ctx: &egui::Context) -> Vec<TilePos> {
         let mut dirty = Vec::new();
         let now = state(doc);
         let draft = draft.filter(|d| d.points.len() >= 2 && settings.path_style().is_some());
@@ -198,14 +212,30 @@ impl Preview {
                 ctx.request_repaint();
             }
         }
+        // A river laid by hand: its blocks when it can be, once the hand
+        // that moves it leaves the time.
+        let laying = hand.is_some();
+        let hand = hand.filter(|(d, s)| draft.is_none() && river.is_none() && d.laid(s).is_some());
         let river = river.filter(|(d, s)| !s.draw_only && d.found().found.len() >= 3);
         let settling = draft.is_none() && river.as_ref().is_some_and(|(d, _)| d.settling());
-        let key = draft.as_ref().map(|d| d.key(doc, settings)).or(river.as_ref().map(|(d, s)| d.key(doc, s)));
+        let key = draft.as_ref().map(|d| d.key(doc, settings)).or(river.as_ref().map(|(d, s)| d.key(doc, s))).or(hand.as_ref().map(|(d, s)| d.key(doc, s)));
+        let settling = settling || hand.as_ref().is_some_and(|(d, _)| !d.rests(self.took, ctx));
+        // One that follows the land: once it has been still a moment, where
+        // its blocks are long to work out.
+        let river_key = key.filter(|_| draft.is_none() && river.is_some());
+        if river_key != self.river.map(|r| r.0) {
+            self.river = river_key.map(|k| (k, std::time::Instant::now()));
+        }
+        let waits = self.waits();
+        if waits {
+            ctx.request_repaint_after(crate::river_hand::PAUSE);
+        }
+        let settling = settling || waits;
         if let Some(rx) = &self.work {
             match rx.try_recv() {
                 Ok(done) => {
                     self.work = None;
-                    let same = matches!((&done.plan, &draft, &river), (Plan::Path(..), Some(_), _) | (Plan::River(_), None, Some(_)));
+                    let same = matches!((&done.plan, &draft, &river, &hand), (Plan::Path(..), Some(_), ..) | (Plan::River(_), None, Some(_), _) | (Plan::Hand, None, None, Some(_)));
                     if let Some(key) = key
                         && same
                         && done.ghost.of == now
@@ -236,11 +266,15 @@ impl Preview {
                 Err(TryRecvError::Disconnected) => self.work = None,
                 Err(TryRecvError::Empty) => {}
             }
-        } else if let Some(key) = key.filter(|k| self.shown != Some(*k) && !settling) {
+        } else if let Some(key) = key.filter(|k| (self.shown != Some(*k) || draft.is_none() && river.as_ref().is_some_and(|(d, _)| d.made.is_none())) && !settling) {
             match (draft, river) {
                 (Some(d), _) => self.ask(doc, d, settings, key, ctx),
                 (None, Some((d, s))) => self.ask_river(doc, d, s, key, ctx),
-                _ => {}
+                (None, None) => {
+                    if let Some(laid) = hand.and_then(|(d, s)| d.laid(s)) {
+                        self.ask_hand(doc, laid, key, ctx);
+                    }
+                }
             }
         }
         if self.busy() {
@@ -251,7 +285,9 @@ impl Preview {
             self.drop_ghost(&mut dirty);
             self.shown = None;
         }
-        if key.is_none() {
+        // (The copy of the map stays while a river cannot run where it is
+        // being dragged.)
+        if key.is_none() && !laying {
             self.bare = None;
             self.base = None;
         }
@@ -374,6 +410,35 @@ impl Preview {
             tiles.dedup();
             let net = draft.made.unwrap_or_default();
             let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles, holds: HashMap::new(), worked: None }, plan: Plan::River(net), took: started.elapsed() });
+            ctx.request_repaint();
+        });
+    }
+
+    fn ask_hand(&mut self, doc: &Document, laid: crate::river_hand::Laid, key: u64, ctx: &egui::Context) {
+        let of = state(doc);
+        if self.base.as_ref().is_none_or(|b| b.0 != of) {
+            self.base = Some((of, Arc::new(doc.world.copy_unfrozen())));
+        }
+        let Some((_, base)) = &self.base else { return };
+        let (base, dim, ctx, cat) = (base.clone(), doc.dim, ctx.clone(), crate::true_color::catalogue());
+        let (tx, rx) = channel();
+        self.work = Some(rx);
+        self.since = Some(std::time::Instant::now());
+        rayon::spawn(move || {
+            let started = std::time::Instant::now();
+            let mut world = base.copy_unfrozen();
+            let mut history = massif_core::history::History::new(1);
+            history.begin("River", dim);
+            laid.lay(&mut history, &mut world, dim, cat.as_deref());
+            history.commit();
+            let d = &mut world.dims[dim];
+            let mut tiles: Vec<TilePos> = d.levels.iter_mut().flat_map(|l| l.take_dirty()).collect();
+            // Its plants, and those of the river it takes the place of.
+            let differs = |a: &[Arc<Structure>], b: &[Arc<Structure>]| a.iter().filter(|s| !b.iter().any(|o| Arc::ptr_eq(o, s))).flat_map(|s| s.columns().tiles().collect::<Vec<_>>()).collect::<Vec<_>>();
+            tiles.extend(differs(&d.structures, &base.dims[dim].structures).into_iter().chain(differs(&base.dims[dim].structures, &d.structures)).filter(|t| tiles.contains(t)).collect::<Vec<_>>());
+            tiles.sort_unstable();
+            tiles.dedup();
+            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles, holds: HashMap::new(), worked: None }, plan: Plan::Hand, took: started.elapsed() });
             ctx.request_repaint();
         });
     }

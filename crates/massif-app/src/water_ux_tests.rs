@@ -32,6 +32,7 @@ fn hills(ppp: f32, tool: Tool) -> Harness<'static, MassifApp> {
         app.tools = crate::tools::ToolState::default();
         app.tools.select(tool);
         app.tools.river.width = 8.0;
+        app.tools.river.follow_land = true;
     }
     h.run_steps(5);
     h

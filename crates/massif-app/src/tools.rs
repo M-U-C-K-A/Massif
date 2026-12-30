@@ -233,7 +233,7 @@ impl Tool {
             Tool::Flood => tr!("Flood"),
             Tool::Water => tr!("Water brush"),
             Tool::River => tr!("River"),
-            Tool::Stream => tr!("Streams"),
+            Tool::Stream => tr!("River brush"),
             Tool::StampSlab => tr!("Stamp slab"),
             Tool::EraseSlab => tr!("Erase slab"),
             Tool::Build => tr!("Sculpt"),
@@ -285,7 +285,7 @@ impl Tool {
             Tool::Flood => Icon::PaintBucket,
             Tool::Water => Icon::Droplets,
             Tool::River => Icon::Route,
-            Tool::Stream => Icon::Waves,
+            Tool::Stream => Icon::Brush,
             Tool::StampSlab => Icon::Cuboid,
             Tool::EraseSlab => Icon::Eraser,
             Tool::Build => Icon::Pickaxe,
@@ -367,7 +367,7 @@ impl Tool {
             Tool::Flood => tr!("Fill a basin with water; on water, raise it a block. Right button: lower it a block, Shift: drain it. Hold to repeat."),
             Tool::Water => tr!("Lay water under the brush. Right button: take it off."),
             Tool::River => {
-                tr!("Click a source: the water finds its way down. Drag it to guide it.")
+                tr!("Draw a river point by point, let it find its own way down the land, or paint small brooks with the brush.")
             }
             Tool::Stream => tr!("Paint a stream, a brook or a pond of the profile chosen: a layer, its bed and water made on export. Right button: rub it out."),
             Tool::StampSlab => {
@@ -774,6 +774,9 @@ pub struct ToolState {
     pub auto_done: Option<(bool, usize)>,
     /// How rivers are dug, and the river being laid out.
     pub river: RiverSettings,
+    #[serde(skip)]
+    /// The river being laid by hand.
+    pub river_hand: Option<crate::river_hand::HandDraft>,
     #[serde(skip)]
     pub river_draft: Option<RiverDraft>,
     /// What the last river dug.
@@ -1198,6 +1201,18 @@ pub struct RiverSettings {
     pub braids: f32,
     pub delta: f32,
     pub seed: u64,
+    /// Find its own way down the land between the points it is given, rather
+    /// than run along the line laid by hand (see [`crate::river_hand`]).
+    pub follow_land: bool,
+    /// By hand: its look, one of [`massif_core::hydro::look::looks`].
+    pub look: String,
+    /// By hand: the deepest it cuts through the land, in blocks.
+    pub deepest: f32,
+    /// By hand: how much grows and lies along it, how many islands stand in
+    /// it, 0 to 1.
+    pub plants: f32,
+    pub rocks: f32,
+    pub islands: f32,
 }
 
 /// What a river drawn only paints along its course.
@@ -1236,6 +1251,12 @@ impl Default for RiverSettings {
             braids: 0.2,
             delta: 0.4,
             seed: 1,
+            follow_land: false,
+            look: "meadow".into(),
+            deepest: 20.0,
+            plants: 0.5,
+            rocks: 0.5,
+            islands: 0.0,
         }
     }
 }
@@ -1243,11 +1264,12 @@ impl Default for RiverSettings {
 impl RiverSettings {
     /// Within what the panel lets one choose: those of a river another made
     /// are what they sent.
-    fn bound(&mut self) {
-        self.width = self.width.clamp(2.0, 200.0);
+    pub(crate) fn bound(&mut self) {
+        self.width = self.width.clamp(2.0, crate::river_hand::WIDEST);
         self.depth = self.depth.clamp(1.0, 30.0);
         self.range = self.range.clamp(16.0, SPRING_REACH as f32);
-        for v in [&mut self.flow, &mut self.erosion, &mut self.lakes, &mut self.bends, &mut self.tributaries, &mut self.braids, &mut self.delta] {
+        self.deepest = self.deepest.clamp(1.0, 256.0);
+        for v in [&mut self.flow, &mut self.erosion, &mut self.lakes, &mut self.bends, &mut self.tributaries, &mut self.braids, &mut self.delta, &mut self.plants, &mut self.rocks, &mut self.islands] {
             *v = v.clamp(0.0, 1.0);
         }
     }
@@ -1311,6 +1333,9 @@ impl RiverSettings {
 /// How far water let go at a spring may run, and the widest hollow it fills.
 pub const SPRING_REACH: usize = 60_000;
 pub const SPRING_LAKE: usize = 2_000_000;
+/// The same for the line shown at once, before the way it really takes is
+/// found.
+pub const SKETCH: (usize, usize) = (1_500, 4_000);
 
 /// Where a river laid out with the River tool runs: from its source
 /// through the points it is dragged through, to the end it was given — or
@@ -1367,6 +1392,8 @@ impl RiverLayout {
 /// A leg of a course already worked out: its ends (to a quarter of a
 /// block) and how finely.
 type LegKey = ((i32, i32), (i32, i32), usize);
+/// A leg to find, from one anchor to the next.
+type Leg = (LegKey, (f32, f32), (f32, f32));
 /// Where a course runs on by itself from, how deep a hollow must be to
 /// hold a lake, how far it may go.
 type TailKey = ((i32, i32), u32, usize);
@@ -1405,12 +1432,83 @@ pub struct RiverDraft {
 struct Chase {
     /// What the last one was asked for, and what comes of it (`None` until
     /// then).
-    asked: Option<(u64, std::sync::Arc<std::sync::OnceLock<Option<massif_core::hydro::shape::Net>>>)>,
+    asked: Option<(u64, std::sync::Arc<std::sync::OnceLock<Chased>>)>,
     taken: bool,
+    /// Set to have the one being worked out given up.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The map it is laid on.
     land: Option<(u64, usize, std::sync::Arc<massif_core::World>)>,
     /// Let go: its legs, and where it runs on to, worked out finely.
     fine: Option<std::sync::Arc<std::sync::OnceLock<Fine>>>,
+}
+
+/// What is found of a river while a point of it is dragged.
+#[derive(Debug, Clone, Default)]
+struct Chased {
+    fine: Fine,
+    gathered: Gathered,
+    net: Option<massif_core::hydro::shape::Net>,
+}
+
+/// The legs of a river put end to end.
+#[derive(Debug, Clone, Default)]
+struct Gathered {
+    course: Vec<(f32, f32)>,
+    /// Where each anchor lies on it.
+    stops: Vec<usize>,
+    found: massif_core::hydro::tool::Course,
+    lakes: Vec<(Vec<(i32, i32)>, f32)>,
+    mouth: Option<massif_core::river::Mouth>,
+    sea: Option<f32>,
+}
+
+/// Where a river told to end at a place ends.
+fn ends_in(level: &massif_core::level::Level, at: (f32, f32), sea: f32) -> massif_core::river::Mouth {
+    use massif_core::river::Mouth;
+    let (x, z) = (at.0.floor() as i32, at.1.floor() as i32);
+    let i = massif_core::coords::local_index(x, z);
+    match level.view(massif_core::TilePos::containing(x, z)).map(|t| (t.top.get(i), t.fluid.get(i))) {
+        None => Mouth::Edge,
+        Some((h, _)) if h < sea => Mouth::Sea,
+        Some((h, w)) if w != NO_FLUID && w as f32 > h => Mouth::Water,
+        _ => Mouth::Chosen,
+    }
+}
+
+impl Gathered {
+    /// `legs` from one anchor of `layout` to the next, then `tail`, where it
+    /// runs on by itself, or `mouth`, where it was told to end.
+    fn of<'a>(layout: &RiverLayout, legs: impl Iterator<Item = &'a Vec<(f32, f32)>>, tail: Option<&massif_core::river::Descent>, mouth: Option<massif_core::river::Mouth>, sea: f32, range: f32) -> Self {
+        let mut course = vec![layout.source];
+        let mut stops = vec![0];
+        for leg in legs {
+            course.extend(leg.iter().skip(1));
+            stops.push(course.len() - 1);
+        }
+        let (lakes, mouth) = match tail {
+            Some(tail) => {
+                course.extend(tail.course.iter().skip(1));
+                (tail.lakes.clone(), tail.mouth)
+            }
+            None => (Vec::new(), mouth),
+        };
+        let sea = (mouth == Some(massif_core::river::Mouth::Sea)).then_some(sea);
+        let (mut found, mut pins, mut wide) = (course.clone(), stops.clone(), (0..stops.len()).map(|k| layout.width_at(k)).collect::<Vec<_>>());
+        // The loops water makes over the grid of a hollow go.
+        (found, pins) = massif_core::hydro::course::without_loops(&found, &pins, 4.0);
+        let mut run = 0.0;
+        let cut = found.windows(2).position(|w| {
+            run += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            run > range
+        });
+        if let Some(k) = cut {
+            found.truncate(k + 1);
+            pins.retain(|p| *p <= k);
+            wide.truncate(pins.len());
+        }
+        let found = massif_core::hydro::tool::Course { found, pins, wide, to_sea: sea.is_some() && cut.is_none(), pond: cut.is_some() || matches!(mouth, None | Some(massif_core::river::Mouth::Chosen | massif_core::river::Mouth::Far | massif_core::river::Mouth::Lake)), lakes: lakes.clone() };
+        Self { course, stops, found, lakes, mouth, sea }
+    }
 }
 
 /// The legs of a river, and where it runs on to from its last point.
@@ -1457,8 +1555,12 @@ impl RiverDraft {
         }
         let mut kept: Kept = serde_json::from_value(made.settings.clone()).unwrap_or_default();
         kept.settings.bound();
+        kept.settings.follow_land = true;
         kept.wide.iter_mut().for_each(|w| *w = w.clamp(0.4, 3.0));
-        let draft = Self { layout: RiverLayout { source, through, end, wide: kept.wide }, editing: Some(id), ..Self::default() };
+        let mut draft = Self { layout: RiverLayout { source, through, end, wide: kept.wide }, editing: Some(id), ..Self::default() };
+        // The line it has, until its way is found again.
+        draft.stops = vec![0; draft.layout.anchors().len()];
+        draft.follow_line(made.course.clone());
         Some((draft, kept.settings))
     }
 
@@ -1503,15 +1605,24 @@ impl RiverDraft {
         (self.made, self.made_for) = (Some(net), Some(key));
     }
 
-    /// Take the way worked out for the point dragged, ask for that of where
-    /// it is now.
-    fn chase(&mut self, doc: &Document, settings: &RiverSettings, key: u64) {
+    /// Take the way worked out for point `moving`, being dragged, ask for that
+    /// of where it is now. All of it is searched beside the interface: until
+    /// it is there the line is pulled after the point (see [`Self::pull`]).
+    fn chase(&mut self, doc: &Document, settings: &RiverSettings, key: u64, moving: usize) {
         if let Some((of, slot)) = self.chase.asked.clone() {
-            let Some(net) = slot.get() else { return };
+            let Some(chased) = slot.get() else { return };
             if !self.chase.taken {
                 self.chase.taken = true;
-                if let Some(net) = net {
-                    self.follow(net);
+                self.legs.extend(chased.fine.0.iter().cloned());
+                if chased.fine.1.is_some() {
+                    self.tail = chased.fine.1.clone();
+                }
+                if chased.gathered.stops.len() == self.stops.len() {
+                    self.gathered(&chased.gathered);
+                    if let Some(net) = &chased.net {
+                        self.follow(net);
+                    }
+                    self.pull(moving);
                 }
             }
             if of == key {
@@ -1520,12 +1631,97 @@ impl RiverDraft {
         }
         let land = self.land(doc);
         let slot = std::sync::Arc::new(std::sync::OnceLock::new());
-        (self.chase.asked, self.chase.taken) = (Some((key, slot.clone())), false);
-        let (found, dim, sea) = (self.found.clone(), doc.dim, doc.world.meta.sea_level as f32);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        (self.chase.asked, self.chase.taken, self.chase.stop) = (Some((key, slot.clone())), false, stop.clone());
+        let (layout, dim, sea, lake_depth, asked) = (self.layout.clone(), doc.dim, doc.world.meta.sea_level as f32, settings.lake_depth(), settings.range);
         let own = massif_core::hydro::tool::Settings { tributaries: 0.0, ..settings.natural() };
+        let legs = self.legs_of(Some(moving));
+        let known: Vec<Option<Vec<(f32, f32)>>> = legs.iter().map(|l| self.legs.get(&l.0).cloned()).collect();
+        let coarse = self.coarse.clone();
+        let last = *layout.anchors().last().expect("a source");
+        let range = (settings.range.max(1.0) as usize).min(SPRING_REACH);
+        let reach = if moving == legs.len() { range.min(SKETCH.0) } else { range };
+        let tk = ((last.0.floor() as i32, last.1.floor() as i32), lake_depth.to_bits(), reach);
+        let kept = self.tail.clone().filter(|t| t.0 == tk);
         rayon::spawn(move || {
-            let _ = slot.set(massif_core::hydro::tool::plan(land.dims[dim].ground(), &found, sea, &own, &|| false));
+            let over = || stop.load(std::sync::atomic::Ordering::Relaxed);
+            let level = land.dims[dim].ground();
+            let new: Vec<(LegKey, Vec<(f32, f32)>)> = legs.iter().zip(&known).filter(|(_, k)| k.is_none() && !over()).map(|(&(key, a, b), _)| (key, if key.2 == COARSE_LEG { coarse.route(level, a, b, key.2) } else { massif_core::river::route_near(level, a, b, key.2, &[]) })).collect();
+            if over() {
+                return;
+            }
+            let mut fresh = new.iter().map(|l| &l.1);
+            let all: Vec<&Vec<(f32, f32)>> = known.iter().filter_map(|k| k.as_ref().or_else(|| fresh.next())).collect();
+            let runs_on = layout.end.is_none();
+            let new_tail = (runs_on && kept.is_none()).then(|| (tk, massif_core::river::descend_until(level, tk.0, sea, reach, if reach == SKETCH.0 { SKETCH.1 } else { 150_000 }, lake_depth, &over)));
+            let tail = new_tail.as_ref().or(kept.as_ref()).filter(|_| runs_on).map(|t| &t.1);
+            let mouth = layout.end.map(|e| ends_in(level, e, sea));
+            let gathered = Gathered::of(&layout, all.into_iter(), tail, mouth, sea, asked);
+            let net = massif_core::hydro::tool::plan(level, &gathered.found, sea, &own, &over);
+            if !over() {
+                let _ = slot.set(Chased { fine: (new, new_tail), gathered, net });
+            }
         });
+    }
+
+    /// The legs between its anchors: those of point `moving` are searched
+    /// coarsely.
+    fn legs_of(&self, moving: Option<usize>) -> Vec<Leg> {
+        let quarter = |p: (f32, f32)| ((p.0 * 4.0).round() as i32, (p.1 * 4.0).round() as i32);
+        let cells = |k: usize| if moving.is_some_and(|m| m == k || m == k + 1) { COARSE_LEG } else { FINE_LEG };
+        self.layout.anchors().windows(2).enumerate().map(|(k, w)| ((quarter(w[0]), quarter(w[1]), cells(k)), w[0], w[1])).collect()
+    }
+
+    /// Give up what is being worked out for a point dragged, but not the copy
+    /// of the map it was worked out on.
+    fn rest(&mut self) {
+        self.chase.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.chase = Chase { land: self.chase.land.take(), ..Chase::default() };
+    }
+
+    /// Take the way found, the line staying as it is until the real one is
+    /// worked out.
+    fn gathered(&mut self, g: &Gathered) {
+        self.found = g.found.clone();
+        let mouth = g.mouth.filter(|_| g.found.pins.len() == g.stops.len());
+        (self.plan.lakes, self.plan.mouth, self.plan.sea) = (g.lakes.clone(), mouth, g.sea);
+    }
+
+    /// Bring the line shown to where anchor `k` is now, pulled from the
+    /// anchors on either side of it.
+    fn pull(&mut self, k: usize) {
+        let (Some(&to), Some(&at)) = (self.layout.anchors().get(k), self.stops.get(k)) else { return };
+        let Some(&from) = self.plan.course.get(at) else { return };
+        let by = (to.0 - from.0, to.1 - from.1);
+        if by == (0.0, 0.0) {
+            return;
+        }
+        let first = if k > 0 { self.stops[k - 1] } else { at };
+        let last = self.stops.get(k + 1).copied().unwrap_or(self.plan.course.len() - 1);
+        for i in first..=last {
+            let t = if i == at { 1.0 } else if i < at { (i - first) as f32 / (at - first) as f32 } else { (last - i) as f32 / (last - at) as f32 };
+            // (Slow to leave the anchors, slow to come to the point.)
+            let t = t * t * (3.0 - 2.0 * t);
+            let p = &mut self.plan.course[i];
+            *p = (p.0 + by.0 * t, p.1 + by.1 * t);
+        }
+    }
+
+    /// Anchor `k`, new, lies on the line shown: at `i` of it, or at the end of
+    /// a straight line drawn on from its last anchor.
+    fn stop_at(&mut self, k: usize, i: Option<usize>) {
+        if self.stops.len() != k && i.is_none() || k > self.stops.len() {
+            return;
+        }
+        let i = i.unwrap_or_else(|| {
+            let (last, to) = (self.stops.last().copied().unwrap_or(0), self.layout.anchors()[k]);
+            self.plan.course.truncate(last + 1);
+            let from = self.plan.course.last().copied().unwrap_or(to);
+            let n = ((to.0 - from.0).hypot(to.1 - from.1) / 4.0).ceil().max(1.0) as usize;
+            self.plan.course.extend((1..=n).map(|j| j as f32 / n as f32).map(|t| (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)));
+            self.plan.course.len() - 1
+        });
+        self.stops.insert(k, i);
     }
 
     /// The map it is laid on, for what is worked out beside the interface.
@@ -1554,13 +1750,14 @@ impl RiverDraft {
         }
         self.chase.fine = None;
         self.planned = None;
-        self.plan(doc, settings, None);
+        // (Drawn only, nothing lays it out beside the interface.)
+        self.plan_by(doc, settings, None, !settings.draw_only);
     }
 
     /// Its fine way at once, for what does not wait.
     pub fn finish(&mut self, doc: &Document, settings: &RiverSettings) {
         if self.settling() || self.chase.asked.is_some() {
-            self.chase = Chase::default();
+            self.rest();
             self.planned = None;
         }
         self.plan(doc, settings, None);
@@ -1569,7 +1766,11 @@ impl RiverDraft {
     /// Show the way of the river laid out.
     fn follow(&mut self, net: &massif_core::hydro::shape::Net) {
         let Some(r) = net.rivers.first() else { return };
-        self.plan.course = r.knots.iter().map(|k| (k.x, k.z)).collect();
+        self.follow_line(r.knots.iter().map(|k| (k.x, k.z)).collect());
+    }
+
+    fn follow_line(&mut self, line: Vec<(f32, f32)>) {
+        self.plan.course = line;
         // Its anchors, each after the one before.
         let mut from = 0;
         for (k, a) in self.layout.anchors().iter().enumerate() {
@@ -1589,6 +1790,16 @@ impl RiverDraft {
     /// Work out its course, again only where its anchors moved. `moving`:
     /// the anchor being dragged, whose legs are worked out coarsely.
     pub fn plan(&mut self, doc: &Document, settings: &RiverSettings, moving: Option<usize>) {
+        self.plan_by(doc, settings, moving, false);
+    }
+
+    /// The same for the interface, which does not wait: what must be searched
+    /// is searched beside it, the line staying as it is until then.
+    pub fn plan_soon(&mut self, doc: &Document, settings: &RiverSettings) {
+        self.plan_by(doc, settings, None, true);
+    }
+
+    fn plan_by(&mut self, doc: &Document, settings: &RiverSettings, moving: Option<usize>, soon: bool) {
         use std::hash::{Hash, Hasher};
         let lake_depth = settings.lake_depth();
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1597,8 +1808,8 @@ impl RiverDraft {
         (doc.revision, lake_depth.to_bits(), moving, settings.range.to_bits()).hash(&mut h);
         let key = h.finish();
         if self.planned == Some(key) {
-            if moving.is_some() {
-                self.chase(doc, settings, key);
+            if let Some(m) = moving {
+                self.chase(doc, settings, key, m);
             }
             return;
         }
@@ -1608,30 +1819,34 @@ impl RiverDraft {
             self.tail = None;
             self.revision = doc.revision;
         }
+        // (A point dragged waits for nothing.)
+        if let Some(m) = moving
+            && self.plan.course.len() > 1
+            && self.stops.len() == self.layout.anchors().len()
+        {
+            self.planned = Some(key);
+            (self.made, self.made_for) = (None, None);
+            self.pull(m);
+            self.chase(doc, settings, key, m);
+            return;
+        }
         let bare = self.base(doc);
         let level = bare.as_ref().map_or(doc.dimension(), |w| &w.dims[doc.dim]).ground();
         let sea = doc.world.meta.sea_level as f32;
-        let quarter = |p: (f32, f32)| ((p.0 * 4.0).round() as i32, (p.1 * 4.0).round() as i32);
         let anchors = self.layout.anchors();
-        let mut course = vec![anchors[0]];
-        let mut stops = vec![0];
-        let legs: Vec<_> = anchors
-            .windows(2)
-            .enumerate()
-            .map(|(k, w)| {
-                let cells = if moving.is_some_and(|m| m == k || m == k + 1) { COARSE_LEG } else { FINE_LEG };
-                ((quarter(w[0]), quarter(w[1]), cells), w[0], w[1])
-            })
-            .collect();
+        let legs = self.legs_of(moving);
         // (Those of a long drag are not kept for ever.)
         if self.legs.len() > 400 {
             self.legs.retain(|k, _| legs.iter().any(|l| (l.0.0, l.0.1) == (k.0, k.1)));
         }
         // A point just let go: its fine way is worked out beside the
         // interface, the line staying where it was meanwhile.
-        let let_go = moving.is_none() && self.chase.asked.is_some() && self.plan.course.len() > 1 && self.stops.len() == anchors.len();
+        let let_go = moving.is_none() && (soon || self.chase.asked.is_some()) && self.plan.course.len() > 1 && self.stops.len() == anchors.len();
         if let_go {
-            let missing: Vec<_> = legs.iter().filter(|l| !self.legs.contains_key(&l.0)).map(|l| (*l, self.legs.get(&(l.0.0, l.0.1, COARSE_LEG)).cloned().unwrap_or_default())).collect();
+            let missing: Vec<_> = legs.iter().filter(|l| !self.legs.contains_key(&l.0)).map(|l| (*l, self.legs.get(&(l.0.0, l.0.1, COARSE_LEG)).cloned())).collect();
+            // (Let go before the way there was found: found first, as it
+            // would have been shown.)
+            let coarse = self.chase.asked.is_some().then(|| self.coarse.clone());
             let last = *anchors.last().expect("a source");
             let range = (settings.range.max(1.0) as usize).min(SPRING_REACH);
             let tk = ((last.0.floor() as i32, last.1.floor() as i32), lake_depth.to_bits(), range);
@@ -1645,7 +1860,7 @@ impl RiverDraft {
                 rayon::spawn(move || {
                     use rayon::prelude::*;
                     let level = land.dims[dim].ground();
-                    let legs = missing.into_par_iter().map(|((key, a, b), guide)| (key, massif_core::river::route_near(level, a, b, key.2, &guide))).collect();
+                    let legs = missing.into_par_iter().map(|((key, a, b), guide)| (key, massif_core::river::route_near(level, a, b, key.2, &guide.or_else(|| coarse.as_ref().map(|c| c.route(level, a, b, COARSE_LEG))).unwrap_or_default()))).collect();
                     let tail = tail.then(|| (tk, massif_core::river::descend(level, tk.0, sea, range, if range < SPRING_REACH { 150_000 } else { SPRING_LAKE }, lake_depth)));
                     let _ = slot.set((legs, tail));
                 });
@@ -1653,12 +1868,13 @@ impl RiverDraft {
             }
         }
         self.chase.fine = None;
+        let let_go = let_go && !(soon && settings.draw_only);
         // Those on each side of the point dragged, at the same time.
         // (On threads of their own: the others may be busy with the way
         // chased, and the hand does not wait for them.)
         let new: Vec<_> = {
             let (known, coarse) = (&self.legs, &self.coarse);
-            let route = |&(key, a, b): &(LegKey, (f32, f32), (f32, f32))| {
+            let route = |&(key, a, b): &Leg| {
                 if key.2 == COARSE_LEG {
                     return (key, coarse.route(level, a, b, key.2));
                 }
@@ -1679,69 +1895,32 @@ impl RiverDraft {
             new
         };
         self.legs.extend(new);
-        for (key, ..) in &legs {
-            course.extend(self.legs[key].iter().skip(1));
-            stops.push(course.len() - 1);
+        // (Of the map without it: not in its own water.)
+        let mouth = self.layout.end.map(|e| ends_in(level, e, sea));
+        if self.layout.end.is_none() {
+            let last = *anchors.last().expect("a source");
+            let range = (settings.range.max(1.0) as usize).min(SPRING_REACH);
+            let reach = if moving == Some(anchors.len() - 1) { range.min(SKETCH.0) } else { range };
+            let tk = ((last.0.floor() as i32, last.1.floor() as i32), lake_depth.to_bits(), reach);
+            if self.tail.as_ref().is_none_or(|t| t.0 != tk) {
+                let lake_cap = if moving.is_some() && reach == SKETCH.0 { SKETCH.1 } else if reach < SPRING_REACH { 150_000 } else { SPRING_LAKE };
+                let d = massif_core::river::descend(level, tk.0, sea, reach, lake_cap, lake_depth);
+                self.tail = Some((tk, d));
+            }
         }
-        let (mut lakes, mut mouth) = match self.layout.end {
-            Some(end) => {
-                let probe = probe(doc, end.0.floor() as i32, end.1.floor() as i32);
-                let mouth = match probe {
-                    None => massif_core::river::Mouth::Edge,
-                    Some(p) if p.height < sea => massif_core::river::Mouth::Sea,
-                    Some(p) if p.fluid != NO_FLUID && p.fluid as f32 > p.height => massif_core::river::Mouth::Water,
-                    _ => massif_core::river::Mouth::Chosen,
-                };
-                (Vec::new(), Some(mouth))
-            }
-            None => {
-                let last = *anchors.last().expect("a source");
-                let range = (settings.range.max(1.0) as usize).min(SPRING_REACH);
-                let reach = if moving == Some(anchors.len() - 1) { range.min(6_000) } else { range };
-                let tk = ((last.0.floor() as i32, last.1.floor() as i32), lake_depth.to_bits(), reach);
-                if self.tail.as_ref().is_none_or(|t| t.0 != tk) {
-                    let lake_cap = if reach < SPRING_REACH { 150_000 } else { SPRING_LAKE };
-                    let d = massif_core::river::descend(level, tk.0, sea, reach, lake_cap, lake_depth);
-                    self.tail = Some((tk, d));
-                }
-                let tail = &self.tail.as_ref().expect("worked out").1;
-                course.extend(tail.course.iter().skip(1));
-                (tail.lakes.clone(), tail.mouth)
-            }
-        };
-        let sea = (mouth == Some(massif_core::river::Mouth::Sea)).then_some(sea);
-        self.found = {
-            let (mut found, mut pins, mut wide) = (course.clone(), stops.clone(), (0..stops.len()).map(|k| self.layout.width_at(k)).collect::<Vec<_>>());
-            // The loops water makes over the grid of a hollow go.
-            (found, pins) = massif_core::hydro::course::without_loops(&found, &pins, 4.0);
-            let mut run = 0.0;
-            let cut = found.windows(2).position(|w| {
-                run += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
-                run > settings.range
-            });
-            if let Some(k) = cut {
-                found.truncate(k + 1);
-                pins.retain(|p| *p <= k);
-                wide.truncate(pins.len());
-            }
-            massif_core::hydro::tool::Course { found, pins, wide, to_sea: sea.is_some() && cut.is_none(), pond: cut.is_some() || matches!(mouth, None | Some(massif_core::river::Mouth::Chosen | massif_core::river::Mouth::Far | massif_core::river::Mouth::Lake)), lakes: lakes.clone() }
-        };
-        // While a point is dragged, the line follows as soon as its real way
-        // is worked out, a few frames behind.
+        let tail = self.tail.as_ref().filter(|_| self.layout.end.is_none()).map(|t| &t.1);
+        let gathered = Gathered::of(&self.layout, legs.iter().map(|l| &self.legs[&l.0]), tail, mouth, sea, settings.range);
         // (Let go, the preview works its real way out.)
-        if (moving.is_some() || let_go) && self.plan.course.len() > 1 && self.stops.len() == stops.len() {
-            let mouth = mouth.filter(|_| self.found.pins.len() == stops.len());
-            (self.plan.lakes, self.plan.mouth, self.plan.sea) = (lakes, mouth, sea);
+        if let_go && self.plan.course.len() > 1 && self.stops.len() == gathered.stops.len() {
+            self.gathered(&gathered);
             self.planned = Some(key);
             (self.made, self.made_for) = (None, None);
-            if let_go {
-                self.chase = Chase::default();
-            } else {
-                self.chase(doc, settings, key);
-            }
+            self.rest();
             return;
         }
-        self.chase = Chase::default();
+        self.rest();
+        let Gathered { course, stops, found, mut lakes, mut mouth, sea } = gathered;
+        self.found = found;
         // Its loops cut, its runs along the grid smoothed, meanders on the
         // flat: what is shown is what is dug.
         // (Its own way, without what joins it, is a matter of milliseconds: a
@@ -1850,7 +2029,10 @@ pub fn press_river(doc: &Document, tools: &mut ToolState, hit: Option<RiverHit>,
         // A point taken away.
         (Some(RiverHit::Anchor(k)), true) => {
             if remove_river_point(draft, k) {
-                draft.plan(doc, &tools.river, None);
+                if k < draft.stops.len() {
+                    draft.stops.remove(k);
+                }
+                draft.plan_soon(doc, &tools.river);
             } else {
                 tools.river_draft = None;
                 *feedback = Some(tr!("River dropped").into());
@@ -1861,6 +2043,7 @@ pub fn press_river(doc: &Document, tools: &mut ToolState, hit: Option<RiverHit>,
         (Some(RiverHit::Mouth), false) => {
             draft.layout.added(last);
             draft.layout.end = Some(draft.plan.course.last().copied().unwrap_or(at));
+            draft.stop_at(last, Some(draft.plan.course.len().saturating_sub(1)));
             Some(draft.layout.anchors().len() - 1)
         }
         // The course itself: a point it must pass, between the two points
@@ -1869,6 +2052,7 @@ pub fn press_river(doc: &Document, tools: &mut ToolState, hit: Option<RiverHit>,
             let k = draft.stops.iter().rposition(|&s| s <= i).unwrap_or(0).min(draft.layout.through.len());
             draft.layout.added(k + 1);
             draft.layout.through.insert(k, at);
+            draft.stop_at(k + 1, Some(i));
             draft.plan(doc, &tools.river, Some(k + 1));
             Some(k + 1)
         }
@@ -1879,6 +2063,7 @@ pub fn press_river(doc: &Document, tools: &mut ToolState, hit: Option<RiverHit>,
                 draft.layout.through.push(end);
             }
             let k = draft.layout.anchors().len() - 1;
+            draft.stop_at(k, None);
             draft.plan(doc, &tools.river, Some(k));
             Some(k)
         }
@@ -1897,7 +2082,10 @@ pub fn start_river(doc: &Document, tools: &mut ToolState, x: f32, z: f32) -> Fee
         _ => {}
     }
     let mut draft = RiverDraft::new((x, z));
-    draft.plan(doc, &tools.river, None);
+    // The start of its way at once, the rest of it when it is found.
+    draft.plan = massif_core::river::descend(doc.dimension().ground(), (x.floor() as i32, z.floor() as i32), sea, SKETCH.0, SKETCH.1, tools.river.lake_depth());
+    draft.stops = vec![0];
+    draft.plan_soon(doc, &tools.river);
     tools.river_draft = Some(draft);
     None
 }
@@ -1955,7 +2143,7 @@ pub fn lay_river(history: &mut massif_core::history::History, world: &mut massif
 
 /// Take the river being changed off the map (one undoable step).
 pub fn remove_river(doc: &mut Document, tools: &mut ToolState) -> Feedback {
-    let id = tools.river_draft.take()?.editing?;
+    let id = tools.river_draft.take().and_then(|d| d.editing).or(tools.river_hand.take().and_then(|d| d.editing))?;
     doc.history.begin(tr!("Remove river"), doc.dim);
     let gone = massif_core::hydro::tool::remove(&mut doc.history.edit(&mut doc.world, 0), id);
     doc.commit();
@@ -1971,9 +2159,14 @@ pub fn river_at(doc: &Document, p: (f32, f32), reach: f32) -> Option<u32> {
 
 /// Take up the river at a place, if there is one, with its settings.
 pub fn take_up_river(doc: &Document, tools: &mut ToolState, p: (f32, f32), reach: f32) -> bool {
-    let Some((mut draft, settings)) = river_at(doc, p, reach).and_then(|id| RiverDraft::of(doc, id)) else { return false };
+    let Some(id) = river_at(doc, p, reach) else { return false };
+    if let Some((draft, settings)) = crate::river_hand::HandDraft::of(doc, id) {
+        (tools.river, tools.river_hand, tools.river_note) = (settings, Some(draft), None);
+        return true;
+    }
+    let Some((mut draft, settings)) = RiverDraft::of(doc, id) else { return false };
     tools.river = settings;
-    draft.plan(doc, &tools.river, None);
+    draft.plan_soon(doc, &tools.river);
     tools.river_draft = Some(draft);
     tools.river_note = None;
     true
@@ -2106,6 +2299,7 @@ impl Default for ToolState {
             make_rocks: false,
             auto_done: None,
             river: RiverSettings::default(),
+            river_hand: None,
             river_draft: None,
             sculpt: SculptSettings::default(),
             river_note: None,

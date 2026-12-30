@@ -213,6 +213,40 @@ fn auto_rules_key(doc: &Document, tools: &ToolState) -> u64 {
 type WaterTag = (String, Option<(i32, i32)>);
 type WaterTagKey = ((i32, i32), (u64, usize, u32), Tool, (tools::WaterHeight, tools::WaterHeight, i16, i32), (bool, i16, bool), Option<i16>);
 
+/// The way of water let go under the pointer, being searched: given up when
+/// dropped.
+struct Spring {
+    key: (i32, i32, u64),
+    found: std::sync::Arc<std::sync::OnceLock<massif_core::river::Descent>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Spring {
+    fn search(doc: &Document, key: (i32, i32, u64), deep: f32, land: &mut Option<(u64, std::sync::Arc<massif_core::World>)>, ctx: &egui::Context) -> Self {
+        let out = Self { key, found: Default::default(), stop: Default::default() };
+        if land.as_ref().is_none_or(|l| l.0 != doc.revision) {
+            *land = Some((doc.revision, std::sync::Arc::new(doc.world.copy_unfrozen())));
+        }
+        let (world, dim, sea) = (land.as_ref().expect("just taken").1.clone(), doc.dim, doc.world.meta.sea_level as f32);
+        let (found, stop, ctx) = (out.found.clone(), out.stop.clone(), ctx.clone());
+        rayon::spawn(move || {
+            let over = || stop.load(std::sync::atomic::Ordering::Relaxed);
+            let d = massif_core::river::descend_until(world.dims[dim].ground(), (key.0, key.1), sea, 30_000, 600_000, deep, &over);
+            if !over() {
+                let _ = found.set(d);
+                ctx.request_repaint();
+            }
+        });
+        out
+    }
+}
+
+impl Drop for Spring {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub struct MapView {
     /// The tool last seen, to follow a change of it (see
     /// [`MapView::follow_tool`]).
@@ -285,6 +319,10 @@ pub struct MapView {
     /// source is placed): for the block and the document's revision it was
     /// found for.
     spring: Option<((i32, i32, u64), massif_core::river::Descent)>,
+    /// The whole of it, searched beside the interface, on this copy of the
+    /// map.
+    spring_work: Option<Spring>,
+    spring_land: Option<(u64, std::sync::Arc<massif_core::World>)>,
     /// The block the pointer rests on, and since when.
     spring_rest: Option<((i32, i32, u64), f64)>,
     auto_preview: Option<AutoPreview>,
@@ -396,6 +434,8 @@ impl Default for MapView {
             strength: None,
             block_strength: None,
             canvas: Rect::NOTHING,
+            spring_work: None,
+            spring_land: None,
             river_grab: None,
             river_offset: Vec2::ZERO,
             river_bar: None,
@@ -1692,12 +1732,16 @@ impl MapView {
                     let width = tools.road.width * self.zoom;
                     crate::path_draft::wheel(doc, tools, p, &screen, width, ui, response.id)
                 };
+                let bent = bent || crate::river_hand::active(tools) && {
+                    let screen = |q: (f32, f32), _: f32| Some(self.to_screen(canvas, q.0 as f64, q.1 as f64));
+                    crate::river_hand::wheel(doc, tools, p, &screen, tools.river.width * self.zoom, ui, response.id)
+                };
                 let widened = tools.tool == Tool::River && scroll.y != 0.0 && zoom_delta == 1.0 && {
                     let hit = tools.river_draft.as_ref().and_then(|d| self.river_hit(canvas, d, &tools.river, p));
                     match (hit, &mut tools.river_draft) {
                         (Some(RiverHit::Anchor(k)), Some(d)) => {
                             d.layout.widen(k, (scroll.y * 0.004).exp());
-                            d.plan(doc, &tools.river, None);
+                            d.plan_soon(doc, &tools.river);
                             true
                         }
                         _ => false,
@@ -1812,6 +1856,11 @@ impl MapView {
                     let screen = |q: (f32, f32), _: f32| Some(self.to_screen(canvas, q.0 as f64, q.1 as f64));
                     let width = tools.road.width * self.zoom;
                     crate::path_draft::press(doc, tools, Some((x as f32, z as f32)), p, secondary, modifiers.shift, &screen, width, response.id);
+                }
+            } else if crate::river_hand::active(tools) {
+                if let Some(p) = pointer {
+                    let screen = |q: (f32, f32), _: f32| Some(self.to_screen(canvas, q.0 as f64, q.1 as f64));
+                    crate::river_hand::press(doc, tools, Some((x as f32, z as f32)), p, secondary, modifiers.shift, &screen, tools.river.width * self.zoom, 4.0 / self.zoom, response.id, feedback);
                 }
             } else if tools.tool == Tool::River {
                 let at = (x as f32, z as f32);
@@ -2012,7 +2061,7 @@ impl MapView {
                         ui.ctx().request_repaint();
                     } else {
                         self.river_grab = None;
-                        draft.plan(doc, &tools.river, None);
+                        draft.plan_soon(doc, &tools.river);
                     }
                 }
                 _ => self.river_grab = None,
@@ -2028,6 +2077,9 @@ impl MapView {
             && let Some(msg) = crate::path_draft::follow(doc, tools, world_pointer.map(|(x, z)| (x as f32, z as f32)), down[0], ui, response.id)
         {
             *feedback = Some(msg);
+        }
+        if crate::river_hand::active(tools) {
+            crate::river_hand::follow(doc, tools, world_pointer.map(|(x, z)| (x as f32, z as f32)), down[0], ui, response.id, feedback);
         }
         if tools.tool == Tool::River
             && tools.river_draft.is_some()
@@ -2556,7 +2608,12 @@ impl MapView {
 
         // The river being laid out, with its handles; before a source is
         // placed, where water let go under the pointer would go.
-        if tools.tool == Tool::River {
+        if crate::river_hand::active(tools) {
+            self.spring = None;
+            let screen = |q: (f32, f32), _: f32| Some(self.to_screen(canvas, q.0 as f64, q.1 as f64));
+            let hover = pointer.filter(|_| response.hovered());
+            crate::river_hand::draw(ui, &painter, canvas, response.id, &screen, Some(self.zoom), hover, doc, tools, feedback);
+        } else if tools.tool == Tool::River {
             let spec = tools.river.spring_spec(&doc.world.registry);
             if let Some(draft) = &tools.river_draft {
                 self.spring = None;
@@ -2581,14 +2638,25 @@ impl MapView {
                     match self.spring_rest {
                         Some((k, since)) if k == key => {
                             if now - since > 0.12 && self.spring.as_ref().is_none_or(|s| s.0 != key) {
+                                // The start of its way at once; the whole
+                                // of it searched beside the interface.
                                 let sea = doc.world.meta.sea_level as f32;
-                                let d = massif_core::river::descend(doc.dimension().ground(), (key.0, key.1), sea, 30_000, 600_000, tools.river.lake_depth());
+                                let deep = tools.river.lake_depth();
+                                let d = massif_core::river::descend(doc.dimension().ground(), (key.0, key.1), sea, tools::SKETCH.0, tools::SKETCH.1, deep);
+                                self.spring_work = matches!(d.mouth, Some(massif_core::river::Mouth::Far | massif_core::river::Mouth::Lake)).then(|| Spring::search(doc, key, deep, &mut self.spring_land, ui.ctx()));
                                 self.spring = Some((key, d));
                             }
                         }
                         _ => self.spring_rest = Some((key, now)),
                     }
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(130));
+                }
+                let there = self.spring.as_ref().map(|s| s.0);
+                if self.spring_work.as_ref().is_some_and(|w| Some(w.key) != self.spring_rest.map(|r| r.0) || Some(w.key) != there) {
+                    self.spring_work = None;
+                }
+                if let Some(d) = self.spring_work.as_ref().and_then(|w| w.found.get().cloned()) {
+                    self.spring = self.spring_work.take().map(|w| (w.key, d));
                 }
                 if let Some((_, d)) = &self.spring {
                     self.draw_river(&painter, canvas, d, &spec, None);
@@ -2605,7 +2673,7 @@ impl MapView {
                 painter.galley(back.min + vec2(12.0, 6.0), galley, Color32::from_gray(235));
             }
         } else {
-            self.spring = None;
+            (self.spring, self.spring_work, self.spring_land) = (None, None, None);
         }
         if tools.tool == Tool::Annotate && tools.annotation_curve {
             let screen = |q: [f32; 2]| self.to_screen(canvas, q[0] as f64, q[1] as f64);
@@ -2798,7 +2866,7 @@ impl MapView {
                     }
                 }
                 pointer_mark(ui.ctx(), &painter, p);
-            } else if (tools.tool != Tool::River || tools.river_draft.is_none()) && (tools.tool != Tool::Road || tools.road_draft.is_none()) && !(tools.tool == Tool::Annotate && tools.annotation_curve) {
+            } else if (tools.tool != Tool::River || tools.river_draft.is_none() && tools.river_hand.is_none()) && (tools.tool != Tool::Road || tools.road_draft.is_none()) && !(tools.tool == Tool::Annotate && tools.annotation_curve) {
                 pointer_mark(ui.ctx(), &painter, p);
             }
         }

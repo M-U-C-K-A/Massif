@@ -20,7 +20,10 @@
 //! of its own ([`lay`] says how each is kept).
 
 pub mod course;
+pub mod dress;
+pub mod hand;
 pub mod lay;
+pub mod look;
 pub mod network;
 pub mod shape;
 pub mod tool;
@@ -73,6 +76,22 @@ impl Relief<'_> {
     }
 }
 
+/// Where the heights of the land are read, whatever holds them.
+pub(crate) trait Heights {
+    fn at(&self, x: f32, z: f32) -> Option<f32>;
+    fn wet(&self, x: f32, z: f32) -> Option<f32>;
+}
+
+impl Heights for Relief<'_> {
+    fn at(&self, x: f32, z: f32) -> Option<f32> {
+        Relief::at(self, x, z)
+    }
+
+    fn wet(&self, x: f32, z: f32) -> Option<f32> {
+        Relief::wet(self, x, z)
+    }
+}
+
 /// How rivers are made.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Style {
@@ -90,11 +109,21 @@ pub struct Style {
     /// The sea's level (its surface, in blocks), if there is one.
     pub sea: Option<f32>,
     pub seed: u64,
+    /// Blocks of sand and gravel more along its water.
+    pub beach: f32,
+    /// How many islands stand in it where it is wide enough, 0 to 1.
+    pub islands: f32,
+    /// Built rather than worn: straight sides, a flat bed, a rim of stone a
+    /// block over the water.
+    pub built: bool,
+    /// Laid by hand: beaches inside its bends alone, a bank cut outside them,
+    /// the grass down to the water elsewhere but for a few patches of gravel.
+    pub by_hand: bool,
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Self { width: 16.0, depth: 5.0, bends: 0.6, valley: 0.5, braids: 0.25, delta: 0.0, sea: None, seed: 1 }
+        Self { width: 16.0, depth: 5.0, bends: 0.6, valley: 0.5, braids: 0.25, delta: 0.0, sea: None, seed: 1, beach: 0.0, islands: 0.0, built: false, by_hand: false }
     }
 }
 
@@ -148,6 +177,10 @@ pub struct Knot {
     /// In water there already: 0 not, to 1 where its channel has faded
     /// into that water's floor.
     pub under: f32,
+    /// 0 to 1: how irregular its shore is, as round a pond.
+    pub ragged: f32,
+    /// 0 to 1: a marsh, shallow, with ground out of its water here and there.
+    pub fen: f32,
 }
 
 /// A river, or an arm of one.

@@ -831,6 +831,26 @@ fn grid_of(dim: &Dimension, rect: crate::coords::BlockRect, cols: &[Option<Colum
             }
         }
     }
+    // The rocks and the ice of a river laid by hand stand in its water.
+    for s in dim.structures.iter().filter(|s| s.is_river()) {
+        let near = s.columns().intersect(&rect);
+        if near.is_empty() {
+            continue;
+        }
+        let stands: Vec<bool> = s.palette.iter().map(|p| crate::structures::stops_water(p)).collect();
+        for sz in near.z0 >> 4..=(near.z1 - 1) >> 4 {
+            for sx in near.x0 >> 4..=(near.x1 - 1) >> 4 {
+                for sec in s.sections_at(sx, sz) {
+                    for &(i, _) in sec.blocks.iter().filter(|b| stands.get(b.1 as usize) == Some(&true)) {
+                        let [x, y, z] = sec.block(i);
+                        if x >= rect.x0 && x < rect.x1 && z >= rect.z0 && z < rect.z1 && y >= y0 && y < y1 {
+                            g.set(x, y, z, Block::Solid);
+                        }
+                    }
+                }
+            }
+        }
+    }
     // The water with air beside it.
     let mut edges = Vec::new();
     for (k, c) in cols.iter().enumerate() {
@@ -839,6 +859,9 @@ fn grid_of(dim: &Dimension, rect: crate::coords::BlockRect, cols: &[Option<Colum
         for &(a, z) in &c.water {
             for y in a.max(y0)..z.min(y1) {
                 let base = (y - y0) as usize * layer;
+                if g.blocks[base + k] != Block::Source {
+                    continue;
+                }
                 if [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(di, dj)| {
                     let (p, q) = (i + di, j + dj);
                     p >= 0 && q >= 0 && p < n as i32 && q < nd as i32 && g.blocks[base + q as usize * n + p as usize] == Block::Air
@@ -1008,8 +1031,12 @@ const SEAM_BAND: i32 = 16;
 /// [`SEAM_BAND`] blocks of the seam with air beside it ticks, as it does
 /// when a block of that air changes: whether it settled, and the blocks
 /// that changed, each with what the map holds there and what it became.
+/// `stirred`: the blocks written otherwise in the last round, which tick
+/// wherever they are, with the water beside them. (Two seams that meet at a
+/// corner may each move the same water, far along both of them, and what
+/// they make of it, put together, may not hold.)
 #[allow(clippy::type_complexity)]
-fn seam_run(dim: &Dimension, a: TilePos, b: TilePos, steady: &std::collections::HashMap<TilePos, Vec<Steady>>) -> (bool, Vec<((i32, i32, i32), crate::flow::Block, crate::flow::Block)>) {
+fn seam_run(dim: &Dimension, a: TilePos, b: TilePos, steady: &std::collections::HashMap<TilePos, Vec<Steady>>, stirred: &std::collections::HashSet<(i32, i32, i32)>) -> (bool, Vec<((i32, i32, i32), crate::flow::Block, crate::flow::Block)>) {
     use crate::coords::BlockRect;
     use crate::flow::Block;
     let rect = BlockRect::new(a.x * TILE_SIZE - SEAM_AROUND, a.z * TILE_SIZE - SEAM_AROUND, (b.x + 1) * TILE_SIZE + SEAM_AROUND, (b.z + 1) * TILE_SIZE + SEAM_AROUND);
@@ -1037,7 +1064,8 @@ fn seam_run(dim: &Dimension, a: TilePos, b: TilePos, steady: &std::collections::
     // The water with air beside, above or under it ticks, as it does when a
     // block of that air changes.
     let airy = |x: i32, y: i32, z: i32| [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|(dx, dy, dz)| g.get(x + dx, y + dy, z + dz) == Block::Air);
-    let mut queue: std::collections::VecDeque<(i32, i32, i32)> = g.restless().into_iter().filter(|&(x, y, z)| by_seam(x, z) && airy(x, y, z)).collect();
+    let moved = |x: i32, y: i32, z: i32| !stirred.is_empty() && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| stirred.contains(&(x + dx, y, z + dz))) && [a, b].contains(&TilePos::containing(x, z));
+    let mut queue: std::collections::VecDeque<(i32, i32, i32)> = g.restless().into_iter().filter(|&(x, y, z)| (by_seam(x, z) || moved(x, y, z)) && airy(x, y, z)).collect();
     let budget = 400 * g.nx * g.nz;
     let settled = g.run(&mut queue, budget).1;
     let mut changed = Vec::new();
@@ -1097,16 +1125,19 @@ pub fn steady_of(dim: &Dimension, planner: &Planner, tiles: &[TilePos], step: &(
     let tiles: Vec<TilePos> = tiles.iter().copied().filter(|&p| planner.needs(p)).collect();
     let mut steady: HashMap<TilePos, Vec<Steady>> = tiles.par_iter().map(|&p| step().then(|| (p, steady_tile(dim, p, Some(planner))))).collect::<Option<_>>()?;
     let mut seams = seams_of(dim, tiles.iter().copied());
+    let mut stirred: HashSet<(i32, i32, i32)> = HashSet::new();
     for _ in 0..SEAM_ROUNDS {
         if seams.is_empty() || !step() {
             break;
         }
-        let runs: Vec<_> = seams.par_iter().map(|&(a, b)| step().then(|| seam_run(dim, a, b, &steady).1)).collect::<Option<_>>()?;
+        let runs: Vec<_> = seams.par_iter().map(|&(a, b)| step().then(|| seam_run(dim, a, b, &steady, &stirred).1)).collect::<Option<_>>()?;
         // What the game changed, by tile: what is written there instead.
         // By column and height: what the map holds there, what it becomes.
         type Edits = BTreeMap<(u16, i32), (crate::flow::Block, crate::flow::Block)>;
         let mut edits: HashMap<TilePos, Edits> = HashMap::new();
+        stirred.clear();
         for ((x, y, z), base, now) in runs.into_iter().flatten() {
+            stirred.insert((x, y, z));
             edits.entry(TilePos::containing(x, z)).or_default().insert((local_index(x, z) as u16, y), (base, now));
         }
         if edits.is_empty() {
@@ -1146,7 +1177,7 @@ pub fn check_seams(dim: &Dimension, joined: bool) -> (Settled, Vec<(i32, i32, i3
     let found: Vec<(Settled, Blocks)> = seams
         .par_iter()
         .map(|&(a, b)| {
-            let (settled, changed) = seam_run(dim, a, b, &steady);
+            let (settled, changed) = seam_run(dim, a, b, &steady, &Default::default());
             let mut r = Settled { unsettled: (!settled) as u64, ..Settled::default() };
             let mut at = Vec::new();
             for &(p, _, now) in &changed {
@@ -1361,6 +1392,58 @@ mod tests {
         assert!(shore.contains(&(64, 60)));
         assert_eq!(island_water(&edit, 64, 61, &mut shore), None);
         assert!(shore.len() <= walked + 4, "{} columns walked again", shore.len() - walked);
+    }
+
+    /// The water of a river drawn 200 wide, as the export writes it, stands
+    /// still when all of it ticks, far from the seams of its tiles too.
+    #[test]
+    fn a_wide_rivers_water_stands_still() {
+        use crate::hydro::hand::{Settings, lay, plan};
+        use crate::path::{CurveKind, PathPoint, course::course};
+        let mut w = World::new(WorldMeta::default());
+        let grass = w.registry.terrain_by_name("Grass").unwrap().0;
+        let mut dim = Dimension::new(crate::world::DimensionKind::Overworld, -64, 320);
+        for pos in crate::coords::BlockRect::new(0, 0, 768, 512).tiles() {
+            let mut t = crate::tile::Tile::ground(0.0, grass, NO_FLUID);
+            let o = pos.origin();
+            for (x, z) in (o.1..o.1 + TILE_SIZE).flat_map(|z| (o.0..o.0 + TILE_SIZE).map(move |x| (x, z))) {
+                t.top.set(local_index(x, z), 90.0 - 0.012 * x as f32);
+            }
+            dim.ground_mut().insert(pos, t);
+        }
+        w.dims = vec![dim];
+        let points = [(60.0, 230.0), (270.0, 275.0), (460.0, 235.0), (700.0, 260.0)].map(PathPoint::new);
+        let set = Settings { width: 200.0, depth: 12.0, ..Settings::default() };
+        let plan = plan(w.dims[0].ground(), &course(&points, CurveKind::Smooth, 6.0).0, &[], [false; 2], 63.0, &set);
+        let mut h = crate::history::History::new(8);
+        h.begin("River", 0);
+        lay(&mut h, &mut w, 0, &plan, &set, vec![points[0].at, points[3].at], serde_json::json!({}), &|_| true, &|_| {}).expect("a river");
+        h.commit();
+        let dim = &w.dims[0];
+        let planner = Planner::new(dim);
+        let alone: std::collections::HashMap<TilePos, Vec<Steady>> = dim.ground().positions().filter(|&p| planner.needs(p)).map(|p| (p, steady_tile(dim, p, Some(&planner)))).collect();
+        let mut left = Vec::new();
+        for (stage, steady) in [("each tile alone", alone), ("joined", steady_all(dim, &planner))] {
+            for &pos in steady.keys() {
+                // (What lies past its own edge is the seams' affair.)
+                let own = pos.rect();
+                let Some((mut g, _)) = grid_around(dim, pos, 24, None) else { continue };
+                for t in crate::coords::BlockRect::new(own.x0 - 24, own.z0 - 24, own.x1 + 24, own.z1 + 24).tiles() {
+                    let (ox, oz) = t.origin();
+                    for s in steady.get(&t).into_iter().flatten() {
+                        g.set(ox + s.cell as i32 % TILE_SIZE, s.y, oz + s.cell as i32 / TILE_SIZE, s.block);
+                    }
+                }
+                let restless: Vec<_> = g.restless().into_iter().filter(|p| g.get(p.0, p.1, p.2) != crate::flow::Block::Source && g.new_liquid(p.0, p.1, p.2) != g.get(p.0, p.1, p.2) && (own.x0..own.x1).contains(&p.0) && (own.z0..own.z1).contains(&p.2) && [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|d| g.get(p.0 + d.0, p.1 + d.1, p.2 + d.2) == crate::flow::Block::Air)).collect();
+                for p in restless {
+                    println!("{stage}, tile {pos:?}: {p:?} {:?} becomes {:?}", g.get(p.0, p.1, p.2), g.new_liquid(p.0, p.1, p.2));
+                    if stage == "joined" {
+                        left.push(p);
+                    }
+                }
+            }
+        }
+        assert!(left.is_empty(), "{} blocks the game would change: {:?}", left.len(), &left[..left.len().min(12)]);
     }
 
     /// A river dug with the River tool across the seams of a hilly map:

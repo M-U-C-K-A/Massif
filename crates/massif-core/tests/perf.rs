@@ -536,3 +536,40 @@ fn digging_in_3d_and_its_water() {
         }
     }
 }
+
+/// A river drawn by hand, as wide as can be and 1,000 blocks long: what each
+/// move of the mouse works out, then what Dig lays.
+#[test]
+#[ignore]
+fn a_wide_river_by_hand() {
+    use massif_core::hydro::hand::{Settings, Strip, lay, plan_on};
+    use massif_core::path::{CurveKind, PathPoint, course::course};
+    let mut world = generate(&GenParams { tiles_x: 16, tiles_z: 16, landform: Landform::Hills, seed: 3, ..GenParams::default() });
+    for (width, depth) in [(12.0, 4.0), (64.0, 7.7), (256.0, 13.0)] {
+        let set = Settings { width, depth, deepest: 200.0, ..Settings::default() };
+        let mut land = Strip::default();
+        let mut best = f64::MAX;
+        let mut planned = None;
+        for k in 0..12 {
+            let points = [(-500.0, 0.0), (-150.0, 60.0 + k as f32), (180.0, -50.0), (500.0, 20.0)].map(PathPoint::new);
+            let line = course(&points, CurveKind::Smooth, 6.0).0;
+            let t = Instant::now();
+            planned = Some(plan_on(&mut land, world.dims[0].ground(), &line, &[], [false; 2], 63.0, &set));
+            best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        eprintln!("{width} wide: a move {best:.2} ms at best");
+        let planned = planned.unwrap();
+        // (The best of three, by the clock and of processor.)
+        let mut least = [f64::MAX; 2];
+        for _ in 0..3 {
+            let mut history = History::new(4);
+            history.begin("River", 0);
+            let (t, used) = (Instant::now(), cpu_seconds());
+            assert!(lay(&mut history, &mut world, 0, &planned, &set, vec![(-500.0, 0.0), (500.0, 20.0)], serde_json::json!({}), &|_| true, &|_| {}).is_some());
+            least = [least[0].min(t.elapsed().as_secs_f64()), least[1].min(cpu_seconds() - used)];
+            history.commit();
+            history.undo(&mut world);
+        }
+        eprintln!("{width} wide: laid in {:.0} ms, {:.0} ms of processor", least[0] * 1000.0, least[1] * 1000.0);
+    }
+}

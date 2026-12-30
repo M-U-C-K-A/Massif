@@ -11,7 +11,7 @@ use massif_terrain::model::Graph;
 use std::sync::Arc;
 
 /// Writes `graph` over `doc`'s map as Apply does, to the end.
-fn apply(doc: &mut crate::doc::Document, graph: &Graph) {
+pub(super) fn apply(doc: &mut crate::doc::Document, graph: &Graph) {
     let blocks = crate::blocks::BlockLibrary::default();
     let engine = Arc::new(Engine::new(Default::default()));
     let env: Arc<dyn massif_terrain::kernel::Env> = Arc::new(massif_terrain::world::MapEnv::new(&doc.world, 0, 1, "."));

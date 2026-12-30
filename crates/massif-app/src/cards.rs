@@ -381,14 +381,14 @@ pub fn tool_card(tool: Tool) -> Card<'static> {
             Some(Demo::Water),
         ),
         Tool::River => card(
-            tr!("Lays out a river from its source: the water finds its way down the valleys."),
+            tr!("Makes rivers three ways: drawn point by point, finding their own way down the land, or small brooks painted with a brush."),
             vec![
-                (tr!("Click"), tr!("Its source, then where it ends")),
-                (tr!("Drag"), tr!("Guide it through a point")),
+                (tr!("Click"), tr!("Where it starts, then where it goes")),
+                (tr!("Drag"), tr!("Bend it, or pull its edges wider")),
                 (tr!("Right-click"), tr!("Take a point off")),
                 (tr!("Enter"), tr!("Dig it")),
             ],
-            Some(tr!("Its width, depth and banks are in its settings.")),
+            Some(tr!("The three ways are at the top of its settings, with its look, width and depth.")),
             Some(Demo::River),
         ),
         Tool::StampSlab => card(

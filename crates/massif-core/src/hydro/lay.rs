@@ -98,9 +98,60 @@ impl<'a> Bed<'a> {
         self.noise.fbm((x / size + salt) as f64, (z / size - salt) as f64, 2, 2.0, 0.5) as f32
     }
 
+    /// [`Self::noise`] of a size that follows the river's own, which changes
+    /// along it: between two sizes that do not, or each stretch of it would
+    /// have a noise of its own and its banks the teeth of a comb. (Not on the
+    /// rivers laid before there was a way by hand, which stay as they are.)
+    fn sized(&self, by_hand: bool, x: f32, z: f32, size: f32, salt: f32) -> f32 {
+        if !by_hand {
+            return self.noise(x, z, size, salt);
+        }
+        let l = size.log2();
+        let (n, t) = (l.floor(), l - l.floor());
+        (mix(self.noise(x, z, n.exp2(), salt), self.noise(x, z, (n + 1.0).exp2(), salt + 0.37), t)) / ((1.0 - t).powi(2) + t * t).sqrt()
+    }
+
     /// A block's own chance, -0.5 to 0.5.
     fn grit(&self, x: f32, z: f32) -> f32 {
         (hash2(x.floor() as i32, z.floor() as i32, 0x9417) % 1000) as f32 / 1000.0 - 0.5
+    }
+
+    /// How much of an island a place in a river is, 0 to 1: here and there
+    /// along it, long as the river runs, off its middle.
+    /// (They grow with it up to some eighty blocks; past that there are more
+    /// of them, further from its middle.)
+    fn isle(&self, river: u32, s: f32, u: f32, half: f32, gentle: f32, level: bool) -> f32 {
+        if half < 3.5 || !level {
+            return 0.0;
+        }
+        let (u, spread) = if half > 40.0 { (u * half / 40.0, half / 40.0) } else { (u, 1.0) };
+        let half = half.min(40.0);
+        let every = 9.0 * half;
+        let n = (s / every).floor();
+        let draw = |salt: u64| (hash2(n as i32, river as i32, self.net.style.seed ^ salt) % 1000) as f32 / 1000.0;
+        if draw(0x15e) > self.net.style.islands * gentle {
+            return 0.0;
+        }
+        let along = (s - (n + 0.35 + 0.3 * draw(0x25e)) * every) / (half * (1.5 + 1.2 * draw(0x35e)));
+        let across = (u - 0.5 * (draw(0x45e) - 0.5) * (2.4 * spread - 1.4)) / (0.3 + 0.12 * draw(0x55e));
+        let bend = 0.35 * self.noise(s, u * half, 5.0, 6.6);
+        ease(1.1, 0.6, along * along + across * across + bend)
+    }
+
+    /// How wide the beach of a river laid by hand is at a place: a bar inside
+    /// each bend, wider as it turns more, none outside it, and here and there
+    /// a patch where it runs straight. 0 or less: none.
+    fn beach(&self, x: f32, z: f32, half: f32, sharp: f32, out_side: bool) -> f32 {
+        let wild = self.net.style.beach;
+        let patch = self.noise(x, z, 26.0, 4.0);
+        let bar = if out_side { 0.0 } else { ease(0.12, 0.7, sharp) * (2.0 + 0.6 * half.min(12.0) + 0.16 * (half - 12.0).max(0.0)) * (1.0 + 0.7 * self.noise(x, z, 11.0, 2.9)) };
+        let straight = (9.0 * (patch - 0.2)).min(2.5 + 0.2 * half) + wild * (1.0 + 1.6 * patch);
+        bar + straight * if out_side { 1.0 - ease(0.1, 0.5, sharp) } else { 1.0 }
+    }
+
+    /// Its beaches' soil: sand, with patches of gravel, more down a slope.
+    fn gravelly(&self, x: f32, z: f32, gentle: f32) -> Soil {
+        if self.noise(x, z, 8.0, 1.9) + 0.35 * self.grit(x, z) > mix(-0.2, 0.12, ease(0.4, 0.8, gentle)) { Soil::Gravel } else { Soil::Sand }
     }
 
     fn raw(&self, x: f32, z: f32, ground: f32, wet: Option<f32>) -> Raw {
@@ -127,12 +178,18 @@ impl<'a> Bed<'a> {
         let mut ceiling = f32::MAX;
         let mut dike = f32::MIN;
         let mut bank = Soil::Kept;
+        let mut rim = f32::MIN;
         let mut k = 0;
         while k < list.len() {
             let id = list[k].0;
             // The place of this river nearest the column.
             let knots = &self.net.rivers[id as usize].knots;
             let (mut best, mut at, mut t) = (f32::MAX, 0usize, 0.0f32);
+            // (By hand, that whose water the column is deepest in, or out of
+            // it whose edge is nearest: where it narrows sharply, as at the
+            // end of a pond, the nearest of its line may be far narrower than
+            // the water there, and its bed stood up in a spike.)
+            let mut out_of = f32::MAX;
             while k < list.len() && list[k].0 == id {
                 let i = list[k].1 as usize;
                 let (a, b) = (&knots[i], &knots[i + 1]);
@@ -140,8 +197,14 @@ impl<'a> Bed<'a> {
                 let u = ((px * ux + pz * uz) / (ux * ux + uz * uz).max(1e-6)).clamp(0.0, 1.0);
                 let (ex, ez) = (px - u * ux, pz - u * uz);
                 let e = ex * ex + ez * ez;
-                if e < best {
-                    (best, at, t) = (e, i, u);
+                let off = if style.by_hand {
+                    let (d, half) = (e.sqrt(), mix(a.half, b.half, u));
+                    if d < half { d / half - 1.0 } else { d - half }
+                } else {
+                    e
+                };
+                if off < out_of {
+                    (out_of, best, at, t) = (off, e, i, u);
                 }
                 k += 1;
             }
@@ -154,22 +217,80 @@ impl<'a> Bed<'a> {
                 continue;
             }
             let s = of(|k| k.s);
+            // What its noises are sized by: its own width, but at its ends,
+            // where that changes so fast that each column would have a noise
+            // of its own, its bed and its shore broken up.
+            let ragged = of(|k| k.ragged);
+            let broadly = if style.by_hand { mix(half, 0.5 * style.width, ragged) } else { half };
             // Its edges are never quite straight.
-            half = (half * (1.0 + 0.16 * self.noise(x, z, (2.6 * half).max(9.0), 0.3))).max(0.9);
+            if !style.built {
+                let mut by = 1.0 + 0.16 * self.sized(style.by_hand, x, z, (2.6 * broadly).max(9.0), 0.3);
+                if ragged > 0.0 {
+                    by += ragged * (0.62 * self.sized(style.by_hand, x, z, (1.1 * broadly).max(7.0), 12.7) + 0.24 * self.sized(style.by_hand, x, z, (0.45 * broadly).max(5.0), 15.1));
+                }
+                // (Nor smooth, however wide it is.)
+                let coves = if style.by_hand { 2.4 * ease(9.0, 24.0, half) * self.noise(x, z, 19.0, 10.3) } else { 0.0 };
+                half = (half * by + coves).max(0.9);
+            }
             // Outside of the bend positive.
             let left = (b.z - a.z) * (x - a.x) - (b.x - a.x) * (z - a.z) > 0.0;
             let bend = of(|k| k.bend);
             let out_side = left != (bend > 0.0);
             let sharp = bend.abs();
             // The steps of its water, not straight across either.
-            let shift = 0.5 * half.min(8.0) * self.noise(x, z, (2.0 * half).max(8.0), 7.1);
+            let shift = if style.built { 0.0 } else { 0.5 * (half.min(8.0) + if style.by_hand { 0.3 * (half - 8.0).max(0.0) } else { 0.0 }) * self.sized(style.by_hand, x, z, (2.0 * if style.by_hand { broadly } else { half }).max(8.0), 7.1) };
+            // (By hand they are tongues, further down in the middle, and
+            // wavy: never a line from bank to bank. The waves are gentler
+            // than one block along for one across, or pieces of the higher
+            // water would stand alone in the lower.)
+            let shift = if style.by_hand && !style.built {
+                let v = (d / half).min(1.0);
+                shift + half.min(60.0) * 0.4 * (v * v - 0.4) + 1.6 * self.noise(x, z, 14.0, 18.3) * ease(3.0, 10.0, half) + 15.0 * self.noise(x, z, 52.0, 21.7) * ease(9.0, 28.0, half)
+            } else {
+                shift
+            };
             let gap = (b.s - a.s).max(0.5);
-            let j = ((at as f32 + t + shift / gap).round().max(0.0) as usize).min(knots.len() - 1);
+            let mut mean = s;
+            let j = if style.by_hand && !style.built {
+                // (How far along it is, by all of the course round it: by the
+                // nearest of it alone, that jumps inside a bend tighter than
+                // the river is wide, and its water with it.)
+                let reach = (0.5 * half).max(1.5 * gap);
+                let stride = ((0.2 * half / gap).max(1.0) as usize + 1).next_power_of_two() / 2;
+                let stride = stride.max(1);
+                let (mut sum, mut weight) = (0.0f32, 0.0f32);
+                let mut take = |k: usize| {
+                    let q = &knots[k];
+                    let away = ((q.x - x).powi(2) + (q.z - z).powi(2) - best).max(0.0) / (reach * reach);
+                    if away < 12.0 {
+                        let w = (-away).exp();
+                        (sum, weight) = (sum + w * q.s, weight + w);
+                    }
+                    (q.s - s).abs() < 4.0 * half + 2.0 * gap
+                };
+                let first = at / stride * stride;
+                let mut k = first;
+                while take(k) && k >= stride {
+                    k -= stride;
+                }
+                k = first + stride;
+                while k < knots.len() && take(k) {
+                    k += stride;
+                }
+                mean = if weight > 1e-6 { sum / weight } else { s };
+                knots.partition_point(|q| q.s < mean + shift).min(knots.len() - 1)
+            } else {
+                ((at as f32 + t + shift / gap).round().max(0.0) as usize).min(knots.len() - 1)
+            };
             let level = knots[j].level;
             let l = level as f32;
             let u = d / half * if out_side { 1.0 } else { -1.0 };
             if u.abs() < 1.0 {
-                let c = 0.5 * sharp;
+                // (By hand, where it is wide, the deepest of it wanders from
+                // side to side, and its bed has shoals and holes.)
+                let broad = if style.by_hand && !style.built { ease(7.0, 22.0, half) } else { 0.0 };
+                let wander = if broad > 0.0 { broad * 0.75 * self.sized(style.by_hand, mean, 31.0 * id as f32, 90.0 + 2.0 * half, 13.9) * if bend > 0.0 { -1.0 } else { 1.0 } } else { 0.0 };
+                let c = (0.5 * sharp + wander).clamp(-0.6, 0.7);
                 let (v, p) = if u > c { ((u - c) / (1.0 - c), 2.4 + 2.2 * sharp) } else { ((c - u) / (1.0 + c), 2.4 - 1.1 * sharp) };
                 let mut deep = depth * (1.0 - v.powf(p));
                 if braids > 0.02 {
@@ -179,13 +300,44 @@ impl<'a> Bed<'a> {
                     deep = mix(deep, -0.7 * (1.0 - u * u), up);
                 }
                 // Pools and shallows.
-                deep *= 1.0 + 0.22 * self.noise(x, z, 5.0 * half, 2.2);
+                deep *= 1.0 + 0.22 * self.sized(style.by_hand, x, z, 5.0 * if style.by_hand { broadly } else { half }, 2.2);
+                if broad > 0.0 {
+                    deep *= 1.0 + broad * (0.42 * self.noise(x, z, 46.0, 11.3) + 0.3 * self.noise(x, z, 15.0, 14.2));
+                }
+                let fen = of(|k| k.fen);
+                if fen > 0.0 {
+                    // Pools between tufts of ground.
+                    let tuft = ease(0.02, 0.22, self.noise(x, z, 8.5, 16.4) + 0.5 * self.noise(x, z, 3.5, 17.7) - 0.12 * (1.0 - u.abs()));
+                    deep = mix(deep, mix(deep.min(1.9), -0.9, tuft), fen);
+                }
+                let isle = if style.islands > 0.0 && under <= 0.0 { self.isle(id, s, u, half, gentle, of(|k| k.level as f32) == l) } else { 0.0 };
+                if style.built {
+                    deep = depth;
+                } else if isle > 0.0 {
+                    deep = mix(deep, -1.1, isle);
+                }
+                // By hand, water right up to the grass where there is no beach.
+                let shoal = style.by_hand && !style.built && braids <= 0.02 && isle <= 0.0 && fen < 0.3 && deep < 1.2;
+                let beach = if shoal { self.beach(x, z, half, sharp, out_side) } else { 0.0 };
+                if shoal && beach < 0.7 {
+                    deep = deep.max(mix(1.0, 1.7, if out_side { sharp } else { 0.0 }));
+                }
                 let bed = l - deep;
                 let energy = 1.0 - gentle;
-                let boulder = energy > 0.45 && under <= 0.0 && hash2(x.floor() as i32, z.floor() as i32, 0xb0b1) % 1000 < (26.0 * energy * ease(0.02, 0.3, self.noise(x, z, 13.0, 8.3))) as u32;
+                let boulder = !style.built && energy > 0.45 && under <= 0.0 && hash2(x.floor() as i32, z.floor() as i32, 0xb0b1) % 1000 < (26.0 * energy * ease(0.02, 0.3, self.noise(x, z, 13.0, 8.3))) as u32;
                 let grain = self.noise(x, z, 9.0, 1.7);
                 let soil = if boulder {
                     Soil::Rock
+                } else if style.built {
+                    Soil::Gravel
+                } else if isle > 0.8 || fen >= 0.3 && deep < 0.5 {
+                    Soil::Kept
+                } else if fen >= 0.3 {
+                    Soil::Mud
+                } else if isle > 0.3 {
+                    if grain + self.grit(x, z) > 0.1 { Soil::Gravel } else { Soil::Sand }
+                } else if shoal && beach >= 0.7 {
+                    self.gravelly(x, z, gentle)
                 } else if energy + 0.3 * grain > 0.75 {
                     if grain > 0.15 { Soil::Rock } else { Soil::Gravel }
                 } else if sharp > 0.25 && !out_side {
@@ -198,7 +350,12 @@ impl<'a> Bed<'a> {
                     Soil::Gravel
                 };
                 let score = 1.0 - u.abs();
-                let bed = if boulder { l + (hash2(x.floor() as i32, z.floor() as i32, 7) % 2) as f32 } else { bed };
+                let bed = match (boulder, style.by_hand) {
+                    (false, _) => bed,
+                    (true, false) => l + (hash2(x.floor() as i32, z.floor() as i32, 7) % 2) as f32,
+                    // (Never a pillar: it stays at the bottom of deep water.)
+                    (true, true) => (bed + 1.0).min(l + (hash2(x.floor() as i32, z.floor() as i32, 7) % 2) as f32),
+                };
                 // Under water there already the channel fades into its floor.
                 let bed = if under > 0.0 && standing != DRY { mix(bed, ground, under).min(ground) } else { bed };
                 if under > 0.0 && out.water == standing && standing != DRY {
@@ -234,9 +391,13 @@ impl<'a> Bed<'a> {
                 // Beside it: a beach on the inside of a bend, a cut bank on
                 // the outside, the floor of its valley, then its slopes.
                 let e = d - half;
+                if style.built && e < 1.45 {
+                    rim = rim.max(l + 1.0);
+                }
                 // (On a plain the grass comes down to the water on both.)
                 let first = if out_side { mix(0.35, mix(1.6, 0.6, gentle), sharp) } else { mix(0.35, 0.1, sharp) };
-                let shore = (first * e).min(mix(1.0, mix(2.2, 1.2, gentle), if out_side { sharp } else { 0.0 }));
+                let cut = style.by_hand && out_side && sharp > 0.2;
+                let shore = if cut { 2.5 * sharp * e } else { (first * e).min(mix(1.0, mix(2.2, 1.2, gentle), if out_side { sharp } else { 0.0 })) };
                 let flat = valley * (1.0 + 0.5 * self.noise(x, z, 30.0, 5.0)) * if out_side { mix(1.0, 0.35, sharp) } else { mix(1.0, 1.4, sharp) };
                 let past = (e - flat).max(0.0);
                 let steep = mix(1.5, 0.42, gentle) * (1.0 + 0.35 * self.noise(x, z, 18.0, 9.0));
@@ -249,9 +410,16 @@ impl<'a> Bed<'a> {
                     // A beach: whole by the water, its far edge frayed, sand
                     // and gravel mixed. Bare earth only in patches, where a
                     // true bend eats into its bank.
-                    let beach = if out_side { 0.0 } else { sharp * (1.2 + 0.45 * half.min(12.0)) } + 9.0 * (self.noise(x, z, 34.0, 4.0) - 0.08) * (1.0 - 0.8 * if out_side { sharp } else { 0.0 }) + 2.4 * self.noise(x, z, 7.0, 4.4);
+                    let by_hand = style.by_hand && !style.built;
+                    let beach = if by_hand { self.beach(x, z, half, sharp, out_side) } else { (if out_side { 0.0 } else { sharp * (1.2 + 0.45 * half.min(12.0)) }) + 9.0 * (self.noise(x, z, 34.0, 4.0) - 0.08) * (1.0 - 0.8 * if out_side { sharp } else { 0.0 }) + 2.4 * self.noise(x, z, 7.0, 4.4) + style.beach };
                     let grit = self.grit(x, z);
-                    bank = if e < beach && 0.5 + grit > ease(0.3, 1.1, e / beach) {
+                    bank = if by_hand && e < beach + 0.8 * grit {
+                        self.gravelly(x, z, gentle)
+                    } else if cut && e < 1.0 + 1.6 * sharp && self.noise(x, z, 9.0, 3.3) + 0.5 * grit > 0.05 {
+                        Soil::Earth
+                    } else if by_hand && gentle > 0.5 {
+                        Soil::Kept
+                    } else if !by_hand && e < beach && 0.5 + grit > ease(0.3, 1.1, e / beach) {
                         let grain = self.noise(x, z, 6.0, 1.9) + grit;
                         if grain > mix(-0.35, 0.3, ease(0.4, 0.8, gentle)) { Soil::Gravel } else { Soil::Sand }
                     } else if out_side && gentle > 0.5 && sharp > 0.55 && e < 4.5 * (self.noise(x, z, 6.0, 3.3) + 0.4 * grit) {
@@ -293,6 +461,9 @@ impl<'a> Bed<'a> {
             {
                 out.h = out.h.max((s as f32).min(ground));
             }
+            if rim > f32::MIN {
+                (out.h, out.soil) = (rim, Soil::Rock);
+            }
         }
         out
     }
@@ -304,7 +475,7 @@ pub fn lay(bed: &Bed, land: &Relief, (i0, j0, w, d): (usize, usize, usize, usize
     let (a, b) = (i0.saturating_sub(2), j0.saturating_sub(2));
     let (e, f) = ((i0 + w + 2).min(land.w), (j0 + d + 2).min(land.d));
     let (rw, rd) = (e - a, f - b);
-    let raw: Vec<Raw> = (0..rd)
+    let mut raw: Vec<Raw> = (0..rd)
         .into_par_iter()
         .flat_map_iter(|j| {
             (0..rw).map(move |i| {
@@ -324,6 +495,21 @@ pub fn lay(bed: &Bed, land: &Relief, (i0, j0, w, d): (usize, usize, usize, usize
             })
         })
         .collect();
+    if bed.net.style.by_hand && land.step == 1.0 {
+        // No lone column stands more than a block over the bed round it.
+        let tall: Vec<(usize, f32)> = (0..raw.len())
+            .into_par_iter()
+            .filter_map(|c| {
+                let (i, j) = (c % rw, c / rw);
+                if raw[c].water == DRY || raw[c].old || i == 0 || j == 0 || i + 1 == rw || j + 1 == rd {
+                    return None;
+                }
+                let round = [c - rw - 1, c - rw, c - rw + 1, c - 1, c + 1, c + rw - 1, c + rw, c + rw + 1].iter().map(|&o| raw[o].h).fold(f32::MIN, f32::max);
+                (raw[c].h > round + 1.0).then_some((c, round + 1.0))
+            })
+            .collect();
+        tall.iter().for_each(|&(c, h)| raw[c].h = h);
+    }
     let sides = |c: usize| {
         let (i, j) = (c % rw, c / rw);
         [(i > 0).then(|| c - 1), (i + 1 < rw).then_some(c + 1), (j > 0).then(|| c - rw), (j + 1 < rd).then_some(c + rw)].into_iter().flatten()

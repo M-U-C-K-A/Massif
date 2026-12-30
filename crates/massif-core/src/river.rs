@@ -895,6 +895,8 @@ pub struct Descent {
 struct Surface<'a> {
     ground: Ground<'a>,
     raised: HashMap<(i32, i32), f32>,
+    /// Said by who asked, once the answer is no longer wanted.
+    stop: &'a dyn Fn() -> bool,
 }
 
 impl Surface<'_> {
@@ -994,7 +996,7 @@ fn fill_hollow(ground: &mut Surface, jitter: &dyn Fn(i32, i32) -> f32, from: (i3
         }
         inside.insert(c);
         level = level.max(ground.at(c.0, c.1).map_or(level, |g| g.0));
-        if inside.len() > cap {
+        if inside.len() > cap || inside.len().is_multiple_of(4096) && (ground.stop)() {
             return Spill::Full {
                 lake: lake_of(ground, &inside, level),
                 level,
@@ -1016,12 +1018,18 @@ fn fill_hollow(ground: &mut Surface, jitter: &dyn Fn(i32, i32) -> f32, from: (i3
 /// deeper than `lake_depth` blocks hold a lake; through the others the
 /// river passes, and digging it cuts through their rim.
 pub fn descend(level: &crate::level::Level, start: (i32, i32), sea: f32, max_len: usize, lake_cap: usize, lake_depth: f32) -> Descent {
+    descend_until(level, start, sea, max_len, lake_cap, lake_depth, &|| false)
+}
+
+/// [`descend`], given up where it is once `stop` says so.
+pub fn descend_until(level: &crate::level::Level, start: (i32, i32), sea: f32, max_len: usize, lake_cap: usize, lake_depth: f32, stop: &dyn Fn() -> bool) -> Descent {
     let noise = crate::noise::Noise::new(0x5f21_9a3b);
     // A breath of noise, so that water wanders across flats as it would.
     let jitter = |x: i32, z: i32| 0.25 * noise.fbm(x as f64 / 28.0, z as f64 / 28.0, 3, 2.0, 0.5) as f32;
     let mut ground = Surface {
         ground: Ground { level, tiles: HashMap::new() },
         raised: HashMap::new(),
+        stop,
     };
     let mut d = Descent::default();
     let Some((h0, w0)) = ground.at(start.0, start.1) else {
@@ -1049,7 +1057,7 @@ pub fn descend(level: &crate::level::Level, start: (i32, i32), sea: f32, max_len
     upstream.insert(start);
     let mut length = 0.0f32;
     loop {
-        if length >= max_len as f32 {
+        if length >= max_len as f32 || d.course.len() % 256 == 0 && stop() {
             d.mouth = Some(Mouth::Far);
             break;
         }

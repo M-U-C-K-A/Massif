@@ -257,6 +257,17 @@ pub fn is_wild_plant(state: &str) -> bool {
 /// The kind of a structure that dresses a cave.
 pub const DRESSING: &str = "massif:dressing";
 
+/// Whether a block of what grows and lies along a river keeps water out of
+/// its place: a rock, ice, leaves, sugar cane; not the plants water washes
+/// away, nor those that stand in it or float on it.
+pub fn stops_water(state: &str) -> bool {
+    match state.split('[').next().unwrap_or(state) {
+        "minecraft:sugar_cane" => true,
+        "minecraft:seagrass" | "minecraft:tall_seagrass" | "minecraft:kelp" | "minecraft:kelp_plant" | "minecraft:lily_pad" => false,
+        _ => !is_wild_plant(state),
+    }
+}
+
 /// Who placed a structure.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StructureSource {
@@ -386,6 +397,12 @@ impl Structure {
     /// Whether it is a path the Path tool laid (see [`crate::path`]).
     pub fn is_path(&self) -> bool {
         self.pieces.iter().any(|p| p.template == crate::path::lay::WAY)
+    }
+
+    /// Whether it is what grows and lies along a river laid by hand (see
+    /// [`crate::hydro::dress`]), which comes and goes with the river.
+    pub fn is_river(&self) -> bool {
+        self.pieces.iter().any(|p| p.template == crate::hydro::dress::BESIDE)
     }
 
     /// The columns its blocks stand in.

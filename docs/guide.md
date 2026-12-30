@@ -378,7 +378,7 @@ The **Tools** panel holds every tool of the World side, a row for each theme. Ho
 | | **Selection** | Anything placed: a house, a road, a structure, a whole village: select, move, turn, copy, delete. |
 | **Water** | **Water brush** | Lay water under the brush; right button: take it off. See [Water](#water). |
 | | **Flood** (⌥F in the WorldPainter keys) | Fill a basin with water; on water, raise it a block; right button: lower it; Shift: drain it. |
-| | **River** | Click a source: the water finds its way down. See [Rivers](#rivers). |
+| | **River** | Click where the river goes and pull it to bend it. See [Rivers](#rivers). |
 | **Underground** | **Layer** | Edit the map layer by layer, cut at a height (Page Up, Page Down). See [Caves](#caves). |
 | | **Caves** | Paint where a cave layer carves its caves. |
 | | **Biome by height** | Paint any biome between two heights (lush caves, dripstone caves, the deep dark), or above the ground, following it. |
@@ -1903,8 +1903,10 @@ The **Water** group holds three tools, which work at any height: the sea's level
 
 - **Water brush**: lays water under the brush, at the height Tool Settings says; the right button takes it off.
 - **Flood**: a click fills the basin under it with water, as a bucket would, up to where it would spill; a click on water raises it a block, the right button lowers it a block, **Shift + right click** drains it whole. Hold to repeat.
-- **River**: click a source, and the water finds its own way down to the sea (see [Rivers](#rivers)).
-- **Streams**: paints a stream, a brook or a pond with a saved profile (see [Streams](#streams)).
+- **River**, three ways to make one, picked at the top of Tool Settings:
+  - **Draw**: click the points it runs through and pull it to bend it (see [Rivers](#rivers)).
+  - **Follow the land**: click a source, and the water finds its own way down to the sea (see [Follow the land](#follow-the-land)).
+  - **Brush**: paints small brooks and ponds with a saved profile, as a layer (see [Streams](#streams)).
 
 The **lava** setting of a new map, and the **Lava** ground cover, give lava in place of water. Water written to the world holds as the game holds it (see [Water in the game](#water-in-the-game)).
 
@@ -2052,7 +2054,7 @@ step to undo.
 
 ## Streams
 
-The **Streams** tool (Water group) paints streams, brooks and ponds as a
+The River tool's **Brush** paints streams, brooks and ponds as a
 layer, the way WorldPainter paints its layers: the map's heights, terrains
 and water stay as they are. What a stream makes, its bed cut into the land,
 its water, its banks and its bed's terrain, is made when the world is
@@ -2098,10 +2100,67 @@ the others.
 
 ## Rivers
 
-The **River** tool (Water group) lays a river out from its source, on the
-map or in a 3D view, and shows it at once in the blocks it will be made of:
+The **River** tool (Water group) lays a river along a line you draw, as the
+[Path tool](#paths) lays a path, on the map or in a 3D view. **Draw** is the
+way it opens on; the two others are [Follow the land](#follow-the-land)
+and the **Brush** ([Streams](#streams)).
 
 ![The River tool in hand: its Tool Settings beside the map](images/river-tool.png)
+
+- **Click** where it starts, then where it goes. It runs through each point
+  on a smooth curve, and nowhere else.
+- **Pull it** anywhere between two points to bend it; drag a point to move
+  it; turn the **wheel** over a point to make the bend rounder or sharper;
+  **Alt and the wheel**, or the edges of a point picked, make it wider or
+  narrower there, up to 256 blocks. The first and the last point show their
+  edges all the time: drag them for the width of its source and of its end.
+  **Right-click** a point to take it away. Undo and Redo
+  take each change one at a time.
+- While you pull, the line follows the hand; its blocks show as soon as it
+  rests.
+- **Dig river** (or Enter) digs it as shown, one step to undo; **Cancel**
+  (or Esc) drops it.
+
+It runs from its higher end, whichever you placed first, and its water never
+climbs. Where the land rises on its way it cuts through, up to the
+**Deepest cut**; where it would have to cut deeper, that part of the line is
+red, the bar says between which points and by how much, and it is not dug
+until you move the line or let it cut deeper: it is never moved for you.
+Where the land drops it goes down in rapids and falls. An end near a lake,
+the sea or another river runs into it at its level, opening out as it comes
+to it. On dry land it springs thin, among a few stones, and widens; given a
+width at its source, it springs from a pool as wide, and the bar says so if
+it is much wider there than below.
+
+**Where it ends on dry land** its look decides, and the bar says it: in a
+pond with an irregular shore (meadow, forest, oasis, snow), in a marsh, thinner
+and thinner until it runs dry (torrent, gravel bars), in a basin (canal). A
+width given to its last point is that of the pond. **Run on to water**, over
+the bar and in Tool Settings, adds a point in the nearest water it can run
+down to instead, within 600 blocks.
+
+Between the points its width breathes a little, beaches form inside its bends and the
+bank is cut steep outside them, and the grass comes down to the water
+elsewhere.
+
+**Its look** is picked from pictures: meadow, forest, mountain torrent,
+gravel bars, marsh, desert oasis, snow, and a stone canal with straight
+edges. Each has its own bed, banks, plants and rocks. The other settings are
+its **Width** (2 to 256 blocks) and **Depth**, which goes with the width
+until you set it, how many **Plants**, **Rocks** and **Islands**
+it has, **River biome** and **Shuffle**, for others along the same line.
+
+**A river stays an object of the map.** Click it with the tool, later or
+once the map is opened again, and its points and settings are back: change
+them and press **Update river**, or press **Remove** and the land, the
+water, the trees and the plants are again as they were before it. What was
+sculpted or painted over it since is kept.
+
+### Follow the land
+
+With **Follow the land**, the river finds its own way down instead. The way
+is searched beside the interface: a rough line shows at once, the finished
+one a moment later.
 
 - **Click** on land: the river springs there, and its water finds its own
   way down to the sea, into water already there, or off the map; a hollow
@@ -2116,12 +2175,6 @@ map or in a 3D view, and shows it at once in the blocks it will be made of:
   **wheel** over a point to make the river wider or narrower there.
 - **Dig river** (or Enter) digs it, one step to undo; **Cancel** (or Esc)
   drops it.
-
-**A river stays an object of the map.** Click it with the tool, later or
-once the map is opened again, and its points and settings are back: change
-them and press **Update river**, or press **Remove** and the land, the
-water, the trees and the plants are again as they were before it. What was
-sculpted or painted over it since is kept.
 
 Its settings: **Width** and **Depth** near its source on gentle land,
 **Flow** (how much it grows as it runs on: up to five times wider and two
@@ -2164,9 +2217,9 @@ How it is made:
   out, ends in a pond, its water under the grass.
 - Water that was on the map before it is kept at its level.
 
-The water's level is a whole block per column. The 3D views draw each step
-as the game does: flowing water poured over the lower water, not a wall of
-water.
+The water's level is a whole block per column. The 3D views and Render draw
+each step as the game does: flowing water poured over the lower water, at its
+true height, not a wall of water.
 
 The **Rivers** node of the terrain generator (version 2) is made by the
 same engine, over a whole relief. Graphs made before keep the first version

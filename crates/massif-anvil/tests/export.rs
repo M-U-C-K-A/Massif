@@ -5153,3 +5153,151 @@ fn the_land_over_a_cave_keeps_its_blocks() {
         }
     }
 }
+
+/// The steps of a wide river laid by hand, read back from the blocks: each a
+/// block high at most, and none a straight line across it.
+#[test]
+fn a_wide_rivers_steps_in_the_blocks() {
+    use massif_core::coords::{BlockRect, TILE_SIZE};
+    use massif_core::hydro::hand::{Settings, lay, plan};
+    use massif_core::path::{CurveKind, PathPoint, course::course};
+    use massif_core::tile::{NO_FLUID, Tile};
+    use massif_core::world::{Dimension, DimensionKind, WorldMeta};
+    let mut w = World::new(WorldMeta::default());
+    let grass = w.registry.terrain_by_name("Grass").unwrap().0;
+    let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+    for pos in BlockRect::new(0, 0, 768, 512).tiles() {
+        let mut t = Tile::ground(0.0, grass, NO_FLUID);
+        let o = pos.origin();
+        for z in o.1..o.1 + TILE_SIZE {
+            for x in o.0..o.0 + TILE_SIZE {
+                t.top.set(local_index(x, z), 90.0 - 0.012 * x as f32);
+            }
+        }
+        dim.ground_mut().insert(pos, t);
+    }
+    w.dims = vec![dim];
+    for (width, depth) in [(12.0, 4.0), (40.0, 6.5), (64.0, 7.7), (200.0, 12.0)] {
+        let mut w = w.clone();
+        let points = [(60.0, 230.0), (270.0, 275.0), (460.0, 235.0), (700.0, 260.0)].map(PathPoint::new);
+        let line = course(&points, CurveKind::Smooth, 6.0).0;
+        let set = Settings { width, depth, ..Settings::default() };
+        let plan = plan(w.dims[0].ground(), &line, &[], [false; 2], 63.0, &set);
+        let mut h = History::new(8);
+        h.begin("River", 0);
+        lay(&mut h, &mut w, 0, &plan, &set, vec![points[0].at, points[3].at], serde_json::json!({}), &|_| true, &|_| {}).expect("a river");
+        h.commit();
+        if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            // (For tools/water_check.py, in the game itself.)
+            massif_format::save(&w.snapshot(), &Path::new(&dir).join(format!("steps-{width}.massif"))).unwrap();
+        }
+        let dir = temp_dir("river-steps");
+        let world = dir.join("river");
+        export(&w, &world, &ExportOptions { overwrite: true, ..Default::default() }, &Progress::default()).unwrap();
+        let mut r = Reader::new(&world);
+        let level = w.dims[0].ground();
+        // The top of the water of each column: its y, and whether it is a
+        // source.
+        let mut tops: HashMap<(i32, i32), (i32, bool)> = HashMap::new();
+        // How full it is, in eighths.
+        let holds = |s: &str| if s.starts_with("minecraft:water") || s.contains("seagrass") || s.contains("kelp") { s.split("level=").nth(1).map_or(8, |l| 8 - l.trim_end_matches(']').parse::<i32>().unwrap() % 8) } else { 0 };
+        let mut full: HashMap<(i32, i32), i32> = HashMap::new();
+        for pos in BlockRect::new(0, 0, 768, 512).tiles() {
+            let (t, o) = (level.view(pos).unwrap(), pos.origin());
+            for z in o.1..o.1 + TILE_SIZE {
+                for x in o.0..o.0 + TILE_SIZE {
+                    let f = t.fluid.get(local_index(x, z));
+                    if f == NO_FLUID {
+                        continue;
+                    }
+                    for y in (f as i32 - 2..=f as i32 + 1).rev() {
+                        let s = r.state(x, y, z);
+                        // (Water plants stand in a source.)
+                        if s.starts_with("minecraft:water") || s.contains("seagrass") || s.contains("kelp") {
+                            tops.insert((x, z), (y, !s.contains("level=") || s.contains("level=0")));
+                            full.insert((x, z), holds(&s));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            // Its levels, a grey each, poured water lighter.
+            let px: Vec<u8> = (0..512).flat_map(|z| (0..768).map(move |x| (x, z))).map(|c| tops.get(&c).map_or(0, |t| (40 + (t.0 - 78) * 18 - 2 * (8 - full[&c])) as u8)).collect();
+            std::fs::write(Path::new(&dir).join(format!("steps-{width}.pgm")), [b"P5 768 512 255\n".as_slice(), &px].concat()).unwrap();
+        }
+        // As the game keeps it: beside the still water it comes from (under
+        // the surface of a deeper column, too), or an eighth less than the
+        // fullest beside it.
+        let mut wrong = Vec::new();
+        for (&(x, z), &(y, source)) in &tops {
+            if source || full[&(x, z)] == 8 {
+                continue;
+            }
+            let fed = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|d| holds(&r.state(x + d.0, y, z + d.1))).max().unwrap() - 1;
+            if full[&(x, z)] != fed {
+                let round = [(1, 0), (-1, 0), (0, 1), (0, -1), (0, 0)].map(|d| r.state(x + d.0, y, z + d.1).trim_start_matches("minecraft:").to_owned());
+                wrong.push(format!("{} full at ({x}, {y}, {z}), {fed} as the game has it: {}, under it {}", full[&(x, z)], round.join(" "), r.state(x, y - 1, z)));
+            }
+        }
+        // (Across a river that spans several tiles, the water held back in
+        // each may not quite agree once put together: two blocks of the
+        // widest are a level too full, which the game would only lower.)
+        if width > 100.0 && !wrong.is_empty() {
+            println!("{width} wide: {}", wrong.join("\n"));
+        }
+        assert!(wrong.len() <= if width > 100.0 { 4 } else { 0 }, "{width} wide: {} running blocks the game would change:\n{}", wrong.len(), wrong[..wrong.len().min(40)].join("\n"));
+        // No air in its water that two still blocks beside it would fill: a
+        // hole left by a plant whose other half was not laid.
+        let still = |s: &str| holds(s) == 8 && !s.contains("level=8");
+        let mut holes = Vec::new();
+        for (&(x, z), &(top, _)) in &tops {
+            for y in top - 3..=top + 1 {
+                if r.state(x, y, z) == "minecraft:air" {
+                    let (beside, under) = ([(1, 0), (-1, 0), (0, 1), (0, -1)].iter().filter(|d| still(&r.state(x + d.0, y, z + d.1))).count(), r.state(x, y - 1, z));
+                    if beside >= 2 && (still(&under) || !under.starts_with("minecraft:water") && under != "minecraft:air") {
+                        holes.push(((x, y, z), beside, under));
+                    }
+                }
+            }
+        }
+        holes.sort();
+        assert!(holes.is_empty(), "{width} wide: {} holes the game would fill: {:?}", holes.len(), &holes[..holes.len().min(12)]);
+        let flowing = tops.values().filter(|t| !t.1).count();
+        // Each step of the river as laid: the higher columns at its edge.
+        // (In the blocks, water runs behind it too, held back so that the
+        // game makes no sources of it.)
+        let mut steps: HashMap<i32, Vec<(i32, i32)>> = HashMap::new();
+        let laid = |x: i32, z: i32| level.view(TilePos::containing(x, z)).map(|t| t.fluid.get(local_index(x, z))).filter(|&f| f != NO_FLUID).map(|f| f as i32 - 1);
+        for &(x, z) in tops.keys() {
+            let y = laid(x, z).unwrap();
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                // (Dry ground may keep a level under it.)
+                let Some(lower) = laid(x + dx, z + dz).filter(|_| tops.contains_key(&(x + dx, z + dz))) else { continue };
+                assert!(y - lower <= 1, "{width} wide: a step of {} at ({x}, {z}) to ({}, {}): grounds {:?}, blocks {:?}", y - lower, x + dx, z + dz, [(x, z), (x + dx, z + dz)].map(|c| level.view(TilePos::containing(c.0, c.1)).map(|t| t.top.get(local_index(c.0, c.1)))), [tops[&(x, z)], tops[&(x + dx, z + dz)]]);
+                if lower < y {
+                    steps.entry(y).or_default().push((x, z));
+                    break;
+                }
+            }
+        }
+        let mut steps: Vec<_> = steps.into_iter().collect();
+        steps.sort();
+        // The blocks are at the level laid, or the block poured over it.
+        let off: Vec<i32> = tops.iter().map(|(&(x, z), t)| t.0 - laid(x, z).unwrap()).collect();
+        assert!(off.iter().all(|o| (-1..=1).contains(o)), "{width} wide: water {:?} blocks off its level", off.iter().min_by_key(|o| -o.abs()));
+        let (under, over) = (off.iter().filter(|&&o| o < 0).count(), off.iter().filter(|&&o| o > 0).count());
+        println!("{width} wide, {} columns of water, {flowing} running, {under} a block under the level laid, {over} poured over it, {} steps", tops.len(), steps.len());
+        for (y, edge) in &steps {
+            let n = edge.len() as f32;
+            let (mx, mz) = (edge.iter().map(|c| c.0 as f32).sum::<f32>() / n, edge.iter().map(|c| c.1 as f32).sum::<f32>() / n);
+            let (xz, zz) = edge.iter().fold((0.0, 0.0), |a, c| (a.0 + (c.0 as f32 - mx) * (c.1 as f32 - mz), a.1 + (c.1 as f32 - mz).powi(2)));
+            let slope = xz / zz.max(1.0);
+            let off = (edge.iter().map(|c| (c.0 as f32 - mx - slope * (c.1 as f32 - mz)).powi(2)).sum::<f32>() / n).sqrt();
+            // (Its last, at the pond it ends in, follows the shore.)
+            assert!(width < 60.0 || off > 0.5, "{width} wide: the step at y {y} is a straight line, {off:.1} blocks off one");
+            println!("  y {y}: {} columns round x {mx:.0}, {:.1} blocks along for each across, {off:.1} blocks off a straight line", edge.len(), slope);
+        }
+    }
+}

@@ -209,8 +209,10 @@ pub fn tools_panel(ui: &mut Ui, tools: &mut ToolState) {
                         pal.weak,
                     );
                     name.on_hover_text(crate::i18n::tr_name(group));
-                    for &tool in list {
-                        let button = tool_button(ui, tool, tools.tool == tool, 28.0);
+                    // (The brush is one of the River tool's three ways.)
+                    for &tool in list.iter().filter(|t| **t != Tool::Stream) {
+                        let on = tools.tool == tool || tool == Tool::River && tools.tool == Tool::Stream;
+                        let button = tool_button(ui, tool, on, 28.0);
                         if tools.untried(tool) {
                             // A new tool: a dot of the accent until it is tried.
                             let at = button.rect.right_top() + vec2(-4.5, 4.5);
@@ -544,6 +546,7 @@ fn title_of(ui: &mut Ui, tool: Tool, name: &str, accent: Color32) {
 
 fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: &mut BlockLibrary, tool: Tool) {
     let pal = Palette::of(ui);
+    let by_hand = matches!(tool, Tool::River | Tool::Stream) && crate::river_hand::way(ui, tools, doc);
     match tool {
         Tool::Raise => {
             slider_row(ui, tr!("Speed"), |ui| {
@@ -569,6 +572,12 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
             }
         }
         Tool::Road => crate::path_draft::settings(ui, tools, doc, blocks),
+        Tool::River if by_hand => {
+            crate::river_hand::settings(ui, tools, doc, blocks);
+            if let Some(note) = &tools.river_note {
+                hint(ui, note);
+            }
+        }
         Tool::Roughen => {
             slider_row(ui, tr!("Amplitude"), |ui| ui.add(crate::widgets::Field::new(&mut tools.roughness, 0.5..=40.0).suffix(tr!(" blocks"))));
         }
@@ -671,7 +680,7 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
                     .custom_parser(crate::widgets::parse_percent)
             }
             let mut changed = false;
-            changed |= tip_row(ui, tr!("Width"), tr!("Its width near its source, on gentle land: a river is narrower where it is steep, and wider as it runs on"), |ui| ui.add(crate::widgets::Field::new(&mut r.width, 2.0..=200.0).suffix(tr!(" blocks")).max_decimals(0)));
+            changed |= tip_row(ui, tr!("Width"), tr!("Its width near its source, on gentle land: a river is narrower where it is steep, and wider as it runs on"), |ui| ui.add(crate::widgets::Field::new(&mut r.width, 2.0..=crate::river_hand::WIDEST).suffix(tr!(" blocks")).max_decimals(0)));
             changed |= tip_row(ui, tr!("Flow"), tr!("How much wider and deeper it grows as it runs on: fully only over a long way"), |ui| ui.add(percent(&mut r.flow)));
             changed |= tip_row(ui, tr!("Depth"), tr!("Its depth near its source, on gentle land"), |ui| ui.add(crate::widgets::Field::new(&mut r.depth, 1.0..=30.0).suffix(tr!(" blocks")).max_decimals(0)));
             changed |= tip_row(ui, tr!("Bends"), tr!("How much it winds where the land lets it"), |ui| ui.add(percent(&mut r.bends)));
@@ -749,12 +758,11 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
             }
             ui.add_space(4.0);
             if changed && let Some(draft) = &mut tools.river_draft {
-                draft.plan(doc, &tools.river, None);
+                draft.plan_soon(doc, &tools.river);
             }
             let drafted = tools.river_draft.as_ref().map(|d| (d.summary(), d.editing.is_some(), crate::tools::river_verb(d, &tools.river)));
             match drafted {
                 None => {
-                    hint(ui, tr!("Click on land: where it springs. The water finds its way down."));
                     if !doc.dimension().rivers.is_empty() {
                         hint(ui, tr!("Click a river made with this tool to change it or take it away."));
                     }

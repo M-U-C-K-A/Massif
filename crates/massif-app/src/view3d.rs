@@ -2827,7 +2827,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, f: FaceIn) -> VertexOut {
     out.color = f.color;
     out.normal = n;
     out.world = world;
-    out.water = select(select(0.0, -1.0, marks == 128u), 1.0, WATER);
+    // (2: the side of a step of one block.)
+    out.water = select(select(0.0, -1.0, marks == 128u), select(1.0, 2.0, dir != 0u && h <= 1.0), WATER);
     out.mat = f.mat.x;
     out.uv = vec2<f32>(u, (1.0 - v) * h);
     if (grown_side) {
@@ -3010,19 +3011,29 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // is seen at a grazing angle, a glint of the sun.
         let v = normalize(g.eye.xyz - in.world);
         // Waves on its surface: the sky and the sun break up in them; those
-        // too fine for the screen roughen it instead (see `sea`).
-        var nw = n;
+        // too fine for the screen roughen it instead (see `sea`). The side
+        // of a step of one block is the same surface going down: lit as an
+        // upright mirror of its own, each showed as a pale tooth, those of a
+        // step at an angle to the grid as a saw across the river.
+        let up = select(n, vec3<f32>(0.0, 1.0, 0.0), in.water > 1.5);
+        var nw = up;
         var rough = 0.0;
-        if (n.y > 0.5) {
+        if (up.y > 0.5) {
             let w = sea(in.world.xz, fw);
-            nw = normalize(n + vec3<f32>(-w.x, 0.0, -w.y));
+            nw = normalize(up + vec3<f32>(-w.x, 0.0, -w.y));
             rough = w.z;
         }
         var fres = pow(1.0 - max(dot(nw, v), 0.0), 3.0);
         var c = to_linear(in.color.rgb) * (g.fog.z + 0.3 * g.fog.w);
         // sun.w: reflections (Settings ▸ Graphics).
         if (g.sun.w > 0.5) {
-            let sky = sky_color(reflect(-v, nw));
+            let mirrored = reflect(-v, nw);
+            // Falling water is broken, a poor mirror; and seen from over it,
+            // it mirrors what is at its foot, not the sky.
+            if (up.y <= 0.5) {
+                fres *= 0.35 * smoothstep(-0.12, 0.08, mirrored.y);
+            }
+            let sky = sky_color(mirrored);
             let h = normalize(v + g.sun.xyz);
             // The sun's glint: the share of the surface under the pixel
             // that mirrors it. Close by, sparks on the waves; far off, the
@@ -3031,7 +3042,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             let a2 = 0.0016 + 1.2 * rough;
             let nh = max(dot(nw, h), 0.05);
             let lobe = exp((nh * nh - 1.0) / (nh * nh * a2)) / a2;
-            let glint = 1.15 * (1.0 - exp(-0.0075 * lobe * (1.0 + 2.0 * fres))) * (1.0 - 0.6 * smoothstep(0.4, 0.95, fw)) * max(n.y, 0.0);
+            let glint = 1.15 * (1.0 - exp(-0.0075 * lobe * (1.0 + 2.0 * fres))) * (1.0 - 0.6 * smoothstep(0.4, 0.95, fw)) * max(up.y, 0.0);
             c = mix(c, sky, 0.1 + 0.7 * fres) + vec3<f32>(glint);
         } else {
             fres = 0.0;
@@ -9283,7 +9294,12 @@ impl View3d {
             crate::structure_hand::draw_3d(ui, sight, doc, tools);
         }
         if rivers {
-            crate::river_3d::draw(ui, &response, self.sight(rect), doc, tools, &mut self.feedback);
+            let sight = self.sight(rect);
+            #[cfg(test)]
+            {
+                self.seen = Some(sight);
+            }
+            crate::river_3d::draw(ui, &response, sight, doc, tools, &mut self.feedback);
         }
         if let Some(err) = &self.error {
             painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(13.0), pal.danger);
@@ -10237,6 +10253,51 @@ mod tests {
         // Its columns, one every 8, each stand for those up to the next.
         bare(build_glimpse(&w.dims[0], &w.registry, 63.0, w.meta.seed, pos, 1, STYLE, &glimpse), 68, "glimpse");
         bare(b, 64, "near");
+    }
+
+    /// Water a block lower along a line at an angle to the grid: the sides
+    /// of that step are of the colours of the water round it (they showed as
+    /// a saw of white teeth across a river: 222 to 460 pixels here). With the
+    /// eyes almost in the water a few still show, more or fewer by the order
+    /// the tiles are drawn in, the water's sides being drawn unsorted.
+    #[test]
+    fn a_step_of_water_has_no_teeth() {
+        use massif_core::world::{Dimension, DimensionKind, WorldMeta};
+        let Some((device, queue)) = card() else { return };
+        let mut w = World::new(WorldMeta::default());
+        let world = |step: i32| {
+            let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+            for pos in (0..4).flat_map(|z| (0..4).map(move |x| TilePos::new(x, z))) {
+                let mut tile = massif_core::tile::Tile::ground(50.0, TerrainId::ROCK.0, 66);
+                let o = pos.origin();
+                for z in 0..128 {
+                    for x in 0..128 {
+                        if (o.0 + x) as f32 + 0.35 * (o.1 + z) as f32 > 340.0 {
+                            tile.fluid.set(massif_core::coords::local_index(x, z), (66 - step) as i16);
+                        }
+                    }
+                }
+                dim.ground_mut().insert(pos, tile);
+            }
+            dim
+        };
+        // The pixels unlike the one two to their left: edges, not waves.
+        let mut edges = |step: i32, camera: Camera| -> usize {
+            w.dims = vec![world(step)];
+            let mut tiles: Vec<TilePos> = w.dims[0].ground().positions().collect();
+            tiles.sort_unstable_by_key(|t| (t.z, t.x));
+            let shot = seen(&mut laid(&device, &queue, &w, &tiles, STYLE), &w, &tiles, camera, [600, 380], false);
+            keep_shot(&shot, &format!("step-{step}-{:.2}", camera.pitch));
+            let light = |x: u32, y: u32| shot.get_pixel(x, y).0[..3].iter().map(|&c| c as i32).sum::<i32>();
+            (0..380).flat_map(|y| (2..600).map(move |x| (x, y))).filter(|&(x, y)| (light(x, y) - light(x - 2, y)).abs() > 75).count()
+        };
+        // From the lower water, looking up at the step.
+        for (pitch, most) in [(0.04, 200), (0.06, 80), (0.1, 80), (0.15, 80)] {
+            let camera = Camera { target: [256.0, 66.0, 240.0], yaw: 1.57, pitch, distance: 45.0 };
+            let (flat, stepped) = (edges(0, camera), edges(1, camera));
+            println!("pitch {pitch}: {stepped} pixels of edges, {flat} with no step");
+            assert!(stepped.saturating_sub(flat) < most, "pitch {pitch}: {} pixels of teeth", stepped.saturating_sub(flat));
+        }
     }
 
     /// Ground at the bottom of the world (the deep sea of a map whose ocean

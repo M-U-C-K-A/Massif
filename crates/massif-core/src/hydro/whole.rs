@@ -91,7 +91,7 @@ pub fn trace(level: &Level, set: &Settings, sea: i32, stop: &dyn Fn() -> bool) -
     let least = (dry * 10f32.powf(-3.6 + 2.6 * t)).min(10f32.powf(4.6 + 2.6 * t)).max(12.0 * cell).max(6.0 * set.width * set.width);
     let lakes = set.lakes.clamp(0.0, 1.0);
     let what = Search { least, share: 1.0 / 60.0, lake_depth: if lakes <= 0.001 { f32::INFINITY } else { 1.5 + (1.0 - lakes) * 20.0 }, lake_most: (dry / 64.0).max(4096.0) * 4f32.powf(2.0 * lakes - 1.0), sea: Some(sea) };
-    let style = Style { width: set.width, depth: set.depth, bends: set.bends, valley: set.valley, braids: set.braids, delta: set.delta, sea: Some(sea), seed: set.seed };
+    let style = Style { width: set.width, depth: set.depth, bends: set.bends, valley: set.valley, braids: set.braids, delta: set.delta, sea: Some(sea), seed: set.seed, ..Style::default() };
     super::rivers(&land.relief(), &what, &style, stop)
 }
 

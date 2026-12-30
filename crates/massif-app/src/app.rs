@@ -5155,7 +5155,7 @@ impl MassifApp {
             self.say(ctx, tr!("Undid a change to the graph"), false, None);
             return;
         }
-        if crate::path_draft::undo(&mut self.tools, &self.doc) {
+        if crate::path_draft::undo(&mut self.tools, &self.doc) || crate::river_hand::undo(&mut self.tools, &self.doc) {
             return;
         }
         self.map_history(ctx, false);
@@ -5170,7 +5170,7 @@ impl MassifApp {
             self.say(ctx, tr!("Redid a change to the graph"), false, None);
             return;
         }
-        if crate::path_draft::redo(&mut self.tools, &self.doc) {
+        if crate::path_draft::redo(&mut self.tools, &self.doc) || crate::river_hand::redo(&mut self.tools, &self.doc) {
             return;
         }
         self.map_history(ctx, true);
@@ -6089,10 +6089,10 @@ impl MassifApp {
                 return;
             }
             ui.separator();
-            if icon(ui, Icon::Undo2, tr!("Undo (⌘Z)"), (if self.team.is_live() { self.team.can_undo() } else { self.doc.history.can_undo() }) || crate::path_draft::undoes(&self.tools, &self.doc).is_some()) {
+            if icon(ui, Icon::Undo2, tr!("Undo (⌘Z)"), (if self.team.is_live() { self.team.can_undo() } else { self.doc.history.can_undo() }) || crate::path_draft::undoes(&self.tools, &self.doc).or(crate::river_hand::undoes(&self.tools)).is_some()) {
                 self.undo(&ctx);
             }
-            if icon(ui, Icon::Redo2, tr!("Redo (⇧⌘Z)"), (if self.team.is_live() { self.team.can_redo() } else { self.doc.history.can_redo() }) || crate::path_draft::redoes(&self.tools, &self.doc).is_some()) {
+            if icon(ui, Icon::Redo2, tr!("Redo (⇧⌘Z)"), (if self.team.is_live() { self.team.can_redo() } else { self.doc.history.can_redo() }) || crate::path_draft::redoes(&self.tools, &self.doc).or(crate::river_hand::redoes(&self.tools)).is_some()) {
                 self.redo(&ctx);
             }
             ui.separator();
@@ -6278,8 +6278,8 @@ impl MassifApp {
             // Every dialog is modal, as is the wait for a map being opened
             // or made: the window's menus cannot be reached then.
             idle: self.dialog.is_none() && self.blocking_job().is_none(),
-            undo: crate::path_draft::undoes(&self.tools, &self.doc).or(if self.team.is_live() { self.team.can_undo().then_some(tr!("Your last change")) } else { self.doc.history.undo_label() }),
-            redo: crate::path_draft::redoes(&self.tools, &self.doc).or(if self.team.is_live() { self.team.can_redo().then_some(tr!("Your last change")) } else { self.doc.history.redo_label() }),
+            undo: crate::path_draft::undoes(&self.tools, &self.doc).or(crate::river_hand::undoes(&self.tools)).or(if self.team.is_live() { self.team.can_undo().then_some(tr!("Your last change")) } else { self.doc.history.undo_label() }),
+            redo: crate::path_draft::redoes(&self.tools, &self.doc).or(crate::river_hand::redoes(&self.tools)).or(if self.team.is_live() { self.team.can_redo().then_some(tr!("Your last change")) } else { self.doc.history.redo_label() }),
             recent: &self.settings.recent,
             theme: self.settings.theme,
             selected: self.doc.selection().is_some(),
@@ -6639,7 +6639,7 @@ impl MassifApp {
         let map = areas.iter().filter(|(id, _)| self.layout.current().root.editor_of(*id) == Some(EditorKind::Map)).map(|(_, r)| *r).max_by(|a, b| a.area().total_cmp(&b.area()));
         // Over the bar of a river or a road being laid out, at the bottom of
         // the map, so that its buttons stay in reach.
-        let drafting = (self.tools.tool == Tool::River && self.tools.river_draft.is_some())
+        let drafting = (self.tools.tool == Tool::River && (self.tools.river_draft.is_some() || self.tools.river_hand.is_some()))
             || (self.tools.tool == Tool::Road && self.tools.road_draft.is_some())
             || (self.tools.tool == Tool::Annotate && self.tools.annotation_curve && self.tools.curve_draft.is_some());
         let lift = if drafting { crate::map_view::DRAFT_BAR + 6.0 - theme::PAD } else { 0.0 };
@@ -10308,7 +10308,7 @@ impl MassifApp {
         let digging = self.tools.tool == Tool::River;
         crate::path_styles::settle(&mut self.doc, &mut self.tools, &ctx);
         let river = self.tools.river_draft.as_mut().filter(|_| digging).map(|d| (d, &self.tools.river));
-        let drafted = self.tools.path_preview.tick(&self.doc, self.tools.road_draft.as_mut().filter(|_| laying), &self.tools.road, river, &ctx);
+        let drafted = self.tools.path_preview.tick(&self.doc, self.tools.road_draft.as_mut().filter(|_| laying), &self.tools.road, river, self.tools.river_hand.as_ref().filter(|_| digging).map(|d| (d, &self.tools.river)), &ctx);
         if laying && let Some(said) = crate::path_draft::build_due(&mut self.doc, &mut self.tools) {
             self.feedback = Some(said);
         }
@@ -11666,6 +11666,12 @@ mod team_ui;
 #[cfg(test)]
 #[path = "water_ux_tests.rs"]
 mod water_ux_tests;
+#[cfg(test)]
+#[path = "river_times_tests.rs"]
+mod river_times_tests;
+#[cfg(test)]
+#[path = "river_hand_tests.rs"]
+mod river_hand_tests;
 
 #[cfg(test)]
 #[path = "apply_rivers_tests.rs"]
@@ -22280,6 +22286,7 @@ mod tests {
             app.map_cache.invalidate_all();
             app.view3d.invalidate_all();
             app.tools.select(Tool::River);
+            app.tools.river.follow_land = true;
             app.tools.river.width = 10.0;
             app.tools.river.width_end = 40.0;
         }
@@ -23080,6 +23087,7 @@ mod tests {
         let mut doc = crate::doc::Document::new(massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 8, tiles_z: 8, ..Default::default() }), None, 9);
         let mut tools = crate::tools::ToolState::default();
         tools.select(Tool::River);
+        tools.river.follow_land = true;
         let ground = |doc: &crate::doc::Document| {
             let l = doc.dimension().ground();
             let mut at: Vec<_> = l.positions().collect();
@@ -23206,6 +23214,7 @@ mod tests {
             app.map_cache.invalidate_all();
             app.view3d.invalidate_all();
             app.tools.select(Tool::River);
+            app.tools.river.follow_land = true;
             app.tools.river.width = 8.0;
         }
         h.run_steps(5);
@@ -23278,6 +23287,7 @@ mod tests {
             let app = h.state_mut();
             app.dialog = None;
             app.tools.select(Tool::River);
+            app.tools.river.follow_land = true;
             app.tools.river.width = 8.0;
             app.tools.river.width_end = 26.0;
         }
@@ -23346,6 +23356,7 @@ mod tests {
             app.map_cache.invalidate_all();
             app.view3d.invalidate_all();
             app.tools.select(Tool::River);
+            app.tools.river.follow_land = true;
         }
         h.run_steps(5);
         for m in h.state_mut().maps.values_mut() {

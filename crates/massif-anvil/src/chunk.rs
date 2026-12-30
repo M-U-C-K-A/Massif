@@ -1791,8 +1791,15 @@ fn any_in(blocks: &[u16], (first, last): (u16, u16)) -> bool {
 }
 
 /// Lay the structures' blocks over the chunk whose corner is `(x0, z0)`;
-/// returns the height above the highest block they set.
-fn lay_structures(ctx: &ExportContext, x0: i32, z0: i32, blocks: &mut [u16]) -> i32 {
+/// returns the height above the highest block they set. `steady`: the water
+/// of its tile that the game has run, or gone. What grows in still water
+/// holds a whole source of its own, and would set it moving again: none is
+/// laid there, nor ice, nor a lily pad over it, which would drop.
+fn lay_structures(ctx: &ExportContext, x0: i32, z0: i32, steady: &[massif_core::water::Steady], blocks: &mut [u16]) -> i32 {
+    let runs = |i: u16, y: i32| {
+        let cell = massif_core::coords::local_index(x0 + (i & 15) as i32, z0 + (i >> 4 & 15) as i32) as u16;
+        steady.binary_search_by_key(&(cell, y), |s| (s.cell, s.y)).is_ok()
+    };
     let (min_y, max_y) = (ctx.min_y, ctx.max_y);
     let mut top = min_y;
     let chunk = BlockRect::new(x0, z0, x0 + 16, z0 + 16);
@@ -1818,6 +1825,18 @@ fn lay_structures(ctx: &ExportContext, x0: i32, z0: i32, blocks: &mut [u16]) -> 
                 // On the ground it leaves wild, a tree standing there keeps
                 // its place among what it sows.
                 if wild.get((i & 255) as usize) == Some(&true) && sown.get(k as usize) == Some(&true) && (ctx.first_object..ctx.first_ore).contains(&blocks[at]) {
+                    continue;
+                }
+                if !steady.is_empty()
+                    && let Some(name) = s.palette.get(k as usize).map(|p| p.split('[').next().unwrap_or(p))
+                    && match name {
+                        "minecraft:seagrass" | "minecraft:tall_seagrass" | "minecraft:kelp" | "minecraft:kelp_plant" | "minecraft:ice" => runs(i, y),
+                        // (Or in the water poured over the lower level it floats on.)
+                        "minecraft:lily_pad" => runs(i, y - 1) || runs(i, y),
+                        // What water washes away.
+                        _ => runs(i, y) && !massif_core::structures::stops_water(&s.palette[k as usize]),
+                    }
+                {
                     continue;
                 }
                 // A block that can hold water does, set in still water.
@@ -2465,7 +2484,7 @@ fn fill_chunk(
     // ---- structures ---------------------------------------------------------
     // Over everything: their air carves their halls out of the rock.
     if ctx.has_structures() {
-        top = top.max(lay_structures(ctx, bx0, bz0, blocks));
+        top = top.max(lay_structures(ctx, bx0, bz0, steady, blocks));
     }
     // No path nor farmland under what turns it to dirt.
     let from = if ctx.has_structures() && ctx.structures_in(bx0, bz0).next().is_some() { min_y } else { laid };

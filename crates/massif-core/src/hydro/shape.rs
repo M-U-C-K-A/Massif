@@ -3,7 +3,7 @@
 
 use super::course::{self, P, Room, dist};
 use super::network::{End, Way};
-use super::{Knot, Lake, Relief, River, Style, ease, mix};
+use super::{Heights, Knot, Lake, Relief, River, Style, ease, mix};
 use crate::noise::Noise;
 use std::collections::HashMap;
 
@@ -305,7 +305,7 @@ fn out_to_sea(land: &Relief, knots: &mut Vec<Knot>, sea: f32, gap: f32, ends: bo
 }
 
 /// The level of the water and what follows from it.
-fn profile(land: &Relief, knots: &mut [Knot], lakes: &[Lake], style: &Style, end: Option<(i16, usize)>, pond: usize, gap: f32) {
+pub(super) fn profile(land: &impl Heights, knots: &mut [Knot], lakes: &[Lake], style: &Style, end: Option<(i16, usize)>, pond: usize, gap: f32) {
     let n = knots.len();
     let line: Vec<P> = knots.iter().map(|k| (k.x, k.z)).collect();
     let mut s = 0.0;
@@ -441,6 +441,17 @@ fn profile(land: &Relief, knots: &mut [Knot], lakes: &[Lake], style: &Style, end
     if pond < n {
         let l = level[n - 1];
         level[pond..].fill(l);
+        // By hand it comes down to its pond a block at a time too, where
+        // that is not a true fall.
+        if style.by_hand && level[pond - 1] - l <= 4.0 {
+            let every = (0.5 * wide).clamp(8.0, 60.0);
+            for k in (0..pond).rev() {
+                if held[k].is_some() {
+                    break;
+                }
+                level[k] = level[k].min(l + ((knots[pond].s - knots[k].s) / every).ceil().max(1.0));
+            }
+        }
     }
     let mut run = f32::MAX;
     for l in &mut level {

@@ -7,6 +7,9 @@ use crate::doc::Document;
 use crate::path_3d::{Sight, Taken};
 use crate::tools::{self, RiverDraft, RiverHit, Tool, ToolState};
 use egui::{Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Response, Stroke, Ui, vec2};
+use massif_core::TilePos;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// Whether the tool in hand is this one, in a view that takes it.
 pub fn active(tools: &ToolState, walking: bool) -> bool {
@@ -18,9 +21,32 @@ const REACH: f32 = 10.0;
 
 /// Where a place of the river shows, on the land or on its water.
 fn shown(doc: &Document, sight: Sight, p: (f32, f32)) -> Option<Pos2> {
-    let q = tools::probe(doc, p.0.floor() as i32, p.1.floor() as i32)?;
-    let y = if q.fluid == massif_core::tile::NO_FLUID { q.height } else { q.height.max(q.fluid as f32) };
-    sight.screen(p, y + 0.5)
+    stands(doc, &[p])[0].and_then(|y| sight.screen(p, y + 0.5))
+}
+
+/// The columns looked at last, and the map they are of.
+type Seen = (Option<crate::path_preview::State>, HashMap<(i32, i32), Option<f32>>);
+
+/// The ground, or the water over it, at each of `points`: a frame asks for
+/// hundreds of them, the same as the one before but where the river moved.
+fn stands(doc: &Document, points: &[(f32, f32)]) -> Vec<Option<f32>> {
+    thread_local!(static SEEN: RefCell<Seen> = RefCell::default());
+    SEEN.with_borrow_mut(|(of, seen)| {
+        let now = Some(crate::path_preview::state(doc));
+        if *of != now || seen.len() > 1 << 16 {
+            seen.clear();
+            *of = now;
+        }
+        let mut tiles = HashMap::new();
+        let mut sampler = crate::map_render::ColumnSampler::default();
+        let mut look = |(x, z): (i32, i32)| {
+            let pos = TilePos::containing(x, z);
+            let stack = tiles.entry(pos).or_insert_with(|| massif_core::TileStack::from_above(doc.dimension(), pos, false)).as_ref()?;
+            let s = sampler.sample(stack, massif_core::coords::local_index(x, z));
+            (!s.is_empty()).then(|| if s.fluid == massif_core::tile::NO_FLUID { s.height } else { s.height.max(s.fluid as f32) })
+        };
+        points.iter().map(|p| (p.0.floor() as i32, p.1.floor() as i32)).map(|c| *seen.entry(c).or_insert_with(|| look(c))).collect()
+    })
 }
 
 /// Its course on the screen, thinned to what a view can tell apart, with
@@ -28,7 +54,9 @@ fn shown(doc: &Document, sight: Sight, p: (f32, f32)) -> Option<Pos2> {
 fn line(doc: &Document, sight: Sight, draft: &RiverDraft) -> Vec<(usize, Option<Pos2>)> {
     let n = draft.plan.course.len();
     let step = (n / 700).max(1);
-    (0..n).step_by(step).chain(n.checked_sub(1).filter(|k| k % step != 0)).map(|k| (k, shown(doc, sight, draft.plan.course[k]))).collect()
+    let at: Vec<usize> = (0..n).step_by(step).chain(n.checked_sub(1).filter(|k| k % step != 0)).collect();
+    let points: Vec<(f32, f32)> = at.iter().map(|&k| draft.plan.course[k]).collect();
+    at.iter().zip(points.iter().zip(stands(doc, &points))).map(|(&k, (&p, y))| (k, y.and_then(|y| sight.screen(p, y + 0.5)))).collect()
 }
 
 fn hit(doc: &Document, sight: Sight, draft: &RiverDraft, p: Pos2) -> Option<RiverHit> {
@@ -56,6 +84,9 @@ fn hit(doc: &Document, sight: Sight, draft: &RiverDraft, p: Pos2) -> Option<Rive
 /// The pointer of a frame; `land` is where it meets the land. Called before
 /// the camera takes what is left.
 pub fn pointer(ui: &Ui, response: &Response, sight: Sight, doc: &mut Document, tools: &mut ToolState, land: &dyn Fn(&Document, Pos2) -> Option<[f64; 3]>, feedback: &mut Option<String>) -> Taken {
+    if crate::river_hand::active(tools) {
+        return crate::river_hand::pointer_3d(ui, response, sight, doc, tools, land, feedback);
+    }
     let at = |doc: &Document, p: Pos2| land(doc, p).map(|q| (q[0] as f32, q[2] as f32));
     let (pressed, down, plain) = ui.input(|i| (i.pointer.button_pressed(PointerButton::Primary), i.pointer.button_down(PointerButton::Primary), !i.modifiers.any()));
     let over = |doc: &Document, tools: &ToolState, p: Pos2| tools.river_draft.as_ref().and_then(|d| hit(doc, sight, d, p));
@@ -76,7 +107,7 @@ pub fn pointer(ui: &Ui, response: &Response, sight: Sight, doc: &mut Document, t
             if let Some(q) = at(doc, p) {
                 tools::press_river(doc, tools, None, q, false, 2.0, feedback);
                 if let Some(d) = &mut tools.river_draft {
-                    d.plan(doc, &tools.river, None);
+                    d.plan_soon(doc, &tools.river);
                 }
             }
         } else if response.secondary_clicked() && on.is_some() {
@@ -96,7 +127,7 @@ pub fn pointer(ui: &Ui, response: &Response, sight: Sight, doc: &mut Document, t
             d.plan(doc, &tools.river, Some(k));
         } else {
             d.grab = None;
-            d.plan(doc, &tools.river, None);
+            d.plan_soon(doc, &tools.river);
         }
     }
     let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -107,7 +138,7 @@ pub fn pointer(ui: &Ui, response: &Response, sight: Sight, doc: &mut Document, t
         && let Some(d) = &mut tools.river_draft
     {
         d.layout.widen(k, (scroll * 0.004).exp());
-        d.plan(doc, &tools.river, None);
+        d.plan_soon(doc, &tools.river);
         wheel = true;
     }
     Taken { drag, wheel }
@@ -122,6 +153,10 @@ pub fn draw(ui: &mut Ui, response: &Response, sight: Sight, doc: &mut Document, 
         canvas.max.y -= 46.0;
     }
     let hover = response.hover_pos().filter(|_| response.hovered());
+    if crate::river_hand::active(tools) {
+        crate::river_hand::draw(ui, &painter, canvas, response.id, &|p, y| sight.screen(p, y), None, hover, doc, tools, feedback);
+        return;
+    }
     let Some(draft) = &tools.river_draft else {
         crate::path_draft::hint(&painter, canvas, tr!("Click on land: where the river springs"));
         if hover.is_some() {

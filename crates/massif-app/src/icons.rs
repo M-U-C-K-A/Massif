@@ -142,7 +142,7 @@ fn art(tool: Tool) -> Art {
         Tool::Annotate => Art::Glyph(Icon::PenLine),
         Tool::TreeSize => Art::Glyph(Icon::ChartNoAxesColumnIncreasing),
         Tool::Pockets => Art::Glyph(Icon::Gem),
-        Tool::Stream => Art::Glyph(Icon::Waves),
+        Tool::Stream => Art::Glyph(Icon::Brush),
         Tool::Slabs => Art::Paths(SLABS),
         Tool::Caves => Art::Glyph(Icon::Shovel),
         Tool::CaveBiome => Art::Glyph(Icon::Leaf),
