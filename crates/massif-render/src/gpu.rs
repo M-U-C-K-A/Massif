@@ -599,7 +599,7 @@ pub fn keep_looks_for_the_check() {
         massif_core::shader_texts::made("massif render look", trace_source(Some(family)));
     }
     for rain in [false, true] {
-        massif_core::shader_texts::made("massif render trace smoke", smoke_source(rain));
+        massif_core::shader_texts::made("massif render trace", smoke_source(rain));
     }
 }
 
@@ -1644,7 +1644,7 @@ impl Renderer {
                 let (device, scene) = (self.device.clone(), self.layout.clone());
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let module = crate::shaders::module(&device, "massif render trace smoke", smoke_source(k == 1));
+                    let module = crate::shaders::module(&device, "massif render trace", smoke_source(k == 1));
                     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("massif render smoke"), bind_group_layouts: &[Some(&scene)], immediate_size: 0 });
                     let _ = tx.send(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("massif render smoke"), layout: Some(&layout), module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None }));
                 });
