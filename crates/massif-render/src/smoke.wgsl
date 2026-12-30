@@ -11,10 +11,8 @@
 // (SMOKE, a constant put before these texts: whether they are compiled for a
 // scene with smoke. Without it nothing here is called.)
 
-// Blocks the smoke rises each turn of the clock, the noise's length up it.
-const SMOKE_RISE: f32 = 12.0;
 // The extinction of a block of it as it leaves the fire.
-const SMOKE_THICK: f32 = 5.0;
+const SMOKE_THICK: f32 = 2.6;
 const SMOKE_ALBEDO: vec3<f32> = vec3<f32>(0.89, 0.915, 0.95);
 
 struct Plume {
@@ -23,8 +21,11 @@ struct Plume {
     // Its half width at the fire, and how much it grows a block of height.
     wide: f32,
     spread: f32,
-    // How far the wind takes it a block of height.
+    // How far the wind takes it a block of height, halfway up: less below,
+    // more above.
     lean: vec2<f32>,
+    // How much of it the fire gives.
+    strong: f32,
     // Four numbers of its own, 0 to 1.
     own: vec4<f32>,
     // Blocks free over the fire before a roof (63: none).
@@ -42,15 +43,29 @@ fn plume_at(k: u32) -> Plume {
     q.tall = f32((w >> 16u) & 255u) * 0.25 * (0.8 + 0.4 * P.smoke.x);
     q.open = f32((w >> 24u) & 63u);
     q.soul = (w >> 31u) == 1u;
+    // Some fires are nearly out.
+    q.strong = select(0.55 + 0.75 * q.own.y, 0.22, q.own.w < 0.16);
     q.wide = 0.26 + 0.08 * q.own.x;
-    q.spread = 0.11 + 0.05 * q.own.y;
+    q.spread = 0.09 + 0.06 * q.own.y;
     // The one wind, a little its own way.
-    let turn = (q.own.z - 0.5) * 0.3;
-    let lean = P.smoke.zw * (0.85 + 0.3 * q.own.w);
+    let turn = (q.own.z - 0.5) * 0.9;
+    let lean = P.smoke.zw * (0.6 + 0.6 * q.own.w);
     q.lean = vec2<f32>(lean.x * cos(turn) - lean.y * sin(turn), lean.x * sin(turn) + lean.y * cos(turn));
     return q;
 }
 
+
+// Turns of the noise from the fire to h blocks over it: its eddies are longer
+// the higher they are, and rise faster (1 block a second, then 2).
+fn smoke_turns(h: f32) -> f32 {
+    return log(1.0 + 0.035 * h) / 0.35;
+}
+
+// Where the middle of the plume is at h blocks over the fire, but for its
+// meander: bent by the wind.
+fn smoke_line(q: Plume, h: f32) -> vec2<f32> {
+    return q.lean * h * (0.45 + 1.1 * h / q.tall);
+}
 
 // The smoke's extinction at x.
 fn smoke_density(q: Plume, x: vec3<f32>) -> f32 {
@@ -61,18 +76,18 @@ fn smoke_density(q: Plume, x: vec3<f32>) -> f32 {
     let u = h / q.tall;
     let clock = 6.2831853 * P.smoke.y;
     // How far along the plume's waves this height is: they go up with it.
-    let up = 6.2831853 * h / SMOKE_RISE - clock;
+    let turns = smoke_turns(h);
+    let up = 6.2831853 * turns - clock;
     let own = q.own * 6.2831853;
     let bend = vec2<f32>(sin(up + own.x) + 0.55 * sin(2.0 * up + own.y), cos(up + own.z) + 0.55 * sin(3.0 * up + own.w));
     let r = q.wide + q.spread * h;
-    var d = (x.xz - q.at.xz - q.lean * h - bend * (0.02 + 0.055 * h)) / r;
+    var d = (x.xz - q.at.xz - smoke_line(q, h) - bend * (0.02 + (0.03 + 0.05 * q.own.x) * h)) / r;
     if (dot(d, d) > 1.96) {
         return 0.0;
     }
     // Eddies as wide as the plume, small at its foot and large at its top,
     // rising with it. The noise repeats after 1, and so does the clock.
-    let shift = P.smoke.y;
-    let rise = h / SMOKE_RISE - shift;
+    let rise = turns - P.smoke.y;
     let a = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.13 + q.own.x, 3.0 * rise + q.own.y, d.y * 0.13 + q.own.z), 0.0);
     d += (a.gb - vec2<f32>(0.42, 0.42)) * (0.5 + 1.1 * u);
     let e = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.21 + q.own.z, 5.0 * rise + q.own.w, d.y * 0.21 + q.own.y), 0.0);
@@ -81,38 +96,24 @@ fn smoke_density(q: Plume, x: vec3<f32>) -> f32 {
         return 0.0;
     }
     // Worn into billows from its sides, and into shreds as it goes.
-    let billow = a.r * 0.55 + (e.g * 0.6 + e.b * 0.25 + e.a * 0.15) * 0.6;
-    let worn = mix(0.42, 0.86, smoothstep(0.0, 0.8, u));
-    let shape = remap01(inside, (1.0 - billow) * worn, 1.0);
+    let billow = a.r * 0.55 + (e.g * 0.36 + e.b * 0.36 + e.a * 0.28) * 0.6;
+    let worn = mix(0.55, 1.45, smoothstep(0.0, 1.0, u));
+    let shape = remap01(inside, min((1.0 - billow) * worn, 0.96), 1.0);
     // It comes out in breaths.
     let breath = 1.0 + 0.4 * sin(3.0 * up + own.y) + 0.22 * sin(5.0 * up + own.x);
-    let fade = smoothstep(0.0, 0.5, h) * pow(1.0 - u, 1.3) * (1.0 - smoothstep(q.open - 1.4, q.open - 0.2, h) * select(1.0, 0.0, q.open > 62.0));
-    let thin = pow(q.wide / r, 1.25);
-    return SMOKE_THICK * 2.0 * P.smoke.x * (0.65 + 0.7 * q.own.w) * shape * breath * fade * thin;
+    let fade = smoothstep(0.0, 0.5, h) * (1.0 - smoothstep(0.3, 1.0, u)) * (1.0 - smoothstep(q.open - 1.4, q.open - 0.2, h) * select(1.0, 0.0, q.open > 62.0));
+    let thin = pow(q.wide / r, 1.15);
+    return SMOKE_THICK * 2.0 * P.smoke.x * q.strong * shape * breath * fade * thin;
 }
 
-// Where along a ray (from `from_` to `to`) it is in the leaning cone the
-// plume stays in; the end before the start: nowhere.
-fn plume_span(q: Plume, ro: vec3<f32>, rd: vec3<f32>, from_: f32, to: f32) -> vec2<f32> {
+// Where along a ray, between `span`, it is in a cone that leans: its middle
+// at `foot` + `lean` × height, `r0` + `grow` × height wide. The end before the
+// start: nowhere. (o: the ray's start from the fire.)
+fn cone_span(o3: vec3<f32>, rd: vec3<f32>, span: vec2<f32>, foot: vec2<f32>, lean: vec2<f32>, wide: f32, grow: f32) -> vec2<f32> {
     let none = vec2<f32>(1.0, 0.0);
-    let h = ro.y - q.at.y;
-    var t0 = from_;
-    var t1 = to;
-    if (abs(rd.y) > 1e-5) {
-        let a = -h / rd.y;
-        let b = (q.tall - h) / rd.y;
-        t0 = max(t0, min(a, b));
-        t1 = min(t1, max(a, b));
-    } else if (h <= 0.0 || h >= q.tall) {
-        return none;
-    }
-    if (t1 <= t0) {
-        return none;
-    }
-    let o = ro.xz - q.at.xz - q.lean * h;
-    let d = rd.xz - q.lean * rd.y;
-    let grow = 1.4 * q.spread + 0.12;
-    let r0 = 1.4 * q.wide + 0.04 + grow * h;
+    let o = o3.xz - foot - lean * o3.y;
+    let d = rd.xz - lean * rd.y;
+    let r0 = wide + grow * o3.y;
     let r1 = grow * rd.y;
     var a = dot(d, d) - r1 * r1;
     if (abs(a) < 1e-6) {
@@ -125,19 +126,49 @@ fn plume_span(q: Plume, ro: vec3<f32>, rd: vec3<f32>, from_: f32, to: f32) -> ve
         if (a > 0.0) {
             return none;
         }
-        return vec2<f32>(t0, t1);
+        return span;
     }
     let s = sqrt(disc);
     let lo = min((-b - s) / a, (-b + s) / a);
     let hi = max((-b - s) / a, (-b + s) / a);
     if (a > 0.0) {
-        return vec2<f32>(max(t0, lo), min(t1, hi));
+        return vec2<f32>(max(span.x, lo), min(span.y, hi));
     }
     // Steeper than the cone's side: in it past one of the two.
     if (r1 > 0.0) {
-        return vec2<f32>(max(t0, hi), t1);
+        return vec2<f32>(max(span.x, hi), span.y);
     }
-    return vec2<f32>(t0, min(t1, lo));
+    return vec2<f32>(span.x, min(span.y, lo));
+}
+
+// Where along a ray (from `from_` to `to`) the plume may be: first in a
+// straight cone round the whole of it, then in the one that follows its bend
+// at the height the ray meets it.
+fn plume_span(q: Plume, ro: vec3<f32>, rd: vec3<f32>, from_: f32, to: f32) -> vec2<f32> {
+    let o = ro - q.at;
+    var span = vec2<f32>(from_, to);
+    if (abs(rd.y) > 1e-5) {
+        let a = -o.y / rd.y;
+        let b = (q.tall - o.y) / rd.y;
+        span = vec2<f32>(max(from_, min(a, b)), min(to, max(a, b)));
+    } else if (o.y <= 0.0 || o.y >= q.tall) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    if (span.y <= span.x) {
+        return span;
+    }
+    let grow = 1.4 * q.spread + 0.18;
+    let wide = 1.4 * q.wide + 0.08;
+    // The bend is a parabola: never more than this off the line between.
+    let off = length(q.lean) * 1.1 * q.tall * 0.125;
+    span = cone_span(o, rd, span, q.lean * (-1.1 * 0.125 * q.tall), q.lean * 1.55, wide + off, grow);
+    if (span.y <= span.x) {
+        return span;
+    }
+    let h = clamp(o.y + rd.y * 0.5 * (span.x + span.y), 0.0, q.tall);
+    let half = 0.5 * abs(rd.y) * (span.y - span.x);
+    let bend = 1.1 / q.tall;
+    return cone_span(o, rd, span, q.lean * (-bend * h * h), q.lean * (0.45 + 2.0 * bend * h), wide + length(q.lean) * bend * half * half, grow);
 }
 
 struct Smoke {
@@ -266,7 +297,8 @@ fn smoke_light(s: Smoke, ro: vec3<f32>, rd: vec3<f32>, seed: ptr<function, u32>)
     let above = sky(vec3<f32>(0.0, 1.0, 0.0));
     let round = 0.5 * (sky(normalize(vec3<f32>(rd.x, 0.25, rd.z) + vec3<f32>(1e-4, 0.0, 0.0))) + sky(normalize(vec3<f32>(-rd.x, 0.25, -rd.z) + vec3<f32>(1e-4, 0.0, 0.0))));
     let land = 0.2 * (SUN_LIGHT * max(P.sun.y, 0.0) / PI + above);
-    light += (0.35 * above + 0.35 * round + 0.3 * land) * open;
+    // (Fine smoke sends blue back best: seen where the sun does not reach it.)
+    light += (0.35 * above + 0.35 * round + 0.3 * land) * open * vec3<f32>(0.82, 0.96, 1.14);
     let d = x - s.fire;
     let flame = select(vec3<f32>(1.0, 0.5, 0.18), vec3<f32>(0.14, 0.42, 0.45), s.soul);
     light += flame * (24.0 * GLOW * P.media.z / (4.0 * PI) / (dot(d, d) + 0.35));

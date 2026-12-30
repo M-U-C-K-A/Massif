@@ -15,8 +15,9 @@ pub(crate) const LID: u8 = 8;
 /// Seconds the smoke takes to be what it was: a film this long loops.
 pub const LOOP: f32 = 10.0;
 
-/// How high each kind's smoke rises (blocks), at an Amount of one half.
-const TALL: [f32; 2] = [10.0, 21.0];
+/// How high the smoke of each kind of fire rises (blocks), from the least to
+/// the most, at an Amount of one half.
+const TALL: [[f32; 2]; 2] = [[12.0, 30.0], [24.0, 60.0]];
 /// The free height above a fire that counts as open sky.
 pub(crate) const OPEN: u32 = 63;
 
@@ -41,10 +42,10 @@ pub(crate) struct Hearths {
 /// After `words`, for each of the `width` × `depth` chunks where its list of
 /// plumes starts and how many they are, then the lists: x, y, z in the scene
 /// and the plume's own numbers. A plume is in the list of each chunk it may
-/// come over, whatever the wind. `fires`: by chunk, `[x, y, z, kind | free
+/// come over as the wind takes it, `lean` ([`crate::Light::smoke_lean`]). `fires`: by chunk, `[x, y, z, kind | free
 /// height << 8]`; `corner`: the scene's first block in the map, so that a
 /// plume is the same whatever part of the map the scene holds.
-pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 4]>>, [width, depth]: [u32; 2], corner: [i32; 3]) -> Hearths {
+pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 4]>>, [width, depth]: [u32; 2], corner: [i32; 3], lean: [f32; 2]) -> Hearths {
     let mut all: Vec<[u32; 4]> = fires.values().flatten().copied().collect();
     if all.is_empty() {
         return Hearths::default();
@@ -56,20 +57,25 @@ pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 
         let place = [x as i32 + corner[0], y as i32 + corner[1], z as i32 + corner[2]];
         let seed = place.iter().fold(0x9e37_79b9u32, |h, &c| (h ^ c as u32).wrapping_mul(0x0100_0193).rotate_left(13));
         let seed = (seed ^ seed >> 15).wrapping_mul(0x2c1b_3c6d);
-        let tall = TALL[(how & SIGNAL as u32 != 0) as usize] * (0.75 + 0.5 * ((seed >> 16) & 255) as f32 / 255.0);
+        let [least, most] = TALL[(how & SIGNAL as u32 != 0) as usize];
+        let tall = least + (most - least) * ((seed >> 16) & 255) as f32 / 255.0;
         let tall = (tall * 4.0).round();
         let own = seed >> 24 | (seed & 255) << 8;
         let own = own | (tall as u32) << 16 | ((how >> 8).min(OPEN)) << 24 | ((how & SOUL as u32 != 0) as u32) << 31;
         // (As tall, leaning and wide as smoke.wgsl ever makes it.)
         let most = tall / 4.0 * 1.2;
-        let reach = most * (1.4 + 0.35) + 1.5;
+        // (To where its top is, and as far to the sides as its own way may
+        // turn it.)
+        let to = lean.map(|l| l * 1.2 * 1.55 * most);
+        let round = most * 0.4 + 1.5 + 0.45 * to[0].hypot(to[1]);
         (low, high) = (low.min(y as f32), high.max(y as f32 + 0.55 + most));
-        let cells = |c: u32, n: u32| {
-            let to = |v: f32| (v / 16.0).floor().clamp(0.0, (n - 1) as f32) as u32;
-            to(c as f32 + 0.5 - reach)..=to(c as f32 + 0.5 + reach)
+        let cells = |c: u32, n: u32, way: f32| {
+            let cell = |v: f32| (v / 16.0).floor().clamp(0.0, (n - 1) as f32) as u32;
+            let c = c as f32 + 0.5;
+            cell(c + way.min(0.0) - round)..=cell(c + way.max(0.0) + round)
         };
-        for cz in cells(z, depth) {
-            for cx in cells(x, width) {
+        for cz in cells(z, depth, to[1]) {
+            for cx in cells(x, width, to[0]) {
                 lists[(cz * width + cx) as usize].extend_from_slice(&[x, y, z, own]);
             }
         }
@@ -104,9 +110,9 @@ mod tests {
     fn plumes_are_listed_where_they_may_come() {
         let fires = |x: u32| HashMap::from([((0, 0), vec![[x, 70, 20, COSY as u32 | OPEN << 8]]), ((3, 1), vec![[56, 70, 20, SIGNAL as u32 | 4 << 8]])]);
         let mut words = vec![7; 5];
-        let h = index(&mut words, &fires(8), [8, 4], [160, -64, 0]);
+        let h = index(&mut words, &fires(8), [8, 4], [160, -64, 0], [0.0; 2]);
         assert_eq!((h.at, &words[..5]), (5, &[7; 5][..]));
-        assert!(h.low == 70.0 && h.high > 80.0 && h.high < 110.0, "{h:?}");
+        assert!(h.low == 70.0 && h.high > 80.0 && h.high < 150.0, "{h:?}");
         let list = |words: &[u32], cell: usize| {
             let (from, n) = (words[5 + cell * 2] as usize, words[6 + cell * 2] as usize);
             words[from..from + n * 4].chunks(4).map(|c| <[u32; 4]>::try_from(c).unwrap()).collect::<Vec<_>>()
@@ -114,13 +120,20 @@ mod tests {
         assert_eq!(list(&words, 0)[0][..3], [8, 70, 20]);
         assert_eq!(list(&words, 11).iter().filter(|p| p[0] == 56).count(), 1);
         assert!(list(&words, 7).iter().all(|p| p[0] != 8), "far from the first");
-        // Taller, a signal's; 4 blocks free above it.
-        let (cosy, signal) = (list(&words, 0)[0][3], list(&words, 11).iter().find(|p| p[0] == 56).unwrap()[3]);
-        assert!((signal >> 16 & 255) > (cosy >> 16 & 255) && signal >> 24 == 4 && cosy >> 24 == OPEN);
+        // Twice as tall, a signal's in the same place; 4 blocks free above one.
+        let cosy = list(&words, 0)[0][3];
+        assert_eq!((cosy >> 24, list(&words, 11).iter().find(|p| p[0] == 56).unwrap()[3] >> 24), (OPEN, 4));
+        let mut same = vec![7; 5];
+        index(&mut same, &HashMap::from([((0, 0), vec![[8, 70, 20, SIGNAL as u32 | OPEN << 8]])]), [8, 4], [160, -64, 0], [0.0; 2]);
+        assert!((list(&same, 0)[0][3] >> 16 & 255).abs_diff((cosy >> 16 & 255) * 2) <= 1);
+        // The wind takes it over chunks further on.
+        let mut blown = vec![7; 5];
+        index(&mut blown, &fires(8), [8, 4], [160, -64, 0], [1.0, 0.0]);
+        assert!(list(&blown, 2).iter().any(|p| p[0] == 8) && !list(&words, 2).iter().any(|p| p[0] == 8));
         let mut other = vec![7; 5];
-        index(&mut other, &fires(24), [8, 4], [144, -64, 0]);
+        index(&mut other, &fires(24), [8, 4], [144, -64, 0], [0.0; 2]);
         assert_eq!(list(&other, 1).iter().find(|p| p[0] == 24).unwrap()[3], cosy, "the same smoke");
         let mut none = vec![1, 2];
-        assert_eq!((index(&mut none, &HashMap::new(), [8, 4], [0; 3]), none.len()), (Hearths::default(), 2));
+        assert_eq!((index(&mut none, &HashMap::new(), [8, 4], [0; 3], [0.0; 2]), none.len()), (Hearths::default(), 2));
     }
 }

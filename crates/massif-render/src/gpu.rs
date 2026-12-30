@@ -448,6 +448,8 @@ pub struct Renderer {
     /// their lists are, after the lights' (see [`crate::smoke`]).
     chunk_fires: HashMap<(i32, i32), Vec<[u32; 4]>>,
     hearths: Hearths,
+    /// The wind they are listed for.
+    smoke_lean: [f32; 2],
     pyramid_buf: wgpu::Buffer,
     materials_buf: wgpu::Buffer,
     atlas: wgpu::Texture,
@@ -730,6 +732,7 @@ impl Renderer {
             lights_dirty: false,
             chunk_fires: HashMap::new(),
             hearths: Hearths::default(),
+            smoke_lean: Light::default().smoke_lean(),
             pyramid_buf: storage(device, "massif render pyramid", pyramid.data.len() as u64 * 4),
             materials_buf: storage(device, "massif render materials", 16 * 256),
             atlas,
@@ -1167,7 +1170,7 @@ impl Renderer {
             words[c * 2 + 1] = fill[c];
         }
         words.extend_from_slice(&entries);
-        self.hearths = smoke::index(&mut words, &self.chunk_fires, [e.width, e.depth], [e.x0 * 16, e.min_y, e.z0 * 16]);
+        self.hearths = smoke::index(&mut words, &self.chunk_fires, [e.width, e.depth], [e.x0 * 16, e.min_y, e.z0 * 16], self.smoke_lean);
         self.lights.replace(words);
         self.lights_dirty = false;
     }
@@ -1735,6 +1738,9 @@ impl Renderer {
     /// with, from the row `y0` on; what fills the sky's tables, if they
     /// changed, to be done first.
     fn prepare(&mut self, camera: &Camera, light: &Light, coarse: bool, y0: u32) -> Option<(Option<wgpu::CommandEncoder>, Params)> {
+        if self.smokes(light) && self.smoke_lean != light.smoke_lean() {
+            (self.smoke_lean, self.lights_dirty) = (light.smoke_lean(), true);
+        }
         self.flush();
         self.stale = false;
         self.image.as_ref()?;
