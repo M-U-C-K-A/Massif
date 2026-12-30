@@ -1925,6 +1925,7 @@ impl RenderSide {
             if let Some(k) = crate::widgets::button_group(ui, "render rain", &labels, &on) {
                 *light = massif_render::camera::rain_preset(k, light);
             }
+            ui.add_space(6.0);
             if light.rain > 0.0 {
                 row(ui, tr!("Wind"), |ui| {
                     let r = ui.add(Field::new(&mut light.rain_wind, 0.0..=1.0).max_decimals(2));
