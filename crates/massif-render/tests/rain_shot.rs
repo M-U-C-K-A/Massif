@@ -38,7 +38,7 @@ fn hamlet(houses: usize) -> String {
     use massif_core::treegen::{TreePreset, TreeScale, grow};
     use std::fmt::Write;
     let row = (houses as f64).sqrt().ceil().max(4.0) as i32 + 1;
-    let lanes = (houses as i32).div_ceil(row * 2);
+    let lanes = (houses as i32 + row * 2 - 1) / (row * 2);
     let (w, d) = (row * 15 + 100, lanes * 34 + 120);
     let noise = |x: i32, z: i32| ((x as f64 * 0.041).sin() * (z as f64 * 0.053 + 1.0).cos() + 0.5 * (x as f64 * 0.093 + z as f64 * 0.071).sin()) * 1.6;
     let land = |x: i32, z: i32| {
@@ -88,7 +88,7 @@ fn hamlet(houses: usize) -> String {
     let mut kinds: Vec<_> = Vec::new();
     for (k, preset) in [TreePreset::Oak, TreePreset::Birch, TreePreset::Spruce, TreePreset::Fir, TreePreset::Beech].into_iter().enumerate() {
         for seed in 0..3 {
-            let mut p = preset.params_at(TreeScale::default());
+            let mut p = preset.params_at(if k < 2 { TreeScale::Game } else { TreeScale::Grand });
             p.seed = k as u64 * 10 + seed;
             kinds.push(grow(&p, "tree"));
         }
