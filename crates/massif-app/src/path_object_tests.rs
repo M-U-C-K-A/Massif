@@ -436,3 +436,96 @@ fn how_long_a_path_takes_on_a_large_map() {
         says(&format!("{long} blocks, a frame, a point dragged"), drag);
     }
 }
+
+/// A long path moved with the Selection tool, or built, is laid away from the
+/// frames: no frame waits for it, the map is as if it had been laid at once,
+/// and it is one step to undo. Cancelled, nothing was done.
+#[test]
+fn a_long_path_is_moved_while_the_window_stays_live() {
+    use massif_core::path::{PathPoint, object};
+    let world = massif_core::generate::generate(&massif_core::generate::GenParams { tiles_x: 12, tiles_z: 8, seed: 3, ..Default::default() });
+    let mut h = harness_with(ThemeChoice::Dark, 1.0);
+    h.set_size(egui::vec2(1600.0, 900.0));
+    h.run_steps(3);
+    let area = *h.state().maps.keys().next().expect("a map area");
+    h.state_mut().layout.current_mut().root.set_editor(area, EditorKind::Map);
+    h.state_mut().doc = crate::doc::Document::new(world, None, 51);
+    h.state_mut().map_cache.invalidate_all();
+    h.state_mut().tools.select(Tool::Road);
+    h.run_steps(5);
+    let bare = tiles(&h);
+    let points: Vec<(f32, f32)> = (0..=6).map(|i| (-600.0 + 200.0 * i as f32, if i % 2 == 0 { 20.0 } else { -30.0 })).collect();
+    // Drawn, then built with Enter: in the map as soon as it is worked out.
+    h.state_mut().tools.road_draft = Some(RoadDraft::of(points.iter().copied()));
+    let waits = |h: &mut App, done: &dyn Fn(&App) -> bool| {
+        let started = std::time::Instant::now();
+        let (mut longest, mut frames) = (0.0f64, 0);
+        while !done(h) {
+            let t = std::time::Instant::now();
+            h.step();
+            longest = longest.max(t.elapsed().as_secs_f64() * 1000.0);
+            frames += 1;
+            assert!(started.elapsed().as_secs() < 120, "never done");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        (longest, frames, started.elapsed().as_secs_f64() * 1000.0)
+    };
+    h.step();
+    let app = h.state_mut();
+    crate::path_draft::build_soon(&mut app.doc, &mut app.tools);
+    let built = waits(&mut h, &|h| !h.state().doc.dimension().structures.is_empty());
+    let id = h.state().doc.dimension().structures[0].id;
+    settle(&mut h);
+    let laid = h.state().doc.dimension().structures[0].laid.clone().unwrap();
+    let with = object::With { exists: &|_| true, dress: &|_| {} };
+    // As laid at once, on the land as it was.
+    let again = |h: &App, points: &[PathPoint]| {
+        let mut world = h.state().doc.world.clone();
+        let mut history = massif_core::history::History::new(4);
+        history.begin("Path", 0);
+        let t = std::time::Instant::now();
+        object::update(&mut history, &mut world, 0, id, points, &laid.spec, &with);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        history.commit();
+        let l = world.dims[0].ground();
+        let mut at: Vec<TilePos> = l.positions().collect();
+        at.sort();
+        (at.into_iter().map(|p| l.view(p).unwrap().encode()).collect::<Vec<_>>(), ms)
+    };
+    let was = tiles(&h);
+    let (at_once, one_frame) = again(&h, &laid.points);
+    same(&was, &at_once, "built away from the frames");
+    // Moved.
+    h.state_mut().tools.select(Tool::Selection);
+    h.run_steps(3);
+    let to: Vec<PathPoint> = laid.points.iter().map(|p| PathPoint { at: (p.at.0 + 12.0, p.at.1 + 40.0), ..*p }).collect();
+    let moved = |h: &App| h.state().doc.dimension().structures[0].laid.as_ref().unwrap().points == to;
+    let (at_once, _) = again(&h, &to);
+    let app = h.state_mut();
+    crate::path_pick::carry(&mut app.doc, &mut app.tools, id, (12.0, 40.0));
+    assert!(!moved(&h), "not in this frame");
+    let carried = waits(&mut h, &moved);
+    eprintln!("FREEZE a path of 1200 blocks: {one_frame:.0} ms laid, all in one frame before; built now with the longest frame at {:.0} ms ({} frames in {:.0} ms), moved at {:.0} ms ({} frames in {:.0} ms)", built.0, built.1, built.2, carried.0, carried.1, carried.2);
+    assert!(carried.1 >= 2, "the frames go on");
+    h.run_steps(3);
+    same(&tiles(&h), &at_once, "moved away from the frames");
+    undo(&mut h);
+    same(&tiles(&h), &was, "one step to undo");
+    // Cancelled on its way.
+    let app = h.state_mut();
+    crate::path_pick::carry(&mut app.doc, &mut app.tools, id, (12.0, 40.0));
+    h.step();
+    for j in &h.state().jobs {
+        j.cancel();
+    }
+    let started = std::time::Instant::now();
+    while !h.state().jobs.is_empty() || h.state().tools.path_ask.is_some() {
+        h.step();
+        assert!(started.elapsed().as_secs() < 60);
+    }
+    h.run_steps(5);
+    assert!(!moved(&h));
+    same(&tiles(&h), &was, "cancelled: as it was");
+    undo(&mut h);
+    same(&tiles(&h), &bare, "the path built, undone");
+}

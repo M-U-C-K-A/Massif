@@ -460,6 +460,26 @@ impl History {
         true
     }
 
+    /// Put `worked` in the map, as one step to undo labelled `label`: the map
+    /// must be as it was when the copy was taken. Quick whatever it took to
+    /// work out. Returns whether it changed anything.
+    pub fn put(&mut self, world: &mut World, label: impl Into<String>, worked: Worked) -> bool {
+        self.commit();
+        if worked.is_empty() {
+            return false;
+        }
+        let mut step = worked.0;
+        step.label = label.into();
+        let mut inverse = swap(step, world).measure();
+        inverse.id = self.next_id;
+        inverse.seen = inverse.tiles.iter().map(|t| (t.0, t.1)).collect();
+        self.next_id += 1;
+        self.redo.clear();
+        self.undo.push(inverse);
+        self.trim();
+        true
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -917,6 +937,50 @@ fn swap(step: Step, world: &mut World) -> Step {
         }
     }
     inverse
+}
+
+/// The tiles of `dim`'s levels changed since it was copied, or since this
+/// was last asked.
+pub fn changed(dim: &mut Dimension) -> Vec<(LevelId, TilePos)> {
+    dim.levels.iter_mut().flat_map(|l| l.take_dirty().into_iter().map(|p| (l.id, p)).collect::<Vec<_>>()).collect()
+}
+
+/// What was done to a copy of the map, away from the interface, to put in
+/// the map in one go (see [`History::put`]).
+#[derive(Debug)]
+pub struct Worked(Step);
+
+impl Worked {
+    /// What dimension `dim` of `to` has that `from`, the map it was copied
+    /// from, has not: its `tiles` ([`changed`]), its structures, its
+    /// villages, its trees and its rivers. (Nothing else is looked at.)
+    pub fn between(from: &World, to: &mut World, dim: usize, mut tiles: Vec<(LevelId, TilePos)>) -> Worked {
+        let mut step = Step::new(String::new(), dim);
+        let (a, b) = (&from.dims[dim], &mut to.dims[dim]);
+        tiles.sort_unstable_by_key(|(l, p)| (*l, p.z, p.x));
+        tiles.dedup();
+        for (id, pos) in tiles {
+            if let Some(k) = b.level_index(id) {
+                step.seen.insert((id, pos));
+                step.tiles.push((id, pos, b.levels[k].blob(pos)));
+            }
+        }
+        if a.structures.len() != b.structures.len() || a.structures.iter().zip(&b.structures).any(|(a, b)| !Arc::ptr_eq(a, b)) {
+            step.placed = Some(b.structures.clone());
+        }
+        if !Arc::ptr_eq(&a.settlements, &b.settlements) {
+            step.settlements = Some(b.settlements.clone());
+        }
+        if !Arc::ptr_eq(&a.forest, &b.forest) {
+            step.forest = Some(b.forest.clone());
+        }
+        Worked(step)
+    }
+
+    /// Whether it changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// Read access to the levels of a dimension other than the one being edited.
@@ -1436,9 +1500,9 @@ impl Edit<'_> {
             return;
         }
         let before = std::mem::replace(&mut self.dim.settlements, Arc::new(settlements));
-        self.step.settlements.get_or_insert(before);
         let s = self.dim.settlements.clone();
-        crate::settlements::rebuild(self.structures_mut(), &s);
+        crate::settlements::rebuild_since(self.structures_mut(), &before, &s);
+        self.step.settlements.get_or_insert(before);
     }
 
     /// The rivers of the dimension, to add to or take from: what they were

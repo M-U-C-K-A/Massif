@@ -687,8 +687,8 @@ pub fn paint_house(m: &mut Model, ui: &egui::Ui, rect: Rect, camera: &Camera, co
     m.paint(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect, View { yaw: -camera.yaw, pitch: camera.pitch, zoom: whole / camera.distance, pan: [0.0; 2] }, false);
 }
 
-/// The studio's grid without a graphics card: the lines of its cells, on the floor of the box and on its walls behind, a
-/// cell's length at a time.
+/// The studio's grid without a graphics card: the lines of its cells on
+/// the floor of the box and on its walls behind, a cell's length at a time.
 fn studio_lines(painter: &egui::Painter, rect: Rect, camera: &crate::tree_gpu::Camera, st: &Studio) {
     let eye = camera.eye;
     let [_, ch, _] = st.cell;

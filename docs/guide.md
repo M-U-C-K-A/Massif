@@ -2271,7 +2271,16 @@ each with its picture in the style in hand:
   planks**.
 
 Each bridge of the path in hand has a handle over it: click it to choose the
-kind of that bridge alone.
+kind of that bridge alone, beside it. Its **Height** is there too:
+**Automatic** (low over water, high enough where another path passes under it),
+**Lower** or **Higher**. The bridges of a path built before 1.6.3 stay as high
+as they are until you change their kind or their height.
+
+Beside a path the land is changed no further than the path needs: where it is
+level enough already it stays as it is, and a slope is eased over a few blocks.
+
+A long path is built, moved, copied and taken away while you go on; the
+bar or a card in the corner says so, and Cancel leaves the map as it was.
 
 While you change the path, a bridge stays of the kind it shows, with its
 towers and its arches, wherever you move its points. It changes only when you

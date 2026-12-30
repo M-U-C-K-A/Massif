@@ -5424,5 +5424,16 @@
  "Editable: made of cells, its rooms and its look can be changed": "Modifiable : faite de cellules, ses pièces et son allure se changent",
  "{w} × {d} blocks, {n} cells · floor at {y}": "{w} × {d} blocs, {n} cellules · sol à {y}",
  "Its people build in these alone": "Ses habitants ne construisent qu'avec ceux-ci",
- "Drawn whole by its village's rules: it moves and turns, but the Building Designer opens houses only": "Dessiné d'une pièce par les règles de son village : il se déplace et se tourne, mais l'Éditeur de bâtiment n'ouvre que les maisons"
+ "Drawn whole by its village's rules: it moves and turns, but the Building Designer opens houses only": "Dessiné d'une pièce par les règles de son village : il se déplace et se tourne, mais l'Éditeur de bâtiment n'ouvre que les maisons",
+ "Path: {meanwhile}, nothing was done": "Chemin : {meanwhile}, rien n'a été fait",
+ " · building…": " · construction…",
+ " · working it out…": " · calcul en cours…",
+ "Moving the path": "Déplacement du chemin",
+ "Duplicating the path": "Duplication du chemin",
+ "Removing the path": "Suppression du chemin",
+ "Lower": "Plus bas",
+ "Higher": "Plus haut",
+ "Automatic: low over water, high enough where another path passes under it.": "Automatique : bas au-dessus de l'eau, assez haut là où un autre chemin passe dessous.",
+ "{had} buildings do not fill this Area, fields take the rest: it has room for about {room}": "{had} bâtiments ne remplissent pas cette zone, les champs prennent le reste : il y a de la place pour environ {room}",
+ "A village has 120 buildings at most: fields take the rest of its Area": "Un village a 120 bâtiments au plus : les champs prennent le reste de sa zone"
 }

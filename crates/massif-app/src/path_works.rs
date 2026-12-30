@@ -7,7 +7,7 @@ use crate::path_pictures::Shows;
 use crate::theme::{self, Palette};
 use crate::tools::ToolState;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use massif_core::path::{BridgeKind, Centre, Crossing, How, PathPlan, Works};
+use massif_core::path::{BridgeKind, Centre, Crossing, Height, How, PathPlan, Works};
 
 /// What a handle is of, and what it is now.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,15 +51,16 @@ pub fn centre_name(c: Centre) -> &'static str {
 /// The handles of a path worked out; `met`: where the paths over it cross it.
 pub fn works(plan: &PathPlan, met: &[Crossing], chosen: &Works) -> Vec<Work> {
     let c = &plan.road.course;
+    let end = |k: usize| (c.get(k).copied().unwrap_or_default(), plan.road.profile.get(k).copied().unwrap_or(0.0));
     let mut out: Vec<Work> = plan
         .spans
         .iter()
-        .map(|s| Work { at: s.at, y: plan.road.profile.get((s.from + s.to) / 2).copied().unwrap_or(0.0), what: What::Bridge(s.kind), own: s.own, room: true, instead: s.instead })
+        .map(|s| Work { at: s.at, y: plan.road.profile.get((s.from + s.to) / 2).copied().unwrap_or(0.0), what: What::Bridge(s.kind), own: s.own, room: true, instead: s.instead, ends: [end(s.from), end(s.to)], height: s.height })
         .collect();
     let on = |p: (f32, f32)| c.iter().any(|q| (q.0 - p.0).hypot(q.1 - p.1) < 6.0);
     for x in plan.crossings.iter().chain(met.iter().filter(|x| on(x.at))).filter(|x| x.how == How::Join && x.able) {
         if out.iter().all(|w| (w.at.0 - x.at.0).hypot(w.at.1 - x.at.1) > 6.0 || matches!(w.what, What::Bridge(_))) {
-            out.push(Work { at: x.at, y: x.level, what: What::Crossing(x.centre), own: chosen.centre_at(x.at).is_some(), room: x.centre == Centre::Nothing || x.radius > 0.0, instead: None });
+            out.push(Work { at: x.at, y: x.level, what: What::Crossing(x.centre), own: chosen.centre_at(x.at).is_some(), room: x.centre == Centre::Nothing || x.radius > 0.0, instead: None, ends: [(x.at, x.level); 2], height: None });
         }
     }
     out
@@ -150,13 +151,30 @@ fn centres(ui: &mut Ui, road: &RoadSettings, now: Centre, of: &[Centre]) -> Opti
     tiles(ui, 4, &style, &shown).map(|k| of[k])
 }
 
+/// Where a panel of `size` goes in `canvas` beside `of`, which it does not
+/// hide where there is room: to its right, its left, under it or over it,
+/// else in the corner where it hides the least.
+fn beside(canvas: Rect, of: Rect, size: egui::Vec2) -> Pos2 {
+    let room = canvas.shrink(8.0);
+    let fit = |p: Pos2| pos2(p.x.clamp(room.min.x, (room.max.x - size.x).max(room.min.x)), p.y.clamp(room.min.y, (room.max.y - size.y).max(room.min.y)));
+    let c = of.center() - size / 2.0;
+    let places = [pos2(of.max.x, c.y), pos2(of.min.x - size.x, c.y), pos2(c.x, of.max.y), pos2(c.x, of.min.y - size.y), room.left_top(), room.right_top(), room.left_bottom(), room.right_bottom()];
+    let hides = |p: Pos2| {
+        let r = Rect::from_min_size(p, size).intersect(of);
+        if r.is_positive() { r.area() } else { 0.0 }
+    };
+    // (The first of those that hide as little.)
+    places.map(fit).into_iter().reduce(|a, b| if hides(b) + 1.0 < hides(a) { b } else { a }).expect("a place")
+}
+
 /// The choices of the handle open, beside it.
 pub fn choices_at(ui: &mut Ui, id: egui::Id, canvas: Rect, w: Work, screen: Screen, tools: &mut ToolState) {
     let Some(r) = handle(&w, screen) else { return };
     let mut close = false;
-    let size = vec2(490.0, 236.0);
-    let below = r.max.y + 14.0 + size.y < canvas.max.y;
-    let at = pos2((r.center().x - size.x / 2.0).clamp(canvas.min.x + 8.0, (canvas.max.x - size.x - 8.0).max(canvas.min.x + 8.0)), if below { r.max.y + 14.0 } else { (r.min.y - size.y - 8.0).max(canvas.min.y + 8.0) });
+    let size = vec2(490.0, if matches!(w.what, What::Bridge(_)) { 276.0 } else { 236.0 });
+    // The whole of what it changes stays in sight.
+    let of = w.ends.iter().filter_map(|&(p, y)| screen(p, y)).chain(screen(w.at, w.y)).fold(r, |r, p| r.union(Rect::from_center_size(p, vec2(48.0, 48.0))));
+    let at = beside(canvas, of.expand(8.0), size);
     egui::Area::new(id.with("path choices")).order(egui::Order::Foreground).fixed_pos(at).constrain_to(canvas).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             let pal = Palette::of(ui);
@@ -171,7 +189,20 @@ pub fn choices_at(ui: &mut Ui, id: egui::Id, canvas: Rect, w: Work, screen: Scre
             match w.what {
                 What::Bridge(kind) => {
                     title(ui, tr!("This bridge"), if w.own { "" } else { bridge_name(kind) });
+                    let height = w.height.unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label(tr!("Height"));
+                        let of = [Height::Lower, Height::Auto, Height::Higher];
+                        if let Some(k) = crate::widgets::button_group(ui, "bridge height", &[tr!("Lower"), tr!("Automatic"), tr!("Higher")], &of.map(|h| h == height)) {
+                            // (The panel stays, to try another.)
+                            road.works.set_height(w.at, of[k]);
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr!("Automatic: low over water, high enough where another path passes under it."));
+                    ui.add_space(6.0);
                     if let Some(k) = bridges(ui, road, tr!("As the path's"), w.own.then_some(kind)) {
+                        road.works.set_height(w.at, height);
                         if let Some(d) = draft {
                             d.forget(w.at);
                         }
@@ -209,6 +240,8 @@ pub fn settings(ui: &mut Ui, road: &mut RoadSettings) {
                 form_menu_button(ui, now.map_or(tr!("Automatic"), bridge_name), |ui| {
                     if let Some(k) = bridges(ui, road, tr!("Automatic"), now) {
                         road.works.bridge = k;
+                        // (Its bridges all made anew.)
+                        road.works.tall = false;
                         ui.close();
                     }
                 })
@@ -236,5 +269,26 @@ pub fn settings(ui: &mut Ui, road: &mut RoadSettings) {
             });
         });
         ui.add_space(4.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The panel of a bridge's choices hides none of it where there is room
+    /// on one of its sides, and as little as may be elsewhere.
+    #[test]
+    fn a_panel_stands_beside_what_it_changes() {
+        let canvas = Rect::from_min_size(pos2(100.0, 50.0), vec2(1200.0, 800.0));
+        let size = vec2(490.0, 276.0);
+        for (x, y, w, h) in [(300.0, 300.0, 200.0, 60.0), (900.0, 300.0, 200.0, 60.0), (150.0, 400.0, 1100.0, 80.0), (150.0, 100.0, 1100.0, 80.0), (150.0, 700.0, 1100.0, 80.0), (600.0, 60.0, 60.0, 780.0)] {
+            let of = Rect::from_min_size(pos2(x, y), vec2(w, h));
+            let r = Rect::from_min_size(beside(canvas, of, size), size);
+            assert!(canvas.contains_rect(r) && !r.intersect(of).is_positive(), "{of:?}: {r:?}");
+        }
+        // (No room at all: in the view still.)
+        let r = Rect::from_min_size(beside(canvas, canvas.shrink(20.0), size), size);
+        assert!(canvas.contains_rect(r));
     }
 }

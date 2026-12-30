@@ -243,7 +243,7 @@ const FIELDS: f32 = 0.8;
 fn blank_village(tools: &ToolState) -> Village {
     let mut settings = massif_core::settlements::Settings { curves: Some(CURVES), materials: tools.settle.of_land.then(|| LAND.into()), modded: tools.settle.modded.clone(), ..Default::default() };
     of_its_people(&tools.settle.village_pack, &mut settings);
-    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings, built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None }
+    Village { id: 0, name: String::new(), outline: Vec::new(), districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()), seed: 0, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings, built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None, frame: None }
 }
 
 /// The blocks a village of `pack` can only be of, set: those of the mod its
@@ -309,6 +309,7 @@ fn in_area(b: &Building, (size, cells, _): &(i32, std::collections::HashSet<[i32
 /// A village's outline fitted round what is drawn for its steps, 16
 /// blocks out: a village spreads over its roads and zones.
 fn fit_outline(v: &mut Village, reach: i32) {
+    v.frame = None;
     // Its area painted: the outline of the patch it is built in.
     let painted = painted_area(v).map(|(size, cells, _)| massif_core::settlements::cells_outline(&cells.into_iter().collect::<Vec<_>>(), size));
     if let Some(outline) = painted.filter(|o| o.len() >= 4) {
@@ -900,7 +901,7 @@ fn villages_of(items: &[Item]) -> Vec<Id> {
 
 /// The box of village `v`'s name, drawn over the top of its outline.
 fn label_rect(v: &Village, screen: &dyn Fn(f64, f64) -> Pos2, size: Vec2) -> Option<Rect> {
-    let pts: Vec<Pos2> = v.outline.iter().map(|p| screen(p[0] as f64, p[1] as f64)).collect();
+    let pts: Vec<Pos2> = v.framed().iter().map(|p| screen(p[0] as f64, p[1] as f64)).collect();
     let top = pts.iter().min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap_or(std::cmp::Ordering::Equal))?;
     Some(Rect::from_min_size(*top - vec2(0.0, size.y + 8.0), size + vec2(12.0, 4.0)))
 }
@@ -928,7 +929,17 @@ pub fn transformed(doc: &Document, tools: &ToolState) -> Option<Settlements> {
     let sel = &tools.settle.selected;
     match tools.settle.gesture.as_ref()? {
         Gesture::Move { from, to } => {
-            let (dx, dz) = ((to[0] - from[0]).round() as i32, (to[1] - from[1]).round() as i32);
+            let (mut dx, mut dz) = ((to[0] - from[0]).round() as i32, (to[1] - from[1]).round() as i32);
+            // A village whose Area is painted goes by whole cells of it: its
+            // houses, its roads and its Area stay together.
+            let size = sel.iter().filter_map(|i| if let Item::Village(v) = *i { s.village(v) } else { None }).flat_map(|v| &v.marks).filter_map(|m| match m.shape {
+                massif_core::settlements::Shape::Cells { size, .. } => Some(size.max(1)),
+                _ => None,
+            }).max();
+            if let Some(n) = size {
+                let whole = |d: i32| (d as f64 / n as f64).round() as i32 * n;
+                (dx, dz) = (whole(dx), whole(dz));
+            }
             // Clicked, or brought back where it was: nothing changes, not
             // even the height it stands at.
             if (dx, dz) == (0, 0) {
@@ -1002,9 +1013,14 @@ fn commit_moved(doc: &mut Document, tools: &mut ToolState, label: &str, after: S
     let before = doc.dimension().settlements.clone();
     let moved: Vec<Id> = after.villages.iter().filter(|v| before.village(v.id).is_some_and(|b| b.outline != v.outline || b.marks != v.marks)).map(|v| v.id).collect();
     let done = commit(doc, label, after);
+    let step = doc.history.last_id();
+    if let Some(step) = step.filter(|_| done) {
+        empty(doc, label, &moved);
+        doc.history.join_last(step);
+    }
     for vid in moved {
         if doc.dimension().structures.iter().any(|st| st.owner == Some(Item::Village(vid))) {
-            if let Some(step) = doc.history.last_id() {
+            if let Some(step) = step {
                 tools.settle.join.retain(|(v, _)| *v != vid);
                 tools.settle.join.push((vid, step));
             }
@@ -1012,6 +1028,31 @@ fn commit_moved(doc: &mut Document, tools: &mut ToolState, label: &str, after: S
         }
     }
     done
+}
+
+/// The roads and the rest that villages `vids`, moved, left where they were
+/// are no longer there: what stays of them until they are built again, the
+/// land they levelled, is given back then.
+fn empty(doc: &mut Document, label: &str, vids: &[Id]) {
+    let of = |s: &Settlements, owner: Option<Item>| match owner {
+        Some(Item::Village(v)) => vids.contains(&v),
+        Some(Item::District(d)) => s.district(d).is_some_and(|(v, _)| vids.contains(&v.id)),
+        _ => false,
+    };
+    let d = doc.dimension();
+    let gone: Vec<usize> = (0..d.structures.len()).filter(|&k| of(&d.settlements, d.structures[k].owner)).collect();
+    if gone.is_empty() {
+        return;
+    }
+    let dim = doc.dim;
+    doc.history.begin(label.to_owned(), dim);
+    let mut edit = doc.history.edit(&mut doc.world, 0);
+    let list = edit.structures_mut();
+    for k in gone {
+        let s = (*list[k]).clone();
+        list[k] = std::sync::Arc::new(massif_core::structures::Structure { sections: Vec::new(), block_entities: Vec::new(), entities: Vec::new(), pieces: Vec::new(), wild: Vec::new(), ..s });
+    }
+    doc.commit();
 }
 
 /// Mark `m` moved by `dx`, `dz` blocks.
@@ -1107,7 +1148,7 @@ fn new_area(doc: &mut Document, tools: &mut ToolState, s: &mut Settlements, outl
             let id = s.take_id();
             let n = s.villages.len() + 1;
             let name = format!("{} {n}", tr!("Village"));
-            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { curves: Some(CURVES), materials: Some(LAND.into()), ..Default::default() }, built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None });
+            s.villages.push(Village { id, name: name.clone(), outline, districts: Vec::new(), pack: Some(tools.settle.village_pack.clone()).filter(|p| !p.is_empty()).or_else(|| village_packs(tools).into_iter().find(|p| p.0 != EXAMPLE_PACK && p.0 != MEDIEVAL_PACK && p.0 != JAPANESE_PACK).map(|p| p.0)), seed: id as u64, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { curves: Some(CURVES), materials: Some(LAND.into()), ..Default::default() }, built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None, frame: None });
             // Buildings already there join it.
             let ids: Vec<Id> = s.buildings.iter().map(|b| b.id).collect();
             for b in ids {
@@ -1853,14 +1894,14 @@ pub fn draw(ui: &Ui, painter: &egui::Painter, screen: &dyn Fn(f64, f64) -> Pos2,
     // they stand out of sand, under the outlines.
     let cell = |c: &[i32; 2], r: f64| egui::Rect::from_two_pos(screen(c[0] as f64 - r, c[1] as f64 - r), screen(c[0] as f64 + 1.0 + r, c[1] as f64 + 1.0 + r));
     for (r, col) in [(1.6, egui::Color32::from_rgb(132, 110, 78)), (1.0, egui::Color32::from_rgb(238, 226, 194))] {
-        for v in &s.villages {
+        for v in &shown.villages {
             for c in v.streets.iter().chain(v.districts.iter().flat_map(|d| &d.streets)) {
                 painter.rect_filled(cell(c, r), 0.0, col);
             }
         }
     }
     for v in &shown.villages {
-        let pts = line(&v.outline);
+        let pts = line(&v.framed());
         let worked = laying(tools) && tools.settle.active == Some(v.id);
         let width = if selected(Item::Village(v.id)) || worked { 2.5 } else { 1.5 };
         let col = if active || worked { accent } else { accent.gamma_multiply(0.6) };
@@ -2317,7 +2358,7 @@ fn activate(doc: &Document, tools: &mut ToolState, vid: Id, glide: bool) {
         tools.settle.village_pack = p.clone();
     }
     if glide {
-        glide_to(tools, bounds(&v.outline));
+        glide_to(tools, bounds(&v.framed()));
     }
 }
 
@@ -2644,7 +2685,7 @@ fn village_body(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, vid: Id)
         more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("More")));
         match menu {
             Some(0) => tools.settle.renaming = Some((vid, v.name.clone())),
-            Some(1) => glide_to(tools, bounds(&v.outline)),
+            Some(1) => glide_to(tools, bounds(&v.framed())),
             Some(_) => {
                 tools.settle.selected = vec![Item::Village(vid)];
                 note = delete(doc, tools);
@@ -2717,6 +2758,18 @@ fn village_notes(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, v: &Vil
             hint(ui, tr!("Too little room for a building: paint a larger Area"));
         } else if let Some(n) = v.settings.buildings.filter(|n| had < *n) {
             hint(ui, &tr!("Room for {had} of the {n} buildings asked for", had, n));
+        }
+        // (An end of the Area with fields and no house: that is all they are.)
+        if let Some((size, cells, _)) = area.as_ref()
+            && had > 0
+        {
+            let land = cells.len() as f64 * (*size as f64).powi(2);
+            let room = ((land * v.settings.density.unwrap_or(0.6).clamp(0.2, 1.0) as f64 / 1800.0).round() as u32).min(120);
+            if had * 4 < room * 3 && v.settings.buildings.is_none_or(|n| had >= n) {
+                hint(ui, &tr!("{had} buildings do not fill this Area, fields take the rest: it has room for about {room}", had, room));
+            } else if had >= 120 {
+                hint(ui, tr!("A village has 120 buildings at most: fields take the rest of its Area"));
+            }
         }
         if v.cut_off > 0 {
             hint(ui, &tr!("Left out, with no way to the square inside the Area: {n}", n = v.cut_off));
@@ -2826,7 +2879,7 @@ fn village_rows(ui: &mut Ui, tools: &mut ToolState, v: &mut Village, had: u32) -
             let st = &mut v.settings;
             widgets::row(ui, tr!("Buildings"), |ui| {
                 let mut n = st.buildings.unwrap_or(if had > 0 { had } else { 30 }).clamp(3, 120);
-                if ui.add(Field::new(&mut n, 3..=120)).changed() {
+                if ui.add(Field::new(&mut n, 3..=120).beside(st.buildings.is_some())).changed() {
                     st.buildings = Some(n);
                     label = Some(tr!("Buildings"));
                 }
@@ -2905,7 +2958,7 @@ fn village_rows(ui: &mut Ui, tools: &mut ToolState, v: &mut Village, had: u32) -
             let st = &mut v.settings;
             widgets::row(ui, tr!("Density"), |ui| {
                 let mut d = (st.density.unwrap_or(0.6) * 100.0).round() as i32;
-                if ui.add(Field::new(&mut d, 20..=100).suffix(" %")).on_hover_text(tr!("How close the houses stand; Buildings says how many")).changed() {
+                if ui.add(Field::new(&mut d, 20..=100).suffix(" %").beside(st.density.is_some())).on_hover_text(tr!("How close the houses stand; Buildings says how many")).changed() {
                     st.density = Some(d as f32 / 100.0);
                     label = Some(tr!("Density"));
                 }
@@ -3788,6 +3841,13 @@ impl Designer {
         self.building.cells.iter().filter(|c| c.at[0] == x && c.at[2] == z).map(|c| c.at[1]).collect()
     }
 
+    /// The cells laid with one at `at`: a room on the ground under what stands
+    /// on posts rises to it.
+    fn with(&self, at @ [x, y, z]: [i32; 3]) -> Vec<[i32; 3]> {
+        let over = self.column(at).into_iter().min().filter(|&o| y == 0 && o > 1 && self.kind_for(at) == CellKind::Room);
+        (y..over.unwrap_or(y + 1)).map(|y| [x, y, z]).collect()
+    }
+
     /// Why nothing can be added at `at`; none when it can. In the air it is
     /// carried by what its place calls for (see [`supports`]).
     fn refused(&self, at @ [x, y, z]: [i32; 3]) -> Option<&'static str> {
@@ -3804,8 +3864,8 @@ impl Designer {
         if over.is_some() && matches!(self.kind_for(at), CellKind::Garden | CellKind::Terrace) {
             return Some(tr!("A part stands over it: a garden needs the open sky"));
         }
-        let mut ys = self.column(at);
-        ys.push(y);
+        let mut ys: Vec<i32> = self.column(at).into_iter().chain(self.with(at).into_iter().map(|c| c[1])).collect();
+        ys.dedup();
         if !Self::unbroken(ys) {
             return Some(tr!("A storey is missing between: add that one first"));
         }
@@ -3813,8 +3873,9 @@ impl Designer {
         if y > 0 {
             return (!near(REACH)).then(|| tr!("Too far from the house"));
         }
-        let beside = [[x + 1, y, z], [x - 1, y, z], [x, y, z + 1], [x, y, z - 1]].into_iter().any(|a| self.has(a));
-        (!beside && over.is_none()).then(|| tr!("On the ground, a part goes against the house or under it"))
+        // (Or against what stands on posts, or under it.)
+        let beside = [[x + 1, y, z], [x - 1, y, z], [x, y, z + 1], [x, y, z - 1], at].into_iter().any(|a| !self.column(a).is_empty());
+        (!beside).then(|| tr!("On the ground, a part goes against the house or under it"))
     }
 
     #[cfg(test)]
@@ -3831,9 +3892,12 @@ impl Designer {
         }
         let kind = self.kind_for(at);
         let keys: &[&str] = if at[1] > from[1] { &["wall", "windows", "use"] } else { &["wall", "windows"] };
+        let all = self.with(at);
         self.change(|b| {
-            inherit(b, at, from, keys);
-            b.cells.push(Cell { at, kind });
+            for at in all {
+                inherit(b, at, from, keys);
+                b.cells.push(Cell { at, kind });
+            }
         });
         // (A storey over the one in use: up to it.)
         self.storey = self.storey.map(|s| s.max(at[1]));
@@ -3896,8 +3960,10 @@ impl Designer {
                 break;
             }
             let kind = self.kind_for(at);
-            inherit(&mut self.building, at, from, if out[1] > 0 { &["wall", "windows", "use"] } else { &["wall", "windows"] });
-            self.building.cells.push(Cell { at, kind });
+            for at in self.with(at) {
+                inherit(&mut self.building, at, from, if out[1] > 0 { &["wall", "windows", "use"] } else { &["wall", "windows"] });
+                self.building.cells.push(Cell { at, kind });
+            }
             from = at;
         }
         supports::mark(&mut self.building);
@@ -4069,7 +4135,8 @@ impl Designer {
     /// what a click would lay under it.
     fn ghost_of(&mut self, at: [i32; 3]) -> (Option<supports::Held>, &[[f32; 3]]) {
         let mut b = self.building.clone();
-        b.cells.push(Cell { at, kind: self.kind_for(at) });
+        let kind = self.kind_for(at);
+        b.cells.extend(self.with(at).into_iter().map(|at| Cell { at, kind }));
         supports::mark(&mut b);
         let held = supports::held(&b, at);
         if self.ghost.as_ref().is_none_or(|(of, for_, _)| *of != b || *for_ != at) {
@@ -4292,7 +4359,7 @@ impl Designer {
         let (house, home) = (self.building.clone(), self.home);
         let lit = |at: [i32; 3], color: Color32, fill: f32, width: f32| {
             let (lo, hi) = cell_box(&house, home, at);
-            outline(&painter, &project, lo, hi, color.gamma_multiply(fill), Stroke::new(width, color));
+            outline(&painter, &project, lo, hi, &|_| false, color.gamma_multiply(fill), Stroke::new(width, color));
         };
         let mut cursor = if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Default };
         // The words by the pointer, and whether they refuse.
@@ -4305,7 +4372,7 @@ impl Designer {
                 if let (Some(_), Some(face)) = (aim.cell, aim.face)
                     && let Some((pts, _)) = facing(&project, &face)
                 {
-                    painter.add(egui::Shape::convex_polygon(pts.to_vec(), Color32::WHITE.gamma_multiply(0.22), Stroke::new(1.5, Color32::WHITE)));
+                    face_on(&painter, pts, Color32::WHITE.gamma_multiply(0.22), Stroke::new(1.5, Color32::WHITE));
                 }
                 if let Some(at) = aim.place {
                     if let Some(why) = self.refused(at) {
@@ -4317,7 +4384,9 @@ impl Designer {
                             cursor = egui::CursorIcon::NotAllowed;
                         }
                     } else {
-                        lit(at, pal.accent, 0.32, 2.5);
+                        for at in self.with(at) {
+                            lit(at, pal.accent, 0.32, 2.5);
+                        }
                         cursor = if aim.cell.is_some() { egui::CursorIcon::Grab } else { egui::CursorIcon::PointingHand };
                         let what = cell_label(self.kind_for(at));
                         said = Some((what.to_owned(), false));
@@ -4347,8 +4416,13 @@ impl Designer {
             let (held, blocks) = self.ghost_of(at);
             let mut near: Vec<([f32; 3], f32)> = blocks.iter().filter_map(|b| project(b.map(|v| v + 0.5)).map(|(_, d)| (*b, d))).collect();
             near.sort_by(|a, b| a.1.total_cmp(&b.1));
+            // (Whole ones, the nearest last, and nothing between two that
+            // touch: they never show through one another.)
+            let all: std::collections::HashSet<[i32; 3]> = near.iter().map(|(b, _)| b.map(|v| v.round() as i32)).collect();
+            let fill = theme::mix(pal.accent, Color32::WHITE, 0.3);
             for (b, _) in near {
-                outline(&painter, &project, b, b.map(|v| v + 1.0), pal.accent.gamma_multiply(0.55), Stroke::new(0.75, Color32::WHITE.gamma_multiply(0.7)));
+                let beside = |out: [i32; 3]| all.contains(&add3(b.map(|v| v.round() as i32), out));
+                outline(&painter, &project, b, b.map(|v| v + 1.0), &beside, fill, Stroke::new(0.75, theme::mix(fill, Color32::BLACK, 0.25)));
             }
             if let (Some(h), Some((words, _))) = (held, &mut said) {
                 *words = format!("{words} · {}", support_line(h.support, h.run.len()));
@@ -4994,11 +5068,24 @@ fn hit(picks: &[Pick], b: &Building, project: &impl Fn([f32; 3]) -> Option<(Pos2
     best.map(|(_, k, out)| (k, out))
 }
 
-/// A box drawn over the view: its faces turned to the eye.
-fn outline(painter: &egui::Painter, project: &impl Fn([f32; 3]) -> Option<(Pos2, f32)>, lo: [f32; 3], hi: [f32; 3], fill: Color32, stroke: Stroke) {
-    for (corners, _) in box_faces(lo, hi) {
-        if let Some((pts, _)) = facing(project, &corners) {
-            painter.add(egui::Shape::convex_polygon(pts.to_vec(), fill, stroke));
+/// A face drawn over the view, its corners round: no spike where two sides
+/// meet at a sharp angle.
+fn face_on(painter: &egui::Painter, pts: [Pos2; 4], fill: Color32, stroke: Stroke) {
+    painter.add(egui::Shape::convex_polygon(pts.to_vec(), fill, Stroke::NONE));
+    for k in 0..4 {
+        painter.line_segment([pts[k], pts[(k + 1) % 4]], stroke);
+        if stroke.width > 1.0 {
+            painter.circle_filled(pts[k], stroke.width / 2.0, stroke.color);
+        }
+    }
+}
+
+/// A box drawn over the view: its faces turned to the eye, but for those
+/// `hidden` by what stands on their side.
+fn outline(painter: &egui::Painter, project: &impl Fn([f32; 3]) -> Option<(Pos2, f32)>, lo: [f32; 3], hi: [f32; 3], hidden: &dyn Fn([i32; 3]) -> bool, fill: Color32, stroke: Stroke) {
+    for (corners, out) in box_faces(lo, hi) {
+        if let Some((pts, _)) = facing(project, &corners).filter(|_| !hidden(out)) {
+            face_on(painter, pts, fill, stroke);
         }
     }
 }
@@ -5283,6 +5370,31 @@ mod cell_editor_tests {
             d.step_back();
         }
         assert!(!supports::on(&d.building));
+    }
+
+    /// A tower left on posts: a room goes on the ground beside it, and under
+    /// it, up to it.
+    #[test]
+    fn a_room_goes_at_the_foot_of_a_tower_on_posts() {
+        let mut d = house();
+        let g = d.building.cells[0].at;
+        // (Its storeys up, rooms out from the third, the others gone.)
+        let tower: Vec<[i32; 3]> = (2..4).map(|y| add3(g, [3, y, 0])).collect();
+        d.change(|b| b.cells.extend(tower.iter().map(|&at| Cell { at, kind: CellKind::Room })));
+        assert!(supports::held(&d.building, tower[0]).is_some());
+        let (foot, beside, apart) = (add3(g, [3, 0, 0]), add3(g, [3, 0, 1]), add3(g, [3, 0, 2]));
+        assert!(d.can_add(foot) && d.can_add(beside) && !d.can_add(apart));
+        let n = d.building.cells.len();
+        d.add(beside, tower[0]);
+        assert_eq!(d.building.cells.len(), n + 1);
+        assert!(supports::held(&d.building, tower[0]).is_some(), "the tower stays on its posts");
+        d.add(foot, tower[0]);
+        assert_eq!(d.building.cells.len(), n + 3, "a storey between them too");
+        assert!(supports::held(&d.building, tower[0]).is_none(), "it stands on rooms");
+        d.step_back();
+        assert_eq!(d.building.cells.len(), n + 1);
+        d.kind = CellKind::Garden;
+        assert!(!d.can_add(foot), "no garden under it");
     }
 
     /// Seen from the south-east above (x and z towards the eye), a point

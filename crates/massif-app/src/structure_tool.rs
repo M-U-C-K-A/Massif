@@ -528,16 +528,23 @@ pub fn footprint(s: &massif_core::structures::Structure) -> massif_core::BlockRe
     recipe_of(s).and_then(|r| r.area()).unwrap_or_else(|| s.columns())
 }
 
+/// What a village of the Villages tool built, but for its houses: its
+/// roads, its fields. It is picked, moved and taken away as that village.
+pub fn of_village(s: &massif_core::structures::Structure) -> bool {
+    use massif_core::settlements::Item;
+    matches!(s.owner, Some(Item::Village(_) | Item::District(_)))
+}
+
 /// The structure placed whose rectangle holds `(x, z)`: the selected one
-/// first, else the last placed.
+/// first, else the last placed. (Not a village's own.)
 pub fn hit(doc: &Document, selected: Option<u32>, x: i32, z: i32) -> Option<u32> {
     let all = &doc.dimension().structures;
     if let Some(id) = selected
-        && all.iter().any(|s| s.id == id && !s.is_path() && footprint(s).contains(x, z))
+        && all.iter().any(|s| s.id == id && !s.is_path() && !of_village(s) && footprint(s).contains(x, z))
     {
         return Some(id);
     }
-    all.iter().rev().find(|s| if s.is_path() { crate::path_pick::holds(s, x, z) } else { footprint(s).contains(x, z) }).map(|s| s.id)
+    all.iter().rev().filter(|s| !of_village(s)).find(|s| if s.is_path() { crate::path_pick::holds(s, x, z) } else { footprint(s).contains(x, z) }).map(|s| s.id)
 }
 
 /// A click of the tool at column `(x, z)` (in the 3D view, or on the map
@@ -741,7 +748,7 @@ pub fn release(doc: &mut Document, tools: &mut ToolState) -> Feedback {
     let gesture = tools.structure.rt.lock().gesture.take()?;
     match gesture {
         Gesture::Path { id, from, to } if (to.0 - from.0).hypot(to.1 - from.1) < 1.0 => crate::path_pick::click(doc, tools, id, from),
-        Gesture::Path { id, from, to } => crate::path_pick::carry(doc, id, (to.0 - from.0, to.1 - from.1)),
+        Gesture::Path { id, from, to } => crate::path_pick::carry(doc, tools, id, (to.0 - from.0, to.1 - from.1)),
         Gesture::Hand(d) => crate::structure_hand::release(doc, tools, d),
         Gesture::Place { from, to } => {
             let (x0, z0, x1, z1) = (from.0.min(to.0).floor() as i32, from.1.min(to.1).floor() as i32, from.0.max(to.0).ceil() as i32, from.1.max(to.1).ceil() as i32);
@@ -1128,7 +1135,7 @@ fn village_controls(ui: &mut Ui, id: &str, size: &mut VillageSize, houses: &mut 
         // grow as the game grows them.
         if pack {
             row(ui, tr!("Houses"), |ui| {
-                if ui.add(Field::new(houses, 3..=120).width((ui.available_width() * 0.55).min(120.0))).changed() {
+                if ui.add(Field::new(houses, 3..=120).beside(*by_hand).width((ui.available_width() * 0.55).min(120.0))).changed() {
                     *by_hand = true;
                     changed = true;
                 }
@@ -1838,7 +1845,7 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, canvas: Rect, screen: 
             continue;
         }
         let outline = area_rect(footprint(s));
-        if !outline.intersects(canvas) {
+        if of_village(s) || !outline.intersects(canvas) {
             continue;
         }
         let on = Some(s.id) == selected;

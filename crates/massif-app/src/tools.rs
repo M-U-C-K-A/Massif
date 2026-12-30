@@ -778,6 +778,9 @@ pub struct ToolState {
     /// The path being laid out, as it will be built.
     #[serde(skip)]
     pub path_preview: crate::path_preview::Preview,
+    /// What is to be done to a long path, away from the frames.
+    #[serde(skip)]
+    pub path_ask: Option<crate::path_pick::Ask>,
     /// What the Structures tool is about to do, as it will be.
     #[serde(skip)]
     pub structure_ghost: crate::structure_ghost::StructureGhost,
@@ -2096,6 +2099,7 @@ impl Default for ToolState {
             road_draft: None,
             road_note: None,
             path_preview: Default::default(),
+            path_ask: None,
             structure_ghost: Default::default(),
             path_library: Vec::new(),
             path_work: Default::default(),

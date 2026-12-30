@@ -5669,91 +5669,32 @@ impl MassifApp {
                         self.lay_by_hand(ctx, &laid, &ask, secs);
                     }
                 }
-                Outcome::Village { built, dim, replace, recipe, village, parts, remove, drawn } => {
+                Outcome::Village { laid, laying, revision } => {
                     // The village of the Village tool it was built for (or that
                     // owned the one it replaces), deleted meanwhile: nothing to do.
-                    let owner = village.or_else(|| replace.and_then(|r| self.doc.world.dims.get(dim)?.structures.iter().find(|s| s.id == r)).and_then(|s| match s.owner {
-                        Some(massif_core::settlements::Item::Village(v)) => Some(v),
-                        _ => None,
-                    }));
+                    let owner = laying.owner(&self.doc.world);
+                    let dim = laying.dim;
                     let gone = owner.is_some_and(|v| self.doc.world.dims.get(dim).is_none_or(|d| d.settlements.village(v).is_none()));
                     if other_map || dim != self.doc.dim || gone {
                         self.tools.village.rt.done(None);
                         crate::sounds::play(Cue::Warning);
                         self.say(ctx, tr!("Village: {meanwhile}, nothing was done", meanwhile), true, None);
-                    } else if let Some(v) = owner.filter(|v| drawn.as_ref().is_some_and(|d| crate::settlements_ui::overtaken(&self.doc, &self.tools, *v, d))) {
+                    } else if let Some(v) = owner.filter(|v| laying.drawn.as_ref().is_some_and(|d| crate::settlements_ui::overtaken(&self.doc, &self.tools, *v, d))) {
                         // Drawn or set otherwise while it was built: what it
                         // was is not laid over what it is, which is built next.
                         self.tools.village.rt.done(None);
                         crate::settlements_ui::build_next(&self.doc, &mut self.tools, v);
                         ctx.request_repaint();
+                    } else if revision != self.doc.revision {
+                        // The map changed since the copy it was laid on: laid
+                        // again on it as it is, built as it was.
+                        let again = Job::lay_village(ctx, self.doc.world.copy_unfrozen(), laying, self.doc.revision).since(job.started);
+                        self.jobs.push(again.on(self.doc.generation));
                     } else {
-                        let mut built = *built;
-                        // What it found round it, and the draw of its houses.
-                        let local = |b: &massif_structures::vanilla::Built, r: &massif_structures::placed::Recipe| b.palette.clone().zip(match r {
-                            massif_structures::placed::Recipe::Village { seed, .. } => Some(*seed),
-                            _ => None,
-                        });
-                        crate::structure_tool::colors_of(&mut built.structure, self.blocks.catalogue.as_deref());
-                        built.structure.id = self.doc.world.dims[dim].next_structure_id();
-                        built.structure.recipe = Some(recipe.to_json());
-                        let id = built.structure.id;
-                        built.structure.owner = owner.map(massif_core::settlements::Item::Village);
-                        let catalogue = self.blocks.catalogue.clone();
-                        if let Some(v) = owner {
-                            built.structure.name = self.doc.world.dims[dim].settlements.village(v).map(|v| v.name.clone()).unwrap_or_else(|| built.structure.name.clone());
-                        }
-                        // A village of the Village tool: each of its buildings one
-                        // of the map's, to select, move, turn and delete.
-                        let homes = owner.map(|_| crate::settlements_ui::take_homes(&mut built)).unwrap_or_default();
-                        let pieces = owner.map(|_| crate::settlements_ui::take_buildings(&mut built)).unwrap_or_default();
-                        let streets = if owner.is_some() { crate::settlements_ui::streets_of(&built) } else { Vec::new() };
-                        let modded = owner.and_then(|v| self.doc.world.dims[dim].settlements.village(v)).and_then(|v| v.settings.modded.clone());
-                        crate::settlements_ui::pave(&mut built.structure, modded.as_deref());
-                        crate::structure_tool::colors_of(&mut built.structure, catalogue.as_deref());
-                        self.doc.history.begin(if replace.is_some() { tr!("Build the village again") } else { tr!("Build a village") }, dim);
-                        {
-                            let mut edit = self.doc.history.edit(&mut self.doc.world, 0);
-                            for r in &remove {
-                                if let Some(k) = edit.dim().structures.iter().position(|s| s.id == *r) {
-                                    massif_core::structures::take_away(&mut edit, k);
-                                }
-                            }
-                            crate::structure_tool::apply_placed(&mut edit, &mut built, replace);
-                            if let Some(v) = owner {
-                                let mut s = (*edit.dim().settlements).clone();
-                                crate::settlements_ui::settle_built(&mut s, v, None, (homes, pieces), streets, local(&built, &recipe), drawn.as_deref());
-                                if let Some(v) = s.village_mut(v) {
-                                    v.cut_off = built.cut_off as u32;
-                                }
-                                // Its districts of a pack of their own, each
-                                // a structure the district owns.
-                                for (d, mut part, recipe, replace) in parts {
-                                    if s.district(d).is_none() {
-                                        continue;
-                                    }
-                                    crate::structure_tool::colors_of(&mut part.structure, catalogue.as_deref());
-                                    part.structure.id = edit.dim().next_structure_id();
-                                    part.structure.recipe = Some(recipe.to_json());
-                                    part.structure.owner = Some(massif_core::settlements::Item::District(d));
-                                    part.structure.name = s.district(d).map(|(_, d)| d.name.clone()).unwrap_or_default();
-                                    let homes = crate::settlements_ui::take_homes(&mut part);
-                                    let pieces = crate::settlements_ui::take_buildings(&mut part);
-                                    let streets = crate::settlements_ui::streets_of(&part);
-                                    crate::settlements_ui::pave(&mut part.structure, modded.as_deref());
-                                    crate::structure_tool::colors_of(&mut part.structure, catalogue.as_deref());
-                                    crate::structure_tool::apply_placed(&mut edit, &mut part, replace);
-                                    crate::settlements_ui::settle_built(&mut s, v, Some(d), (homes, pieces), streets, local(&part, &recipe), drawn.as_deref());
-                                }
-                                edit.set_settlements(s);
-                            }
-                        }
-                        // Its fashion reaches the smaller villages built before
-                        // it, and larger ones' reach it.
-                        if owner.is_some() {
-                            let mut s = (*self.doc.world.dims[dim].settlements).clone();
-                            crate::village_links::pass_on(&massif_structures::ground::MapGround::new(&self.doc.world, dim), &mut s);
-                            self.doc.history.edit(&mut self.doc.world, 0).set_settlements(s);
+                        let label = if laying.replace.is_some() { tr!("Build the village again") } else { tr!("Build a village") };
+                        let laid = *laid;
+                        if self.doc.history.put(&mut self.doc.world, label, laid.worked) {
+                            self.doc.mark_changed();
                         }
                         self.doc.commit();
                         // Built again where a gesture left it: one step with
@@ -5763,16 +5704,32 @@ impl MassifApp {
                             self.doc.history.join_last(step);
                         }
                         if owner.is_none() {
-                            self.tools.structure.selected = Some(id);
+                            self.tools.structure.selected = Some(laid.id);
                         }
-                        let s = &built.structure;
-                        let buildings = if let Some(v) = owner { self.doc.world.dims[dim].settlements.buildings.iter().filter(|b| b.village == Some(v) && b.of_pack()).count() } else { s.pieces.len() };
-                        let msg = tr!("Village built: {buildings} buildings, {blocks} blocks, {villagers} villagers, in {secs:.1} s", buildings, blocks = s.block_count(), villagers = s.entities.len(), secs);
+                        let msg = tr!("Village built: {buildings} buildings, {blocks} blocks, {villagers} villagers, in {secs:.1} s", buildings = laid.buildings, blocks = laid.blocks, villagers = laid.villagers, secs);
                         self.tools.village.rt.done(Some(msg.clone()));
                         self.say(ctx, msg, false, None);
                     }
                 }
+                Outcome::Path { worked, ask, id, revision, dim } => {
+                    if other_map || dim != self.doc.dim || !ask.stands(&self.doc) {
+                        crate::sounds::play(Cue::Warning);
+                        self.say(ctx, tr!("Path: {meanwhile}, nothing was done", meanwhile), true, None);
+                    } else if revision != self.doc.revision {
+                        // Laid again on the map as it is.
+                        let again = Job::path(ctx, self.doc.world.copy_unfrozen(), dim, *ask, self.doc.revision).since(job.started);
+                        self.jobs.push(again.on(self.doc.generation));
+                    } else {
+                        let said = ask.put(&mut self.doc, &mut self.tools, *worked, id);
+                        self.say(ctx, said, id == 0, None);
+                    }
+                }
                 Outcome::Cancelled => {
+                    if job.kind == jobs::JobKind::Structure {
+                        // A village: the next one asked for may begin.
+                        self.tools.village.rt.done(None);
+                        self.tools.settle.join.clear();
+                    }
                     crate::sounds::play(Cue::Warning);
                     self.say(ctx, tr!("Cancelled"), false, None);
                 }
@@ -6665,6 +6622,9 @@ impl MassifApp {
                                 None => {
                                     let secs = job.started.elapsed().as_secs_f32();
                                     ui.label(RichText::new(tr!("{secs:.0} s", secs)).size(12.0).color(pal.weak));
+                                    if job.leaves && ui.button(tr!("Cancel")).clicked() {
+                                        cancel = Some(k);
+                                    }
                                 }
                             }
                         });
@@ -7802,6 +7762,11 @@ impl MassifApp {
                 }
             }
         }
+        // A long path moved, copied or taken away: worked out away from the
+        // frames too, one after the other.
+        if !self.jobs.iter().any(|j| j.kind == jobs::JobKind::Path) && !self.doc.history.is_recording() && let Some(ask) = self.tools.path_ask.take() {
+            self.jobs.push(Job::path(ctx, self.doc.world.copy_unfrozen(), self.doc.dim, ask, self.doc.revision).on(self.doc.generation));
+        }
         // Villages: the game's files read (for its own themes), each built
         // off the interface's thread; one whose settings were changed is
         // built again once they rest.
@@ -7838,12 +7803,8 @@ impl MassifApp {
                     }
                     Some(t) => {
                         if let Some(job) = self.tools.village.rt.take_pending() {
-                            let snapshot = self.doc.world.snapshot();
-                            let list = &self.doc.dimension().structures;
-                            let id = self.doc.dimension().next_structure_id();
-                            let replaced: Vec<u32> = job.replace.into_iter().chain(job.parts.iter().filter_map(|p| p.replace)).collect();
-                            let old: Vec<(i32, i32, f32)> = (0..list.len()).filter(|&k| replaced.contains(&list[k].id)).flat_map(|k| massif_core::structures::ground_back(list, k)).collect();
-                            self.jobs.push(Job::village(ctx, snapshot, self.doc.dim, lib, t, job, old, id).on(self.doc.generation));
+                            let copy = self.doc.world.copy_unfrozen();
+                            self.jobs.push(Job::village(ctx, copy, self.doc.dim, lib, t, job, self.blocks.catalogue.clone(), self.doc.revision).on(self.doc.generation));
                         }
                     }
                 }
@@ -10265,6 +10226,9 @@ impl MassifApp {
         crate::path_styles::settle(&mut self.doc, &mut self.tools, &ctx);
         let river = self.tools.river_draft.as_mut().filter(|_| digging).map(|d| (d, &self.tools.river));
         let drafted = self.tools.path_preview.tick(&self.doc, self.tools.road_draft.as_mut().filter(|_| laying), &self.tools.road, river, &ctx);
+        if laying && let Some(said) = crate::path_draft::build_due(&mut self.doc, &mut self.tools) {
+            self.feedback = Some(said);
+        }
         // What the Structures tool is about to do, the same.
         self.tools.structure.rt.end_frame(ctx.input(|i| i.pointer.latest_pos()));
         let want = crate::structure_hand::wanted(&self.doc, &self.tools);
@@ -14547,9 +14511,12 @@ mod tests {
         assert_eq!(app.doc.world.dims.len(), 1);
         let revision = app.doc.revision;
         let structure = massif_core::settlements::structure_of(1, "Village", massif_core::settlements::Item::Village(1), &[([3, 70, 3], "minecraft:stone")]);
-        let built = Box::new(massif_structures::vanilla::Built { structure, heights: Default::default(), unknown: Vec::new(), land: Default::default(), palette: None, pack: Default::default(), homes: Vec::new(), cut_off: 0, ways: Default::default() });
+        let built = massif_structures::vanilla::Built { structure, heights: Default::default(), unknown: Vec::new(), land: Default::default(), palette: None, pack: Default::default(), homes: Vec::new(), cut_off: 0, ways: Default::default() };
         let recipe = massif_structures::placed::Recipe::Village { pack: String::new(), theme: "plains".into(), centre: [0, 0], size: [64, 64], params: Default::default(), seed: 1 };
-        let outcome = jobs::Outcome::Village { built, dim: 1, replace: Some(1), recipe, village: None, parts: Vec::new(), remove: Vec::new(), drawn: None };
+        let laying = crate::village_lay::Laying { built, dim: 0, replace: None, recipe, village: None, parts: Vec::new(), remove: Vec::new(), drawn: None, catalogue: None };
+        let laid = Box::new(laying.lay(&app.doc.world));
+        let laying = std::sync::Arc::new(crate::village_lay::Laying { dim: 1, replace: Some(1), ..laying });
+        let outcome = jobs::Outcome::Village { laid, laying, revision };
         app.jobs.push(Job::ready(&ctx, jobs::JobKind::Structure, outcome).on(app.doc.generation + 1));
         let started = std::time::Instant::now();
         while !h.state().jobs.is_empty() && started.elapsed().as_secs() < 60 {

@@ -156,7 +156,7 @@ pub(super) fn settle(h: &mut Harness<'_, MassifApp>) {
         h.step();
         let app = h.state();
         let views = [&app.view3d, &app.sculpt3d].into_iter().chain(&app.extra3d).any(|v| v.pending() > 0 || v.building());
-        if !app.tools.path_preview.busy() && !views && started.elapsed().as_millis() > 400 {
+        if !app.tools.path_preview.busy() && app.tools.path_ask.is_none() && app.jobs.is_empty() && !views && started.elapsed().as_millis() > 400 {
             break;
         }
         assert!(started.elapsed().as_secs() < 60, "the path is not shown");

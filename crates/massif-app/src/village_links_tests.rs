@@ -113,7 +113,7 @@ pub(super) fn seat(id: u32, name: &str, at: [i32; 2], road: [[i32; 2]; 2], house
         settings: Settings { curves: Some(0.5), buildings: Some(houses), fields: Some(0.35), ..Settings::default() },
         built_with: None,
         built_marks: None, built_as: None, cut_off: 0,
-        palette: None,
+        palette: None, frame: None,
     }
 }
 

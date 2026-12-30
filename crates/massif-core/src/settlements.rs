@@ -14,7 +14,8 @@
 
 use crate::structures::{BlockEntity, Section, Structure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// The number of a village, a district, a building or a wall in its map:
 /// never given twice.
@@ -94,6 +95,10 @@ pub struct Village {
     /// What it found round it when it was last built, built of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<crate::local_materials::Palette>,
+    /// The box of what it built, where its outline is only the land its
+    /// steps let it take: what the map frames it with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Footprint>,
 }
 
 /// A village's own settings, over its Village Pack's: each none keeps the
@@ -150,6 +155,15 @@ impl Village {
     /// Built, but with other settings or another draw than it has now.
     pub fn to_rebuild(&self) -> bool {
         self.built && (self.built_with.as_ref().is_some_and(|(s, seed)| *s != self.settings || *seed != self.seed) || self.built_marks.as_ref().is_some_and(|m| *m != self.marks) || self.built_as.as_ref().is_some_and(|(pack, walls)| *pack != self.pack || *walls != self.walls))
+    }
+
+    /// What it is framed with on the map: the box of what it built, else
+    /// its outline.
+    pub fn framed(&self) -> Vec<[i32; 2]> {
+        match self.frame {
+            Some(Footprint { min: a, max: b }) => vec![a, [b[0] + 1, a[1]], [b[0] + 1, b[1] + 1], [a[0], b[1] + 1]],
+            None => self.outline.clone(),
+        }
     }
 }
 
@@ -577,7 +591,7 @@ pub enum Item {
 }
 
 /// A rectangle of columns, both corners inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Footprint {
     pub min: [i32; 2],
     pub max: [i32; 2],
@@ -1145,14 +1159,14 @@ impl Settlements {
         if let Some(w) = self.walls.iter().rev().find(|w| w.columns().iter().any(|c| (c[0] - xi).abs() <= w.thickness / 2 + 1 && (c[2] - zi).abs() <= w.thickness / 2 + 1)) {
             return Some(Item::Wall(w.id));
         }
-        let v = self.village_at(x, z)?;
+        let v = self.village_at(x, z).filter(|v| v.frame.is_none_or(|f| f.contains(xi, zi)))?;
         Some(v.district_at(x, z).map_or(Item::Village(v.id), |d| Item::District(d.id)))
     }
 
     /// The columns an item stands on, roughly: its box.
     pub fn bounds_of(&self, item: Item) -> Option<Footprint> {
         match item {
-            Item::Village(id) => bounds(&self.village(id)?.outline),
+            Item::Village(id) => bounds(&self.village(id)?.framed()),
             Item::District(id) => bounds(&self.district(id)?.1.outline),
             Item::Building(id) => Some(self.building(id)?.footprint()),
             Item::Wall(id) => self.wall(id)?.footprint(),
@@ -1261,6 +1275,14 @@ impl Settlements {
                         for m in &mut v.marks {
                             m.shape.translate(dx, dz);
                         }
+                        if let Some(f) = &mut v.frame {
+                            for p in [&mut f.min, &mut f.max] {
+                                *p = [p[0] + dx, p[1] + dz];
+                            }
+                        }
+                        for c in v.streets.iter_mut().chain(v.districts.iter_mut().flat_map(|d| d.streets.iter_mut())) {
+                            *c = [c[0] + dx, c[1] + dz];
+                        }
                     }
                     buildings.extend(self.buildings.iter().filter(|b| b.village == Some(id)).map(|b| b.id));
                     walls.extend(self.walls.iter().filter(|w| w.village == Some(id)).map(|w| w.id));
@@ -1340,6 +1362,7 @@ impl Settlements {
     /// outline.
     fn map_village(&mut self, id: Id, f: impl Fn([f64; 2], [f64; 2]) -> [f64; 2], back: impl Fn([f64; 2], [f64; 2]) -> [f64; 2]) {
         let Some(v) = self.village_mut(id) else { return };
+        v.frame = None;
         let Some(b) = bounds(&v.outline) else { return };
         let c = b.centre();
         let g = |p: [f64; 2]| f(p, c);
@@ -1433,25 +1456,42 @@ impl Settlements {
     /// The structures its buildings and walls are built into, numbered
     /// from `first_id`.
     pub fn structures(&self, first_id: u32) -> Vec<Structure> {
-        let mut out = Vec::new();
-        let mut id = first_id;
-        for b in &self.buildings {
-            let name = if b.name.is_empty() { b.source.label().to_string() } else { b.name.clone() };
-            // Its blocks, and air where it is empty inside: the land and
-            // its plants cleared out of its rooms.
-            out.push(b.model_structure(id, &name).unwrap_or_else(|| {
-                let blocks = b.world_blocks();
-                let air = b.inside(&blocks);
-                let mut all = refs(&blocks);
-                all.extend(air.into_iter().map(|p| (p, "minecraft:air")));
-                structure_of(id, &name, Item::Building(b.id), &all)
-            }));
-            id += 1;
-        }
-        for w in &self.walls {
-            out.push(structure_of(id, "Wall", Item::Wall(w.id), &w.world_blocks()));
-            id += 1;
-        }
+        self.structures_since(first_id, &HashMap::new()).into_iter().map(Arc::unwrap_or_clone).collect()
+    }
+
+    /// The same, those of `same` (what stands for an item that has not
+    /// changed) taken as they are but for their number, the others built
+    /// side by side.
+    fn structures_since(&self, first_id: u32, same: &HashMap<Item, Arc<Structure>>) -> Vec<Arc<Structure>> {
+        use rayon::prelude::*;
+        let known = |item: Item, id: u32| {
+            same.get(&item).map(|s| if s.id == id { s.clone() } else { Arc::new(Structure { id, ..(**s).clone() }) })
+        };
+        let mut out: Vec<Arc<Structure>> = self
+            .buildings
+            .par_iter()
+            .enumerate()
+            .map(|(k, b)| {
+                let id = first_id + k as u32;
+                known(Item::Building(b.id), id).unwrap_or_else(|| {
+                    let name = if b.name.is_empty() { b.source.label().to_string() } else { b.name.clone() };
+                    // Its blocks, and air where it is empty inside: the land and
+                    // its plants cleared out of its rooms.
+                    Arc::new(b.model_structure(id, &name).unwrap_or_else(|| {
+                        let blocks = b.world_blocks();
+                        let air = b.inside(&blocks);
+                        let mut all = refs(&blocks);
+                        all.extend(air.into_iter().map(|p| (p, "minecraft:air")));
+                        structure_of(id, &name, Item::Building(b.id), &all)
+                    }))
+                })
+            })
+            .collect();
+        let first = first_id + out.len() as u32;
+        out.extend(self.walls.iter().enumerate().map(|(k, w)| {
+            let id = first + k as u32;
+            known(Item::Wall(w.id), id).unwrap_or_else(|| Arc::new(structure_of(id, "Wall", Item::Wall(w.id), &w.world_blocks())))
+        }));
         out
     }
 
@@ -1516,9 +1556,20 @@ impl Settlements {
 /// While the map is worked on with others, a building's structure keeps its
 /// number and its place, so that a change to one building is a change to its
 /// structure alone.
-pub fn rebuild(structures: &mut Vec<std::sync::Arc<Structure>>, settlements: &Settlements) {
+pub fn rebuild(structures: &mut Vec<Arc<Structure>>, settlements: &Settlements) {
+    rebuild_since(structures, &Settlements::default(), settlements);
+}
+
+/// [`rebuild`], `structures` those of the settlements `before`: only what
+/// changed since is built.
+pub fn rebuild_since(structures: &mut Vec<Arc<Structure>>, before: &Settlements, settlements: &Settlements) {
+    let was: HashMap<Id, &Building> = before.buildings.iter().map(|b| (b.id, b)).collect();
+    let walls: HashMap<Id, &Wall> = before.walls.iter().map(|w| (w.id, w)).collect();
+    let mut kept: HashSet<Item> = settlements.buildings.iter().filter(|b| was.get(&b.id).is_some_and(|o| *o == *b)).map(|b| Item::Building(b.id)).collect();
+    kept.extend(settlements.walls.iter().filter(|w| walls.get(&w.id).is_some_and(|o| *o == *w)).map(|w| Item::Wall(w.id)));
+    let same: HashMap<Item, Arc<Structure>> = structures.iter().filter_map(|s| s.owner.filter(|o| kept.contains(o)).map(|o| (o, s.clone()))).collect();
     if settlements.span.0.is_some() {
-        return rebuild_in_place(structures, settlements);
+        return rebuild_in_place(structures, settlements, &same);
     }
     structures.retain(|s| match s.owner {
         None => true,
@@ -1527,11 +1578,11 @@ pub fn rebuild(structures: &mut Vec<std::sync::Arc<Structure>>, settlements: &Se
         Some(_) => false,
     });
     let first = structures.iter().map(|s| s.id + 1).max().unwrap_or(1).max(1);
-    structures.extend(settlements.structures(first).into_iter().map(std::sync::Arc::new));
+    structures.extend(settlements.structures_since(first, &same));
 }
 
-fn rebuild_in_place(structures: &mut Vec<std::sync::Arc<Structure>>, settlements: &Settlements) {
-    let mut built: Vec<Option<Structure>> = settlements.structures(1).into_iter().map(Some).collect();
+fn rebuild_in_place(structures: &mut Vec<Arc<Structure>>, settlements: &Settlements, same: &HashMap<Item, Arc<Structure>>) {
+    let mut built: Vec<Option<Structure>> = settlements.structures_since(1, same).into_iter().map(|s| Some(Arc::unwrap_or_clone(s))).collect();
     structures.retain_mut(|s| match s.owner {
         None => true,
         Some(Item::Village(v)) => settlements.village(v).is_some(),
@@ -1540,14 +1591,14 @@ fn rebuild_in_place(structures: &mut Vec<std::sync::Arc<Structure>>, settlements
             let Some(mut new) = built.iter_mut().find(|b| b.as_ref().is_some_and(|b| b.owner == owner)).and_then(Option::take) else { return false };
             new.id = s.id;
             if new != **s {
-                *s = std::sync::Arc::new(new);
+                *s = Arc::new(new);
             }
             true
         }
     });
     for mut new in built.into_iter().flatten() {
         new.id = settlements.span.next(structures.iter().map(|s| s.id), || crate::structures::next_id(structures));
-        structures.push(std::sync::Arc::new(new));
+        structures.push(Arc::new(new));
     }
 }
 
@@ -1616,7 +1667,7 @@ mod tests {
         let mut s = Settlements::default();
         let vid = s.take_id();
         let did = s.take_id();
-        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None });
+        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None, frame: None });
         let bid = s.take_id();
         s.buildings.push(Building::new(bid, [10, 64, 10], BuildingSource::Architecture { pack: "preview".into(), style: "House".into() }));
         s.settle(bid);

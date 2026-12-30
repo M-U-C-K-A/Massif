@@ -196,20 +196,15 @@ pub enum Outcome {
     /// A village built on a copy of the map, to place in one undoable
     /// step, in place of `replace` if given.
     Village {
-        built: Box<massif_structures::vanilla::Built>,
-        dim: usize,
-        replace: Option<u32>,
-        recipe: massif_structures::placed::Recipe,
-        /// The village of the Village tool that owns it, if any.
-        village: Option<u32>,
-        /// Its districts of a pack of their own: each district, what was
-        /// built in it, its recipe and what it replaces.
-        parts: Vec<(u32, massif_structures::vanilla::Built, massif_structures::placed::Recipe, Option<u32>)>,
-        /// Structures to take away.
-        remove: Vec<u32>,
-        /// The village as it was when this was asked.
-        drawn: Option<Box<massif_core::settlements::Village>>,
+        /// Laid on a copy of the map at `revision`.
+        laid: Box<crate::village_lay::Laid>,
+        /// What was built, to lay again should the map have changed.
+        laying: Arc<crate::village_lay::Laying>,
+        revision: u64,
     },
+    /// A path moved, laid again or taken away on a copy of the map at
+    /// `revision`.
+    Path { worked: Box<massif_core::history::Worked>, ask: Box<crate::path_pick::Ask>, id: u32, revision: u64, dim: usize },
     Failed(String),
     Cancelled,
 }
@@ -225,6 +220,8 @@ pub enum JobKind {
     SavePoint,
     /// A structure being assembled: editing goes on meanwhile.
     Structure,
+    /// A path moved or laid again: editing goes on meanwhile.
+    Path,
     TreeSheet,
     /// A change on its way to the game linked, the land the game receives,
     /// and what changed in its world: editing goes on meanwhile.
@@ -308,6 +305,10 @@ pub struct Job {
     /// The map it works on (its generation), for a job whose outcome is
     /// for that map alone: see [`Job::on`].
     pub map: Option<u64>,
+    /// Cancelled, it is left at once: what its thread still does is of no
+    /// more use, and nothing of it reaches the map.
+    pub leaves: bool,
+    left: std::cell::Cell<bool>,
     rx: Receiver<Outcome>,
 }
 
@@ -347,8 +348,22 @@ impl Job {
             started: Instant::now(),
             progress,
             map: None,
+            leaves: false,
+            left: Default::default(),
             rx,
         }
+    }
+
+    /// One that can be cancelled at any time (see [`Job::leaves`]).
+    fn left_at_once(mut self) -> Job {
+        self.leaves = true;
+        self
+    }
+
+    /// The rest of a job begun at `started`.
+    pub fn since(mut self, started: Instant) -> Job {
+        self.started = started;
+        self
     }
 
     /// For the map of `generation` alone: its outcome is not put into
@@ -360,6 +375,9 @@ impl Job {
 
     /// The outcome, once the job is over.
     pub fn poll(&self) -> Option<Outcome> {
+        if self.left.get() {
+            return Some(Outcome::Cancelled);
+        }
         match self.rx.try_recv() {
             Ok(outcome) => Some(outcome),
             Err(TryRecvError::Empty) => None,
@@ -368,6 +386,7 @@ impl Job {
     }
 
     pub fn cancel(&self) {
+        self.left.set(self.leaves);
         if let Some(p) = &self.progress {
             p.cancel();
         }
@@ -1070,8 +1089,15 @@ impl Job {
     /// themes).
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    pub fn village(ctx: &egui::Context, snapshot: World, dim: usize, lib: Option<Arc<massif_structures::Library>>, themes: Vec<massif_structures::village::Theme>, job: crate::structure_tool::VillageJob, old_ground: Vec<(i32, i32, f32)>, id: u32) -> Job {
+    pub fn village(ctx: &egui::Context, copy: World, dim: usize, lib: Option<Arc<massif_structures::Library>>, themes: Vec<massif_structures::village::Theme>, job: crate::structure_tool::VillageJob, catalogue: Option<Arc<massif_assets::Catalogue>>, revision: u64) -> Job {
         Job::spawn(JobKind::Structure, tr!("Building the village").to_owned(), None, ctx, move || {
+            let mut copy = copy;
+            let snapshot = copy.snapshot();
+            let list = &snapshot.dims[dim].structures;
+            let id = snapshot.dims[dim].next_structure_id();
+            // The land what it replaces levelled, as it was.
+            let replaced: Vec<u32> = job.replace.into_iter().chain(job.parts.iter().filter_map(|p| p.replace)).collect();
+            let old_ground: Vec<(i32, i32, f32)> = (0..list.len()).filter(|&k| replaced.contains(&list[k].id)).flat_map(|k| massif_core::structures::ground_back(list, k)).collect();
             let map = massif_structures::ground::MapGround::new(&snapshot, dim);
             let ground = massif_structures::ground::Before { inner: &map, heights: old_ground.iter().map(|&(x, z, h)| ((x, z), h.round() as i32)).collect() };
             // The village, then each district of a pack of its own, on the
@@ -1095,8 +1121,29 @@ impl Job {
                     Err(e) => return Outcome::Failed(tr!("The village could not be built: {e}", e)),
                 }
             }
-            Outcome::Village { built: Box::new(built), dim, replace: job.replace, recipe: job.recipe, village: job.village, parts, remove: job.remove, drawn: job.drawn }
+            let laying = crate::village_lay::Laying { built, dim, replace: job.replace, recipe: job.recipe, village: job.village, parts, remove: job.remove, drawn: job.drawn, catalogue };
+            let laid = Box::new(laying.lay(&snapshot));
+            Outcome::Village { laid, laying: Arc::new(laying), revision }
         })
+        .left_at_once()
+    }
+
+    /// A village built already laid on `world`, the map at `revision`.
+    pub fn lay_village(ctx: &egui::Context, world: World, laying: Arc<crate::village_lay::Laying>, revision: u64) -> Job {
+        Job::spawn(JobKind::Structure, tr!("Building the village").to_owned(), None, ctx, move || {
+            let laid = Box::new(laying.lay(&world));
+            Outcome::Village { laid, laying, revision }
+        })
+        .left_at_once()
+    }
+
+    /// What `ask` does to a path, on `world`, the map at `revision`.
+    pub fn path(ctx: &egui::Context, world: World, dim: usize, ask: crate::path_pick::Ask, revision: u64) -> Job {
+        Job::spawn(JobKind::Path, ask.doing().to_owned(), None, ctx, move || {
+            let (worked, id) = ask.work(&world, dim);
+            Outcome::Path { worked: Box::new(worked), ask: Box::new(ask), id, revision, dim }
+        })
+        .left_at_once()
     }
 
     /// The relief of a real place: a new world (`snapshot` `None`), or

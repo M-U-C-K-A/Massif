@@ -11,6 +11,7 @@ mod asset_library;
 mod settlements_ui;
 mod building_view;
 mod designer_blocks;
+mod village_lay;
 mod village_links;
 mod layout_ui;
 mod structure_pictures;

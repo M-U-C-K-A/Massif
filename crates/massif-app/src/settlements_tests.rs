@@ -478,7 +478,7 @@ fn a_village_is_built_from_its_pack_inside_its_outline() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None });
+        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None, frame: None });
         crate::settlements_ui::commit(&mut app.doc, "L", s);
         crate::settlements_ui::build_village(&app.doc, &mut app.tools, id);
         id
@@ -753,7 +753,7 @@ fn a_pack_with_layout_steps_lists_them_as_a_checklist() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None });
+        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None, frame: None });
         crate::settlements_ui::commit(&mut app.doc, "layout", s);
         app.tools.settle.selected = vec![Item::Village(id)];
         app.tools.settle.step = Some("rich".into());
@@ -4085,6 +4085,207 @@ fn the_designers_grid_is_made_of_squares_of_a_cell() {
     h.ctx.data_mut(|m| m.insert_temp(egui::Id::unique("no graphics card"), true));
     open(&mut h, house(5, long));
     save(&mut h, "designer-grid-no-card");
+}
+
+/// While a village is built the window draws on, and Cancel leaves it at once
+/// with the map as it was.
+#[test]
+fn the_window_stays_live_while_a_village_is_built() {
+    let mut h = app(Tool::Structure);
+    builtin_packs_dir();
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    h.run_steps(4);
+    new_village_of(&mut h, "Medieval");
+    zoom(&mut h, 1.6, [230.0, 250.0]);
+    h.run_steps(3);
+    click(&mut h, 230.0, 250.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    let frame = |h: &mut Harness<'_, MassifApp>| {
+        let t = std::time::Instant::now();
+        h.step();
+        t.elapsed().as_secs_f64() * 1000.0
+    };
+    let rest = (0..20).map(|_| frame(&mut h)).fold(0.0, f64::max);
+    let ask = |h: &mut Harness<'_, MassifApp>| {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        h.step();
+        h.step();
+        assert!(h.state().tools.village.rt.is_busy());
+    };
+    // Cancelled while it is built.
+    let steps = h.state().doc.history.undo_count();
+    ask(&mut h);
+    h.run_steps(3);
+    assert_eq!(h.state().jobs.len(), 1);
+    let t = std::time::Instant::now();
+    h.state().jobs[0].cancel();
+    while h.state().tools.village.rt.is_busy() {
+        h.step();
+        assert!(t.elapsed().as_secs() < 5, "Cancel waits for the village");
+    }
+    let left = t.elapsed().as_secs_f64() * 1000.0;
+    h.run_steps(10);
+    assert!(built_of(&h, vid).is_empty() && h.state().doc.history.undo_count() == steps, "nothing was built");
+    // Built.
+    ask(&mut h);
+    let (mut longest, mut frames, t) = (0.0f64, 0, std::time::Instant::now());
+    while h.state().tools.village.rt.is_busy() {
+        longest = longest.max(frame(&mut h));
+        frames += 1;
+        assert!(t.elapsed().as_secs() < 240);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!built_of(&h, vid).is_empty());
+    let laid = crate::village_lay::TOOK.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("FREEZE a village of {} houses in {:.0} ms: laid in {laid} ms, all in one frame before; the longest frame now {longest:.0} ms of {frames}, {rest:.0} ms at rest; Cancel left it in {left:.0} ms", settlements(&h).buildings.len(), t.elapsed().as_secs_f64() * 1000.0);
+    assert!(frames >= 5, "the window draws on: {frames} frames");
+}
+
+/// A village with a painted Area carried with the Selection tool, by its
+/// roads as well: its Area, its square and its roads go with it, the town is
+/// gone from where it was at once, its houses are built again inside its
+/// Area, and all that is one step to undo. It is framed as large as it is
+/// built, not as far as it may reach.
+#[test]
+fn a_painted_village_is_moved_whole() {
+    let shots = std::env::var_os("MASSIF_SNAPSHOT_DIR").is_some();
+    let mut h = app(Tool::Structure);
+    builtin_packs_dir();
+    h.set_size(egui::vec2(1920.0, 1080.0));
+    h.run_steps(4);
+    new_village_of(&mut h, "Medieval");
+    zoom(&mut h, 1.2, [250.0, 250.0]);
+    h.run_steps(3);
+    click(&mut h, 200.0, 230.0);
+    h.run_steps(3);
+    let vid = settlements(&h).villages[0].id;
+    let build = |h: &mut Harness<'_, MassifApp>| {
+        let app = h.state_mut();
+        crate::settlements_ui::build_village(&app.doc, &mut app.tools, vid);
+        h.run_steps(2);
+        settle_jobs(h, 240);
+    };
+    // Built with no Area: its frame is the town's.
+    build(&mut h);
+    let s = settlements(&h);
+    let (v, f) = (s.village(vid).unwrap(), s.bounds_of(Item::Village(vid)).unwrap());
+    let o = massif_core::settlements::bounds(&v.outline).unwrap();
+    let side = |f: &massif_core::settlements::Footprint| (f.max[0] - f.min[0] + 1, f.max[1] - f.min[1] + 1);
+    eprintln!("FRAME {:?} blocks, it was {:?}", side(&f), side(&o));
+    assert!((0..2).all(|k| f.min[k] >= o.min[k] && f.max[k] <= o.max[k]));
+    for b in s.buildings.iter().filter(|b| b.village == Some(vid)) {
+        let b = b.footprint();
+        assert!((0..2).all(|k| b.min[k] >= f.min[k] && b.max[k] <= f.max[k]), "a house out of the frame: {b:?} {f:?}");
+    }
+    // Its Area painted in an L, and built again.
+    h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
+    h.run_steps(3);
+    h.state_mut().tools.settle.step = Some(massif_structures::village::layout::AREA.into());
+    h.state_mut().tools.settle.zone_radius = 30.0;
+    let (a, b, c) = (screen_of(&h, 150.0, 230.0), screen_of(&h, 250.0, 230.0), screen_of(&h, 250.0, 350.0));
+    drag_screen(&mut h, a, b, None);
+    drag_screen(&mut h, b, c, None);
+    let cells = |s: &massif_core::settlements::Settlements| s.village(vid).unwrap().marks.iter().find_map(|m| match &m.shape { massif_core::settlements::Shape::Cells { size, cells } => Some((*size, cells.clone())), _ => None });
+    assert!(cells(&settlements(&h)).is_some(), "its Area is painted");
+    build(&mut h);
+    let (before, steps) = (settlements(&h), h.state().doc.history.undo_count());
+    let first = structure_of(&h, vid).expect("built");
+    h.state_mut().tools.select(Tool::Selection);
+    h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
+    h.run_steps(3);
+    // By a road of it that no house stands on.
+    let v = before.village(vid).unwrap().clone();
+    let on = v.streets.iter().find(|p| !before.buildings.iter().any(|b| { let f = b.footprint(); (0..2).all(|k| (f.min[k] - 2..=f.max[k] + 2).contains(&p[k])) }) && massif_core::settlements::inside(&v.outline, p[0] as f64, p[1] as f64)).copied().expect("a road");
+    let picture = |h: &mut Harness<'_, MassifApp>, name: &str| {
+        if shots {
+            h.run_steps(4);
+            save(h, name);
+        }
+    };
+    picture(&mut h, "move-1-before");
+    let from = (on[0] as f64 + 0.5, on[1] as f64 + 0.5);
+    drag(&mut h, from, (from.0 + 61.0, from.1 - 50.0));
+    let now = settlements(&h);
+    let (size, was) = cells(&before).unwrap();
+    let (_, is) = cells(&now).unwrap();
+    let by = [now.village(vid).unwrap().outline[0][0] - v.outline[0][0], now.village(vid).unwrap().outline[0][1] - v.outline[0][1]];
+    assert!((by[0] - 61).abs() <= size && (by[1] + 50).abs() <= size && by.iter().all(|b| b % size == 0), "by whole cells: {by:?}");
+    let shift = |c: &[i32; 2]| [c[0] + by[0] / size, c[1] + by[1] / size];
+    assert_eq!(is.len(), was.len());
+    assert!(was.iter().all(|c| is.contains(&shift(c))), "its Area goes with it");
+    // At once, what it left is gone, and its houses are where it goes.
+    assert!(structure_of(&h, vid).is_none_or(|s| s.id != first.id || s.sections.is_empty()), "the old roads are gone at once");
+    picture(&mut h, "move-2-dropped");
+    settle_jobs(&mut h, 240);
+    picture(&mut h, "move-3-built");
+    let after = settlements(&h);
+    let area: std::collections::HashSet<[i32; 2]> = is.iter().copied().collect();
+    let own: Vec<_> = after.buildings.iter().filter(|b| b.village == Some(vid)).collect();
+    let out = own.iter().filter(|b| { let c = b.footprint().centre(); !area.contains(&[(c[0] as i32).div_euclid(size), (c[1] as i32).div_euclid(size)]) }).count();
+    assert!(own.len() >= 3 && out == 0, "{out} of {} houses out of the Area", own.len());
+    let point = |s: &massif_core::settlements::Settlements| s.village(vid).unwrap().marks.iter().find_map(|m| match m.shape { massif_core::settlements::Shape::Point(p) => Some(p), _ => None }).expect("a square");
+    assert_eq!(point(&after), [point(&before)[0] + by[0], point(&before)[1] + by[1]]);
+    assert_eq!(built_of(&h, vid).len(), 1, "one town");
+    assert_eq!(h.state().doc.history.undo_count(), steps + 1, "one step");
+    let ctx = h.ctx.clone();
+    h.state_mut().command(&ctx, crate::menu::Command::Undo);
+    h.run_steps(3);
+    assert_eq!(settlements(&h), before);
+    assert_eq!(structure_of(&h, vid).map(|s| (s.id, s.block_count())), Some((first.id, first.block_count())), "as it was built");
+}
+
+/// With MASSIF_SNAPSHOT_DIR, pictures of the Building Designer: two joined
+/// wings opened at the ground floor, of equal heights and not; a tower on
+/// posts and a room about to go at its foot, then there (`fix-*`).
+#[test]
+fn the_designer_s_wings_and_posts_in_pictures() {
+    use crate::settlements_ui::Designer;
+    use massif_core::settlements::{Building, BuildingSource, Cell, CellKind};
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
+        return;
+    }
+    let mut h = app(Tool::Structure);
+    h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    h.set_size(egui::vec2(1600.0, 900.0));
+    let house = |cells: &[[i32; 3]]| {
+        let mut b = Building::new(9, [0; 3], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
+        b.cells = cells.iter().map(|&at| Cell { at, kind: CellKind::Room }).collect();
+        b
+    };
+    let open = |h: &mut Harness<'_, MassifApp>, b: Building, storey: Option<i32>| {
+        h.event(egui::Event::PointerMoved(pos2(4.0, 4.0)));
+        let mut d = Designer::new(b);
+        d.storey = storey;
+        h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(d)));
+        h.run_steps(5);
+    };
+    let equal: &[[i32; 3]] = &[[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 0, 1], [0, 0, 2]];
+    let uneven: &[[i32; 3]] = &[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [0, 0, 2]];
+    for (name, cells) in [("equal", equal), ("uneven", uneven)] {
+        open(&mut h, house(cells), None);
+        save(&mut h, &format!("fix-wings-{name}"));
+        open(&mut h, house(cells), Some(0));
+        save(&mut h, &format!("fix-wings-{name}-ground"));
+    }
+    let tower: &[[i32; 3]] = &[[0, 2, 0], [0, 3, 0], [2, 0, 0], [3, 0, 0]];
+    open(&mut h, house(tower), None);
+    save(&mut h, "fix-tower-1");
+    let d = h.state_mut().designer_for_tests().expect("open");
+    let (lo, hi) = d.box_of([0, 0, 1]);
+    let p = d.screen_of([(lo[0] + hi[0]) / 2.0, 0.0, (lo[2] + hi[2]) / 2.0]).expect("on the screen");
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(4);
+    save(&mut h, "fix-tower-2-aimed");
+    super::tests::click_on(&mut h, p, PointerButton::Primary);
+    h.run_steps(4);
+    let cells = &h.state_mut().designer_for_tests().expect("open").building.cells;
+    assert!(cells.iter().any(|c| c.at == [0, 0, 1]), "a room at its foot: {cells:?}");
+    save(&mut h, "fix-tower-3-added");
+    // The wooden band between two storeys, as it is.
+    open(&mut h, house(&[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]]), None);
+    save(&mut h, "fix-band");
 }
 
 /// Maps with what 1.6 adds, exported for tools/ingame_check.py to open in

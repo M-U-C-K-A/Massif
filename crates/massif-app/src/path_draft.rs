@@ -317,6 +317,9 @@ pub struct RoadDraft {
     kept_in: String,
     /// A bridge to open the choices of, once worked out.
     pub opens: Option<(f32, f32)>,
+    /// To be built as soon as it is worked out, and the frames it has waited
+    /// for nothing.
+    builds: Option<u8>,
     /// Where a point was pressed, until the pointer moves away: a click
     /// picks it, and leaves it where it is.
     pressed: Option<Pos2>,
@@ -370,6 +373,10 @@ pub struct Work {
     pub room: bool,
     /// The kind a bridge was and has no room for here.
     pub instead: Option<BridgeKind>,
+    /// Where a bridge begins and ends.
+    pub ends: [((f32, f32), f32); 2],
+    /// How high a bridge was chosen to stand, if it was.
+    pub height: Option<massif_core::path::Height>,
 }
 
 /// An edge of the way held: at a point, how far aside of it the pointer took
@@ -845,6 +852,7 @@ fn done(tools: &mut ToolState, editing: Option<Box<Editing>>) {
         None => {
             tools.road.works.bridges.clear();
             tools.road.works.centres.clear();
+            tools.road.works.heights.clear();
         }
     }
 }
@@ -924,7 +932,7 @@ pub fn follow(doc: &mut Document, tools: &mut ToolState, at: Option<(f32, f32)>,
     use crate::keymap::{Action, peek, take};
     let (enter, escape) = (ui.input(|i| i.key_pressed(egui::Key::Enter)), peek(ui.ctx(), Action::Cancel));
     if enter {
-        build(doc, tools)
+        build_soon(doc, tools)
     } else if escape {
         if draft.open.take().is_some() {
             return None;
@@ -1050,6 +1058,33 @@ pub fn redo(tools: &mut ToolState, doc: &Document) -> bool {
     true
 }
 
+/// Build the path being laid out, once it is worked out as it is now: while
+/// it is, the frames go on.
+pub fn build_soon(doc: &mut Document, tools: &mut ToolState) -> Feedback {
+    let long = |d: &RoadDraft| d.points.len() >= 2 && crate::path_pick::long(d.plan.length(), tools.road.width, tools.road.banks);
+    let waits = tools.road_draft.as_ref().is_some_and(long) && tools.road.path_style().is_some();
+    if !waits || tools.path_preview.has(doc, tools.road_draft.as_ref().map_or(0, |d| d.key(doc, &tools.road))) {
+        return build(doc, tools);
+    }
+    if let Some(d) = &mut tools.road_draft {
+        d.builds = Some(0);
+    }
+    None
+}
+
+/// Each frame: a path to be built as soon as it is worked out.
+pub fn build_due(doc: &mut Document, tools: &mut ToolState) -> Feedback {
+    let (settings, preview) = (&tools.road, &tools.path_preview);
+    let d = tools.road_draft.as_mut()?;
+    let idle = d.builds?;
+    // (Nothing works it out: built here and now.)
+    if preview.has(doc, d.key(doc, settings)) || idle > 2 {
+        return build(doc, tools);
+    }
+    d.builds = Some(if preview.busy() { 0 } else { idle + 1 });
+    None
+}
+
 /// Build the path being laid out (one undoable step).
 pub fn build(doc: &mut Document, tools: &mut ToolState) -> Feedback {
     let mut draft = tools.road_draft.take()?;
@@ -1057,6 +1092,35 @@ pub fn build(doc: &mut Document, tools: &mut ToolState) -> Feedback {
     if draft.points.len() < 2 || draft.plan.course.len() < 3 {
         tools.road_draft = Some(draft);
         let note = tr!("A path needs two points at least").to_owned();
+        tools.road_note = Some(note.clone());
+        return Some(note);
+    }
+    // Shown already as it is built: what is shown is put in the map.
+    if tools.road.path_style().is_some()
+        && let Some((worked, id)) = tools.path_preview.take(doc, draft.key(doc, &tools.road))
+    {
+        let label = if draft.editing.is_some() { tr!("Change path") } else { tr!("Path") };
+        if doc.history.put(&mut doc.world, label, worked) {
+            doc.mark_changed();
+        }
+        // The map keeps the styles its paths are built in.
+        if let Some(step) = doc.history.last_id() {
+            doc.history.begin(label, doc.dim);
+            crate::path_styles::keep(doc, &tools.road);
+            doc.commit();
+            doc.history.join_last(step);
+        }
+        let mut note = if draft.editing.is_none() {
+            tr!("Built a path of {length:.0} blocks", length = draft.plan.length())
+        } else if id == 0 {
+            tr!("The path is no longer there").to_owned()
+        } else {
+            tr!("Path changed · {length:.0} blocks", length = draft.plan.length())
+        };
+        if draft.editing.is_none() && draft.plan.bridged() > 0.0 {
+            note += &tr!(" · {bridged:.0} on bridges", bridged = draft.plan.bridged());
+        }
+        done(tools, draft.editing.take());
         tools.road_note = Some(note.clone());
         return Some(note);
     }
@@ -1293,7 +1357,13 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
     }
     let editing = draft.editing.is_some();
     let ready = draft.points.len() >= 2 && !draft.untouched(settings);
-    let (done, bar) = draft_bar_at(ui, painter, canvas, id, &draft.summary(), if editing { tr!("Update path") } else { tr!("Build path") }, ready);
+    let mut summary = draft.summary();
+    if draft.builds.is_some() {
+        summary += tr!(" · building…");
+    } else if tools.path_preview.slow() {
+        summary += tr!(" · working it out…");
+    }
+    let (done, bar) = draft_bar_at(ui, painter, canvas, id, &summary, if editing { tr!("Update path") } else { tr!("Build path") }, ready);
     if hover.is_some()
         && !draft.held()
         && draft.open.is_none()
@@ -1302,7 +1372,7 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
         hint(painter, canvas.with_max_y(bar.min.y + 2.0), text);
     }
     match done {
-        Some(true) => *feedback = build(doc, tools),
+        Some(true) => *feedback = build_soon(doc, tools),
         Some(false) => {
             drop_draft(tools);
             *feedback = Some(if editing { tr!("Path left as it is") } else { tr!("Path dropped") }.into());
@@ -1310,7 +1380,9 @@ pub fn draw(ui: &mut Ui, painter: &egui::Painter, canvas: Rect, id: egui::Id, sc
         None => {}
     }
     if let Some(w) = tools.road_draft.as_ref().and_then(|d| d.open) {
-        crate::path_works::choices_at(ui, id, canvas, w, screen, tools);
+        // (Over the bar where the view is high enough for both.)
+        let over = canvas.with_max_y(bar.min.y);
+        crate::path_works::choices_at(ui, id, if over.height() > 300.0 { over } else { canvas }, w, screen, tools);
     }
 }
 

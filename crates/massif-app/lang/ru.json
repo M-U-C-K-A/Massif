@@ -5257,5 +5257,16 @@
  "Editable: made of cells, its rooms and its look can be changed": "Изменяемый: из ячеек, можно менять комнаты и вид",
  "{w} × {d} blocks, {n} cells · floor at {y}": "{w} × {d} блоков, ячеек: {n} · пол на {y}",
  "Its people build in these alone": "Его жители строят только из них",
- "Drawn whole by its village's rules: it moves and turns, but the Building Designer opens houses only": "Нарисовано целиком по правилам деревни: его можно двигать и поворачивать, но редактор зданий открывает только дома"
+ "Drawn whole by its village's rules: it moves and turns, but the Building Designer opens houses only": "Нарисовано целиком по правилам деревни: его можно двигать и поворачивать, но редактор зданий открывает только дома",
+ "Path: {meanwhile}, nothing was done": "Дорога: {meanwhile}, ничего не сделано",
+ " · building…": " · строится…",
+ " · working it out…": " · расчёт…",
+ "Moving the path": "Перемещение дороги",
+ "Duplicating the path": "Копирование дороги",
+ "Removing the path": "Удаление дороги",
+ "Lower": "Ниже",
+ "Higher": "Выше",
+ "Automatic: low over water, high enough where another path passes under it.": "Автоматически: низко над водой, достаточно высоко там, где под мостом проходит другая дорога.",
+ "{had} buildings do not fill this Area, fields take the rest: it has room for about {room}": "Зданий: {had}. Они не заполняют эту область, остальное занимают поля: места хватит примерно на {room}",
+ "A village has 120 buildings at most: fields take the rest of its Area": "В деревне не больше 120 зданий: остальную область занимают поля"
 }

@@ -5280,5 +5280,16 @@
  "Editable: made of cells, its rooms and its look can be changed": "Editável: feito de células, os cômodos e a aparência podem mudar",
  "{w} × {d} blocks, {n} cells · floor at {y}": "{w} × {d} blocos, {n} células · chão em {y}",
  "Its people build in these alone": "Seu povo só constrói com estes",
- "Drawn whole by its village's rules: it moves and turns, but the Building Designer opens houses only": "Desenhado inteiro pelas regras da sua aldeia: move-se e gira, mas o editor de edifícios só abre casas"
+ "Drawn whole by its village's rules: it moves and turns, but the Building Designer opens houses only": "Desenhado inteiro pelas regras da sua aldeia: move-se e gira, mas o editor de edifícios só abre casas",
+ "Path: {meanwhile}, nothing was done": "Caminho: {meanwhile}, nada foi feito",
+ " · building…": " · construindo…",
+ " · working it out…": " · calculando…",
+ "Moving the path": "Movendo o caminho",
+ "Duplicating the path": "Duplicando o caminho",
+ "Removing the path": "Removendo o caminho",
+ "Lower": "Mais baixo",
+ "Higher": "Mais alto",
+ "Automatic: low over water, high enough where another path passes under it.": "Automático: baixo sobre a água, alto o bastante onde outro caminho passa por baixo.",
+ "{had} buildings do not fill this Area, fields take the rest: it has room for about {room}": "{had} edifícios não preenchem esta área, os campos ocupam o resto: cabem cerca de {room}",
+ "A village has 120 buildings at most: fields take the rest of its Area": "Uma vila tem no máximo 120 edifícios: os campos ocupam o resto de sua área"
 }

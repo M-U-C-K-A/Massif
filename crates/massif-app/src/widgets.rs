@@ -24,6 +24,7 @@ pub struct Field<'a> {
     max_decimals: Option<usize>,
     logarithmic: bool,
     width: Option<f32>,
+    beside: f32,
     clamping: SliderClamping,
     formatter: Option<Formatter<'a>>,
     parser: Option<Parser<'a>>,
@@ -45,12 +46,20 @@ impl<'a> Field<'a> {
             max_decimals: None,
             logarithmic: false,
             width: None,
+            beside: 0.0,
             clamping: SliderClamping::Always,
             formatter: None,
             parser: None,
         }
     }
 
+
+    /// With a small button after it in its row, there for now (`is`): as
+    /// much narrower, for the row's name not to be cut.
+    pub fn beside(mut self, is: bool) -> Self {
+        self.beside = if is { 36.0 } else { 0.0 };
+        self
+    }
 
     /// Written after the value: units.
     pub fn suffix(mut self, suffix: impl ToString) -> Self {
@@ -310,7 +319,7 @@ impl Widget for Field<'_> {
         let width = self.width.unwrap_or_else(|| ui.available_width().min(ui.spacing().slider_width + 70.0)).max(44.0);
         // In a narrow panel's row, no wider than leaves the name some room.
         let width = match ui.stack().info.tags.get_downcast::<f32>(IN_ROW) {
-            Some(keep) => width.min((ui.available_width() - keep).max(60.0)),
+            Some(keep) => width.min((ui.available_width() - keep - self.beside).max(44.0)),
             None => width,
         };
         let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());

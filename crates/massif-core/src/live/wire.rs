@@ -516,6 +516,7 @@ fn village(v: &Village) -> Checked {
         Shape::Point(p) => that(near(p[0], p[1])),
     };
     columns(v.outline.iter().chain(&v.streets).copied())?;
+    columns(v.frame.iter().flat_map(|f| [f.min, f.max]))?;
     at_most(v.districts.len(), 4096)?;
     for d in &v.districts {
         columns(d.outline.iter().chain(&d.streets).copied())?;

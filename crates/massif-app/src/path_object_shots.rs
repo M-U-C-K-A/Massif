@@ -19,7 +19,9 @@ fn app(world: massif_core::World, alone: bool) -> (App, AreaId) {
     let mut h = harness_with(ThemeChoice::Dark, 1.0);
     h.set_size(egui::vec2(1920.0, 1080.0));
     h.run_steps(3);
-    textured(&mut h);
+    if !massif_assets::find_jars().is_empty() {
+        textured(&mut h);
+    }
     let area = *h.state().maps.keys().next().expect("a map area");
     {
         let app = h.state_mut();
@@ -372,4 +374,128 @@ fn a_mountainside_in_pictures() {
     show(&mut h, world);
     shot_over(&mut h, &dir, "mountain-wide", (4.0, 14.0), 4.0, 0.3, 0.55, 58.0);
     shot_over(&mut h, &dir, "mountain-wide-low", (4.0, 14.0), 4.0, 0.15, 0.2, 48.0);
+}
+
+/// With MASSIF_SNAPSHOT_DIR (and no game: in the colours of the blocks), the
+/// heights of a bridge from beside it, its choices open beside it, and the
+/// land a path changes, seen from above: what is raised in orange, what is
+/// cut in blue (`fix-*`).
+#[test]
+fn a_bridge_s_heights_and_its_land_in_pictures() {
+    use massif_core::path::Height;
+    let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(|d| PathBuf::from(d).join("path-objects")) else { return };
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = land();
+    let (ox, oz) = site(&base, &ROUTE);
+    let c = (ox + 38.0, oz + 14.0);
+    let route = [(c.0 - 62.0, c.1 + 10.0), (c.0 - 26.0, c.1), (c.0 + 26.0, c.1 + 1.0), (c.0 + 60.0, c.1 - 12.0)];
+    let mut dug = base.clone();
+    valley(&mut dug, c, 24.0, 7.0, false);
+    let (mut h, _) = app(base.clone(), true);
+    let at = (c.0 as f64, c.1 as f64);
+    for (name, height, tall) in [("before", None, true), ("auto", None, false), ("lower", Some(Height::Lower), false), ("higher", Some(Height::Higher), false)] {
+        let mut s = spec("town", 5.0);
+        s.works.bridge = Some(BridgeKind::Arches);
+        s.works.tall = tall;
+        let points: Vec<PathPoint> = route.iter().map(|&p| PathPoint::new(p)).collect();
+        let b = path::plan_path(&dug, 0, &points, &s).spans[0];
+        if let Some(height) = height {
+            s.works.set_height(b.at, height);
+        }
+        let mut world = dug.clone();
+        lay(&h, &mut world, &route, &s);
+        show(&mut h, world);
+        shot_over(&mut h, &dir, &format!("fix-height-{name}"), at, 4.0, 0.42, 0.19, 34.0);
+    }
+    // The land it changes: 3 pixels a block.
+    let draw = |name: &str, was: &massif_core::World, now: &massif_core::World, mid: (f32, f32), half: i32| {
+        let top = |w: &massif_core::World, x: i32, z: i32| w.dims[0].ground().view(TilePos::containing(x, z)).map_or(0.0, |v| v.top.get(massif_core::coords::local_index(x, z)));
+        let s = now.dims[0].structures.last().expect("a path");
+        let way: std::collections::HashSet<(i32, i32)> = s.way.iter().flat_map(|&[x, z, n]| (x..x + n).map(move |x| (x, z))).collect();
+        let mut n = 0;
+        let mut img = image::RgbaImage::new(half as u32 * 6, half as u32 * 6);
+        for z in 0..2 * half {
+            for x in 0..2 * half {
+                let (bx, bz) = (mid.0 as i32 - half + x, mid.1 as i32 - half + z);
+                let (a, b) = (top(was, bx, bz), top(now, bx, bz));
+                let line = |w: &massif_core::World| [(1, 0), (0, 1)].iter().any(|d| top(w, bx, bz).floor() != top(w, bx + d.0, bz + d.1).floor());
+                let mut rgb = if way.contains(&(bx, bz)) { [230.0f32, 225.0, 210.0] } else { [70.0, 74.0, 78.0] };
+                if a != b && !way.contains(&(bx, bz)) {
+                    n += 1;
+                    let k = 0.35 + ((b - a).abs() / 2.0).min(1.0) * 0.65;
+                    let to = if b > a { [255.0, 140.0, 40.0] } else { [70.0, 150.0, 255.0] };
+                    rgb = [0, 1, 2].map(|i| rgb[i] + (to[i] - rgb[i]) * k);
+                }
+                if line(now) {
+                    rgb = rgb.map(|v| v * 0.6);
+                }
+                for (i, j) in (0..3).flat_map(|i| (0..3).map(move |j| (i, j))) {
+                    img.put_pixel(x as u32 * 3 + i, z as u32 * 3 + j, image::Rgba([rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, 255]));
+                }
+            }
+        }
+        img.save(dir.join(format!("fix-land-{name}.png"))).unwrap();
+        eprintln!("LAND {name}: {n} columns changed beside the way, for {} of way", way.len());
+    };
+    for (name, banks) in [("river", 5.0), ("river-wide-banks", 24.0)] {
+        let mut world = dug.clone();
+        lay(&h, &mut world, &route, &PathSpec { banks, ..spec("town", 5.0) });
+        draw(name, &dug, &world, c, 80);
+    }
+    let mut hills = base.clone();
+    mountainside(&mut hills);
+    let mut world = hills.clone();
+    let over = [(c.0 - 90.0, c.1 - 60.0), (c.0 - 20.0, c.1 - 40.0), (c.0 + 30.0, c.1 + 20.0), (c.0 + 90.0, c.1 + 60.0)];
+    lay(&h, &mut world, &over, &spec("town", 5.0));
+    draw("mountainside", &hills, &world, c, 110);
+
+    // Its choices, open beside it.
+    let mut world = dug.clone();
+    lay(&h, &mut world, &route, &spec("town", 5.0));
+    let (mut h, area) = app(base, false);
+    show(&mut h, world);
+    h.state_mut().tools.select(Tool::Selection);
+    shot_over(&mut h, &dir, "fix-choices-closed", at, 2.0, 0.42, 0.5, 60.0);
+    let id = h.state().doc.dimension().structures[0].id;
+    {
+        let app = h.state_mut();
+        app.tools.select(Tool::Road);
+        crate::path_draft::take_up(&app.doc, &mut app.tools, id, egui::Id::NULL);
+    }
+    settle(&mut h);
+    let d = h.state_mut().tools.road_draft.as_mut().expect("in hand");
+    d.open = d.works.first().copied();
+    assert!(d.open.is_some());
+    let _ = area;
+    h.run_steps(5);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    h.run_steps(8);
+    h.render().unwrap().save(dir.join("fix-choices-open.png")).unwrap();
+    // Another kind chosen: how long until it is shown.
+    let kind = |h: &App| match h.state().tools.road_draft.as_ref().and_then(|d| d.works.first()).map(|w| w.what) {
+        Some(crate::path_works::What::Bridge(k)) => Some(k),
+        _ => None,
+    };
+    for k in [BridgeKind::Flat, BridgeKind::Arches, BridgeKind::Covered] {
+        let app = h.state_mut();
+        let w = app.tools.road_draft.as_ref().unwrap().works[0];
+        app.tools.road.works.set_bridge(w.at, Some(k));
+        let t = std::time::Instant::now();
+        let (mut longest, mut worked) = (0.0f64, None);
+        loop {
+            let f = std::time::Instant::now();
+            h.step();
+            longest = longest.max(f.elapsed().as_secs_f64() * 1000.0);
+            let app = h.state();
+            if worked.is_none() && kind(&h) == Some(k) && !app.tools.path_preview.busy() {
+                worked = Some(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            if worked.is_some() && ![&app.view3d].into_iter().chain(&app.extra3d).any(|v| v.pending() > 0 || v.building()) {
+                break;
+            }
+            assert!(t.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        eprintln!("KIND {k:?}: worked out in {:.0} ms, drawn in {:.0} ms, the longest frame {longest:.0} ms", worked.unwrap(), t.elapsed().as_secs_f64() * 1000.0);
+    }
 }

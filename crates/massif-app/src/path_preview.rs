@@ -6,9 +6,12 @@
 use crate::doc::Document;
 use crate::path_draft::{RoadDraft, RoadSettings};
 use crate::tools::{RiverDraft, RiverSettings};
+use massif_core::history::Worked;
+use massif_core::level::LevelId;
 use massif_core::path::{Crossing, PathPlan, object};
 use massif_core::structures::Structure;
 use massif_core::{TilePos, World};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
@@ -30,6 +33,53 @@ struct Ghost {
     /// The tiles that are not the map's, and those beside them where they
     /// show in it.
     tiles: Vec<TilePos>,
+    /// What each of them holds, to draw again only those that change from
+    /// one to the next. (None: a river's, always drawn again.)
+    holds: HashMap<TilePos, u64>,
+    /// What Build puts in the map, and the number of the path in it.
+    worked: Option<(Worked, u32)>,
+}
+
+/// A number for what the tiles of `d` hold: their land and what stands of
+/// the structures `of` in each.
+fn held(d: &mut massif_core::world::Dimension, tiles: &[TilePos], of: &[Arc<Structure>]) -> HashMap<TilePos, u64> {
+    use std::hash::{Hash, Hasher};
+    type Hash64 = std::collections::hash_map::DefaultHasher;
+    let mut out: HashMap<TilePos, Hash64> = tiles.iter().map(|&t| (t, Hash64::new())).collect();
+    for level in &mut d.levels {
+        for (t, h) in &mut out {
+            level.blob(*t).as_deref().hash(h);
+        }
+    }
+    let mut trees: Vec<_> = d.forest.trees().filter(|t| out.contains_key(&TilePos::containing(t.x, t.z))).map(|t| (t.x, t.z, t.object)).collect();
+    trees.sort_unstable();
+    for t in trees {
+        if let Some(h) = out.get_mut(&TilePos::containing(t.0, t.1)) {
+            t.hash(h);
+        }
+    }
+    for s in of {
+        for sec in &s.sections {
+            if let Some(h) = out.get_mut(&TilePos::containing(sec.pos[0] * 16, sec.pos[2] * 16)) {
+                sec.pos.hash(h);
+                for (i, p) in &sec.blocks {
+                    (i, &s.palette[*p as usize]).hash(h);
+                }
+            }
+        }
+    }
+    out.into_iter().map(|(t, h)| (t, h.finish())).collect()
+}
+
+/// The tiles to draw again from one path shown to the next: those that hold
+/// something else, and those beside them.
+fn differ(was: &Ghost, now: &Ghost) -> Vec<TilePos> {
+    let all = was.tiles.iter().chain(&now.tiles).copied();
+    if was.holds.is_empty() || now.holds.is_empty() {
+        return all.collect();
+    }
+    let new: std::collections::HashSet<TilePos> = all.clone().filter(|t| was.holds.get(t) != now.holds.get(t)).collect();
+    all.filter(|t| (-1..=1).any(|dz| (-1..=1).any(|dx| new.contains(&TilePos::new(t.x + dx, t.z + dz))))).collect()
 }
 
 /// What was laid out.
@@ -53,6 +103,7 @@ struct Bare {
     world: World,
     off: Vec<Arc<Structure>>,
     tiles: Vec<TilePos>,
+    changed: Vec<(LevelId, TilePos)>,
 }
 
 /// See the module.
@@ -66,6 +117,8 @@ pub struct Preview {
     /// What the ghost shows, and what is being worked out.
     shown: Option<u64>,
     work: Option<Receiver<Done>>,
+    /// Since when.
+    since: Option<std::time::Instant>,
     /// The time the last one took, away from the frames.
     pub took: Duration,
 }
@@ -95,9 +148,25 @@ impl Preview {
     }
 
     /// Whether one is being worked out.
-    #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.work.is_some()
+    }
+
+    /// Whether one has been for long enough to say so.
+    pub fn slow(&self) -> bool {
+        self.busy() && self.since.is_some_and(|s| s.elapsed() > Duration::from_millis(300))
+    }
+
+    /// Whether what `key` lays out on the map as it is has been worked out.
+    pub fn has(&self, doc: &Document, key: u64) -> bool {
+        self.shown == Some(key) && self.ghost.as_ref().is_some_and(|g| g.of == state(doc) && g.worked.is_some())
+    }
+
+    /// What Build puts in the map for the path `key` lays out on it as it
+    /// is, once: already worked out where it is the one shown.
+    pub fn take(&mut self, doc: &Document, key: u64) -> Option<(Worked, u32)> {
+        let of = state(doc);
+        self.ghost.as_mut().filter(|g| g.of == of && self.shown == Some(key))?.worked.take()
     }
 
     /// The map as the views show it, while it is as the path was laid on it.
@@ -141,8 +210,18 @@ impl Preview {
                         && same
                         && done.ghost.of == now
                     {
-                        dirty.extend(done.ghost.tiles.iter().copied());
-                        self.drop_ghost(&mut dirty);
+                        match self.ghost.take() {
+                            Some(old) if old.of == now => {
+                                dirty.extend(differ(&old, &done.ghost));
+                                // (A map's worth of tiles to free.)
+                                rayon::spawn(move || drop(old));
+                            }
+                            old => {
+                                self.ghost = old;
+                                dirty.extend(done.ghost.tiles.iter().copied());
+                                self.drop_ghost(&mut dirty);
+                            }
+                        }
                         self.ghost = Some(Box::new(done.ghost));
                         self.shown = Some(done.key);
                         self.took = done.took;
@@ -163,6 +242,9 @@ impl Preview {
                 (None, Some((d, s))) => self.ask_river(doc, d, s, key, ctx),
                 _ => {}
             }
+        }
+        if self.busy() {
+            ctx.request_repaint_after(Duration::from_millis(320));
         }
         // Dropped, built, or the map changed under it.
         if key.is_none() || self.ghost.as_ref().is_some_and(|g| g.of != now) {
@@ -203,6 +285,7 @@ impl Preview {
         let was = editing.and_then(|id| doc.dimension().structures.iter().find(|s| s.id == id)).and_then(|s| s.laid.as_ref()).map(|l| l.spec.works.clone()).unwrap_or_default();
         let (tx, rx) = channel();
         self.work = Some(rx);
+        self.since = Some(std::time::Instant::now());
         rayon::spawn(move || {
             let started = std::time::Instant::now();
             // One of the map: laid on the map without it, those over it anew.
@@ -214,29 +297,35 @@ impl Preview {
                     let off = object::take_off(&mut history.edit(&mut world, 0), *id).unwrap_or_default();
                     history.commit();
                     let d = &mut world.dims[dim];
-                    let mut tiles: Vec<TilePos> = d.levels.iter_mut().flat_map(|l| l.take_dirty()).collect();
+                    let changed = massif_core::history::changed(d);
+                    let mut tiles: Vec<TilePos> = changed.iter().map(|c| c.1).collect();
                     for s in off.iter().chain(base.dims[dim].structures.iter().filter(|s| s.id == *id)) {
                         tiles.extend(s.columns().tiles());
                     }
-                    Bare { world, off, tiles }
+                    Bare { world, off, tiles, changed }
                 })
             });
-            let base = bare.map_or(&*base, |b| &b.world);
+            let map = &*base;
+            let base = bare.map_or(map, |b| &b.world);
             let plan = massif_core::path::plan_path(base, dim, &points, &spec);
             let mut world = base.copy_unfrozen();
             let before = world.dims[dim].structures.clone();
             let mut history = massif_core::history::History::new(1);
             history.begin("Path", dim);
+            let mut id = 0;
             let met = crate::path_draft::with(cat.as_deref(), |w| {
-                object::lay_plan(&mut history, &mut world, dim, &plan, &spec, editing, w);
+                id = object::lay_plan(&mut history, &mut world, dim, &plan, &spec, editing, w).id;
                 let Some(b) = bare else { return Vec::new() };
                 let mut off = b.off.clone();
                 object::chosen_since(&mut off, &was, &spec.works);
                 object::lay_again(&mut history, &mut world, dim, &off, w)
             });
             history.commit();
+            let mut changed = massif_core::history::changed(&mut world.dims[dim]);
+            let mut tiles: Vec<TilePos> = changed.iter().map(|c| c.1).collect();
+            changed.extend(bare.iter().flat_map(|b| b.changed.iter().copied()));
+            let worked = Worked::between(map, &mut world, dim, changed);
             let d = &mut world.dims[dim];
-            let mut tiles: Vec<TilePos> = d.levels.iter_mut().flat_map(|l| l.take_dirty()).collect();
             for s in d.structures.iter().filter(|s| !before.iter().any(|b| Arc::ptr_eq(b, s))) {
                 tiles.extend(s.columns().tiles());
             }
@@ -253,7 +342,11 @@ impl Preview {
             tiles.sort_unstable();
             tiles.dedup();
             tiles.retain(|t| ground.contains(*t));
-            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles }, plan: Plan::Path(Box::new(plan), met), took: started.elapsed() });
+            // Of the structures of this map alone: what stays is the same
+            // from one path shown to the next.
+            let new: Vec<Arc<Structure>> = d.structures.iter().filter(|s| !map.dims[dim].structures.iter().any(|b| Arc::ptr_eq(b, s))).cloned().collect();
+            let holds = held(d, &tiles, &new);
+            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles, holds, worked: Some((worked, id)) }, plan: Plan::Path(Box::new(plan), met), took: started.elapsed() });
             ctx.request_repaint();
         });
     }
@@ -268,6 +361,7 @@ impl Preview {
         let (mut draft, settings) = (draft.clone(), settings.clone());
         let (tx, rx) = channel();
         self.work = Some(rx);
+        self.since = Some(std::time::Instant::now());
         rayon::spawn(move || {
             let started = std::time::Instant::now();
             let mut world = base.copy_unfrozen();
@@ -279,7 +373,7 @@ impl Preview {
             tiles.sort_unstable();
             tiles.dedup();
             let net = draft.made.unwrap_or_default();
-            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles }, plan: Plan::River(net), took: started.elapsed() });
+            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles, holds: HashMap::new(), worked: None }, plan: Plan::River(net), took: started.elapsed() });
             ctx.request_repaint();
         });
     }

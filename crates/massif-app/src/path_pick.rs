@@ -8,6 +8,7 @@ use crate::path_draft::Screen;
 use crate::theme::{self, Icon};
 use crate::tools::{Feedback, Tool, ToolState};
 use egui::{Pos2, Stroke, Ui};
+use massif_core::history::Worked;
 use massif_core::path::{PathPoint, PathSpec, object};
 use massif_core::structures::Structure;
 use std::collections::HashSet;
@@ -105,37 +106,139 @@ pub fn draw_selected(painter: &egui::Painter, screen: Screen, s: &Structure, by:
     }
 }
 
-/// Take path `id` away as one step to undo: the land, the water, the trees
-/// and the plants as they were before it, with what was done since.
+/// What is done to a path of the map as one step to undo.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    /// Path `id` laid anew through these points.
+    Move { id: u32, points: Vec<PathPoint>, spec: PathSpec },
+    /// Another like it.
+    Copy { points: Vec<PathPoint>, spec: PathSpec },
+    /// Path `id` taken away: the land, the water, the trees and the plants as
+    /// they were before it, with what was done since.
+    Remove { id: u32 },
+}
+
+/// Whether a path of `far` blocks is laid away from the frames: from about
+/// 150 blocks for one 6 wide.
+pub fn long(far: f32, width: f32, banks: f32) -> bool {
+    far * (width + 2.0 * banks.max(9.0) + 4.0) > 5000.0
+}
+
+impl Ask {
+    fn label(&self) -> &'static str {
+        match self {
+            Ask::Move { .. } => tr!("Move path"),
+            Ask::Copy { .. } => tr!("Duplicate path"),
+            Ask::Remove { .. } => tr!("Remove path"),
+        }
+    }
+
+    /// What is said while it is done.
+    pub fn doing(&self) -> &'static str {
+        match self {
+            Ask::Move { .. } => tr!("Moving the path"),
+            Ask::Copy { .. } => tr!("Duplicating the path"),
+            Ask::Remove { .. } => tr!("Removing the path"),
+        }
+    }
+
+    /// Whether it takes longer than a frame may.
+    fn long(&self, doc: &Document) -> bool {
+        let of = |points: &[PathPoint], spec: &PathSpec| {
+            let far: f32 = points.windows(2).map(|w| (w[1].at.0 - w[0].at.0).hypot(w[1].at.1 - w[0].at.1)).sum();
+            long(far, spec.width, spec.banks)
+        };
+        match self {
+            Ask::Move { points, spec, .. } | Ask::Copy { points, spec } => of(points, spec),
+            Ask::Remove { id } => find(doc, *id).and_then(|s| s.laid.as_ref()).is_some_and(|l| of(&l.points, &l.spec)),
+        }
+    }
+
+    /// Whether the path it is about is still there.
+    pub fn stands(&self, doc: &Document) -> bool {
+        match self {
+            Ask::Move { id, .. } | Ask::Remove { id } => find(doc, *id).is_some(),
+            Ask::Copy { .. } => true,
+        }
+    }
+
+    /// Do it on dimension `dim` of a copy of `world`: what it changes, and
+    /// the number of the path (0: nothing could be laid).
+    pub fn work(&self, world: &massif_core::World, dim: usize) -> (Worked, u32) {
+        let cat = crate::true_color::catalogue();
+        let mut map = world.copy_unfrozen();
+        let mut history = massif_core::history::History::new(1);
+        history.begin(self.label(), dim);
+        let id = crate::path_draft::with(cat.as_deref(), |w| match self {
+            Ask::Move { id, points, spec } => object::update(&mut history, &mut map, dim, *id, points, spec, w).id,
+            Ask::Copy { points, spec } => object::lay_as(&mut history, &mut map, dim, points, spec, None, w).id,
+            Ask::Remove { id } => {
+                object::remove(&mut history, &mut map, dim, *id, w);
+                *id
+            }
+        });
+        history.commit();
+        let tiles = massif_core::history::changed(&mut map.dims[dim]);
+        (Worked::between(world, &mut map, dim, tiles), id)
+    }
+
+    /// Put in the map what it changes. What is said of it.
+    pub fn put(&self, doc: &mut Document, tools: &mut ToolState, worked: Worked, id: u32) -> String {
+        if doc.history.put(&mut doc.world, self.label(), worked) {
+            doc.mark_changed();
+        }
+        doc.commit();
+        match self {
+            // (Off the map, for one, no block of it can be laid.)
+            _ if id == 0 => tr!("The path is no longer there"),
+            Ask::Move { .. } => tr!("Path moved"),
+            Ask::Copy { .. } => {
+                tools.structure.selected = Some(id);
+                if tools.tool == Tool::Road {
+                    crate::path_draft::take_up(doc, tools, id, egui::Id::NULL);
+                }
+                tr!("Path duplicated")
+            }
+            Ask::Remove { id } => {
+                if tools.structure.selected == Some(*id) {
+                    tools.structure.selected = None;
+                }
+                let note = tr!("Path removed: the land is as it was");
+                tools.road_note = Some(note.to_owned());
+                note
+            }
+        }
+        .to_owned()
+    }
+
+    /// Do it: at once, or away from the frames when it is long.
+    fn done(self, doc: &mut Document, tools: &mut ToolState) -> Feedback {
+        if self.long(doc) {
+            let said = format!("{}…", self.doing());
+            tools.path_ask = Some(self);
+            return Some(said);
+        }
+        let (worked, id) = self.work(&doc.world, doc.dim);
+        Some(self.put(doc, tools, worked, id))
+    }
+}
+
+/// Take path `id` away as one step to undo.
 pub fn remove(doc: &mut Document, tools: &mut ToolState, id: u32) -> Feedback {
     find(doc, id)?;
     crate::path_draft::drop_draft(tools);
-    let (cat, dim) = (crate::true_color::catalogue(), doc.dim);
-    doc.history.begin(tr!("Remove path"), dim);
-    crate::path_draft::with(cat.as_deref(), |w| object::remove(&mut doc.history, &mut doc.world, dim, id, w));
-    doc.commit();
-    if tools.structure.selected == Some(id) {
-        tools.structure.selected = None;
-    }
-    let note = tr!("Path removed: the land is as it was").to_owned();
-    tools.road_note = Some(note.clone());
-    Some(note)
+    Ask::Remove { id }.done(doc, tools)
 }
 
 /// Move path `id`, laid anew on the land it comes to.
-pub fn carry(doc: &mut Document, id: u32, by: (f64, f64)) -> Feedback {
+pub fn carry(doc: &mut Document, tools: &mut ToolState, id: u32, by: (f64, f64)) -> Feedback {
     let by = (by.0.round() as f32, by.1.round() as f32);
     if by == (0.0, 0.0) {
         return None;
     }
     let laid = find(doc, id)?.laid.clone()?;
     let (points, spec) = moved(&laid.points, &laid.spec, by);
-    let (cat, dim) = (crate::true_color::catalogue(), doc.dim);
-    doc.history.begin(tr!("Move path"), dim);
-    let report = crate::path_draft::with(cat.as_deref(), |w| object::update(&mut doc.history, &mut doc.world, dim, id, &points, &spec, w));
-    doc.commit();
-    // (Off the map, for one, no block of it can be laid.)
-    Some(if report.id == 0 { tr!("The path is no longer there") } else { tr!("Path moved") }.into())
+    Ask::Move { id, points, spec }.done(doc, tools)
 }
 
 fn moved(points: &[PathPoint], spec: &PathSpec, by: (f32, f32)) -> (Vec<PathPoint>, PathSpec) {
@@ -143,20 +246,6 @@ fn moved(points: &[PathPoint], spec: &PathSpec, by: (f32, f32)) -> (Vec<PathPoin
     let mut spec = spec.clone();
     spec.works.moved(by);
     (points, spec)
-}
-
-/// Lay a path like `of`, `by` blocks from it, and select it.
-fn lay_copy(doc: &mut Document, tools: &mut ToolState, of: &(Vec<PathPoint>, PathSpec), by: (f32, f32)) -> Option<u32> {
-    let (points, spec) = moved(&of.0, &of.1, by);
-    let (cat, dim) = (crate::true_color::catalogue(), doc.dim);
-    doc.history.begin(tr!("Duplicate path"), dim);
-    let report = crate::path_draft::with(cat.as_deref(), |w| object::lay_as(&mut doc.history, &mut doc.world, dim, &points, &spec, None, w));
-    doc.commit();
-    if report.id == 0 {
-        return None;
-    }
-    tools.structure.selected = Some(report.id);
-    Some(report.id)
 }
 
 /// How far beside it a copy of a path goes.
@@ -172,12 +261,8 @@ fn beside(doc: &Document, id: u32) -> (f32, f32) {
 pub fn duplicate(doc: &mut Document, tools: &mut ToolState, id: u32) -> Feedback {
     let laid = find(doc, id)?.laid.clone()?;
     crate::path_draft::drop_draft(tools);
-    let by = beside(doc, id);
-    let new = lay_copy(doc, tools, &(laid.points, laid.spec), by)?;
-    if tools.tool == Tool::Road {
-        crate::path_draft::take_up(doc, tools, new, egui::Id::NULL);
-    }
-    Some(tr!("Path duplicated").into())
+    let (points, spec) = moved(&laid.points, &laid.spec, beside(doc, id));
+    Ask::Copy { points, spec }.done(doc, tools)
 }
 
 /// Change path `id` with the Path tool.
@@ -229,7 +314,8 @@ pub fn keys(doc: &mut Document, tools: &mut ToolState, hover: Option<(f64, f64)>
         let n = clip.0.len().max(1) as f32;
         let mid = clip.0.iter().fold((0.0, 0.0), |a, p| (a.0 + p.at.0 / n, a.1 + p.at.1 / n));
         let by = hover.map_or((8.0, 8.0), |h| ((h.0 as f32 - mid.0).round(), (h.1 as f32 - mid.1).round()));
-        lay_copy(doc, tools, &clip, by)?;
+        let (points, spec) = moved(&clip.0, &clip.1, by);
+        Ask::Copy { points, spec }.done(doc, tools)?;
         return Some(Some(tr!("Path pasted").into()));
     }
     None
