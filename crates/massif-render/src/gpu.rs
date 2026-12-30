@@ -7,6 +7,7 @@ use crate::live::{At, Live, LookRun, Run, Wants};
 use crate::look::{self, Drawing, Looks};
 use crate::sky::{Sky, SkyState};
 use crate::map_source::Extent;
+use crate::rain::{Passes, Rain, RainLayer};
 use crate::materials::{FINE, LAYER_BYTES, Layer, Materials, SIDE};
 use crate::scene::GpuChunk;
 use bytemuck::{Pod, Zeroable};
@@ -51,6 +52,8 @@ pub(crate) struct Params {
     pub(crate) level_off: [u32; LEVELS],
     pub(crate) level_w: [u32; LEVELS],
     pub(crate) place: [i32; 4],
+    pub(crate) rain: [f32; 4],
+    pub(crate) soaked: [f32; 4],
 }
 
 /// For every chunk, one above its highest block a ray can reach; then for
@@ -215,12 +218,25 @@ pub struct Samples {
     /// How far the eyes' rays went to what they first met, in blocks, a
     /// float a pixel (the sky some 15,000 and more).
     pub depth: Vec<f32>,
+    /// The rain's drops, to go over the image made from them (see
+    /// [`Self::image`]).
+    pub rain: Option<RainLayer>,
 }
 
 impl Samples {
     /// What a pixel takes, in bytes: three colours, three of albedo, a
     /// normal and a depth, all floats.
     pub const PIXEL: u64 = 40;
+
+    /// The image, RGBA in sRGB, once the light is denoised or as it is: toned
+    /// as the view shows it, the rain's drops over it.
+    pub fn image(&self) -> Vec<u8> {
+        let mut rgba = self.tone.map(&self.color);
+        if let Some(rain) = &self.rain {
+            rain.over(&mut rgba);
+        }
+        rgba
+    }
 }
 
 /// The samples of an image on their way back (see
@@ -232,6 +248,8 @@ pub struct Reading {
     size: [u32; 2],
     samples: u32,
     tone: crate::color::Tone,
+    /// The rain's layer, past the samples: where it starts, and its rows.
+    rain: Option<(usize, usize)>,
 }
 
 impl Reading {
@@ -250,11 +268,13 @@ impl Reading {
             }
         }
         let data = self.buffer.get_mapped_range(..).ok()?;
-        let words: &[u32] = bytemuck::cast_slice(&data);
-        let (color, albedo, normal, depth) = decode(&words[..(w * h) as usize * 8]);
+        let n = (w * h) as usize * 8;
+        let words: &[u32] = bytemuck::cast_slice(&data[..n * 4]);
+        let (color, albedo, normal, depth) = decode(words);
+        let rain = self.rain.map(|(at, row)| RainLayer::read(&data[at..], row, w as usize, h as usize));
         drop(data);
         self.buffer.unmap();
-        Some(Samples { width: w, height: h, samples: self.samples, tone: self.tone, color, albedo, normal, depth })
+        Some(Samples { width: w, height: h, samples: self.samples, tone: self.tone, color, albedo, normal, depth, rain })
     }
 }
 
@@ -501,6 +521,13 @@ pub struct Renderer {
     looks: [Option<Arc<Looks>>; look::FAMILIES],
     making: Option<(usize, std::sync::mpsc::Receiver<Looks>)>,
     drawing: Option<Drawing>,
+    /// Whether it rains in the image, and what draws the drops over it: the
+    /// passes, made the first time it does, on a thread of their own while the
+    /// view goes on; their textures, of the image's size.
+    raining: bool,
+    rain_passes: Option<Arc<Passes>>,
+    rain_making: Option<std::sync::mpsc::Receiver<Passes>>,
+    rain: Option<Rain>,
     /// Counts the scene's changes, for the look's map of the ground, and
     /// when that was last begun.
     scene: u64,
@@ -520,10 +547,18 @@ fn storage(device: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
 /// MASSIF_SHADERS a folder whose files stand for those of their names, to try
 /// changes to them without building again.
 fn trace_source(look: Option<usize>) -> String {
-    let mut parts = vec![("atmosphere.wgsl", crate::sky::ATMOSPHERE), ("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("ground.wgsl", crate::GROUND_WGSL), ("trace.wgsl", include_str!("trace.wgsl"))];
-    if let Some(family) = look {
-        parts.extend(look::sources(family));
-    }
+    source_with(false, look.map(look::sources).unwrap_or_default())
+}
+
+/// The path tracer's shaders for an image it rains in, with those of the
+/// drops.
+fn rain_source() -> String {
+    source_with(true, vec![("rain.wgsl", include_str!("rain.wgsl"))])
+}
+
+fn source_with(rain: bool, after: Vec<(&'static str, &'static str)>) -> String {
+    let mut parts = vec![("rain", if rain { "const RAIN: bool = true;\n" } else { "const RAIN: bool = false;\n" }), ("atmosphere.wgsl", crate::sky::ATMOSPHERE), ("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("ground.wgsl", crate::GROUND_WGSL), ("trace.wgsl", include_str!("trace.wgsl"))];
+    parts.extend(after);
     let tried = |file: &str| {
         let named = std::env::var_os("MASSIF_TRACE_WGSL").filter(|_| file == "trace.wgsl").map(std::path::PathBuf::from);
         named.or_else(|| std::env::var_os("MASSIF_SHADERS").map(|dir| std::path::Path::new(&dir).join(file)).filter(|f| f.is_file()))
@@ -712,6 +747,10 @@ impl Renderer {
             looks: Default::default(),
             making: None,
             drawing: None,
+            raining: false,
+            rain_passes: None,
+            rain_making: None,
+            rain: None,
             scene: 1,
             mapped: None,
         };
@@ -1171,6 +1210,7 @@ impl Renderer {
             })
         };
         let denoise = [group(0), group(1)];
+        self.rain = None;
         self.image = Some(Image { size, texture, storage: storage_view, view, accum, denoise });
         self.bind_group = None;
         self.start_over();
@@ -1344,6 +1384,12 @@ impl Renderer {
         }
         let mut wants = Wants { until, last, denoise: self.denoise, hold: self.hold };
         let lease = crate::live::lease();
+        // The rain's passes, once made: the image, dry until then, starts over.
+        if light.rain > 0.0 && self.look == 0 && self.rain_passes.is_none() && self.rain_over(false).is_some() {
+            self.halt();
+            self.start_over();
+            self.asked = None;
+        }
         let sent = !self.stale && self.bind_group.is_some();
         let same = self.asked == Some((*camera, *light, self.cap)) && sent;
         // The view moved on while its sample is drawn: the next at once
@@ -1403,6 +1449,7 @@ impl Renderer {
         let unmapped = self.unmapped();
         let look = self.drawing().cloned().map(|drawing| LookRun { drawing, scene: self.scene });
         let at = look.as_ref().filter(|_| unmapped).map_or(At::Row(0), |l| At::Ground(l.drawing.next_job(l.scene)));
+        let rain = if self.raining { self.rain_over(false).cloned() } else { None };
         let (Some(image), Some(trace)) = (&self.image, &self.bind_group) else { return };
         self.asked = Some((*camera, *light, self.cap));
         let run = Run {
@@ -1420,6 +1467,7 @@ impl Renderer {
             lease,
             at,
             look,
+            rain,
         };
         self.live.start(run);
     }
@@ -1514,16 +1562,55 @@ impl Renderer {
         if params.flags[0] == 0 {
             self.drawn += 1;
         }
+        let rain = if self.raining { self.rain_over(true).cloned() } else { None };
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render trace"), timestamp_writes: None });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(rain.as_ref().map_or(&self.pipeline, Rain::trace));
             pass.set_bind_group(0, self.bind_group.as_ref(), &[]);
             let shift = coarse as u32;
             let rows = y1.min(h).saturating_sub(y0);
             pass.dispatch_workgroups((w >> shift).max(1).div_ceil(8) + shift, (rows >> shift).max(1).div_ceil(8) + shift, 1);
         }
         self.frame = self.frame.wrapping_add(1);
+        if self.raining && params.flags[0] == 0 && y1 >= h {
+            let fresh = coarse || Rain::due(self.samples + 1);
+            self.encode_rain(&mut encoder, fresh);
+        }
         Some(encoder.finish())
+    }
+
+    /// What draws the rain's drops over the image, its passes made first: at
+    /// once (`wait`), or on a thread of their own, none until then.
+    fn rain_over(&mut self, wait: bool) -> Option<&Rain> {
+        if self.rain_passes.is_none() {
+            if self.rain_making.is_none() {
+                let (device, layout) = (self.device.clone(), self.layout.clone());
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Passes::new(&device, &layout, rain_source()));
+                });
+                self.rain_making = Some(rx);
+            }
+            let rx = self.rain_making.as_ref()?;
+            let made = if wait { rx.recv().ok() } else { rx.try_recv().ok() }?;
+            (self.rain_passes, self.rain_making) = (Some(Arc::new(made)), None);
+        }
+        if self.rain.is_none() {
+            self.rain = Some(Rain::new(&self.device, self.rain_passes.clone()?, &self.image.as_ref()?.texture));
+        }
+        self.rain.as_ref()
+    }
+
+    /// The rain's drops over the image just drawn, made again if `fresh`.
+    fn encode_rain(&mut self, encoder: &mut wgpu::CommandEncoder, fresh: bool) {
+        let Some(scene) = self.bind_group.clone() else { return };
+        // (Just made: nothing is in it yet.)
+        let fresh = fresh || self.rain.is_none();
+        let Some(rain) = self.rain_over(true) else { return };
+        if fresh {
+            rain.encode_drops(encoder, &scene);
+        }
+        rain.encode_over(encoder);
     }
 
     /// [`Self::encode`] in a drawn look: what the rows `y0..y1` see, then,
@@ -1609,12 +1696,16 @@ impl Renderer {
         }
         self.tone = light.tone();
         self.coarse = coarse;
+        self.raining = light.rain > 0.0 && self.look == 0;
         Some((filled.then_some(encoder), self.params(camera, light, coarse, y0)?.0))
     }
 
     /// The parameters to draw a sample with, and the sky they need.
     fn params(&self, camera: &Camera, light: &Light, coarse: bool, y0: u32) -> Option<(Params, SkyState)> {
         let [w, h] = self.image.as_ref()?.size;
+        let light = &light.rained(camera.eye[1] as f32);
+        let slant = light.rain_slant();
+        let rain = light.rain.clamp(0.0, 1.0);
         let e = self.extent;
         let origin = [e.x0 as f64 * 16.0, e.min_y as f64, e.z0 as f64 * 16.0];
         let basis = camera.basis();
@@ -1659,6 +1750,8 @@ impl Renderer {
             level_off,
             level_w,
             place: [e.x0 * 16, e.min_y, e.z0 * 16, 0],
+            rain: [rain, light.rain_lens.clamp(0.0, 1.0), slant[0], slant[1]],
+            soaked: [(rain / 0.35).min(1.0), 0.45 * rain.sqrt() + 0.2 * rain, (rain * 1.5).min(1.0) * 0.6 + 0.35 * rain, 0.0],
         };
         Some((params, state))
     }
@@ -1700,6 +1793,9 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render denoise") });
         let all = words.len() as u32 / DENOISE_STRIDE as u32;
         denoise_dispatch(&mut encoder, &self.denoise_pipeline, &image.denoise, [w, h], all, 0..all);
+        if self.raining {
+            self.encode_rain(&mut encoder, true);
+        }
         self.drawn += 1;
         Some(encoder.finish())
     }
@@ -1708,25 +1804,41 @@ impl Renderer {
     /// the light (linear, the mean of the samples), the albedo and the
     /// normal the rays first met, three floats a pixel each, the image's
     /// width and height. Waits for the graphics card.
-    pub fn read_samples(&self) -> Option<Samples> {
-        self.ask_samples()?.take()
+    /// The rain's drops come with them, if it rains: [`Samples::image`].
+    pub fn read_samples(&mut self) -> Option<Samples> {
+        if self.raining {
+            self.rain_over(true)?;
+        }
+        self.ask(self.raining)?.take()
     }
 
     /// What the samples hold now, copied by the graphics card, to be
     /// [taken](Reading::take) on another thread: more can be added
     /// meanwhile.
     pub fn ask_samples(&self) -> Option<Reading> {
+        self.ask(false)
+    }
+
+    fn ask(&self, raining: bool) -> Option<Reading> {
         let image = self.image.as_ref()?;
-        let bytes = image.accum.size();
+        let samples = image.accum.size();
+        let rain = self.rain.as_ref().filter(|_| raining);
+        // (A texture is copied to a place that is a multiple of its rows'.)
+        let at = samples.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64);
+        let bytes = rain.map_or(samples, |r| at + r.row() as u64 * r.size[1] as u64);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("massif render samples readback"), size: bytes, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render samples readback") });
-        encoder.copy_buffer_to_buffer(&image.accum, 0, &buffer, 0, bytes);
+        encoder.copy_buffer_to_buffer(&image.accum, 0, &buffer, 0, samples);
+        if let (Some(rain), Some(scene)) = (rain, &self.bind_group) {
+            rain.encode_drops(&mut encoder, scene);
+            rain.encode_read(&mut encoder, &buffer, at);
+        }
         self.queue.submit([encoder.finish()]);
         let (tx, ready) = std::sync::mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |r| {
             let _ = tx.send(r);
         });
-        Some(Reading { device: self.device.clone(), buffer, ready, size: image.size, samples: self.samples, tone: self.tone })
+        Some(Reading { device: self.device.clone(), buffer, ready, size: image.size, samples: self.samples, tone: self.tone, rain: rain.map(|r| (at as usize, r.row() as usize)) })
     }
 
     /// Show `linear` (three floats a pixel, the image's size) in place of
@@ -1753,6 +1865,11 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        if self.raining {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("massif render rain") });
+            self.encode_rain(&mut encoder, true);
+            self.queue.submit([encoder.finish()]);
+        }
         self.drawn += 1;
     }
 
@@ -1867,7 +1984,7 @@ impl Renderer {
             (s.width as u64 * s.height as u64 * 4 * s.depth_or_array_layers as u64) * 4 / 3
         };
         let image = self.image.as_ref().map_or(0, |i| i.size[0] as u64 * i.size[1] as u64 * PIXEL_BYTES);
-        Memory { scene, textures: textures + self.sky.bytes() + self.drawing.as_ref().map_or(0, Drawing::bytes), image }
+        Memory { scene, textures: textures + self.sky.bytes() + self.drawing.as_ref().map_or(0, Drawing::bytes), image: image + self.rain.as_ref().map_or(0, Rain::bytes) }
     }
 
     /// Words of the scene's trees and voxels, and of them, those of chunks

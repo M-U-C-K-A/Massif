@@ -58,6 +58,7 @@ mod tests {
         let n = (w * h) as usize;
         let color: Vec<f32> = (0..n * 3).map(|k| k as f32 * 0.25).collect();
         let s = Samples {
+            rain: None,
             width: w,
             height: h,
             samples: 16,

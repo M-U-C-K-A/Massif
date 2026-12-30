@@ -87,7 +87,15 @@ pub struct Light {
     pub wetness: f32,
     pub puddles: f32,
     pub puddle_size: f32,
-    /// Seconds, for what moves: the waves.
+    /// Rain: how much of it (0: none; 1: a storm), which greys the sky, wets
+    /// and floods what it falls on and lays a mist (see [`Self::rained`]);
+    /// how strong the wind is that slants it (0 to 1) and where from (radians
+    /// from north toward east); how many of its drops stay on the lens.
+    pub rain: f32,
+    pub rain_wind: f32,
+    pub rain_from: f32,
+    pub rain_lens: f32,
+    /// Seconds, for what moves: the waves, the rain.
     pub time: f32,
     /// Light of the blocks that glow, times.
     pub emission: f32,
@@ -148,6 +156,10 @@ impl Default for Light {
             wetness: 0.0,
             puddles: 0.0,
             puddle_size: 6.0,
+            rain: 0.0,
+            rain_wind: 0.3,
+            rain_from: 5.2,
+            rain_lens: 0.0,
             time: 0.0,
             emission: 1.0,
             moon: 1.0 / 300.0,
@@ -194,6 +206,30 @@ impl Light {
         }
         let moon = Vec3::new(-sun.x, -sun.y, -sun.z);
         (moon, self.sun_strength * self.moon, [0.72 * self.sun_tint[0], 0.8 * self.sun_tint[1], 1.0 * self.sun_tint[2]])
+    }
+
+    /// How far the wind takes a drop for each block it falls (x, z).
+    pub fn rain_slant(&self) -> [f32; 2] {
+        let (s, c) = self.rain_from.sin_cos();
+        let k = 0.85 * self.rain_wind.clamp(0.0, 1.0);
+        // (From the north: toward +z.)
+        [-s * k, c * k]
+    }
+
+    /// The light as the rain leaves the air: a mist from `eye`, the eyes'
+    /// height, down, seen through from some 2200 blocks in a drizzle to 600
+    /// in a storm, unless the fog set is thicker. Without rain, the light as
+    /// it is.
+    pub fn rained(&self, eye: f32) -> Light {
+        if self.rain <= 0.0 {
+            return *self;
+        }
+        let k = self.rain.min(1.0);
+        let mist = 3.912 / (2600.0 * (1.0 - k) * (1.0 - k) + 600.0);
+        if self.fog >= mist {
+            return *self;
+        }
+        Light { fog: mist, fog_height: eye, fog_falloff: 60.0, ..*self }
     }
 
     /// Put the sun where it is at `hour` (local solar time) on day `day` of
@@ -262,6 +298,16 @@ pub fn sky_preset(k: usize, light: &Light, sea: f32, valley: f32) -> (f32, Light
         _ => (12.5, base),
     };
     (hour, l)
+}
+
+/// The ready-made rains: a drizzle, a shower, a storm.
+pub const RAINS: usize = 3;
+
+/// `light` in the ready-made rain `k`: how much falls and how strong the wind
+/// is; where it comes from and the rest as they were.
+pub fn rain_preset(k: usize, light: &Light) -> Light {
+    let (rain, rain_wind) = [(0.22, 0.12), (0.6, 0.32), (1.0, 0.8)][k.min(RAINS - 1)];
+    Light { rain, rain_wind, ..*light }
 }
 
 /// The sun's azimuth (from north toward east) and elevation, radians, at

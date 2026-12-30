@@ -62,6 +62,12 @@ var<private> G_SET: bool;
 var<private> G_ALBEDO: vec3<f32>;
 var<private> G_NORMAL: vec3<f32>;
 var<private> G_DEPTH: f32;
+// (RAIN, a constant put before these texts: whether they are compiled for an
+// image it rains in. Without it, nothing of the rain is: not a bit nor a
+// millisecond of the image is its.)
+// The sky under the rain's clouds: its light, and how much of it shows over
+// the clear sky's (0: no rain); set once a pixel, by `rain_sky`.
+var<private> GREY: vec4<f32>;
 
 fn guide(albedo: vec3<f32>, n: vec3<f32>, t: f32) {
     if (!G_SET) {
@@ -964,7 +970,11 @@ fn sky(d: vec3<f32>) -> vec3<f32> {
         cos_az = dot(P.sun.xz / ls, d.xz / ld);
     }
     let l = textureSampleLevel(sky_view_lut, lut_sampler, sky_view_uv(r, d.y, cos_az), 0.0).rgb;
-    return l * P.sun_light.rgb * P.sun_light.w;
+    let clear = l * P.sun_light.rgb * P.sun_light.w;
+    if (RAIN) {
+        return overcast(clear, d);
+    }
+    return clear;
 }
 
 // The sun's illuminance once through the air, at the eyes' height.
@@ -1468,6 +1478,137 @@ fn fresnel(cos_i: f32, eta: f32) -> f32 {
     return 0.5 * (rs * rs + rp * rp);
 }
 
+// ---- rain -------------------------------------------------------------------
+//
+// What the rain does to the light and to what it falls on: a grey sky, wet
+// ground, puddles, rings on the water. The drops themselves are drawn over
+// the image once it is denoised (rain.wgsl). Everything is told from the
+// place and the time alone: a film shows the same drops from one frame to
+// the next.
+
+// The grey of the sky, and the sun weaker behind it.
+fn rain_sky() {
+    let k = P.soaked.z;
+    // The clear sky's mean, some way up all around: as much light, less
+    // the clouds' share, spread evenly and all but without colour.
+    let a = sky(vec3<f32>(0.0, 1.0, 0.0));
+    let b = sky(normalize(vec3<f32>(P.sun.x, 0.55, P.sun.z)));
+    let c = sky(normalize(vec3<f32>(-P.sun.x, 0.55, -P.sun.z)));
+    let mean = (a + b + c) / 3.0 + SUN_LIGHT * max(P.sun.y, 0.0) * 0.035;
+    let grey = mix(mean, vec3<f32>(luminance(mean)) * vec3<f32>(0.93, 1.0, 1.07), 0.75);
+    GREY = vec4<f32>(grey * mix(1.0, 0.85, k), k);
+    SUN_LIGHT *= mix(0.03, 1.0, (1.0 - k) * (1.0 - k) * (1.0 - k));
+}
+
+// The sky toward d under the rain's clouds: long banks of them, darker
+// where they are thick, lighter around the sun and low down.
+fn overcast(clear: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    let q = d.xz / (max(d.y, 0.0) + 0.22);
+    let bank = value_noise(vec3<f32>(q.x * 1.1, 5.3, q.y * 1.7)) * 0.65 + value_noise(vec3<f32>(q.x * 2.9 + 4.0, 1.7, q.y * 4.1)) * 0.35;
+    let thick = mix(1.18, 0.62, smoothstep(0.25, 0.8, bank)) * mix(1.15, 0.9, smoothstep(0.0, 0.7, d.y));
+    let toward = max(dot(d, P.sun.xyz), 0.0);
+    let t2 = toward * toward;
+    let t4 = t2 * t2;
+    return mix(clear, GREY.rgb * thick * (1.0 + 0.9 * t4 * t2), GREY.w);
+}
+
+// How much of the sun's disc shows through them.
+fn disc() -> f32 {
+    let k = 1.0 - GREY.w;
+    return k * k;
+}
+
+// Upward, a hair aside: `trace` loses its way along an axis itself.
+const UPRIGHT: vec3<f32> = vec3<f32>(1.3e-4, 1.0, 0.9e-4);
+
+// The way the drops come from.
+fn rain_from() -> vec3<f32> {
+    return normalize(UPRIGHT - vec3<f32>(P.rain.z, 0.0, P.rain.w));
+}
+
+// Whether the rain gets to p, on a surface facing n: 1 out in it, less on a
+// wall turned from the wind, 0 under a roof, a tree or in a cave. The way the
+// drops come from is looked along, a little spread: drops drift.
+fn under_rain(p: vec3<f32>, n: vec3<f32>, seed: ptr<function, u32>) -> f32 {
+    let spread = (vec2<f32>(rand(seed), rand(seed)) - 0.5) * 0.3;
+    let from_ = normalize(vec3<f32>(spread.x - P.rain.z, 1.0, spread.y - P.rain.w));
+    let lee = dot(n, from_) <= 0.02;
+    let way = select(from_, UPRIGHT, lee);
+    if (trace(p + n * select(0.0, 0.2, lee), way, 1e30, SHADOW).found) {
+        return 0.0;
+    }
+    return select(1.0, 0.45, lee || n.y < -0.1);
+}
+
+// The slope of the water where drops have landed around p: in each cell of a
+// grid, a drop at a time of its own at a place of its own, its ring going out
+// and dying away; a few grids one over the other.
+fn ring_slope(p: vec2<f32>) -> vec2<f32> {
+    let life = 0.85;
+    let side = 0.62;
+    var slope = vec2<f32>(0.0);
+    let grids = 1 + i32(ceil(P.rain.x * 2.0));
+    for (var k = 0; k < grids; k++) {
+        let shift = vec2<f32>(0.37, 0.71) * f32(k);
+        let q = p / side + shift;
+        let cell = vec2<i32>(floor(q));
+        for (var j = 0; j < 9; j++) {
+            let c = cell + vec2<i32>(j % 3 - 1, j / 3 - 1);
+            let h = pcg((bitcast<u32>(c.x) * 73856093u) ^ (bitcast<u32>(c.y) * 19349663u) ^ (u32(k) * 0x9e3779b9u));
+            let beat = P.water.z / life + unit(h);
+            let turn = floor(beat);
+            let g = pcg(h ^ (bitcast<u32>(i32(turn)) * 0x85ebca6bu));
+            if (unit(g) > 0.35 + 0.65 * P.rain.x) {
+                continue;
+            }
+            let g2 = pcg(g);
+            let at = (vec2<f32>(c) + vec2<f32>(unit(g2), unit(g2 >> 16u)) - shift) * side;
+            let d = p - at;
+            let r = length(d);
+            let age = beat - turn;
+            // The front, some half a block out at the end of its life.
+            let size = 0.6 + 0.4 * unit(g >> 16u);
+            let front = 0.02 + age * 0.56 * size;
+            let wide = 0.03 + 0.045 * age;
+            let x = (r - front) / wide;
+            if (abs(x) > 2.6 || r < 1e-4) {
+                continue;
+            }
+            let fade = (1.0 - age) * smoothstep(0.0, 0.05, age);
+            slope += d / r * (sin(x * 2.4) * exp(-x * x * 0.7) * fade * 0.85 * size);
+        }
+    }
+    return slope;
+}
+
+// The water's normal w at p, seen t from the eyes, with the rain's rings, as
+// strong as `much`. Far off, where a ring is smaller than a pixel, a slope at
+// random as steep as theirs: the mirror as rough, without looking for them.
+fn ringed(w: vec3<f32>, p: vec2<f32>, t: f32, much: f32, seed: ptr<function, u32>) -> vec3<f32> {
+    let near = 1.0 - smoothstep(0.1, 0.2, t * P.up.w);
+    var s = vec2<f32>(0.0);
+    if (rand(seed) < near) {
+        s = ring_slope(p);
+    } else {
+        let a = 6.2831853 * rand(seed);
+        s = vec2<f32>(cos(a), sin(a)) * (0.09 * sqrt(P.rain.x) * sqrt(-2.0 * log(max(rand(seed), 1e-4))));
+    }
+    return normalize(w - vec3<f32>(s.x, 0.0, s.y) * much);
+}
+
+// Where the rain stands in puddles: by the pixels of the blocks' textures (16
+// a block), as the game would draw them. Less on the `soft` ground of nature,
+// that drinks it.
+fn rain_puddle(p: vec3<f32>, n: vec3<f32>, soft: bool) -> f32 {
+    let much = P.soaked.y * select(1.0, 0.75, soft);
+    if (n.y < 0.9 || much <= 0.0) {
+        return 0.0;
+    }
+    let q = (floor(p.xz * 16.0) + 0.5) / 16.0 * P.wet.z;
+    let h = value_noise(vec3<f32>(q.x * 1.3, 3.7, q.y * 1.3)) * 0.6 + value_noise(vec3<f32>(q.x * 3.9, 8.3, q.y * 3.9)) * 0.28 + value_noise(vec3<f32>(q.x * 14.0, 2.1, q.y * 14.0)) * 0.12;
+    return smoothstep(0.76 - much * 0.5, 0.8 - much * 0.5, h);
+}
+
 // ---- puddles ----------------------------------------------------------------
 
 // Where water stands on flat ground: 0 dry, 1 a puddle.
@@ -1582,13 +1723,16 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             var n = vec3<f32>(0.0, 1.0, 0.0);
             if (realistic) {
                 n = wave_normal(x.xz);
+                if (RAIN && P.rain.x > 0.0) {
+                    n = ringed(n, x.xz, sea_t, 1.0, seed);
+                }
             }
             let c = clamp(-dot(rd, n), 0.0, 1.0);
             let f = fresnel(c, 1.0 / 1.33);
             let r = reflect(rd, n);
             var mirrored = sky(r);
             if (dot(r, P.sun.xyz) > P.sun.w) {
-                mirrored += SUN_LIGHT * 40.0;
+                mirrored += SUN_LIGHT * select(40.0, 40.0 * disc(), RAIN);
             }
             // With realistic water, the colour the map's own deep water
             // takes, so that the sea goes on past the map's edge unbroken.
@@ -1605,7 +1749,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             if (mirror && dot(rd, P.sun.xyz) > P.sun.w) {
                 // The sun's disc, bright enough to bloom, not to stay a
                 // firefly once added up.
-                s += SUN_LIGHT * 40.0;
+                s += SUN_LIGHT * select(40.0, 40.0 * disc(), RAIN);
             }
             guide(vec3<f32>(1.0), vec3<f32>(0.0), FAR);
             sum += capped(throughput * s, bounce);
@@ -1699,7 +1843,10 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             let geometric = n;
             let eta = select(1.0 / 1.33, 1.33, in_water);
             if (hit.axis == 1) {
-                let w = wave_normal(p.xz);
+                var w = wave_normal(p.xz);
+                if (RAIN && P.rain.x > 0.0 && n.y > 0.0 && under_rain(p + n * 0.01, n, seed) > 0.0) {
+                    w = ringed(w, p.xz, hit.t, 1.0, seed);
+                }
                 let perturbed = select(-w, w, n.y > 0.0);
                 if (dot(rd,perturbed) < 0.0 && dot(geometric,reflect(rd,perturbed)) > 0.0
                         && dot(geometric,refract(rd,perturbed,eta)) <= 0.0) {
@@ -1798,8 +1945,38 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             rough = mix(rough, 0.3, wet);
             rough = mix(rough, 0.03, pud);
         }
+        // Under the rain: what it falls on wet, puddles on the flat of it,
+        // rings where the drops land. (What the bounces see is as wet, with
+        // no look at whether a roof keeps it dry.)
+        var pooled = pud;
+        if (RAIN && P.rain.x > 0.0 && !in_water && metal < 0.5) {
+            let leafy = ((look.z >> 16u) & 2u) != 0u || is_blade;
+            var reached = 0.6;
+            if (bounce == 0u || mirror) {
+                reached = under_rain(p + n * 0.01, n, seed);
+            }
+            let soaked = P.soaked.x * reached;
+            if (soaked > 0.0) {
+                if (!leafy) {
+                    pooled = max(pooled, rain_puddle(p, n, (look.z & 2u) != 0u) * smoothstep(0.3, 0.9, reached));
+                }
+                let more = max(soaked - wet, 0.0);
+                surf.albedo *= mix(1.0, select(0.5, 0.78, leafy), max(more, max(pooled - pud, 0.0))) * mix(1.0, 0.55, pooled - pud);
+                // A film of water: the flat of the ground shines most.
+                rough = min(rough, mix(rough, select(select(0.42, 0.17, n.y > 0.5), 0.34, leafy), more));
+                rough = mix(rough, 0.03, pooled);
+                if (n.y > 0.9 && !leafy && reached > 0.5) {
+                    let up = ringed(vec3<f32>(0.0, 1.0, 0.0), p.xz, hit.t, mix(0.22, 0.9, pooled), seed);
+                    // The water lies flat over what a pack's relief has.
+                    let film = normalize(mix(ns, vec3<f32>(0.0, 1.0, 0.0), pooled) + vec3<f32>(up.x, 0.0, up.z));
+                    if (dot(film, -rd) > 0.02) {
+                        ns = film;
+                    }
+                }
+            }
+        }
         surf.alpha = max(rough * rough, 0.002);
-        surf.f0 = mix(vec3<f32>(mix(f0, 0.02, pud)), surf.albedo, metal);
+        surf.f0 = mix(vec3<f32>(mix(f0, select(0.02, 0.05, RAIN), pooled)), surf.albedo, metal);
         // Allocate a share of the diffuse budget to thin transmission.
         let leaf = ((look.z >> 16u) & 2u) != 0u;
         let transmit = select(0.0, select(0.18, 0.28, is_blade), leaf || is_blade);
@@ -1909,6 +2086,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var seed = pcg(gid.x * 1973u + (gid.y + P.history.z) * 9277u + P.size.z * 26699u) | 1u;
     SUN_LIGHT = sun_through_air();
+    if (RAIN && P.rain.x > 0.0) {
+        rain_sky();
+    }
     let block = f32(1u << shift);
     // Where in its pixel the ray goes: spread as a Gaussian of 0.5 pixel
     // (Box-Muller, cut at 1.5 pixels), so that the samples add up to the

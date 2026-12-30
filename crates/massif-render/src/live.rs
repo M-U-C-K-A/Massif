@@ -17,6 +17,7 @@
 
 use crate::gpu::{DENOISE_STRIDE, Params, RESOLVE, denoise_dispatch, denoise_schedule, denoise_words, seed};
 use crate::look::Drawing;
+use crate::rain::Rain;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -85,6 +86,8 @@ pub(crate) struct Run {
     pub at: At,
     /// Drawn in a look of its own, not traced.
     pub look: Option<LookRun>,
+    /// What draws the rain's drops over the image, if it rains.
+    pub rain: Option<Rain>,
 }
 
 /// The look an image is drawn in, and the scene's state its map of the
@@ -386,7 +389,7 @@ impl Shared {
                     look.drawing.encode_look(&mut encoder, &run.trace, band * unit);
                 } else {
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render trace"), timestamp_writes: None });
-                    pass.set_pipeline(&self.trace);
+                    pass.set_pipeline(run.rain.as_ref().map_or(&self.trace, Rain::trace));
                     pass.set_bind_group(0, &run.trace, &[]);
                     pass.dispatch_workgroups(w.div_ceil(unit), band, 1);
                 }
@@ -399,7 +402,7 @@ impl Shared {
                 } else {
                     let finish = run.finish(run.samples + 1);
                     if finish == Finish::Plain {
-                        self.resolve(&mut encoder, run);
+                        self.resolve(&mut encoder, run, run.samples + 1);
                     }
                     let filtered = finish == Finish::Denoise;
                     next = if filtered { At::Filter(0, true) } else { At::Row(0) };
@@ -416,7 +419,7 @@ impl Shared {
                 let finish = if run.wants.hold || run.wants.denoise { Finish::Denoise } else { Finish::Plain };
                 if run.wants.hold || finish == Finish::Plain || (from == 0 && run.finish(samples) == Finish::Plain) {
                     if !run.wants.hold {
-                        self.resolve(&mut encoder, run);
+                        self.resolve(&mut encoder, run, samples);
                     }
                     (n, next, adds, draws) = (1, At::Row(0), of_new, !run.wants.hold);
                 } else {
@@ -427,6 +430,9 @@ impl Shared {
                     n = fit.clamp(1, all - from);
                     denoise_dispatch(&mut encoder, &self.filter, &run.filter, [w, h], all, from..from + n);
                     let end = from + n == all;
+                    if end {
+                        self.rain(&mut encoder, run, samples);
+                    }
                     next = if end { At::Row(0) } else { At::Filter(from + n, of_new) };
                     (adds, draws) = (end && of_new, end);
                 }
@@ -480,13 +486,25 @@ impl Shared {
         Sent { rows, n, since: Instant::now(), done }
     }
 
-    /// The image written from the samples as they are.
-    fn resolve(&self, encoder: &mut wgpu::CommandEncoder, run: &Run) {
+    /// The rain's drops over the image just drawn from `samples` samples.
+    fn rain(&self, encoder: &mut wgpu::CommandEncoder, run: &Run, samples: u32) {
+        if let Some(rain) = &run.rain {
+            if run.coarse || run.redraw || Rain::due(samples) {
+                rain.encode_drops(encoder, &run.trace);
+            }
+            rain.encode_over(encoder);
+        }
+    }
+
+    /// The image written from the `samples` samples as they are.
+    fn resolve(&self, encoder: &mut wgpu::CommandEncoder, run: &Run, samples: u32) {
         let [w, h, ..] = run.params.size;
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render image"), timestamp_writes: None });
         pass.set_pipeline(&self.filter);
         pass.set_bind_group(0, &run.filter[0], &[RESOLVE * DENOISE_STRIDE as u32]);
         pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        drop(pass);
+        self.rain(encoder, run, samples);
     }
 
     /// Wait for a job to be done; false: it never will be. Asked now and

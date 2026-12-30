@@ -25,6 +25,8 @@ struct Params {
     level_off: array<vec4<u32>, 4>,
     level_w: array<vec4<u32>, 4>,
     place: vec4<i32>,    // where the scene's first block stands in the map (x, y, z)
+    rain: vec4<f32>,     // how much of it (0: none), drops on the lens, how far the wind takes a drop each block it falls (x, z)
+    soaked: vec4<f32>,   // what the rain wets where it falls, the share of flat ground it leaves puddles on, how grey it makes the sky
 }
 
 // Light to the display's values, as Blender's Color Management does it:

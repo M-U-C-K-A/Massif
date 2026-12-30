@@ -21,6 +21,7 @@ pub mod map_source;
 pub mod materials;
 pub mod models;
 pub mod oidn;
+mod rain;
 pub mod scene;
 pub mod shaders;
 pub mod sky;
@@ -35,6 +36,7 @@ pub use gpu::{Memory, Renderer};
 pub use look::SAMPLES as LOOK_SAMPLES;
 pub use map_source::{Built, Extent, MapBuilder};
 pub use materials::Materials;
+pub use rain::RainLayer;
 
 /// The threads the scene builders (the Diorama's, the Render side's) do
 /// their work on: a pool of their own, two cores short of the computer's.
