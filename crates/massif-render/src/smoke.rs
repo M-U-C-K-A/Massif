@@ -45,10 +45,29 @@ pub(crate) struct Hearths {
     pub high: f32,
 }
 
+/// The middle of the plume `own` at `h` blocks over its fire, from it, and how
+/// far to the sides it may be found there: as smoke.wgsl has it (`plume_at`,
+/// `smoke_line`, `smoke_density`).
+fn path(own: u32, lean: [f32; 2], tall: f32, h: f32) -> ([f32; 2], f32) {
+    let pcg = |v: u32| {
+        let state = v.wrapping_mul(747796405).wrapping_add(2891336453);
+        let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277803737);
+        (word >> 22) ^ word
+    };
+    let unit = |h: u32| (h & 0xffff) as f32 / 65535.0;
+    let seed = pcg(own & 0xffff);
+    let more = pcg(seed);
+    let own = [unit(seed), unit(seed >> 16), unit(more), unit(more >> 16)];
+    let (s, c) = ((own[2] - 0.5) * 0.9).sin_cos();
+    let k = (0.6 + 0.6 * own[3]) * h * (0.45 + 1.1 * h / tall);
+    let r = 0.26 + 0.08 * own[0] + (0.09 + 0.06 * own[1]) * h;
+    ([(lean[0] * c - lean[1] * s) * k, (lean[0] * s + lean[1] * c) * k], 1.4 * r + 0.08 + 0.18 * h)
+}
+
 /// After `words`, for each of the `width` × `depth` chunks where its list of
 /// plumes starts and how many they are, then the lists: x, y, z in the scene
-/// and the plume's own numbers. A plume is in the list of each chunk it may
-/// come over as the wind takes it, `lean` ([`crate::Light::smoke_lean`]). `fires`: by chunk, `[x, y, z, kind | free
+/// and the plume's own numbers. A plume is in the list of each chunk it
+/// comes over as the wind takes it, `lean` ([`crate::Light::smoke_lean`]). `fires`: by chunk, `[x, y, z, kind | free
 /// height << 8]`; `corner`: the scene's first block in the map, so that a
 /// plume is the same whatever part of the map the scene holds.
 pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 4]>>, [width, depth]: [u32; 2], corner: [i32; 3], lean: [f32; 2]) -> Hearths {
@@ -68,22 +87,31 @@ pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 
         let tall = (tall * 4.0).round();
         let own = seed >> 24 | (seed & 255) << 8;
         let own = own | (tall as u32) << 16 | ((how >> 8).min(OPEN)) << 24 | ((how & SOUL as u32 != 0) as u32) << 31;
-        // (As tall, leaning and wide as smoke.wgsl ever makes it.)
-        let most = tall / 4.0 * 1.2;
-        // (To where its top is, and as far to the sides as its own way may
-        // turn it.)
-        let to = lean.map(|l| l * 1.2 * 1.55 * most);
-        let round = most * 0.4 + 1.5 + 0.45 * to[0].hypot(to[1]);
-        (low, high) = (low.min(y as f32), high.max(y as f32 + 0.55 + most));
-        let cells = |c: u32, n: u32, way: f32| {
-            let cell = |v: f32| (v / 16.0).floor().clamp(0.0, (n - 1) as f32) as u32;
-            let c = c as f32 + 0.5;
-            cell(c + way.min(0.0) - round)..=cell(c + way.max(0.0) + round)
-        };
-        for cz in cells(z, depth, to[1]) {
-            for cx in cells(x, width, to[0]) {
-                lists[(cz * width + cx) as usize].extend_from_slice(&[x, y, z, own]);
+        let (from, open) = ([x as f32 + 0.5, z as f32 + 0.5], (how >> 8).min(OPEN) as f32);
+        let mut over = std::collections::BTreeSet::new();
+        // (As tall as the least and the most Amount make it.)
+        for tall in [0.8, 0.9, 1.0, 1.1, 1.2].map(|k| tall / 4.0 * k) {
+            high = high.max(y as f32 + 0.55 + tall);
+            let mut last = [from, from];
+            let top = tall.min(open);
+            for k in 1..=(top / 2.0).ceil() as u32 {
+                let h = (k as f32 * 2.0).min(top);
+                let (middle, wide) = path(own, lean, tall, h);
+                let now = [0, 1].map(|a| from[a] + middle[a] - wide);
+                let end = [0, 1].map(|a| from[a] + middle[a] + wide);
+                let cells = |a: usize, n: u32| {
+                    let cell = |v: f32| (v / 16.0).floor().clamp(0.0, (n - 1) as f32) as u32;
+                    cell(now[a].min(last[0][a]))..=cell(end[a].max(last[1][a]))
+                };
+                for cz in cells(1, depth) {
+                    over.extend(cells(0, width).map(|cx| cz * width + cx));
+                }
+                last = [now, end];
             }
+        }
+        low = low.min(y as f32);
+        for c in over {
+            lists[c as usize].extend_from_slice(&[x, y, z, own]);
         }
     }
     let at = words.len() as u32;
@@ -120,7 +148,7 @@ mod tests {
         assert_eq!((clock(0.0), clock(LOOP), clock(-2.5)), (0.0, 0.0, 0.75));
     }
 
-    /// Each plume is in the lists of the chunks around its fire, and in the
+    /// Each plume is in the lists of the chunks it comes over, and in the
     /// same place has the same numbers, in another scene as well.
     #[test]
     fn plumes_are_listed_where_they_may_come() {

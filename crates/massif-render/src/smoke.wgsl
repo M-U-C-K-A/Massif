@@ -147,12 +147,13 @@ fn cone_span(o3: vec3<f32>, rd: vec3<f32>, span: vec2<f32>, foot: vec2<f32>, lea
 // at the height the ray meets it.
 fn plume_span(q: Plume, ro: vec3<f32>, rd: vec3<f32>, from_: f32, to: f32) -> vec2<f32> {
     let o = ro - q.at;
+    let top = min(q.tall, q.open);
     var span = vec2<f32>(from_, to);
     if (abs(rd.y) > 1e-5) {
         let a = -o.y / rd.y;
-        let b = (q.tall - o.y) / rd.y;
+        let b = (top - o.y) / rd.y;
         span = vec2<f32>(max(from_, min(a, b)), min(to, max(a, b)));
-    } else if (o.y <= 0.0 || o.y >= q.tall) {
+    } else if (o.y <= 0.0 || o.y >= top) {
         return vec2<f32>(1.0, 0.0);
     }
     if (span.y <= span.x) {
@@ -188,7 +189,7 @@ fn smoke_far() -> f32 {
 
 // The smoke along a ray up to `end`, a plume in `steps` steps at most. From
 // chunk to chunk: each has the list of the plumes that may come into it, and
-// one is taken where the ray enters it, so once.
+// each takes the part of the ray in it.
 fn smoke_along(ro: vec3<f32>, rd: vec3<f32>, end: f32, steps: i32, seed: ptr<function, u32>) -> Smoke {
     var out: Smoke;
     out.left = 1.0;
@@ -224,18 +225,22 @@ fn smoke_along(ro: vec3<f32>, rd: vec3<f32>, end: f32, steps: i32, seed: ptr<fun
         for (var j = 0u; j < count; j++) {
             let q = plume_at(list + j * 4u);
             let span = plume_span(q, ro, rd, start, stop);
-            // (Entered in this chunk: the others have it in their lists too.)
-            if (span.y <= span.x || span.x < t || span.x >= leave) {
+            // The part of it in this chunk: the others have it in their
+            // lists too.
+            let from_ = max(span.x, t);
+            let part = min(span.y, leave) - from_;
+            if (part <= 0.0) {
                 continue;
             }
             let long = span.y - span.x;
             let r = q.wide + q.spread * clamp(ro.y + rd.y * 0.5 * (span.x + span.y) - q.at.y, 0.0, q.tall);
             let n = clamp(i32(ceil(long / max(0.3 * r, 2.0 * P.up.w * span.x))), 3, steps);
-            let dt = long / f32(n);
+            let count_here = clamp(i32(ceil(part * f32(n) / long)), 1, n);
+            let dt = part / f32(count_here);
             let j0 = rand(seed);
             let shown = 1.0 - smoothstep(0.7 * far, far, span.x);
-            for (var k = 0; k < n; k++) {
-                let tk = span.x + (f32(k) + j0) * dt;
+            for (var k = 0; k < count_here; k++) {
+                let tk = from_ + (f32(k) + j0) * dt;
                 let much = smoke_density(q, ro + rd * tk) * shown;
                 if (much <= 0.0) {
                     continue;
