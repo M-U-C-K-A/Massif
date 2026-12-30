@@ -1,0 +1,1 @@
+**Glazed terracotta faces the right way in Render.** A block of glazed terracotta was always drawn the same way round, whichever way it faced. Its pattern now turns as it does in the game, so the patterns made of four of them close.

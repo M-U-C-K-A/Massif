@@ -676,8 +676,9 @@ impl Materials {
             let class = if short.contains("leaves") || short.contains("glass") { Class::Cutout } else { Class::Opaque };
             return Material { class, axis, light, glow: color, top_tint: color, side_tint: color, ..Material::AIR };
         };
-        // A block that is not a whole cube: its model's faces.
-        if !block.full_cube
+        // A block that is not a whole cube, or whose picture lies the way it
+        // faces (a glazed terracotta): its model's faces.
+        if (!block.full_cube || short.ends_with("glazed_terracotta"))
             && let Some(shaped) = self.shaped(inner, name, properties, light)
         {
             return shaped;
@@ -1264,6 +1265,28 @@ mod tests {
         let all = looks.iter().map(Vec::len).sum::<usize>();
         assert!(led > all / 4, "the second sides follow the first: {led} of {all}");
         assert!(set * 4 < (all - led) * 27, "most blocks have few of the faces: {set} listed, of {}", (all - led) * 27);
+    }
+
+    /// A glazed terracotta's picture lies the way the block faces: a map may
+    /// use it for the marks of its roads.
+    #[test]
+    fn a_glazed_terracotta_lies_as_it_faces() {
+        let Some(jar) = massif_assets::find_jars().into_iter().next() else { return };
+        let cat = Arc::new(massif_assets::load(&jar.path, &jar.version).unwrap());
+        let m = Materials::new(Some(cat), 64);
+        let ids = ["north", "east", "south", "west"].map(|f| m.id("minecraft:red_glazed_terracotta", &[("facing", f)]));
+        let (_, list, quads, _) = m.snapshot();
+        let tops: Vec<_> = ids.iter().map(|id| {
+            let (first, count) = (list[*id as usize][5] as usize, list[*id as usize][6] as usize & 0xffff);
+            assert_eq!(count, 6, "drawn by its six faces");
+            // (Where the picture starts on its top, and which way it goes.)
+            let top = quads[first..first + count].iter().find(|q| [q[1], q[5], q[9]].map(f32::from_bits).iter().zip([1.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-3)).unwrap();
+            // (The place of the picture's own corner, in the block.)
+            let f = |k: usize| f32::from_bits(top[k]);
+            let (u, v) = ([f(12), f(13)], [f(14), f(15)]);
+            [f(4) * u[0] + f(8) * v[0], f(6) * u[0] + f(10) * v[0]].map(|v| v.round() as i32)
+        }).collect();
+        assert!((0..4).all(|a| (0..a).all(|b| tops[a] != tops[b])), "four ways: {tops:?}");
     }
 
     #[test]
