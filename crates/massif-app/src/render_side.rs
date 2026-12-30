@@ -597,6 +597,7 @@ fn animated<'a>(light: &'a mut Light, time: &'a mut Time, name: &str) -> Option<
         "wind" => &mut light.wind[0],
         "rain" => &mut light.rain,
         "rain_wind" => &mut light.rain_wind,
+        "smoke" => &mut light.smoke,
         "exposure" => &mut light.exposure,
         "aperture" => &mut light.aperture,
         "focus" => &mut light.focus,
@@ -1927,20 +1928,43 @@ impl RenderSide {
             }
             ui.add_space(6.0);
             if light.rain > 0.0 {
-                row(ui, tr!("Wind"), |ui| {
-                    let r = ui.add(Field::new(&mut light.rain_wind, 0.0..=1.0).max_decimals(2));
-                    keys.diamond(ui, "rain_wind", light.rain_wind, &r);
-                });
-                row(ui, tr!("Wind from"), |ui| {
-                    let mut from = light.rain_from.to_degrees().rem_euclid(360.0);
-                    if ui.add(Field::new(&mut from, 0.0..=360.0).suffix("°").max_decimals(0)).changed() {
-                        light.rain_from = from.to_radians();
-                    }
-                });
+                wind_rows(ui, light, &mut keys);
             }
         });
         if light.rain > 0.0 && drawn {
             ui.label(RichText::new(tr!("The drawn styles leave the rain out: Natural shows it.")).size(11.5).color(Palette::of(ui).weak));
+        }
+        // The smoke of the lit campfires, most of them on the chimneys; the
+        // rain's wind takes it, set here when it does not rain.
+        title(ui, tr!("Chimney smoke"));
+        well(ui, |ui| {
+            let mut smoke = light.smoke > 0.0;
+            row(ui, tr!("Smoke"), |ui| {
+                if crate::widgets::switch(ui, &mut smoke).on_hover_text(tr!("Smoke rises from every lit campfire, twice as high over a signal fire")).changed() {
+                    light.smoke = if smoke { 0.5 } else { 0.0 };
+                }
+            });
+            if smoke {
+                row(ui, tr!("Amount"), |ui| {
+                    let r = ui.add(Field::new(&mut light.smoke, 0.05..=1.0).max_decimals(2));
+                    keys.diamond(ui, "smoke", light.smoke, &r);
+                });
+                if light.rain <= 0.0 {
+                    wind_rows(ui, light, &mut keys);
+                }
+            }
+        });
+        if light.smoke > 0.0 {
+            let note = if drawn {
+                Some(tr!("The drawn styles leave the smoke out: Natural shows it."))
+            } else if self.scene.as_ref().is_some_and(|s| s.builder.is_none() && s.renderer.fires() == 0) {
+                Some(tr!("No lit campfire on this map: put one on a chimney."))
+            } else {
+                None
+            };
+            if let Some(note) = note {
+                ui.label(RichText::new(note).size(11.5).color(Palette::of(ui).weak));
+            }
         }
         title(ui, tr!("Clouds"));
         well(ui, |ui| {
@@ -2876,8 +2900,9 @@ impl RenderSide {
             self.put(&pose);
             ui.ctx().request_repaint();
         }
-        if moved && self.light.rain > 0.0 {
-            // The rain falls with the playhead, as in the film.
+        if moved && (self.light.rain > 0.0 || self.light.smoke > 0.0) {
+            // The rain falls and the smoke rises with the playhead, as in the
+            // film.
             self.light.time = at;
         }
         if moved && !anim.tracks.is_empty() {
@@ -2889,6 +2914,21 @@ impl RenderSide {
             doc.mark_changed();
         }
     }
+}
+
+/// The wind that slants the rain and takes the smoke: how strong it is, and
+/// where it comes from.
+fn wind_rows(ui: &mut Ui, light: &mut Light, keys: &mut Keyer) {
+    row(ui, tr!("Wind"), |ui| {
+        let r = ui.add(Field::new(&mut light.rain_wind, 0.0..=1.0).max_decimals(2));
+        keys.diamond(ui, "rain_wind", light.rain_wind, &r);
+    });
+    row(ui, tr!("Wind from"), |ui| {
+        let mut from = light.rain_from.to_degrees().rem_euclid(360.0);
+        if ui.add(Field::new(&mut from, 0.0..=360.0).suffix("°").max_decimals(0)).changed() {
+            light.rain_from = from.to_radians();
+        }
+    });
 }
 
 /// The style the map is drawn in, in its ink (see `massif_render::style`).

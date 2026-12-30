@@ -4105,6 +4105,19 @@ area draws the viewport at a time; a second one says where it is.
   keeps the wet ground and the rings but not the falling drops. A rainy image
   takes longer to trace; without rain nothing changes, in the image or its
   time.
+- **Chimney smoke**: **Smoke**, off at first, makes every lit campfire smoke,
+  those on the chimneys of Massif's own houses to begin with; over a signal
+  fire (`signal_fire=true`, hay under it in the game) it rises twice as high,
+  and a campfire put out has none. It is a real volume: the sun lights it and
+  is dimmed through it, it casts its shadow on the roofs, the land shows
+  through it, and it widens and comes apart as it rises, no two plumes alike.
+  A whole block, a slab or stairs over the fire stop it. **Amount** makes it
+  thicker and a little taller; the **Wind** and **Wind from**, the rain's own,
+  lean it. It stands still in the view and moves as the Timeline plays, the
+  same in the animation saved, and is after ten seconds what it was: with the
+  camera and the light still, an animation of ten seconds loops. The diamonds
+  key the amount and the wind. The drawn styles leave it out, OpenEXR images
+  have it, and with it off nothing changes, in the image or its time.
 - **Camera** ▸ **Lens**: the **Field of view**. **Depth of field**: the
   **Blur** of what is not in focus (0: all sharp) and the distance it is
   **Sharp at**, which **Pick the sharp point** then a click in the view

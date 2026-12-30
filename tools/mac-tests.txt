@@ -20,6 +20,7 @@ massif-app nodes_show_what_they_cost
 massif-app the_3d_views_mark_on_the_map
 massif-app the_render_side_shows_and_saves_its_styles
 massif-app the_render_side_rains
+massif-app the_render_side_smokes
 
 # --- The game's files, read where Minecraft is installed: without the game
 # such a test returns at once and says nothing.

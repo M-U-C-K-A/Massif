@@ -1434,3 +1434,74 @@ fn a_day_s_light_by_numbers() {
         );
     }
 }
+
+/// The smoke of the campfires (no game needed): none without fire, none from
+/// one that is out, nothing changed by a fire until the smoke is turned on;
+/// the same at the same time and ten seconds on, another in between; higher
+/// over a signal fire, and stopped by a roof.
+#[test]
+fn campfires_smoke() {
+    use crate::chunk::{Chunk, Section, VOLUME};
+    use crate::scene::Patch;
+    let Some((device, queue)) = device() else { return };
+    let materials = Materials::with_library(None, None, device.limits().max_texture_array_layers as usize);
+    let fire = |lit: &str, signal: &str| materials.id("minecraft:campfire", &[("lit", lit), ("signal_fire", signal)]);
+    let stone = materials.id("minecraft:stone", &[]);
+    let (cosy, signal, out) = (fire("true", "false"), fire("true", "true"), fire("false", "false"));
+    // A fire on a stone floor, a stone roof `roof` blocks over it.
+    let scene = |m: u16, roof: Option<usize>| {
+        let mut patch = Patch::new(0, 0, 2, 2, 3);
+        for (cx, cz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let mut air = Box::new([crate::materials::AIR; VOLUME]);
+            if (cx, cz) == (1, 1) {
+                air[0] = m;
+            }
+            if let Some(y) = roof {
+                air[y * 256..(y + 1) * 256].fill(stone);
+            }
+            patch.put(Chunk { x: cx, z: cz, sections: vec![Section::Mixed(Box::new([stone; VOLUME])), Section::Mixed(air), Section::Mixed(Box::new([crate::materials::AIR; VOLUME]))] });
+        }
+        let built = patch.build(&materials.classes(), &materials.lights());
+        let mut r = Renderer::new(&device, &queue, Extent { x0: 0, z0: 0, width: 2, depth: 2, min_y: 0, sections: 3 });
+        r.sea_level = 0.0;
+        r.sync_materials(&materials);
+        assert!(r.put(built));
+        r.flush();
+        r.resize(160, 200);
+        r
+    };
+    let shot = |r: &mut Renderer, smoke: f32, time: f32| {
+        let mut light = Light { smoke, rain_wind: 0.0, ..Light::default() };
+        light.set_time(9.0, 172.0, 45.0, 0.0);
+        light.time = time;
+        let camera = Camera::orbit([16.5, 27.0, 16.5], 0.0, -0.05, 60.0, 30f32.to_radians());
+        r.restart();
+        while r.samples < 24 {
+            let cmd = r.render(&camera, &light, false).unwrap();
+            queue.submit([cmd]);
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        r.read_image().unwrap().2
+    };
+    // The rows of the image the smoke changes well.
+    let rows = |a: &[u8], b: &[u8]| (0..200usize).filter(|y| (0..160usize).filter(|x| (0..3).any(|c| a[(y * 160 + x) * 4 + c].abs_diff(b[(y * 160 + x) * 4 + c]) > 14)).count() > 2).count();
+    let mut r = scene(cosy, None);
+    assert_eq!(r.fires(), 1);
+    let bare = shot(&mut r, 0.0, 3.0);
+    let smoke = shot(&mut r, 0.6, 3.0);
+    let low = rows(&bare, &smoke);
+    assert!(low > 25, "seen over {low} rows");
+    assert!(smoke == shot(&mut r, 0.6, 3.0), "the same at the same time");
+    assert!(rows(&smoke, &shot(&mut r, 0.6, 13.0)) == 0, "it loops");
+    assert!(rows(&smoke, &shot(&mut r, 0.6, 5.5)) > 10, "it moves");
+    assert!(bare == shot(&mut r, 0.0, 3.0), "off, as before");
+    let mut r = scene(signal, None);
+    let high = rows(&shot(&mut r, 0.0, 3.0), &shot(&mut r, 0.6, 3.0));
+    assert!(high as f32 > low as f32 * 1.3, "a signal fire: {high} rows, {low}");
+    let mut r = scene(out, None);
+    assert_eq!(r.fires(), 0);
+    assert!(shot(&mut r, 0.0, 3.0) == shot(&mut r, 0.6, 3.0), "none from a fire put out");
+    let mut r = scene(cosy, Some(5));
+    let under = rows(&shot(&mut r, 0.0, 3.0), &shot(&mut r, 0.6, 3.0));
+    assert!(under < low, "a roof: {under} rows, {low}");
+}

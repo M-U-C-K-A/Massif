@@ -493,3 +493,35 @@ fn the_render_side_rains() {
     let again = settle(&mut h, 64);
     assert!(changed(&dry, &again) < 0.03, "dry again: {:.3} of the view differs", changed(&dry, &again));
 }
+
+/// The smoke of the Render side, turned on in the panel: a map without a lit
+/// campfire says so and is drawn as before; the drawn styles say they leave it
+/// out (what it looks like: massif-render's tests).
+#[test]
+fn the_render_side_smokes() {
+    use egui_kittest::kittest::Queryable;
+    let (mut h, _) = diorama(1.0);
+    h.state_mut().layout.show_side(crate::layout::Side::Render);
+    h.state_mut().doc.world.meta.render_traced = true;
+    h.run_steps(3);
+    h.state_mut().settings.reduce_motion = crate::access::Follow::On;
+    let settle = |h: &mut Harness<'_, MassifApp>| {
+        let started = std::time::Instant::now();
+        h.run_steps(3);
+        while (h.state().render_side.building() || h.state().render_side.samples() < 8) && started.elapsed().as_secs() < 300 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.run_steps(3);
+    };
+    settle(&mut h);
+    assert!(h.query_by_label("Wind from").is_none() && h.query_by_label("Chimney smoke").is_some());
+    h.state_mut().render_side.light_mut().smoke = 0.5;
+    settle(&mut h);
+    assert!(h.query_by_label("Wind from").is_some(), "the wind that takes it");
+    assert!(h.query_by_label_contains("No lit campfire").is_some());
+    let app = h.state_mut();
+    app.render_side.set_style(&mut app.doc, massif_render::style::COMIC);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("leave the smoke out").is_some());
+}
