@@ -1246,6 +1246,55 @@ mod tests {
         }
     }
 
+    /// A block twice in a pile is two layers of it, not one thicker: laid
+    /// from the first row at the top down, once or repeating, tilted, and
+    /// in beds (from the lowest up); in the map's columns too, from a
+    /// registry saved and read again and from a pack.
+    #[test]
+    fn a_pile_keeps_a_block_laid_twice() {
+        use crate::registry::{Mix, Stratum, TerrainDef};
+        let mut reg = Registry::vanilla();
+        let (t, c) = (reg.intern_block("minecraft:terracotta", [150, 90, 60]), reg.intern_block("minecraft:clay", [160, 166, 179]));
+        let rows = vec![(t, 2), (c, 1), (t, 1)];
+        let pile = |mix| Stratum { blocks: rows.clone(), depth: (64, 64), mix };
+        let column = |s: &Stratum, x: i32, y0: i32, y1: i32| (y0..y1).rev().map(|y| stratum_block(s, x, y, 0, 1)).collect::<Vec<_>>();
+        let once = pile(Mix::Heights { repeat: false, slope: [0.0; 2] });
+        assert_eq!(column(&once, 0, -1, 6), [t, t, t, t, c, t, t], "two of terracotta over Y 2, clay at Y 1, terracotta at Y 0; each end goes on");
+        let again = pile(Mix::Heights { repeat: true, slope: [0.0; 2] });
+        assert_eq!(column(&again, 0, 0, 8), [t, t, c, t, t, t, c, t]);
+        let tilted = pile(Mix::Heights { repeat: true, slope: [1.0, 0.0] });
+        assert_eq!(column(&tilted, 1, 0, 4), [t, t, t, c], "a block lower one block east");
+        let beds = pile(Mix::Beds);
+        let runs = column(&beds, 0, 0, 40);
+        assert_eq!(runs.iter().filter(|&&b| b == c).count(), 10, "a clay bed every four blocks");
+
+        for mix in [once.mix, again.mix, beds.mix] {
+            reg.terrains.push(TerrainDef { name: "Canyon".into(), group: "Mine".into(), color: [150, 90, 60], strata: vec![pile(mix)], submerged_top: None, biome_hint: None });
+            let n = reg.terrains.len() as u16 - 1;
+            let read: Registry = serde_json::from_str(&serde_json::to_string(&reg).unwrap()).unwrap();
+            assert_eq!(read, reg);
+            let mut other = Registry::vanilla();
+            let content = crate::pack_file::Pack::gather(&reg, &[], &[n], &[]);
+            let mut pack = crate::pack_file::Pack { name: "Canyon".into(), author: String::new(), description: String::new(), made_with: String::new(), preview: None, content };
+            pack.preview = Some(pack.draw_preview());
+            let k = crate::pack_file::Pack::from_bytes(&pack.to_bytes()).unwrap().install_terrain(0, &mut other);
+            let states = |reg: &Registry, id: TerrainId| {
+                let m = Materializer::new(reg, 1, -64);
+                let span = Span { y0: -64, y1: 40, top: 40.0, terrain: id };
+                let whole: Vec<String> = (-20..40).map(|y| reg.block(m.block(&span, 3, y, 5, false)).state.clone()).collect();
+                let mut at_once = Vec::new();
+                m.recipe_column(&span, 3, 5, false, (-20, 40), 0, |_, b| at_once.push(reg.block(b).state.clone()));
+                at_once.reverse();
+                assert_eq!(at_once, whole);
+                whole
+            };
+            let want: Vec<String> = (-20..40).map(|y| reg.block(stratum_block(&pile(mix), 3, y, 5, 1)).state.clone()).collect();
+            assert_eq!(states(&read, TerrainId(n)), want);
+            assert_eq!(states(&other, k), want);
+            reg.terrains.pop();
+        }
+    }
+
     const POS: TilePos = TilePos::new(0, 0);
 
     fn dim() -> Dimension {

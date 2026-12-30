@@ -968,6 +968,13 @@ pub fn toggle_button(ui: &mut Ui, text: impl Into<egui::WidgetText>, on: bool) -
 /// enough around it to hit (as tall as a control). `what` names it for
 /// screen readers and in its tooltip ("Remove the point").
 pub fn remove_button(ui: &mut Ui, what: &str) -> Response {
+    let danger = Palette::of(ui).danger;
+    row_button(ui, Icon::Trash2, what, danger)
+}
+
+/// An icon at the end of a list's row, as [`remove_button`]: dim until
+/// pointed at, then in the colour `ink`.
+pub fn row_button(ui: &mut Ui, icon: Icon, what: &str, ink: Color32) -> Response {
     let pal = Palette::of(ui);
     let side = ui.spacing().interact_size.y.clamp(22.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
@@ -976,10 +983,10 @@ pub fn remove_button(ui: &mut Ui, what: &str) -> Response {
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if lit {
-            painter.rect_filled(rect, theme::TILE_RADIUS / 2, theme::mix(pal.panel, pal.danger, if response.is_pointer_button_down_on() { 0.22 } else { 0.13 }));
+            painter.rect_filled(rect, theme::TILE_RADIUS / 2, theme::mix(pal.panel, ink, if response.is_pointer_button_down_on() { 0.22 } else { 0.13 }));
         }
-        let ink = if !ui.is_enabled() { pal.weak.gamma_multiply(0.5) } else if lit { pal.danger } else { pal.weak };
-        painter.text(rect.center(), Align2::CENTER_CENTER, theme::glyph(Icon::Trash2), FontId::proportional(13.5), ink);
+        let ink = if !ui.is_enabled() { pal.weak.gamma_multiply(0.5) } else if lit { ink } else { pal.weak };
+        painter.text(rect.center(), Align2::CENTER_CENTER, theme::glyph(icon), FontId::proportional(13.5), ink);
     }
     if response.hovered() && ui.is_enabled() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

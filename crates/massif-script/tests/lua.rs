@@ -261,6 +261,7 @@ local forest = map:add_terrain{ name = "Forest floor", group = "Mine", strata = 
 print(forest == map:terrain_id("Forest floor"))
 local again = map:add_terrain{ name = "forest floor", strata = { { blocks = { "moss_block" } } } }
 print(again == forest)
+map:add_terrain{ name = "Canyon", strata = { { blocks = { { "terracotta", 2 }, "clay", "terracotta" }, depth = 8, mix = "beds" } } }
 local x0, z0 = map:bounds()
 map:set("terrain", x0, z0, x0 + 16, z0 + 16, forest)
 print(map:get("terrain", x0, z0, x0 + 16, z0 + 16):count(forest))
@@ -293,6 +294,8 @@ map:save("layers.massif")
     assert_eq!(t.strata.len(), 1, "redefined by its name");
     assert_eq!(reg.block(t.strata[0].blocks[0].0).state, "minecraft:moss_block");
     assert_eq!(t.group, "Mine", "the group kept");
+    let canyon: Vec<(&str, u16)> = reg.terrain(reg.terrain_by_name("Canyon").unwrap()).strata[0].blocks.iter().map(|&(b, w)| (reg.block(b).state.as_str(), w)).collect();
+    assert_eq!(canyon, [("minecraft:terracotta", 2), ("minecraft:clay", 1), ("minecraft:terracotta", 1)], "a bed of the same block twice");
     let meadow = &reg.covers[reg.cover_by_name("Meadow").unwrap() as usize - 1];
     assert_eq!(meadow.plants, [("minecraft:short_grass".to_owned(), 8), ("minecraft:poppy".to_owned(), 1)]);
     assert_eq!((meadow.density, meadow.height), (0.7, [1, 2]));

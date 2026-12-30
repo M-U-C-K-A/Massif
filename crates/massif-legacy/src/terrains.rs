@@ -754,6 +754,7 @@ mod tests {
         let mut m = Mapper::new(Registry::vanilla());
         let id = m.terrain(ordinal("CUSTOM_3"));
         let mixed = m.terrain(ordinal("CUSTOM_4"));
+        let canyon = m.terrain(ordinal("CUSTOM_5"));
         let unused = m.terrain(ordinal("CUSTOM_7"));
         let materials = vec![
             None,
@@ -766,8 +767,13 @@ mod tests {
                 blobs: None,
             }),
             Some(CustomMaterial { name: "Sandy stone".into(), rows: vec![("minecraft:sand".into(), 1), ("minecraft:stone".into(), 3)], colour: None, mix: Mix::Grain, blobs: None }),
+            // Layers with a block twice, as canyons have.
+            Some(CustomMaterial { name: "Canyon".into(), rows: vec![("minecraft:terracotta".into(), 2), ("minecraft:clay".into(), 1), ("minecraft:terracotta".into(), 1)], colour: None, mix: Mix::Heights { repeat: true, slope: [0.0; 2] }, blobs: None }),
         ];
-        assert_eq!(m.finish_custom(&materials), 2);
+        assert_eq!(m.finish_custom(&materials), 3);
+        let s = &m.registry.terrain(TerrainId(canyon)).strata[0];
+        let rows: Vec<(&str, u16)> = s.blocks.iter().map(|&(b, w)| (m.registry.block(b).state.as_str(), w)).collect();
+        assert_eq!(rows, [("minecraft:terracotta", 2), ("minecraft:clay", 1), ("minecraft:terracotta", 1)]);
         let def = m.registry.terrain(TerrainId(id));
         assert_eq!(def.name, "Volcanic ash");
         // WorldPainter's colour, set as the user sets one: the blocks'

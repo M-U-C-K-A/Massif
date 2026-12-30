@@ -695,9 +695,17 @@ blocks, **Variation** to make them larger here and smaller there,
 **Roughness** to fray their edges) or **Layers** (bands by height, each
 block as many blocks thick as its count, from Y 0; **Repeat** them, tilted
 by an **X angle** and a **Z angle**) — and the **Depth** of the surface.
-Below, its blocks with their **Count** (their **Thickness** in Layers) and
-their share; ✕ takes one out, and a block id or a search of the game's and
-the mods' blocks adds one. The **Preview** shows the mix from above and
+Below, its blocks with their **Count** and their share; the bin takes one
+out, and a block id or a search of the game's and the mods' blocks adds one.
+Click a block to put another in its place, at the same count: the next one
+picked takes it (**Esc** or **Keep it** leaves it). In **Layers** the rows
+are a pile, the first at the top, each with its **Thickness**, and a block
+can be there as often as you like: terracotta 2, clay 1, terracotta 1 for
+the strata of a canyon. Drag a row by its handle, or use its arrows, to move
+it. Layers that do not repeat stand on Y 0, the first block going on above
+them and the last below: turn **Repeat** on to have the strata at every
+height, and give the surface a larger **Depth** to have them all down a
+cliff. The **Preview** shows the mix from above and
 from the side as you change it. **Apply** sets the terrain, one step to
 undo; the layers under the surface stay as they are.
 
