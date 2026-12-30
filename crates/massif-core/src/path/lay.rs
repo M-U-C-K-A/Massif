@@ -53,7 +53,7 @@ pub struct PathSpec {
     pub grade: f32,
     pub seed: u64,
     /// What its bridges and its crossings are.
-    #[serde(default)]
+    #[serde(default = "Works::before")]
     pub works: Works,
 }
 
@@ -588,7 +588,8 @@ const WALL: f32 = 1.4;
 /// Ease the land beside a way, `laid` and its decks, where cutting it or
 /// filling it left a wall: at a bank's end by a bridge or by water, where a
 /// slope is too steep for banks as narrow. A step the land has of itself
-/// stays. `beside`: the columns that may be moved.
+/// stays, and the land is as it was again in as few blocks as may be.
+/// `beside`: the columns that may be moved.
 fn ease(l: &mut Layer, laid: &BTreeMap<Cell, (usize, f32)>, decks: &[(Cell, f32)], beside: Vec<Cell>) {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
@@ -607,7 +608,7 @@ fn ease(l: &mut Layer, laid: &BTreeMap<Cell, (usize, f32)>, decks: &[(Cell, f32)
         }
     }
     let key = |h: f32| (h * 256.0) as i64;
-    let step = |a: f32, b: f32| WALL.max((a - b).abs() + 0.5);
+    let step = |a: f32, b: f32| WALL.max((a - b).abs() + 1.0);
     let mut moved: HashSet<Cell> = HashSet::new();
     // What is too high beside what was cut, and a bank built up beside land
     // that was not, comes down, the lowest first.
@@ -803,8 +804,12 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
             if bridged[k] || spec.bridges && water.is_some() {
                 continue;
             }
-            let u = (over / banks).clamp(0.0, 1.0);
-            let to = plan.road.profile[k] + (h - plan.road.profile[k]) * u * u * (3.0 - 2.0 * u);
+            // As far from the way's height as a slope from it lets it be:
+            // the land within it stays as it is, and where the bank ends
+            // all of it does.
+            let y = plan.road.profile[k];
+            let most = 0.5 + over * ((h - y).abs() / banks).max(0.45);
+            let to = y + (h - y).clamp(-most, most);
             let new = snap_height(h + (to - h) * weight(c) as f32 / 255.0);
             if (new - h).abs() >= 0.01 && !(water.is_some_and(|w| new + 0.3 < w) && new <= h) {
                 l.tops.insert(c, new);

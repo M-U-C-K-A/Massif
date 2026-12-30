@@ -3,14 +3,15 @@ use super::cross::Centre;
 use super::lay::tests::{ROUTE, blocks, land, lay, lay_points, spec};
 use super::lay::{Cell, PathSpec, SIDES};
 use super::object::{With, remove, update};
-use super::plan::{How, Works};
+use super::plan::{Height, How, Works};
 use super::{CurveKind, PathPoint};
-use crate::coords::{TilePos, local_index};
+use crate::coords::{BlockRect, TilePos, local_index};
 use crate::compose::block_top;
 use crate::forest::{Forest, Tree};
 use crate::history::History;
 use crate::layer_stack::{Entry, Kind};
 use crate::river::Ground;
+use crate::selection::Selection;
 use crate::structures::Structure;
 use crate::tile::NO_FLUID;
 use crate::world::World;
@@ -146,7 +147,7 @@ fn paths_over_one_another_come_apart() {
     let mut alone = grown();
     lay(&mut alone, &b, &spec("country"));
     lay(&mut alone, &c, &spec("royal"));
-    assert!(tiles(&w) == tiles(&alone));
+    assert!(tiles(&w) == tiles(&alone), "{}", unlike(&w, &alone));
     for (x, y) in w.dims[0].structures.iter().zip(&alone.dims[0].structures) {
         assert!(x.sections == y.sections && x.palette == y.palette && x.way == y.way);
     }
@@ -156,7 +157,19 @@ fn paths_over_one_another_come_apart() {
     for id in [2, 1, 3] {
         step(&mut w, |h, w| assert!(remove(h, w, 0, id, &WITH)));
     }
-    assert!(tiles(&w) == was && w.dims[0].structures.is_empty());
+    assert!(tiles(&w) == was && w.dims[0].structures.is_empty(), "{}", unlike(&w, &grown()));
+}
+
+/// The columns that differ from one map to another, the first of them told.
+fn unlike(a: &World, b: &World) -> String {
+    let of = |w: &World, x: i32, z: i32| {
+        let v = w.dims[0].ground().view(TilePos::containing(x, z)).expect("land");
+        let i = local_index(x, z);
+        (v.top.get(i), v.fluid.get(i), v.terrain.get(i), v.cover.get(i), v.objects.get(i), v.understory.get(i), v.stacked.entries(i).collect::<Vec<_>>())
+    };
+    let all: Vec<(i32, i32)> = (0..256).flat_map(|z| (0..384).map(move |x| (x, z))).filter(|&(x, z)| of(a, x, z) != of(b, x, z)).collect();
+    let said: Vec<String> = all.iter().take(8).map(|&(x, z)| format!("({x}, {z}): {:?} for {:?}", of(a, x, z), of(b, x, z))).collect();
+    format!("{} columns: {}", all.len(), said.join("\n"))
 }
 
 /// What a path took of a village comes back with it gone.
@@ -408,6 +421,28 @@ fn a_crossing_is_walked_whatever_stands_in_it() {
     }
 }
 
+/// What stands at a crossing keeps to the selection, as the path does: where
+/// it would reach out of it there is none, and nothing out there changes.
+#[test]
+fn a_crossing_keeps_to_the_selection() {
+    let mut w = land();
+    lay(&mut w, &[(10.0, 60.0), (115.0, 62.0)], &PathSpec { width: 5.0, ..spec("town") });
+    // Its middle and what is west of it alone.
+    let edge = 62;
+    w.dims[0].selection = Some(Arc::new(Selection::rasterize(BlockRect::new(0, 0, edge, 128), |_, _, row| row.fill(255))));
+    let out = |w: &World| -> (Vec<Option<f32>>, HashMap<[i32; 3], String>) {
+        let g = w.dims[0].ground();
+        let tops = (0..128).flat_map(|z| (edge..128).map(move |x| (x, z))).map(|(x, z)| g.view(TilePos::containing(x, z)).map(|v| v.top.get(local_index(x, z)))).collect();
+        (tops, blocks(w).into_iter().filter(|b| b.0[0] >= edge).collect())
+    };
+    let was = out(&w);
+    let mut s = PathSpec { width: 3.0, ..spec("country") };
+    s.works.centre = Centre::Fountain;
+    let (plan, _) = lay(&mut w, &[(60.0, 15.0), (62.0, 110.0)], &s);
+    assert!(plan.crossings.len() == 1 && plan.crossings[0].radius > 0.0);
+    assert!(out(&w) == was, "land or blocks out of the selection");
+}
+
 /// A path comes to one on a bank several blocks over it by steps, and one in
 /// a ravine passes under a bridge.
 #[test]
@@ -598,4 +633,100 @@ fn a_bridge_keeps_one_width() {
         assert!(of.iter().fold(0.0f32, |a, b| a.max(*b)) > of[b.from] + 2.0, "wider on land");
         nothing_floats(&w, "a wide path");
     }
+}
+
+/// The columns beside the way of path `s` whose height it changed: how many,
+/// and how far the farthest is from the middle of the path.
+fn regraded(was: &World, now: &World, course: &[(f32, f32)]) -> (usize, f32) {
+    let s = now.dims[0].structures.last().expect("a path");
+    let way: HashSet<Cell> = s.walked().expect("a way").into_keys().collect();
+    let (mut a, mut b) = (Ground::new(was.dims[0].ground()), Ground::new(now.dims[0].ground()));
+    let (mut n, mut far) = (0, 0.0f32);
+    for z in 0..512 {
+        for x in 0..512 {
+            let (Some(p), Some(q)) = (a.at(x, z), b.at(x, z)) else { continue };
+            if p.0 != q.0 && !way.contains(&(x, z)) {
+                n += 1;
+                far = far.max(course.iter().map(|c| (c.0 - x as f32 - 0.5).hypot(c.1 - z as f32 - 0.5)).fold(f32::MAX, f32::min));
+            }
+        }
+    }
+    (n, far)
+}
+
+/// A path changes the land beside it no further than it has to: none of flat
+/// land, by a bridge's ends neither; on a slope, less of it the less the path
+/// is above or under it, however wide its banks may be.
+#[test]
+fn the_land_beside_a_path_is_changed_where_it_must() {
+    let s = |banks: f32| PathSpec { width: 5.0, banks, ..spec("town") };
+    let mut w = gap(24, 8.0, true);
+    let was = w.clone();
+    let (plan, _) = lay_points(&mut w, &again(&[(20.0, 64.0), (150.0, 66.0)]), &s(5.0));
+    let (n, far) = regraded(&was, &w, &plan.road.course);
+    eprintln!("REGRADE flat land and a bridge: {n} columns beside the way, as far as {far:.1}");
+    assert!(far <= 7.0, "{n} columns, as far as {far}");
+    // A gentle slope across the path, as long as it.
+    let mut hill = land();
+    for n in 0..6 {
+        let pos = TilePos::new(n % 3, n / 3);
+        let mut t = hill.dims[0].ground().view(pos).unwrap().clone();
+        for i in 0..128 * 128 {
+            let (x, z) = ((pos.x * 128) as f32 + (i % 128) as f32, (pos.z * 128) as f32 + (i / 128) as f32);
+            t.top.set(i, crate::codec::snap_height(80.0 + z * 0.22 + (x / 17.0).sin() * 1.5 + (z / 23.0).sin()));
+            t.fluid.set(i, NO_FLUID);
+        }
+        hill.dims[0].ground_mut().insert(pos, t);
+    }
+    for (what, land, route, banks, most) in [("a gentle slope", &hill, &[(20.0, 100.0), (180.0, 110.0), (340.0, 96.0)][..], 5.0, 12.0), ("a gentle slope", &hill, &[(20.0, 100.0), (180.0, 110.0), (340.0, 96.0)][..], 48.0, 14.0), ("a mountainside", &mountainside(), &OVER[..], 5.0, 52.0)] {
+        let mut w = land.clone();
+        let (plan, _) = lay_points(&mut w, &again(route), &s(banks));
+        let (n, far) = regraded(land, &w, &plan.road.course);
+        eprintln!("REGRADE {what}, banks {banks}: {n} columns beside the way, as far as {far:.1}, for {:.0} blocks", plan.road.length());
+        assert!(far <= most, "{what}, banks {banks}: {n} columns, as far as {far}");
+    }
+}
+
+/// A bridge stands lower of itself than it did, and lower or higher when that
+/// is chosen; one laid before that could be chosen stays as it was until it
+/// is, and one over another path keeps its height.
+#[test]
+fn a_bridge_is_as_high_as_chosen() {
+    let route = again(&[(20.0, 64.0), (150.0, 66.0)]);
+    let top = |w: &World, s: &PathSpec| {
+        let plan = super::plan_path(w, 0, &route, s);
+        let b = plan.spans[0];
+        (plan.road.profile[b.from..=b.to].iter().copied().fold(f32::MIN, f32::max), b)
+    };
+    for (kind, wide) in [(BridgeKind::Arches, 24), (BridgeKind::Towers, 38), (BridgeKind::Monumental, 46), (BridgeKind::Humpback, 12), (BridgeKind::Flat, 24)] {
+        let w = gap(wide, 6.0, true);
+        let mut s = PathSpec { width: 5.0, ..spec("town") };
+        s.works.bridge = Some(kind);
+        let (auto, b) = top(&w, &s);
+        assert_eq!((b.kind, b.height), (kind, None));
+        let of = |height: Option<Height>, tall: bool| {
+            let mut s = s.clone();
+            s.works.tall = tall;
+            if let Some(h) = height {
+                s.works.set_height(b.at, h);
+            }
+            top(&w, &s).0
+        };
+        let (tall, low, high) = (of(None, true), of(Some(Height::Lower), false), of(Some(Height::Higher), false));
+        eprintln!("HEIGHT {kind:?} over {wide} blocks, its banks at 70: {tall:.1} before, now {auto:.1}; {low:.1} lower, {high:.1} higher");
+        assert!(low <= auto && auto <= tall && high > auto + 0.9, "{kind:?}: {low} {auto} {tall} {high}");
+        if matches!(kind, BridgeKind::Arches | BridgeKind::Towers | BridgeKind::Monumental) {
+            assert!(auto < tall - 0.9, "{kind:?}: {auto}, {tall} before");
+        }
+        assert_eq!(of(Some(Height::Auto), true), auto, "chosen automatic: as a new one");
+    }
+    // Saved before: as it was. New, saved and read: as it is.
+    let mut s = PathSpec { width: 5.0, ..spec("town") };
+    s.works.bridge = Some(BridgeKind::Arches);
+    let mut json = serde_json::to_value(&s).unwrap();
+    assert_eq!(serde_json::from_value::<PathSpec>(json.clone()).unwrap(), s);
+    json["works"].as_object_mut().unwrap().remove("tall");
+    assert!(serde_json::from_value::<PathSpec>(json.clone()).unwrap().works.tall);
+    json.as_object_mut().unwrap().remove("works");
+    assert!(serde_json::from_value::<PathSpec>(json).unwrap().works.tall);
 }

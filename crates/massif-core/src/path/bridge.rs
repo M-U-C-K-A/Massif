@@ -87,6 +87,8 @@ pub struct Span {
     /// How many arches it has, or spaces between its piles, and gates.
     pub bays: u16,
     pub gates: u8,
+    /// How high it was chosen to stand, if it was.
+    pub height: Option<super::plan::Height>,
 }
 
 /// How wide the arches of a bridge of stone are and how thick its piers; how

@@ -212,21 +212,26 @@ impl Structure {
     }
 }
 
-/// The columns a structure lies on: its blocks' and the land it moved.
-fn columns(s: &Structure) -> HashSet<(i32, i32)> {
-    s.tops().into_keys().chain(s.ground.iter().map(|g| (g.0, g.1))).collect()
+/// Where a path lies, its blocks and the land it moved, in squares of 4
+/// blocks.
+fn squares(s: &Structure) -> HashSet<(i32, i32)> {
+    s.tops().into_keys().chain(s.ground.iter().map(|g| (g.0, g.1))).map(|c| (c.0 >> 2, c.1 >> 2)).collect()
 }
 
 /// The paths built over path `k` of `list`, or over one that is: those to be
-/// laid again when it changes. (A path of before paths were objects stays
-/// where it is.)
+/// laid again when it changes. One that only comes to it is one of them, though
+/// they have no column in common: what stands beside a path makes way
+/// for the other, and the plants there went with the first. (A path of before
+/// paths were objects stays where it is.)
 pub fn over(list: &[Arc<Structure>], k: usize) -> Vec<usize> {
-    let mut under = columns(&list[k]);
+    // (As far as the banks and what stands on them.)
+    let around = |own: &HashSet<(i32, i32)>| own.iter().flat_map(|c| (-2..=2).flat_map(move |dz| (-2..=2).map(move |dx| (c.0 + dx, c.1 + dz)))).collect::<Vec<_>>();
+    let mut under: HashSet<(i32, i32)> = around(&squares(&list[k])).into_iter().collect();
     let mut out = Vec::new();
     for (n, s) in list.iter().enumerate().skip(k + 1).filter(|(_, s)| s.laid.is_some()) {
-        let own = columns(s);
+        let own = squares(s);
         if own.iter().any(|c| under.contains(c)) {
-            under.extend(own);
+            under.extend(around(&own));
             out.push(n);
         }
     }

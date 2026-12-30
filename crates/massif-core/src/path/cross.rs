@@ -119,7 +119,7 @@ pub(super) fn build(l: &mut Layer, spec: &PathSpec, plan: &PathPlan, way: &HashM
             }
         }
     }
-    for c in beside {
+    for c in beside.into_iter().filter(|&c| l.lets(c)).collect::<Vec<_>>() {
         let Some(&(owner, h)) = l.there.stood.get(&c) else { continue };
         // (One walks on slabs and stairs: those stay.)
         let from = (h + 0.45).ceil() as i32;
@@ -142,6 +142,10 @@ fn place(l: &mut Layer, spec: &PathSpec, c: &Crossing, i: usize, walk: &mut Hash
     let style = &spec.style;
     let kerb = kerb(style, l.exists);
     let seed = spec.seed ^ 0x91ace;
+    // (Whole or not at all: none where the selection keeps part of its land.)
+    if around.iter().any(|&q| inside(q) && !l.lets(q)) {
+        return;
+    }
     // What it lay on before, gone.
     let mut clear = |l: &mut Layer, q: Cell, from: i32| {
         if let Some(&(owner, _)) = l.there.stood.get(&q) {
@@ -168,7 +172,7 @@ fn place(l: &mut Layer, spec: &PathSpec, c: &Crossing, i: usize, walk: &mut Hash
     // The other ways, brought to its level over a few blocks.
     for &q in around.iter().filter(|q| !inside(**q)) {
         let Some(&(h, _, deck)) = l.there.walk.get(&q) else { continue };
-        if deck || l.way.contains(&q) {
+        if deck || l.way.contains(&q) || !l.lets(q) {
             continue;
         }
         let room = (dist(q) - r).max(0.0) * 0.5 + 0.25;

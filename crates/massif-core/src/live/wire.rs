@@ -482,8 +482,11 @@ fn laid(l: &crate::path::Laid) -> Checked {
     that(l.points.windows(2).map(|w| ((w[1].at.0 - w[0].at.0) as f64).hypot((w[1].at.1 - w[0].at.1) as f64)).sum::<f64>() <= WIDE as f64)?;
     let s = &l.spec;
     that([s.edges, s.decoration].iter().all(|v| (0.0..=1.0).contains(v)) && (0.0..=crate::path::style::WIDEST).contains(&s.width) && (0.0..=256.0).contains(&s.banks) && (0.0..=16.0).contains(&s.grade))?;
-    at_most(s.works.bridges.len() + s.works.centres.len(), 1 << 12)?;
-    that(s.works.bridges.iter().map(|b| b.0).chain(s.works.centres.iter().map(|c| c.0)).all(on))?;
+    at_most(s.works.bridges.len() + s.works.centres.len() + s.works.kept.len() + s.works.heights.len(), 1 << 12)?;
+    that(s.works.bridges.iter().map(|b| b.0).chain(s.works.centres.iter().map(|c| c.0)).chain(s.works.kept.iter().map(|k| k.at)).chain(s.works.heights.iter().map(|h| h.0)).all(on))?;
+    // (The plants and the trees it took go by the numbers of their own map:
+    // what is sent has none.)
+    that(l.took.plants.is_empty() && l.took.stacked.is_empty() && l.took.trees.is_empty())?;
     that(l.took.left.iter().all(|h| h.is_finite() && h.abs() <= HIGH as f32))?;
     for lent in &l.took.lent {
         at_most(lent.blocks.len(), 1 << 20)?;

@@ -36,6 +36,27 @@ pub struct Works {
     /// while the path is changed ([`Self::keep`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Kept>,
+    /// How high some bridges stand, by the place of their middle.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub heights: Vec<((f32, f32), Height)>,
+    /// Laid when bridges stood higher of themselves: those whose height was
+    /// not chosen since are as they were.
+    #[serde(default = "yes")]
+    pub tall: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// How high a bridge stands over what it crosses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Height {
+    Lower,
+    /// As low as its kind looks well, higher over another path.
+    #[default]
+    Auto,
+    Higher,
 }
 
 /// A bridge as it was shown.
@@ -54,6 +75,9 @@ pub struct Kept {
     pub bays: u16,
     #[serde(default)]
     pub gates: u8,
+    /// How high it was chosen to stand, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<Height>,
 }
 
 /// How far a bridge may have gone since it was last shown and still be the
@@ -72,6 +96,22 @@ impl Works {
     /// The choice made for the bridge whose middle is `at`.
     pub fn bridge_at(&self, at: (f32, f32)) -> Option<Option<BridgeKind>> {
         Self::nearest(&self.bridges, at, KEPT)
+    }
+
+    /// How high the bridge whose middle is `at` was chosen to stand.
+    pub fn height_at(&self, at: (f32, f32)) -> Option<Height> {
+        Self::nearest(&self.heights, at, KEPT)
+    }
+
+    /// Choose how high the bridge at a place stands.
+    pub fn set_height(&mut self, at: (f32, f32), height: Height) {
+        self.heights.retain(|b| (b.0.0 - at.0).hypot(b.0.1 - at.1) > KEPT);
+        self.heights.push((at, height));
+    }
+
+    /// Those of a path laid before a bridge's height was chosen.
+    pub(super) fn before() -> Self {
+        Self { tall: true, ..Self::default() }
     }
 
     pub fn centre_at(&self, at: (f32, f32)) -> Option<Centre> {
@@ -103,7 +143,7 @@ impl Works {
     /// while the path is changed, and one gone may come back as it was.
     pub fn keep(kept: &mut Vec<Kept>, bridge: Option<BridgeKind>, spans: &[Span]) {
         let of = matched(kept, &spans.iter().map(|s| s.at).collect::<Vec<_>>());
-        let now: Vec<Kept> = spans.iter().map(|s| Kept { at: s.at, kind: (s.own || bridge.is_none()).then_some(s.instead.unwrap_or(s.kind)), own: s.own, bays: s.bays, gates: s.gates }).collect();
+        let now: Vec<Kept> = spans.iter().map(|s| Kept { at: s.at, kind: (s.own || bridge.is_none()).then_some(s.instead.unwrap_or(s.kind)), own: s.own, bays: s.bays, gates: s.gates, height: s.height }).collect();
         let mut k = 0;
         kept.retain(|_| {
             k += 1;
@@ -115,7 +155,7 @@ impl Works {
 
     /// All its choices, moved with the path.
     pub fn moved(&mut self, by: (f32, f32)) {
-        for p in self.bridges.iter_mut().map(|b| &mut b.0).chain(self.centres.iter_mut().map(|c| &mut c.0)).chain(self.kept.iter_mut().map(|k| &mut k.at)) {
+        for p in self.bridges.iter_mut().map(|b| &mut b.0).chain(self.centres.iter_mut().map(|c| &mut c.0)).chain(self.kept.iter_mut().map(|k| &mut k.at)).chain(self.heights.iter_mut().map(|h| &mut h.0)) {
             *p = (p.0 + by.0, p.1 + by.1);
         }
     }
@@ -182,6 +222,31 @@ const DEEP: f32 = 7.0;
 /// How far both its walls fall at least within ten blocks of its rims: a
 /// valley whose sides one can walk down is no ravine.
 const SHEER: f32 = 9.0;
+
+/// Two gaps close together are one, as are two that overlap (a bridge that
+/// leaves a shore aslant reaches past the start of the next): no path touches
+/// ground for five blocks.
+fn join(mut out: Vec<Gap>) -> Vec<Gap> {
+    out.sort_by_key(|g| g.a);
+    let mut joined: Vec<Gap> = Vec::new();
+    for g in out {
+        match joined.last_mut() {
+            Some(l) if g.a.saturating_sub(l.b) as f32 * STEP <= 5.0 => {
+                if g.b >= l.b {
+                    l.b = g.b;
+                    l.ends.1 = g.ends.1;
+                }
+                l.water = match (l.water, g.water) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                l.low = l.low.min(g.low);
+            }
+            _ => joined.push(g),
+        }
+    }
+    joined
+}
 
 fn gaps(ground: &mut Ground, line: &[(f32, f32)], wide: &dyn Fn(usize) -> f32, spec: &PathSpec, splits: &[(usize, usize, f32)]) -> Vec<Gap> {
     let n = line.len();
@@ -341,23 +406,7 @@ fn gaps(ground: &mut Ground, line: &[(f32, f32)], wide: &dyn Fn(usize) -> f32, s
         }
         k = next;
     }
-    out.sort_by_key(|g| g.a);
-    // Two close together are one: no path touches ground for five blocks.
-    let mut joined: Vec<Gap> = Vec::new();
-    for g in out {
-        match joined.last_mut() {
-            Some(l) if (g.a - l.b) as f32 * STEP <= 5.0 => {
-                l.b = g.b;
-                l.ends.1 = g.ends.1;
-                l.water = match (l.water, g.water) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (a, b) => a.or(b),
-                };
-                l.low = l.low.min(g.low);
-            }
-            _ => joined.push(g),
-        }
-    }
+    let mut joined = join(out);
     // Where it meets another path over a gap, it stops there and goes on.
     for &(from, to, level) in splits {
         let mid = (from + to) / 2;
@@ -381,16 +430,20 @@ fn gaps(ground: &mut Ground, line: &[(f32, f32)], wide: &dyn Fn(usize) -> f32, s
 }
 
 /// Make the way as wide as `wide` from point `a` to point `b`, and wider past
-/// them only as it flares on land.
+/// them only as it flares on land. (Nor at once narrower: `wide` is a whole
+/// number of blocks, the way beside it may be a little less.)
 fn narrow(widths: &mut [f32], a: usize, b: usize, wide: f32) {
-    let flare = |d: usize| wide + d as f32 * STEP * 0.8;
+    let flare = |w: f32, d: usize| {
+        let more = d as f32 * STEP * 0.8;
+        w.min(wide + more).max(if w > wide - 0.6 { wide - more } else { w })
+    };
     for (k, w) in widths.iter_mut().enumerate() {
-        *w = if k < a { w.min(flare(a - k)) } else if k > b { w.min(flare(k - b)) } else { wide };
+        *w = if k < a { flare(*w, a - k) } else if k > b { flare(*w, k - b) } else { wide };
     }
 }
 
 /// Its bridges, the profile raised to their decks.
-fn spans(road: &mut RoadPlan, gaps: &[Gap], spec: &PathSpec, held: &dyn Fn(usize) -> bool) -> Vec<Span> {
+fn spans(road: &mut RoadPlan, gaps: &[Gap], spec: &PathSpec, held: &dyn Fn(usize) -> bool, under: &dyn Fn(usize) -> bool) -> Vec<Span> {
     let n = road.course.len();
     let mut out: Vec<Span> = Vec::new();
     let was = matched(&spec.works.kept, &gaps.iter().map(|g| road.course[(g.a + g.b) / 2]).collect::<Vec<_>>());
@@ -408,6 +461,13 @@ fn spans(road: &mut RoadPlan, gaps: &[Gap], spec: &PathSpec, held: &dyn Fn(usize
         let shown = was.and_then(|w| w.kind).filter(|_| chosen.or(spec.works.bridge).is_none());
         let instead = shown.filter(|k| !k.fits(gap, width));
         let kind = chosen.or(spec.works.bridge).or(shown.filter(|_| instead.is_none())).unwrap_or_else(asked);
+        let height = spec.works.height_at(at).or(was.and_then(|w| w.height));
+        // (Another path passes under it: room for it.)
+        let tall = match height {
+            None => spec.works.tall || (g.a..=g.b).any(under),
+            Some(Height::Auto) => (g.a..=g.b).any(under),
+            Some(h) => h == Height::Higher,
+        };
         let was = was.filter(|w| w.kind.is_none_or(|k| k == kind));
         let bays = bridge::bays(kind, gap, was.map_or(0, |w| w.bays));
         let gates = bridge::gates(kind, gap, was.map_or(0, |w| w.gates));
@@ -417,16 +477,29 @@ fn spans(road: &mut RoadPlan, gaps: &[Gap], spec: &PathSpec, held: &dyn Fn(usize
         let (rise, before): (f32, f32) = match kind {
             BridgeKind::Arches | BridgeKind::Towers | BridgeKind::Monumental => {
                 // An arch wants room under it.
-                let (room, most) = if kind == BridgeKind::Monumental { ((gap / 5.0 + 4.0).min(11.0) + 1.0, 9.0) } else { ((gap / 5.0 + 3.0).min(8.0) + 1.0, 6.5) };
+                let (room, most) = match (kind == BridgeKind::Monumental, tall) {
+                    (true, true) => ((gap / 5.0 + 4.0).min(11.0) + 1.0, 9.0),
+                    (true, false) => ((gap / 8.0 + 3.0).min(7.0) + 1.0, 5.5),
+                    (false, true) => ((gap / 5.0 + 3.0).min(8.0) + 1.0, 6.5),
+                    (false, false) => ((gap / 10.0 + 2.5).min(4.5) + 1.0, 3.5),
+                };
                 let rise = (room - high).clamp(0.0, most);
                 let least = if kind == BridgeKind::Towers { 5.0 } else { 2.0 };
                 // (Its ramps no longer than half of it.)
                 (rise, (1.8 * rise).min(0.45 * gap).max(least))
             }
-            BridgeKind::Humpback => ((gap * 0.2 + 1.0).min(5.0), 2.5),
+            BridgeKind::Humpback => (if tall { (gap * 0.2 + 1.0).min(5.0) } else { (gap * 0.14 + 1.0).min(3.5) }, 2.5),
             BridgeKind::Flat => (0.0, 1.5),
             BridgeKind::Covered => (0.0, 2.5),
             BridgeKind::Rope => (-(gap * 0.1).min(5.0).min((high - 2.0).max(0.0)), 1.5),
+        };
+        // Chosen lower, near its banks; higher, over what it would be.
+        let (rise, before) = match height {
+            Some(Height::Lower) if rise >= 0.0 => (rise * 0.3, before.min(3.0)),
+            Some(Height::Lower) => ((rise * 1.6).max(-(high - 1.5).max(0.0)), before),
+            Some(Height::Higher) if rise < 0.0 => (rise * 0.3, before),
+            Some(Height::Higher) => (rise + 2.0, (1.8 * (rise + 2.0)).min(0.45 * gap).max(before)),
+            _ => (rise, before),
         };
         let steps = (before / STEP) as usize;
         let lo = out.last().map_or(0, |l: &Span| l.to + 1);
@@ -448,7 +521,7 @@ fn spans(road: &mut RoadPlan, gaps: &[Gap], spec: &PathSpec, held: &dyn Fn(usize
             road.profile[k] = line + up;
             road.bridge[k] = true;
         }
-        out.push(Span { from, to, a: g.a, b: g.b, kind, own: chosen.is_some(), at, water: g.water, instead, bays, gates });
+        out.push(Span { from, to, a: g.a, b: g.b, kind, own: chosen.is_some(), at, water: g.water, instead, bays, gates, height });
     }
     // One width from end to end, that where it is the narrowest. (Two near
     // each other: a turn more for the first.)
@@ -504,7 +577,7 @@ pub(super) fn plan(dim: &Dimension, line: Vec<(f32, f32)>, wide: Vec<f32>, spec:
                 }
             }
         }
-        let spans = spans(&mut plan, &gaps, spec, &|k| pins(k).is_some());
+        let spans = spans(&mut plan, &gaps, spec, &|k| pins(k).is_some(), &|k| pins(k).is_none() && there.walk.contains_key(&cell(k)));
         (plan, spans)
     };
     // As if nothing were there, to know at what height it comes to each.
@@ -600,4 +673,18 @@ pub(super) fn plan(dim: &Dimension, line: Vec<(f32, f32)>, wide: Vec<f32>, spec:
     }
     let (road, spans) = make(&splits, &|k| pins.get(&k).copied(), &|k| steep[k], &mut ground);
     (road, spans, crossings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaps_that_overlap_are_one() {
+        let gap = |a: usize, b: usize, end: f32| Gap { a, b, ends: (64.0, end), water: Some(62.0), low: 62.0 };
+        // The first reaches past the start of the second, and past the end of
+        // the third.
+        let all = join(vec![gap(60, 90, 70.0), gap(10, 65, 66.0), gap(70, 80, 99.0), gap(200, 220, 71.0)]);
+        assert_eq!(all.iter().map(|g| (g.a, g.b, g.ends.1)).collect::<Vec<_>>(), [(10, 90, 70.0), (200, 220, 71.0)]);
+    }
 }

@@ -21,5 +21,5 @@ pub use course::{CurveKind, PathPoint};
 pub use cross::Centre;
 pub use lay::{PathPlan, PathReport, PathSpec, build_path, plan_path};
 pub use object::Laid;
-pub use plan::{Crossing, How, Kept, Works};
+pub use plan::{Crossing, Height, How, Kept, Works};
 pub use style::{Style, style, styles};

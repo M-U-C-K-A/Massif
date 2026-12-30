@@ -35,11 +35,23 @@ pub fn holds(s: &Structure, x: i32, z: i32) -> bool {
     s.way.iter().any(|r| r[1] == z && (r[0]..r[0] + r[2]).contains(&x))
 }
 
+/// Whether the pointer is near the box `s` takes in the view, when all of it
+/// is before the eye: a map of many paths looks closely at few.
+fn may_hit(s: &Structure, screen: Screen, p: Pos2) -> bool {
+    let mut all = egui::Rect::NOTHING;
+    for k in 0..8 {
+        let at = |a: usize| if k >> a & 1 == 0 { s.min[a] as f32 - 1.0 } else { s.max[a] as f32 + 2.0 };
+        let Some(q) = screen((at(0), at(2)), at(1)) else { return true };
+        all.extend_with(q);
+    }
+    all.expand(NEAR).contains(p)
+}
+
 /// The path shown under the pointer, on the map or in a 3D view: the last
 /// built, of two as near.
 pub fn hit(doc: &Document, screen: Screen, p: Pos2) -> Option<u32> {
     let mut best: Option<(f32, u32)> = None;
-    for s in doc.dimension().structures.iter().rev().filter(|s| s.laid.is_some()) {
+    for s in doc.dimension().structures.iter().rev().filter(|s| s.laid.is_some() && may_hit(s, screen, p)) {
         for ((x, z), y) in cells(s) {
             let Some(q) = screen((x as f32 + 0.5, z as f32 + 0.5), y) else { continue };
             let d = q.distance(p);
@@ -120,9 +132,10 @@ pub fn carry(doc: &mut Document, id: u32, by: (f64, f64)) -> Feedback {
     let (points, spec) = moved(&laid.points, &laid.spec, by);
     let (cat, dim) = (crate::true_color::catalogue(), doc.dim);
     doc.history.begin(tr!("Move path"), dim);
-    crate::path_draft::with(cat.as_deref(), |w| object::update(&mut doc.history, &mut doc.world, dim, id, &points, &spec, w));
+    let report = crate::path_draft::with(cat.as_deref(), |w| object::update(&mut doc.history, &mut doc.world, dim, id, &points, &spec, w));
     doc.commit();
-    Some(tr!("Path moved").into())
+    // (Off the map, for one, no block of it can be laid.)
+    Some(if report.id == 0 { tr!("The path is no longer there") } else { tr!("Path moved") }.into())
 }
 
 fn moved(points: &[PathPoint], spec: &PathSpec, by: (f32, f32)) -> (Vec<PathPoint>, PathSpec) {

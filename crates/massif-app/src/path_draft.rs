@@ -347,6 +347,7 @@ pub struct Editing {
     pub id: u32,
     /// How it was laid, and the settings that say so.
     points: Vec<PathPoint>,
+    spec: PathSpec,
     was: RoadSettings,
     /// Those of the tool before, put back once it is done.
     before: RoadSettings,
@@ -815,7 +816,7 @@ pub fn take_up(doc: &Document, tools: &mut ToolState, id: u32, view: egui::Id) -
     let before = std::mem::take(&mut tools.road);
     tools.road = RoadSettings::of(&laid.spec, &before);
     crate::path_styles::load(tools, doc);
-    let editing = Editing { id, points: laid.points.clone(), was: tools.road.clone(), before, generation: doc.generation, back: false };
+    let editing = Editing { id, points: laid.points.clone(), spec: laid.spec.clone(), was: tools.road.clone(), before, generation: doc.generation, back: false };
     let (kept, kept_in) = (laid.spec.works.kept.clone(), tools.road.style.clone());
     tools.road_draft = Some(RoadDraft { settled: laid.points.clone(), points: laid.points, editing: Some(Box::new(editing)), held_in: Some(view).filter(|v| *v != egui::Id::NULL), kept, kept_in, ..RoadDraft::default() });
     if let Some(d) = &mut tools.road_draft {
@@ -856,7 +857,7 @@ fn check(doc: &Document, tools: &mut ToolState) {
     let laid = doc.dimension().structures.iter().find(|s| s.id == e.id).and_then(|s| s.laid.as_ref()).filter(|_| doc.generation == e.generation);
     match laid {
         None => drop_draft(tools),
-        Some(l) if l.points != e.points => {
+        Some(l) if l.points != e.points || l.spec != e.spec => {
             let (id, view) = (e.id, d.held_in.unwrap_or(egui::Id::NULL));
             take_up(doc, tools, id, view);
         }
