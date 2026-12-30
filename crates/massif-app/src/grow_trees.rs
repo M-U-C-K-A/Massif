@@ -100,8 +100,8 @@ fn offered(p: &TreeParams) -> (Vec<String>, Vec<String>) {
 }
 
 /// The width of the column of settings, and of the fields in it.
-const COLUMN: f32 = 360.0;
-const FIELD: f32 = 190.0;
+pub(crate) const COLUMN: f32 = 360.0;
+pub(crate) const FIELD: f32 = 190.0;
 
 /// What the picture shows: the tree as it grows, before it is laid in
 /// blocks, or its blocks, of the game or of Conquest Reforged as its block
@@ -547,8 +547,6 @@ impl GrowForm {
     /// smaller under it: grown again in the background when the settings
     /// change, those there staying until then. Picking one takes its seed.
     fn preview(&mut self, ui: &mut Ui, height: f32, catalogue: Option<&std::sync::Arc<massif_assets::Catalogue>>, conquest: bool) {
-        let pal = Palette::of(ui);
-        let width = ui.available_width().max(300.0);
         let top = ui.cursor().top();
         // In blocks, those of the block set: Conquest's only when they are
         // loaded, otherwise they would be the game's.
@@ -573,65 +571,23 @@ impl GrowForm {
             }
         });
         ui.add_space(6.0);
-        let order = stage::Order { params: self.params.clone(), shown: self.shown, catalogue: catalogue.cloned(), conquest, seeds: NEXT };
+        let order = stage::Order { what: stage::What::Tree(self.params.clone()), shown: self.shown, catalogue: catalogue.cloned(), conquest, seeds: NEXT };
         self.nursery.ask(ui.ctx(), order);
         #[cfg(test)]
         if !self.hurry {
             self.nursery.settle();
         }
-        let gap = 6.0;
-        let side = (width - gap * (NEXT as f32 - 1.0)) / NEXT as f32;
-        let small = (side * 0.7).clamp(64.0, (height * 0.2).clamp(64.0, 132.0));
         let used = ui.cursor().top() - top;
-        let (rect, response) = ui.allocate_exact_size(vec2(width, (height - used - small - 34.0).max(200.0)), egui::Sense::click_and_drag());
+        let others: Vec<String> = (1..=NEXT as u64).map(|k| tr!("Seed {seed}", seed = self.params.seed.wrapping_add(k)).to_string()).collect();
+        let (stage, picked) = stage::show(ui, &self.nursery, &mut self.seat, height - used, tr!("Grow trees"), tr!("Other seeds: click one to take it"), &others, true);
         #[cfg(test)]
         {
-            self.stage = rect;
+            self.stage = stage;
         }
-        let radius = theme::TILE_RADIUS;
-        if let Some(tree) = &self.nursery.main {
-            self.seat.follow(&tree.shape, self.nursery.number, rect.size());
-            self.seat.moved_by(ui, &response);
-            tree.paint(ui, rect, Some(&self.seat), radius as f32);
-            let [tall, wide] = tree.shape.size.map(|v| v.round().max(1.0) as i64);
-            tag(ui, rect.left_bottom() + vec2(8.0, -8.0), &tr!("{tall} blocks tall, {wide} wide", tall, wide));
-        } else {
-            // (The very first tree is on its way.)
-            ui.painter().rect_filled(rect, radius, stage::SKY);
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, tr!("Grow trees")));
-        ui.add_space(6.0);
-        ui.label(RichText::new(tr!("Other seeds: click one to take it")).size(11.5).color(pal.weak).medium());
-        ui.add_space(2.0);
-        let mut picked = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (k, next) in self.nursery.next.iter().enumerate() {
-                let (rect, response) = ui.allocate_exact_size(vec2(side, small), egui::Sense::click());
-                let seed = self.params.seed.wrapping_add(k as u64 + 1);
-                match next {
-                    Some(tree) => tree.paint(ui, rect, None, radius as f32),
-                    None => {
-                        ui.painter().rect_filled(rect, radius, stage::SKY);
-                    }
-                }
-                let name = tr!("Seed {seed}", seed).to_string();
-                tag(ui, rect.left_bottom() + vec2(6.0, -6.0), &name);
-                let hot = response.hovered() || response.has_focus();
-                ui.painter().rect_stroke(rect, radius, if hot { egui::Stroke::new(2.0, pal.accent) } else { egui::Stroke::new(1.0, pal.border) }, egui::StrokeKind::Inside);
-                if response.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-                if response.clicked() {
-                    picked = Some(seed);
-                }
-            }
-        });
-        if let Some(seed) = picked {
-            self.params.seed = seed;
+        #[cfg(not(test))]
+        let _ = stage;
+        if let Some(k) = picked {
+            self.params.seed = self.params.seed.wrapping_add(k as u64 + 1);
         }
     }
 }
@@ -661,7 +617,7 @@ fn habit_settings(ui: &mut Ui, p: &mut TreeParams) {
 }
 
 /// A word over a picture, from its lower left corner, as in the 3D views.
-fn tag(ui: &Ui, at: egui::Pos2, text: &str) {
+pub(crate) fn tag(ui: &Ui, at: egui::Pos2, text: &str) {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(11.0), egui::Color32::WHITE);
     let bg = egui::Rect::from_min_size(at - vec2(0.0, galley.size().y + 6.0), galley.size() + vec2(12.0, 6.0));
     ui.painter().rect_filled(bg, theme::MIN_RADIUS, egui::Color32::from_black_alpha(130));
@@ -669,7 +625,7 @@ fn tag(ui: &Ui, at: egui::Pos2, text: &str) {
 }
 
 /// A mark that says `text` when pointed at.
-fn info(ui: &mut Ui, text: &str) {
+pub(crate) fn info(ui: &mut Ui, text: &str) {
     let pal = Palette::of(ui);
     let r = ui.add(egui::Label::new(RichText::new(theme::glyph(Icon::Info).to_string()).size(12.5).color(pal.weak)).sense(egui::Sense::hover()));
     r.on_hover_text(text);
@@ -677,7 +633,7 @@ fn info(ui: &mut Ui, text: &str) {
 
 /// The name of a group of settings, and what there is to say of it behind a
 /// mark.
-fn head(ui: &mut Ui, name: &str, about: Option<&str>) {
+pub(crate) fn head(ui: &mut Ui, name: &str, about: Option<&str>) {
     let pal = Palette::of(ui);
     ui.add_space(5.0);
     ui.horizontal(|ui| {
@@ -719,7 +675,7 @@ pub fn save(form: &mut GrowForm, new: Option<String>, doc: &mut Document) {
 }
 
 /// How many of the next seeds' trees are shown under the tree.
-const NEXT: usize = 4;
+pub(crate) const NEXT: usize = 4;
 
 /// The names of a species' sizes, from the smallest up.
 const SIZES: [&str; 5] = ["XS", "S", "M", "L", "XL"];
@@ -734,19 +690,19 @@ fn tr(s: &'static str) -> &'static str {
     crate::i18n::tr(s)
 }
 
-fn percent(v: &mut f32) -> Field<'_> {
+pub(crate) fn percent(v: &mut f32) -> Field<'_> {
     Field::new(v, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(crate::widgets::parse_percent)
 }
 
 /// A slider in a row, its value as far from the well's edge as the row's
 /// name.
-fn slide(ui: &mut Ui, field: Field<'_>) -> egui::Response {
+pub(crate) fn slide(ui: &mut Ui, field: Field<'_>) -> egui::Response {
     ui.add_space(8.0);
     ui.add(field)
 }
 
 /// The unit after `v` blocks, as shown with a decimal.
-fn blocks_of(v: f32) -> &'static str {
+pub(crate) fn blocks_of(v: f32) -> &'static str {
     if (v - 1.0).abs() < 0.05 { tr!(" block") } else { tr!(" blocks") }
 }
 

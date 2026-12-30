@@ -1,6 +1,7 @@
 //! The stage of the Grow trees window: one place, one light and one camera
 //! for the tree as it grows and for its blocks, the game's or the mod's,
-//! and for the pictures of the other seeds.
+//! and for the pictures of the other seeds. The rocks of Make rocks stand on
+//! it too.
 //!
 //! - [`Shape`]: how far a tree reaches, to frame it whole, and what of it
 //!   the eyes see and bump into.
@@ -16,11 +17,13 @@
 
 use super::*;
 use crate::grow_trees::Shown;
+use crate::theme::RichTextExt;
 use crate::nav::{Hand, Land, Nav};
 use crate::tree_gpu::{BlockV, Blocks, Scene, Studio};
 use crate::view3d::Camera;
 use egui::Vec2;
 use glam::Vec3;
+use massif_core::rock::boulder::{Material, RockRecipe};
 use massif_core::treegen::TreeParams;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -276,7 +279,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    fn new(own: &Hull, framed: &Hull, person: bool, fill: impl FnOnce(&mut Grid), fine: bool) -> Shape {
+    fn new(own: &Hull, framed: &Hull, person: Option<Vec3>, fill: impl FnOnce(&mut Grid), fine: bool) -> Shape {
         let (lo, hi) = if framed.layers.is_empty() { (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5)) } else { framed.bounds() };
         let mine = if own.layers.is_empty() { (lo, hi) } else { own.bounds() };
         let mut grid = Grid::new(mine, if fine { ((mine.1.y - mine.0.y) / 160.0).max(0.25) } else { 0.5 });
@@ -286,14 +289,52 @@ impl Shape {
         if hull.is_empty() {
             hull = vec![lo, hi];
         }
-        if person {
-            let at = stands(framed);
-            for d in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
-                hull.extend([at + d * 0.45, at + d * 0.45 + Vec3::Y * PERSON]);
-            }
-        }
         let size = [mine.1.y, (mine.1.x - mine.0.x).max(mine.1.z - mine.0.z)];
-        Shape { hull, lo, hi, grid, size }
+        let mut shape = Shape { hull, lo, hi, grid, size };
+        if let Some(at) = person {
+            shape.frame(at);
+        }
+        shape
+    }
+
+    /// Frames the person who stands at `at` with it.
+    fn frame(&mut self, at: Vec3) {
+        for d in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+            self.hull.extend([at + d * 0.45, at + d * 0.45 + Vec3::Y * PERSON]);
+        }
+    }
+
+    /// Where a person stands beside a rock, to give its size and no more: as
+    /// far away as its middle, so that both are drawn at one scale, and a step
+    /// clear of it as the view first shows them, on the side where it reaches
+    /// the least.
+    fn beside(&self) -> Vec3 {
+        let [right, _, front] = axes(YAW, 0.0);
+        let eyes = [0.8, 1.4, 2.4].map(|aspect| eye_of(&self.fit(YAW, PITCH, aspect)));
+        let span = |way: Vec3| self.hull.iter().map(|p| p.dot(way)).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let (near, wide) = (span(front), span(right));
+        let deep = front * ((near.0 + near.1) * 0.5);
+        // Nothing of it before them nor behind them, down to a step nearer it.
+        let clear = |at: Vec3, inward: Vec3| {
+            (0..=6).all(|k| {
+                let p = at + inward * (k as f32 * 0.33 - 0.5);
+                [0.1, 0.7, 1.3, PERSON].iter().all(|&y| {
+                    let p = p + Vec3::Y * y;
+                    eyes.iter().all(|&eye| {
+                        let way = (eye - p).normalize();
+                        self.grid.cast(p, way, 1e4).is_none() && self.grid.cast(p, -way, 1e4).is_none()
+                    })
+                })
+            })
+        };
+        // From well out of it, in as far as they are clear.
+        let side = |way: Vec3, reach: f32| {
+            let out = |k: usize| way * (reach * 1.5 + 6.0 - k as f32 * 0.25) + deep;
+            let steps = (0..(reach * 6.0 + 24.0) as usize).take_while(|&k| clear(out(k), -way)).last().unwrap_or(0);
+            (out(steps), out(steps).dot(way))
+        };
+        let (r, l) = (side(right, wide.1), side(-right, -wide.0));
+        if r.1 <= l.1 + 0.5 { r.0 } else { l.0 }
     }
 
     fn middle(&self) -> Vec3 {
@@ -759,22 +800,30 @@ impl Tree {
 /// The colour of the stage's sky near the ground, where nothing is drawn yet.
 pub const SKY: Color32 = Color32::from_rgb(196, 210, 226);
 
-/// What is asked of the nursery: a tree of these settings and of the next
-/// seeds.
+/// What is made: a tree of these settings and of the next seeds, or rocks,
+/// the one shown first and those of the small pictures.
+#[derive(Debug, Clone, PartialEq)]
+pub enum What {
+    Tree(TreeParams),
+    Rocks(Vec<RockRecipe>),
+}
+
+/// What is asked of the nursery.
 #[derive(Clone)]
 pub struct Order {
-    pub params: TreeParams,
+    pub what: What,
     pub shown: Shown,
     /// The game's and the mods' blocks, and whether Conquest Reforged's are
     /// among them.
     pub catalogue: Option<std::sync::Arc<massif_assets::Catalogue>>,
     pub conquest: bool,
+    /// How many small pictures are wanted beside the one shown.
     pub seeds: usize,
 }
 
 impl PartialEq for Order {
     fn eq(&self, o: &Self) -> bool {
-        self.params == o.params && self.shown == o.shown && self.conquest == o.conquest && self.seeds == o.seeds && self.catalogue.as_ref().map(std::sync::Arc::as_ptr) == o.catalogue.as_ref().map(std::sync::Arc::as_ptr)
+        self.what == o.what && self.shown == o.shown && self.conquest == o.conquest && self.seeds == o.seeds && self.catalogue.as_ref().map(std::sync::Arc::as_ptr) == o.catalogue.as_ref().map(std::sync::Arc::as_ptr)
     }
 }
 
@@ -878,8 +927,14 @@ fn work(ctx: &egui::Context, orders: &Receiver<(u64, Order)>, made: &Sender<Grow
                 order = newer;
                 continue 'orders;
             }
-            let q = TreeParams { seed: o.params.seed.wrapping_add(k as u64), ..o.params.clone() };
-            let tree = Box::new(raise(ctx, &q, o, k == 0));
+            let tree = match &o.what {
+                What::Tree(p) => raise(ctx, &TreeParams { seed: p.seed.wrapping_add(k as u64), ..p.clone() }, o, k == 0),
+                What::Rocks(all) => match all.get(k) {
+                    Some(r) => set_down(ctx, r, o, k == 0),
+                    None => continue,
+                },
+            };
+            let tree = Box::new(tree);
             if made.send(if k == 0 { Grown::Main(*n, tree) } else { Grown::Next(k - 1, tree) }).is_err() {
                 return;
             }
@@ -976,7 +1031,7 @@ pub fn raise(ctx: &egui::Context, p: &TreeParams, o: &Order, main: bool) -> Tree
     let shape = Shape::new(
         &own,
         &framed,
-        main,
+        main.then(|| stands(&framed)),
         |g| match (&def, &pl) {
             (Some(def), _) => fill_blocks(g, def),
             (_, Some(pl)) => fill_plant(g, pl),
@@ -991,6 +1046,90 @@ pub fn raise(ctx: &egui::Context, p: &TreeParams, o: &Order, main: bool) -> Tree
     }
     model.upload(ctx, main);
     Tree { model, shape: std::sync::Arc::new(shape) }
+}
+
+/// The rock of `r` on the stage, on snow when it is of ice or snowed on.
+/// `main`: the one shown first, with a person beside it to give its size.
+pub fn set_down(ctx: &egui::Context, r: &RockRecipe, o: &Order, main: bool) -> Tree {
+    let def = r.make("preview");
+    let hull = Hull::of_blocks(&def, false);
+    let white = r.material == Material::Ice || r.snow > 0.3;
+    let mut model = on_stage(ctx, &def, o.catalogue.as_deref());
+    if !crate::tree_gpu::ready(ctx) {
+        model.lay_floor(ctx, o.catalogue.as_deref(), if white { "minecraft:snow_block" } else { "minecraft:grass_block" });
+    }
+    let mut shape = Shape::new(&hull, &hull, None, |g| fill_blocks(g, &def), false);
+    let person_at = main.then(|| shape.beside());
+    if let Some(at) = person_at {
+        shape.frame(at);
+    }
+    if let Some(scene) = &mut model.scene {
+        scene.white = white;
+        if let Some(at) = person_at {
+            let (v, i) = person(at);
+            scene.stand(at, &v, &i);
+        }
+    }
+    model.upload(ctx, main);
+    Tree { model, shape: std::sync::Arc::new(shape) }
+}
+
+/// The stage and the small pictures under it, in `height` points: what
+/// `nursery` has made, seen from `seat`, named `name`; the small ones, under
+/// `heading`, each with its name of `others`. Where the stage is, and which
+/// small one was clicked (`takes`: they can be).
+#[allow(clippy::too_many_arguments)]
+pub fn show(ui: &mut egui::Ui, nursery: &Nursery, seat: &mut Seat, height: f32, name: &str, heading: &str, others: &[String], takes: bool) -> (Rect, Option<usize>) {
+    let pal = crate::theme::Palette::of(ui);
+    let width = ui.available_width().max(300.0);
+    let gap = 6.0;
+    let side = (width - gap * (crate::grow_trees::NEXT as f32 - 1.0)) / crate::grow_trees::NEXT as f32;
+    let small = (side * 0.7).clamp(64.0, (height * 0.2).clamp(64.0, 132.0));
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, (height - small - 34.0).max(200.0)), egui::Sense::click_and_drag());
+    let radius = crate::theme::TILE_RADIUS;
+    if let Some(tree) = &nursery.main {
+        seat.follow(&tree.shape, nursery.number, rect.size());
+        seat.moved_by(ui, &response);
+        tree.paint(ui, rect, Some(seat), radius as f32);
+        let [tall, wide] = tree.shape.size.map(|v| v.round().max(1.0) as i64);
+        crate::grow_trees::tag(ui, rect.left_bottom() + egui::vec2(8.0, -8.0), &tr!("{tall} blocks tall, {wide} wide", tall, wide));
+    } else {
+        // (The very first one is on its way.)
+        ui.painter().rect_filled(rect, radius, SKY);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
+    if others.is_empty() {
+        return (rect, None);
+    }
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(heading).size(11.5).color(pal.weak).medium());
+    ui.add_space(2.0);
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (k, (next, name)) in nursery.next.iter().zip(others).enumerate() {
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(side, small), if takes { egui::Sense::click() } else { egui::Sense::hover() });
+            match next {
+                Some(tree) => tree.paint(ui, rect, None, radius as f32),
+                None => {
+                    ui.painter().rect_filled(rect, radius, SKY);
+                }
+            }
+            crate::grow_trees::tag(ui, rect.left_bottom() + egui::vec2(6.0, -6.0), name);
+            let hot = takes && (response.hovered() || response.has_focus());
+            ui.painter().rect_stroke(rect, radius, if hot { egui::Stroke::new(2.0, pal.accent) } else { egui::Stroke::new(1.0, pal.border) }, egui::StrokeKind::Inside);
+            if takes && response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            response.widget_info(|| egui::WidgetInfo::labeled(if takes { egui::Role::Button } else { egui::Role::Image }, true, name));
+            if takes && response.clicked() {
+                picked = Some(k);
+            }
+        }
+    });
+    (rect, picked)
 }
 
 /// The room of a tree's blocks.

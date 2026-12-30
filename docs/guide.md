@@ -1857,6 +1857,37 @@ export writes them whole, across chunks and tiles, for every version the
 blocks exist in. Block entities (chests' contents, signs' text) and entities
 are not kept.
 
+**Make rocks…**, beside Grow trees… in the Objects tool's settings and in a
+layer's, makes rocks the same way, on the same stage. Pick a **Kind** and one
+of its **Presets**, then change what makes it:
+
+| Setting | What it does |
+|---|---|
+| Kind | **Ice spikes**: great shafts of ice that burst out of the ground from one root, leaning apart, with small ones round them. **Boulder**: one block of rock with a few flat faces and a steep side; by the seed a wedge, a ridge, a block with a shelf, steps, leaning sheets, or split in two |
+| Presets | Ice: **Ice field**, **Great burst**, **Single spikes**. Boulder: **Mossy boulders**, **Bare boulders**, **Boulder field** |
+| Width, Height | In blocks: ice 8 to 96 wide, a boulder 4 to 24. The height follows the width when it changes, and can then be set alone |
+| Sizes | **One size**, each rock of its own seed; or **Mixed**, a field: a great rock here and there, clusters a third to a half as wide round it, small ones between them |
+| Spikes | Ice: how many great spikes burst from one root |
+| Stone, Wear, Moss | Boulder: what it is made of (andesite, granite, calcite, sandstone, red sandstone, basalt, deepslate: the block most of it is laid in), how long the weather has rounded it, how much moss lies on it |
+| Snow | How much snow lies on it |
+| Root depth | How much deeper its root goes, for steep slopes where the foot would show |
+| Fallen shards, Fallen stones | Pieces of it lying against its foot |
+| Seed, Rocks | Another rock of the same settings, and how many to add |
+
+Under the stage are the next seeds' rocks (a click takes one), or, for
+**Mixed**, some of the smaller ones that go with the great one. **Add … rocks
+to a new layer** makes them in the background, with a bar that says how many
+are done and a **Cancel**, then adds an object layer to paint with the Objects
+tool, as one step to undo; **Add to** puts them in the layer picked. A layer
+of **One size** stands its rocks on a grid as wide as they are; one of
+**Mixed** by how wide each is, the small ones in the room the great ones
+leave.
+
+A rock takes the place of the snow layers, the smooth ground covers and the
+plants it stands in, so that no gap shows round its foot; its root goes on
+into the ground where the land falls away. On a slope steeper than its root is
+deep, the downhill side can still show under it: raise **Root depth**.
+
 ## Water
 
 The **Water** group holds three tools, which work at any height: the sea's level is not a limit.

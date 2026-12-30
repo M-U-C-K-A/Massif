@@ -80,6 +80,7 @@ pub mod pockets;
 pub mod registry;
 pub mod river;
 pub mod road;
+pub mod rock;
 pub mod rules;
 pub mod selection;
 pub mod block_families;

@@ -31,7 +31,8 @@ struct U {
     // The trunk's buttresses: their way across the ground (x, z), and their
     // size (none 0).
     roots: array<vec4<f32>, 8>,
-    // Where someone stands (x, z), and whether anyone does.
+    // Where someone stands (x, z), whether anyone does, and whether snow
+    // lies on the ground (1) rather than grass (0).
     person: vec4<f32>,
     // Where no grass grows: a house's floors (x0, z0, x1, z1), empty past
     // the last.
@@ -803,7 +804,9 @@ fn fs_ground(i: GroundOut) -> @location(0) vec4<f32> {
     // (Darker down among the blades.)
     // (And as bright as they are where there are none.)
     grass = grass * mix(0.8, 1.2, smoothstep(u.sun.w * 0.15, u.sun.w * 0.95, length(p - u.trunk.xy)));
-    let albedo = mix(soil(p, px), grass, smoothstep(0.0, 0.7, g) * 0.92);
+    var albedo = mix(soil(p, px), grass, smoothstep(0.0, 0.7, g) * 0.92);
+    // (Snow, a little uneven where the wind laid it.)
+    albedo = mix(albedo, vec3<f32>(0.62, 0.67, 0.74) * (0.9 + 0.16 * patches(p * 0.12, 6.0)), u.person.w);
     let n = vec3<f32>(0.0, 1.0, 0.0);
     let lit = sunlit(i.pos, n, i.clip.xy) * u.sun.y;
     var c = albedo * (SUN_LIGHT * lit + SKY_LIGHT * ground_ao(p) * 0.9);
@@ -855,7 +858,7 @@ fn cs_blades(@builtin(global_invocation_id) id: vec3<u32>) {
     let meadow = 1.0 + 0.9 * smoothstep(0.45, 0.75, patches(at * 0.2, 4.0));
     var o: Blade;
     o.at = at;
-    o.height = trodden * u.misc.z * meadow * (0.45 + 0.75 * h2) * (0.3 + 0.7 * keep) * step(h3, keep * 1.15) * step(0.0001, keep);
+    o.height = (1.0 - u.person.w) * trodden * u.misc.z * meadow * (0.45 + 0.75 * h2) * (0.3 + 0.7 * keep) * step(h3, keep * 1.15) * step(0.0001, keep);
     o.ao = ground_ao(at);
     o.sun = sunlit(vec3<f32>(at.x, 0.2, at.y), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(f32(b % 1024u), f32(b / 1024u)));
     blades[b] = o;

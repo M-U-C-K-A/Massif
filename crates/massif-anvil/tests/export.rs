@@ -1459,6 +1459,55 @@ fn objects_are_placed_by_their_own_rules() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Rocks made as objects are painted and exported as trees are: every block
+/// of theirs over the ground is in the world, as the game would shape it,
+/// and the ground is whole under them.
+#[test]
+fn rocks_are_painted_and_exported() {
+    use massif_core::rock::boulder::{Kind, Material, RockRecipe};
+    let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, seed: 7, ..GenParams::default() });
+    let n = RockRecipe { moss: 0.5, ..RockRecipe::new(Kind::Boulder, Material::Granite, 9.0, 4) }.add_to(&mut w.registry, "Boulders", 4);
+    w.registry.object_layers[n as usize - 1].density = 1.0;
+    let mut h = History::default();
+    h.begin("rocks", 0);
+    {
+        let mut e = h.edit(&mut w, 0);
+        ops::set_height(&mut e, &hard(90.0), 0.0, 0.0, 90.0, Surface::Top);
+        ops::paint_objects(&mut e, &hard(40.0), 0.0, 0.0, n, 1);
+    }
+    h.commit();
+    let dim = &w.dims[0];
+    let mat = Materializer::new(&w.registry, w.meta.seed, dim.min_y);
+    let mut placements = Vec::new();
+    for pos in [TilePos::new(-1, -1), TilePos::new(0, -1), TilePos::new(-1, 0), TilePos::new(0, 0)] {
+        let stack = TileStack::new(dim, pos, true).unwrap();
+        placements.extend(massif_core::objects::tile_placements(&w.registry, &mat, w.meta.seed as u64, false, &stack, pos));
+    }
+    assert!(placements.len() >= 8, "{} rocks", placements.len());
+    let dir = temp_dir("rocks");
+    export(&w.snapshot(), &dir, &ExportOptions { target: Target::release("1.21.11").unwrap(), ..ExportOptions::default() }, &Progress::default()).unwrap();
+    let mut r = Reader::new(&dir);
+    for p in placements.iter().filter(|p| !p.mirror) {
+        let def = &w.registry.objects[p.object as usize];
+        assert_eq!(p.turn, 0);
+        for (y, z, x) in (0..def.size[1]).flat_map(|y| (0..def.size[2]).flat_map(move |z| (0..def.size[0]).map(move |x| (y, z, x)))) {
+            let k = def.at(x as usize, y as usize, z as usize);
+            let (bx, by, bz) = p.world(def, x as i32, y as i32, z as i32);
+            if k == 0 {
+                continue;
+            }
+            let got = r.state(bx, by, bz);
+            if by >= p.y {
+                assert!(same_state(&def.palette[k as usize], &got), "{} at {bx} {by} {bz}: {got}", def.palette[k as usize]);
+            } else {
+                // (The land's own, ores included, or the rock's root.)
+                assert!(!got.starts_with("minecraft:air") && !got.starts_with("minecraft:cave_air"), "{got} at {bx} {by} {bz}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// On a slope no part of a tree's foot hangs over the air: where the land
 /// falls away its trunk and its roots go on down to it, and nothing of them
 /// goes into the ground.
@@ -4597,4 +4646,83 @@ fn blended_surroundings_mark_every_chunk_and_change_nothing_else() {
         }
     }
     assert!(chunks("blend-old", "1.16.5", Surroundings::Vanilla, false) == chunks("blend-old-on", "1.16.5", Surroundings::Vanilla, true));
+}
+
+/// A rock stands without a gap on land that is not of whole blocks: on the
+/// layers of a smooth snow, among tall grass and on terrain smoothed with
+/// layers, every one of its blocks over the ground is there, and no half of
+/// a plant is left over it.
+#[test]
+fn rocks_leave_no_gap_on_layers_and_plants() {
+    use massif_core::registry::{Mix, Stratum, TerrainDef};
+    use massif_core::rock::boulder::{Kind, Material, RockRecipe};
+    use massif_core::shapes::{Shape, ShapeSet};
+    let mut w = generate(&GenParams { tiles_x: 1, tiles_z: 1, seed: 5, ..GenParams::default() });
+    w.meta.ores.on = false;
+    w.meta.smooth.on = true;
+    let snow = w.registry.intern_block("minecraft:snow_block", [240, 240, 240]);
+    w.registry.terrains.push(TerrainDef { name: "Snowfield".into(), group: "Test".into(), color: [240, 240, 240], strata: vec![Stratum { blocks: vec![(snow, 1)], depth: (3, 3), mix: Mix::Grain }], submerged_top: None, biome_hint: None });
+    let terrain = (w.registry.terrains.len() - 1) as u16;
+    w.meta.smooth.terrains.insert("Snowfield".into(), ShapeSet::of(&[Shape::Layers]));
+    let mut c = CoverDef::new("Deep snow", [240, 240, 240], &[("minecraft:snow[layers=8]", 1)], 1.0);
+    (c.soil_only, c.height, c.smooth) = (false, [1, 1], true);
+    let deep = w.registry.add_cover(c);
+    let mut c = CoverDef::new("High grass", [60, 120, 40], &[("minecraft:tall_grass", 1)], 1.0);
+    c.soil_only = false;
+    let high = w.registry.add_cover(c);
+    let grass = w.registry.terrain_by_name("Grass").unwrap().0;
+    let n = RockRecipe { fallen: 0.8, ..RockRecipe::new(Kind::Ice, Material::Ice, 14.0, 4) }.add_to(&mut w.registry, "Spikes", 3);
+    w.registry.object_layers[n as usize - 1].density = 1.0;
+    let pos = w.dims[0].ground().positions().next().unwrap();
+    let (ox, oz) = pos.origin();
+    // A gentle slope, and the three grounds side by side.
+    let height = |x: i32| 63.2 + 0.11 * (x - ox) as f32;
+    {
+        let tile = w.dims[0].ground_mut().tile_mut(pos).unwrap();
+        for i in 0..massif_core::TILE_AREA {
+            tile.top.set(i, height(ox + (i % 128) as i32));
+            tile.fluid.set(i, massif_core::NO_FLUID);
+            let (ground, cover) = [(grass, deep), (grass, high), (terrain, 0)][(i / 128 / 43).min(2)];
+            tile.terrain.set(i, ground);
+            tile.cover.set(i, cover);
+            tile.objects.set(i, n);
+        }
+    }
+    let dim = &w.dims[0];
+    let mat = Materializer::new(&w.registry, w.meta.seed, dim.min_y);
+    let stack = TileStack::new(dim, pos, true).unwrap();
+    let placed = massif_core::objects::tile_placements(&w.registry, &mat, w.meta.seed as u64, false, &stack, pos);
+    let dir = temp_dir("rocks-on-layers");
+    export(&w.snapshot(), &dir, &ExportOptions { target: Target::release("1.21.11").unwrap(), ..ExportOptions::default() }, &Progress::default()).unwrap();
+    let mut r = Reader::new(&dir);
+    let mut checked = [0; 3];
+    for p in placed.iter().filter(|p| !p.mirror) {
+        let def = &w.registry.objects[p.object as usize];
+        for (z, x) in (0..def.size[2] as i32).flat_map(|z| (0..def.size[0] as i32).map(move |x| (z, x))) {
+            let (bx, by0, bz) = p.world(def, x, 0, z);
+            if !(ox..ox + 128).contains(&bx) || !(oz..oz + 128).contains(&bz) {
+                continue;
+            }
+            // (Where two meet, one gives way to the other.)
+            if placed.iter().any(|q| q != p && q.bounds(&w.registry.objects[q.object as usize]).contains(bx, bz)) {
+                continue;
+            }
+            let top = massif_core::compose::block_top(height(bx));
+            for y in 0..def.size[1] as i32 {
+                let k = def.at(x as usize, y as usize, z as usize);
+                let by = by0 + y;
+                // (From the first block over the ground's last whole one.)
+                if k == 0 || by < top {
+                    continue;
+                }
+                let got = r.state(bx, by, bz);
+                assert!(same_state(&def.palette[k as usize], &got), "{} at {bx} {by} {bz}: {got}", def.palette[k as usize]);
+                checked[((bz - oz) / 43).min(2) as usize] += 1;
+                let over = r.state(bx, by + 1, bz);
+                assert!(!over.contains("half=upper"), "half a plant over the rock at {bx} {by} {bz}");
+            }
+        }
+    }
+    assert!(checked.iter().all(|&n| n > 100), "{checked:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

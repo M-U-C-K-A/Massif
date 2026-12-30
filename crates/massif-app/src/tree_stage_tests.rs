@@ -7,7 +7,7 @@ use egui::vec2;
 use massif_core::treegen::{TreePreset, TreeScale};
 
 fn order(params: TreeParams, shown: Shown) -> Order {
-    Order { params, shown, catalogue: None, conquest: false, seeds: 0 }
+    Order { what: What::Tree(params), shown, catalogue: None, conquest: false, seeds: 0 }
 }
 
 /// The points of a tree, all of them, and its shape framed by its hull.
@@ -40,7 +40,7 @@ fn shape_of(p: &TreeParams, blocks: bool) -> (Vec<Vec3>, Shape) {
     };
     let at = stands(&hull);
     all.extend([at, at + Vec3::Y * PERSON]);
-    let shape = Shape::new(&hull, &hull, true, |g| fill(g), !blocks);
+    let shape = Shape::new(&hull, &hull, Some(at), |g| fill(g), !blocks);
     (all, shape)
 }
 
@@ -51,6 +51,47 @@ fn shown_at(c: &Camera, p: Vec3, aspect: f32) -> [f32; 2] {
     let d = -v.dot(back) * (FOV * 0.5).tan();
     assert!(d > 0.0, "{p} behind the eyes");
     [v.dot(right) / d / aspect, v.dot(up) / d]
+}
+
+/// Whatever the rock, the person is in the view beside it: none of it before
+/// them nor behind them, no nearer the eyes than its front, and close by.
+#[test]
+fn the_person_beside_a_rock_is_always_seen() {
+    use massif_core::rock::boulder::Kind;
+    let ice = |width: f32, height: f32, spikes: u16, seed: u64| RockRecipe { height, spikes, fallen: 0.8, seed, ..RockRecipe::new(Kind::Ice, Material::Ice, width, seed) };
+    let mut all = vec![ice(76.0, 74.0, 11, 3), ice(10.0, 16.0, 1, 20), ice(96.0, 96.0, 16, 2)];
+    all.extend((0..6).map(|k| ice(72.0, 62.0, 11, 6 + k)));
+    all.extend((0..12).map(|k| RockRecipe { fallen: 0.6, ..RockRecipe::new(Kind::Boulder, Material::Granite, 4.0 + 4.0 * (k % 6) as f32, 14 + k) }));
+    for r in all {
+        let def = r.make("t");
+        let hull = Hull::of_blocks(&def, false);
+        let mut shape = Shape::new(&hull, &hull, None, |g| fill_blocks(g, &def), false);
+        let at = shape.beside();
+        let [right, _, front] = axes(YAW, 0.0);
+        let far = |way: Vec3| hull.points().map(|p| p.dot(way)).fold(f32::MIN, f32::max);
+        assert!(at.dot(front) < far(front) && at.dot(front) > -far(-front), "{at} not at the depth of {r:?}");
+        shape.frame(at);
+        for aspect in [1.0, 1.6, 2.2, 3.3] {
+            let c = shape.fit(YAW, PITCH, aspect);
+            for y in [0.0, PERSON] {
+                let [x, v] = shown_at(&c, at + Vec3::Y * y, aspect);
+                assert!(x.abs() < 0.95 && v.abs() < 0.95, "{x} {v} at {aspect}: {r:?}");
+            }
+            let sight = |p: Vec3| {
+                let way = (eye_of(&c) - p).normalize();
+                shape.grid.cast(p, way, 1e4).is_some() || shape.grid.cast(p, -way, 1e4).is_some()
+            };
+            for y in [0.2, 1.0, PERSON] {
+                for d in [-0.45, 0.0, 0.45] {
+                    assert!(!sight(at + right * d + Vec3::Y * y), "on the rock at {aspect}: {r:?}");
+                }
+            }
+            // (Some of it is a few steps away on the screen, at their height or
+            // just over it.)
+            let inward = if at.dot(right) > 0.0 { -right } else { right };
+            assert!((1..40).any(|k| sight(at + inward * (k as f32 * 0.25) + Vec3::Y * 0.4)) || r.kind == Kind::Ice, "far from it at {aspect}: {r:?}");
+        }
+    }
 }
 
 #[test]

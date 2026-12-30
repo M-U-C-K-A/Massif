@@ -111,7 +111,8 @@ struct Uniforms {
     /// The trunk's buttresses: their way across the ground (x, z) and size.
     roots: [[f32; 4]; ROOTS],
     /// Where someone stands (x, z), the grass low round their feet, and
-    /// whether anyone does.
+    /// whether anyone does; and whether snow lies on the ground (1) rather
+    /// than grass (0).
     person: [f32; 4],
     /// Where no grass grows: floors (x0, z0, x1, z1), empty past the last.
     floors: [[f32; 4]; FLOORS],
@@ -182,6 +183,8 @@ pub struct Scene {
     pub studio: Option<Studio>,
     kind: [f32; 4],
     rough: [f32; 4],
+    /// The ground lies under snow rather than grass.
+    pub white: bool,
 }
 
 fn linear(c: [u8; 3]) -> [f32; 3] {
@@ -419,7 +422,7 @@ impl Scene {
             Leaf::Pine => ([3.0, 0.3, 0.55, 0.0], [0.8, 1.0, 0.35, 0.25]),
             Leaf::Spruce => ([1.6, 0.16, 1.2, 0.0], [0.8, 0.7, 0.3, 0.4]),
         };
-        Scene { wood: (wv, wi), leaves: (lv, li), blocks: Blocks::default(), ground: disc(reach), bark: bark_lin, snow, trunk, reach, roots: feet, kind, rough, person: None, floors: [[0.0; 4]; FLOORS], sun: None, studio: None }
+        Scene { wood: (wv, wi), leaves: (lv, li), blocks: Blocks::default(), ground: disc(reach), bark: bark_lin, snow, trunk, reach, roots: feet, kind, rough, person: None, floors: [[0.0; 4]; FLOORS], sun: None, studio: None, white: false }
     }
 }
 
@@ -427,7 +430,7 @@ impl Scene {
     /// A tree in blocks, its trunk `trunk` blocks from its middle at its
     /// foot (at the origin), and the ground `reach` blocks round it.
     pub fn in_blocks(blocks: Blocks, trunk: f32, reach: f32) -> Scene {
-        Scene { wood: Default::default(), leaves: Default::default(), blocks, ground: disc(reach), bark: [0.1; 3], snow: 0.0, trunk, reach, roots: [[0.0; 4]; ROOTS], kind: [1.0, 0.3, 1.0, 0.0], rough: [0.0; 4], person: None, floors: [[0.0; 4]; FLOORS], sun: None, studio: None }
+        Scene { wood: Default::default(), leaves: Default::default(), blocks, ground: disc(reach), bark: [0.1; 3], snow: 0.0, trunk, reach, roots: [[0.0; 4]; ROOTS], kind: [1.0, 0.3, 1.0, 0.0], rough: [0.0; 4], person: None, floors: [[0.0; 4]; FLOORS], sun: None, studio: None, white: false }
     }
 
     /// A house standing on its `floors` (x0, z0, x1, z1), `reach` blocks round
@@ -1020,7 +1023,10 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
         kind: scene.kind,
         rough: scene.rough,
         roots: scene.roots,
-        person: scene.person.map_or([0.0; 4], |p| [p.x, p.z, 1.0, 0.0]),
+        person: {
+            let [x, z, stands] = scene.person.map_or([0.0; 3], |p| [p.x, p.z, 1.0]);
+            [x, z, stands, scene.white as u8 as f32]
+        },
         floors: scene.floors,
     };
     if let Some(st) = &scene.studio {

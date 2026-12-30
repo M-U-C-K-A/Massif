@@ -663,6 +663,7 @@ enum Dialog {
     Snowfall(Box<crate::snowfall_ui::SnowfallForm>),
     Populate(Box<crate::populate_ui::PopulateForm>),
     GrowTrees(Box<crate::grow_trees::GrowForm>),
+    MakeRocks(Box<crate::make_rocks::RockForm>),
     /// The Building Designer, on one building of the map (1.6).
     BuildingDesigner(Box<crate::settlements_ui::Designer>),
     /// The survival check of the whole map.
@@ -7841,6 +7842,9 @@ impl MassifApp {
         if std::mem::take(&mut self.tools.grow_trees) {
             self.dialog = Some(Dialog::GrowTrees(Box::new(crate::grow_trees::GrowForm::new(crate::grow_trees::conquest_loaded(self.blocks.catalogue.as_deref())))));
         }
+        if std::mem::take(&mut self.tools.make_rocks) {
+            self.dialog = Some(Dialog::MakeRocks(Box::default()));
+        }
         if let Some(biomes) = self.tools.run_auto.take() {
             let snapshot = self.doc.world.snapshot();
             self.jobs.push(Job::auto(ctx, snapshot, self.doc.dim, self.tools.auto.clone(), biomes, self.doc.revision).on(self.doc.generation));
@@ -8362,6 +8366,30 @@ impl MassifApp {
                 }
                 if keep {
                     self.dialog = Some(Dialog::GrowTrees(form));
+                }
+            }
+            Dialog::MakeRocks(mut form) => {
+                use crate::make_rocks::Choice;
+                let mut choice = Choice::Keep;
+                let n = self.tools.object_layer;
+                let layer = n.checked_sub(1).and_then(|k| self.doc.world.registry.object_layers.get(k as usize)).filter(|l| !l.removed).map(|l| (n, l.name.clone()));
+                let catalogue = self.blocks.catalogue.clone();
+                let response = modal(ctx, "make rocks").show(ctx, |ui| {
+                    choice = form.ui(ui, layer.as_ref().map(|l| (l.0, l.1.as_str())), catalogue.as_ref());
+                });
+                if response.should_close() {
+                    keep = false;
+                }
+                match choice {
+                    Choice::Keep => {}
+                    Choice::Close => keep = false,
+                    Choice::Add(made) => {
+                        keep = false;
+                        crate::make_rocks::add(*made, &mut self.doc, &mut self.tools);
+                    }
+                }
+                if keep {
+                    self.dialog = Some(Dialog::MakeRocks(form));
                 }
             }
             Dialog::Analysis(mut view) => {
@@ -11689,6 +11717,9 @@ mod mod_look_tests;
 #[cfg(test)]
 #[path = "ideas_tests.rs"]
 mod ideas_tests;
+#[cfg(test)]
+#[path = "make_rocks_tests.rs"]
+mod make_rocks_tests;
 #[cfg(test)]
 #[path = "grow_trees_tests.rs"]
 mod grow_trees_tests;

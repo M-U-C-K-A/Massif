@@ -1881,6 +1881,10 @@ fn stand_objects(ctx: &ExportContext, objects: &[Placement], x0: i32, z0: i32, b
         // One on posts: they go down through the air to the ground, never
         // into it.
         let posts = def.source == massif_core::treegen::STANDING;
+        // A rock made here is one with the ground: it takes the place of a
+        // smooth cover's layers and plants too, or they would leave holes
+        // round its foot.
+        let rock = def.source.starts_with(massif_core::rock::boulder::SOURCE);
         // Its fallen leaves and petals lie on the ground only: never in the
         // air where a slope falls away.
         let fallen: Vec<bool> = if rooted { def.palette.iter().map(|s| s.starts_with("minecraft:leaf_litter") || s.starts_with("minecraft:pink_petals")).collect() } else { Vec::new() };
@@ -1939,10 +1943,10 @@ fn stand_objects(ctx: &ExportContext, objects: &[Placement], x0: i32, z0: i32, b
                     if !place {
                         continue;
                     }
-                    // Nothing but a trunk takes the place of a smooth
+                    // Nothing but a trunk or a rock takes the place of a smooth
                     // cover's layers and plants (nothing at all does in
                     // WorldPainter, which stands no tree there).
-                    if !hollow && (ctx.smooth_covers.contains(&old) || ctx.perching.contains(&old)) && !ctx.trunks.contains(&state) {
+                    if !hollow && !rock && (ctx.smooth_covers.contains(&old) || ctx.perching.contains(&old)) && !ctx.trunks.contains(&state) {
                         continue;
                     }
                     if fallen.get(k as usize).copied().unwrap_or(false) {

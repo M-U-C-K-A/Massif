@@ -757,6 +757,9 @@ pub struct ToolState {
     /// Asked from a panel: open Grow trees.
     #[serde(skip)]
     pub grow_trees: bool,
+    /// Asked from a panel: open Make rocks.
+    #[serde(skip)]
+    pub make_rocks: bool,
     /// What the last automatic pass over the whole map changed: whether
     /// it was of biomes, and how many columns.
     #[serde(skip)]
@@ -2090,6 +2093,7 @@ impl Default for ToolState {
             run_auto: None,
             style_name: String::new(),
             grow_trees: false,
+            make_rocks: false,
             auto_done: None,
             river: RiverSettings::default(),
             river_draft: None,

@@ -102,6 +102,7 @@ mod populate_ui;
 mod preview;
 mod species_ui;
 mod grow_trees;
+mod make_rocks;
 mod tree_atlas;
 mod tree_gpu;
 mod tree_view;
