@@ -113,14 +113,40 @@ struct Uniforms {
     /// Where someone stands (x, z), the grass low round their feet, and
     /// whether anyone does.
     person: [f32; 4],
+    /// Where no grass grows: floors (x0, z0, x1, z1), empty past the last.
+    floors: [[f32; 4]; FLOORS],
 }
 
 /// The most buttresses the ground knows of.
 const ROOTS: usize = 8;
+/// The most floors it keeps the grass off.
+pub const FLOORS: usize = 16;
 
 /// The most blades of grass, and the bytes of one worked out (`Blade`).
 const MOST_BLADES: f32 = 420_000.0;
 const BLADE: u64 = 24;
+
+/// The studio a house stands in, in place of the trees' sky and meadow: a
+/// plain backdrop, a grid on the floor and one on the walls behind the
+/// house, whichever side it is seen from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Studio {
+    pub back: egui::Color32,
+    pub line: egui::Color32,
+    /// How strong the lines are, a block and a cell apart.
+    pub fine: f32,
+    pub strong: f32,
+    /// How dark the house's shade on the floor is.
+    pub shade: f32,
+    /// A cell across (x, z) and a storey up, in blocks.
+    pub cell: [f32; 3],
+    /// The house's middle (x, z), and how far from it the grid starts to
+    /// fade and is gone.
+    pub middle: [f32; 2],
+    pub fades: [f32; 2],
+    /// Where the walls stand: x0, x1, z0, z1.
+    pub walls: [f32; 4],
+}
 
 /// The tree's meshes, made once, in blocks: x east, y up, z south, its
 /// foot at the origin.
@@ -136,6 +162,10 @@ pub struct Scene {
     reach: f32,
     roots: [[f32; 4]; ROOTS],
     person: Option<Vec3>,
+    /// A house's floors, its own sun, and the studio it stands in.
+    floors: [[f32; 4]; FLOORS],
+    sun: Option<Vec3>,
+    pub studio: Option<Studio>,
     kind: [f32; 4],
     rough: [f32; 4],
 }
@@ -375,7 +405,7 @@ impl Scene {
             Leaf::Pine => ([3.0, 0.3, 0.55, 0.0], [0.8, 1.0, 0.35, 0.25]),
             Leaf::Spruce => ([1.6, 0.16, 1.2, 0.0], [0.8, 0.7, 0.3, 0.4]),
         };
-        Scene { wood: (wv, wi), leaves: (lv, li), blocks: Blocks::default(), ground: disc(reach), bark: bark_lin, snow, trunk, reach, roots: feet, kind, rough, person: None }
+        Scene { wood: (wv, wi), leaves: (lv, li), blocks: Blocks::default(), ground: disc(reach), bark: bark_lin, snow, trunk, reach, roots: feet, kind, rough, person: None, floors: [[0.0; 4]; FLOORS], sun: None, studio: None }
     }
 }
 
@@ -383,7 +413,19 @@ impl Scene {
     /// A tree in blocks, its trunk `trunk` blocks from its middle at its
     /// foot (at the origin), and the ground `reach` blocks round it.
     pub fn in_blocks(blocks: Blocks, trunk: f32, reach: f32) -> Scene {
-        Scene { wood: Default::default(), leaves: Default::default(), blocks, ground: disc(reach), bark: [0.1; 3], snow: 0.0, trunk, reach, roots: [[0.0; 4]; ROOTS], kind: [1.0, 0.3, 1.0, 0.0], rough: [0.0; 4], person: None }
+        Scene { wood: Default::default(), leaves: Default::default(), blocks, ground: disc(reach), bark: [0.1; 3], snow: 0.0, trunk, reach, roots: [[0.0; 4]; ROOTS], kind: [1.0, 0.3, 1.0, 0.0], rough: [0.0; 4], person: None, floors: [[0.0; 4]; FLOORS], sun: None, studio: None }
+    }
+
+    /// A house standing on its `floors` (x0, z0, x1, z1), `reach` blocks round
+    /// it shaded by it, under a light on its front, on the north. (Its
+    /// studio is given when it is painted: the theme's.)
+    pub fn house(blocks: Blocks, floors: &[[f32; 4]], reach: f32) -> Scene {
+        let mut s = Scene::in_blocks(blocks, 0.01, reach);
+        for (to, from) in s.floors.iter_mut().zip(floors) {
+            *to = *from;
+        }
+        s.sun = Some(Vec3::new(0.42, 0.74, -0.52).normalize());
+        s
     }
 
     /// Someone of these faces, plain (of the white tile), standing `at`
@@ -726,6 +768,10 @@ fn tiles(device: &wgpu::Device, queue: &wgpu::Queue, tiles: &[Vec<u8>]) -> wgpu:
 
 /// Whether the trees' previews have a graphics card to draw with.
 pub fn ready(ctx: &egui::Context) -> bool {
+    #[cfg(test)]
+    if ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("no graphics card"))).unwrap_or(false) {
+        return false;
+    }
     render_state(ctx).is_some()
 }
 
@@ -772,7 +818,7 @@ pub struct Gpu {
     /// The grass's blades, and how many there are room for.
     blades: Option<(wgpu::Buffer, u32)>,
     target: Option<Target>,
-    last: Option<([u32; 2], [f32; 8])>,
+    last: Option<([u32; 2], [f32; 8], Option<Studio>)>,
 }
 
 struct Target {
@@ -925,9 +971,9 @@ pub fn paint(gpu: &Mutex<Option<Gpu>>, scene: &Scene, frame: Frame, ctx: &egui::
     let Some(g) = gpu.as_mut() else { return false };
     let m = camera.view_proj.to_cols_array();
     let key = [m[0], m[5], m[10], m[12], m[13], m[14], camera.eye.x + camera.eye.z, time];
-    if g.last != Some((size, key)) || g.target.is_none() {
-        draw(g, scene, frame, camera, size, time, [m[0], m[5], m[10], m[12], m[13], m[14], camera.eye.x + camera.eye.z]);
-        g.last = Some((size, key));
+    if g.last != Some((size, key, scene.studio)) || g.target.is_none() {
+        draw(g, scene, frame, camera, size, time, [m[0], m[5], m[10], m[12], m[13], m[14], camera.eye.x + camera.eye.z], ppp);
+        g.last = Some((size, key, scene.studio));
     }
     let id = g.target.as_ref().expect("drawn").id;
     painter.add(egui::epaint::RectShape::filled(rect, corner, egui::Color32::WHITE).with_texture(id, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))));
@@ -935,8 +981,8 @@ pub fn paint(gpu: &Mutex<Option<Gpu>>, scene: &Scene, frame: Frame, ctx: &egui::
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2], time: f32, key: Key) {
-    let sun = sun();
+fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2], time: f32, key: Key, ppp: f32) {
+    let sun = scene.sun.unwrap_or_else(sun);
     // The sun's view: square on the tree and its ground.
     let reach = scene.reach.max(frame.radius).hypot(frame.half_height * 1.2) * 1.05;
     let up = if sun.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y };
@@ -945,8 +991,9 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
     let texel = 2.0 * reach / g.shadow_size as f32;
     // Grass a fair size whatever the tree's, fewer blades when seen small.
     let area = std::f32::consts::PI * scene.reach * scene.reach;
-    let blades = (area * 300.0 * (camera.scale / 30.0).clamp(0.2, 1.0)).min(MOST_BLADES) as u32;
-    let u = Uniforms {
+    let blades = if scene.studio.is_some() { 0.0 } else { 300.0 };
+    let blades = (area * blades * (camera.scale / 30.0).clamp(0.2, 1.0)).min(MOST_BLADES) as u32;
+    let mut u = Uniforms {
         view_proj: camera.view_proj.to_cols_array_2d(),
         sun_proj: sun_proj.to_cols_array_2d(),
         inv_view_proj: camera.view_proj.inverse().to_cols_array_2d(),
@@ -960,7 +1007,19 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
         rough: scene.rough,
         roots: scene.roots,
         person: scene.person.map_or([0.0; 4], |p| [p.x, p.z, 1.0, 0.0]),
+        floors: scene.floors,
     };
+    if let Some(st) = &scene.studio {
+        let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+        let ([a, b, c], [d, e, f]) = (rgb(st.back), rgb(st.line));
+        u.crown[3] = 1.0;
+        u.kind = [a, b, c, st.fine];
+        u.rough = [d, e, f, st.strong];
+        u.roots[0] = [st.cell[0], st.cell[2], ppp, st.shade];
+        u.roots[1] = [st.middle[0], st.middle[1], st.fades[0], st.fades[1]];
+        u.roots[2] = st.walls;
+        u.roots[3] = [st.cell[1], 0.0, 0.0, 0.0];
+    }
     let queue = g.rs.queue.clone();
     let device = g.rs.device.clone();
     queue.write_buffer(&g.uniforms, 0, bytemuck::bytes_of(&u));

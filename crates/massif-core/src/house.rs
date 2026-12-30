@@ -82,6 +82,10 @@ fn pick(mix: &[&'static str; 4], x: i32, y: i32, z: i32, seed: u64) -> &'static 
     mix[((h >> 29) % 4) as usize]
 }
 
+/// Set on a house changed in the Designer: its windows have a pair of shutters
+/// or none, where the houses made before could have a single one.
+pub const PAIRED: &str = "shutter pairs";
+
 /// Overrides live in the existing params map, keyed by the original grid
 /// coordinate, so growing to the west never reassigns a neighbour's rule.
 pub fn rule_key([x, y, z]: [i32; 3], rule: &str) -> String {
@@ -104,15 +108,64 @@ const FACINGS: [&str; 4] = ["north", "east", "south", "west"];
 /// room on the ground. `b.cell` is a cell's size, walls included: cells
 /// side by side are `cell - 1` apart, sharing a wall.
 pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
+    // The roofs as they always were, unless one leaves an attic open to the
+    // sky: closed then, and every other house is the same block for block.
+    let from = u8::from(crate::supports::on(b));
+    let (first, closed) = laid(b, from);
+    if closed {
+        return first;
+    }
+    (from + 1..=2).map(|way| laid(b, way)).find(|(_, closed)| *closed).map_or(first, |(blocks, _)| blocks)
+}
+
+/// Whether one gets, from the air round the house `out` whose top cells are
+/// `top`, into one of them: through a gap of its roof.
+fn open_to_the_sky(out: &HashMap<[i32; 3], String>, top: &HashSet<[i32; 3]>, [cw, ch, cd]: [i32; 3]) -> bool {
+    let (mut mn, mut mx) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for p in out.keys() {
+        for k in 0..3 {
+            (mn[k], mx[k]) = (mn[k].min(p[k] - 1), mx[k].max(p[k] + 1));
+        }
+    }
+    let storeys: HashSet<i32> = top.iter().map(|c| c[1]).collect();
+    storeys.into_iter().any(|f| {
+        let from = [mn[0], mx[1], mn[2]];
+        let (mut stack, mut air) = (vec![from], HashSet::from([from]));
+        while let Some(p) = stack.pop() {
+            for d in [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+                let q = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+                if (0..3).all(|k| (mn[k]..=mx[k]).contains(&q[k])) && q[1] > f * ch && !out.contains_key(&q) && air.insert(q) {
+                    stack.push(q);
+                }
+            }
+        }
+        top.iter().filter(|c| c[1] == f).any(|c| (2..ch).any(|y| air.contains(&[c[0] * (cw - 1).max(1) + cw / 2, f * ch + y, c[2] * (cd - 1).max(1) + cd / 2])))
+    })
+}
+
+/// A window's panes, and the places of its shutters, a pair a row.
+type Window = (Vec<[i32; 3]>, Vec<[[i32; 3]; 2]>);
+
+/// [`rooms`], its roofs laid one of three ways: 0, a wing's ridge always runs
+/// into the roof it meets; 1, along the wing's longer side; 2, each is closed
+/// by a gable at its own ends too. And whether they leave no attic open.
+fn laid(b: &Building, way: u8) -> (Vec<([i32; 3], String)>, bool) {
     let (lo, _) = b.cell_bounds();
     let [cw, ch, cd] = b.cell;
     let (px, pz) = ((cw - 1).max(1), (cd - 1).max(1));
     let s = style(b.params.get("wealth").copied().unwrap_or(2.0), b.seed);
     let room: HashSet<[i32; 3]> = b.cells.iter().filter(|c| c.kind == CellKind::Room).map(|c| [c.at[0] - lo[0], c.at[1] - lo[1], c.at[2] - lo[2]]).collect();
+    // What carries the cells over the void, laid before all that would stand
+    // in its way; and the ways left to walk under them.
+    let carried = crate::supports::blocks(b);
+    let passages = crate::supports::passages(b);
+    let arched = crate::supports::arched(b);
+    let passage = |x: i32, y: i32, z: i32| passages.get(&[x, z]).is_some_and(|floor| y < *floor);
     if room.is_empty() {
-        return Vec::new();
+        return (carried.into_iter().collect(), true);
     }
     let mut out: HashMap<[i32; 3], String> = HashMap::new();
+    let covered: HashSet<_> = b.cells.iter().map(|c| [c.at[0] - lo[0], c.at[1] - lo[1], c.at[2] - lo[2]]).collect();
     let floors: std::collections::BTreeSet<i32> = room.iter().map(|c| c[1]).collect();
     // The door's column, in the middle of the front of the first room on
     // the ground; shutters on two houses in three.
@@ -136,6 +189,9 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         _ => "",
     };
     let (chapel, stone_only) = (kind == "Chapel", kind == "Chapel" || kind == "Tower");
+    // (In a house changed in the Designer each window has a pair or none.)
+    let paired = b.params.get(PAIRED).is_some_and(|v| *v > 0.0);
+    let mut windows_of: std::collections::BTreeMap<[i32; 3], Window> = std::collections::BTreeMap::new();
     let shutters = !(b.seed / 2).is_multiple_of(3) && !stone_only;
     // (Its gables of stone too, round a post of basalt.)
     let s = if stone_only {
@@ -245,7 +301,7 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             // (Nor on the door's side of the windows by it, under a porch.)
             let shutter_at = |k: i32| {
                 let d = (2 * (i + k) - (n - 1)).abs();
-                !glazed(i + k) && !(n >= 6 && !door_bay && d <= 1) && !(door_bay && d <= 2)
+                !glazed(i + k) && !(n >= 6 && !door_bay && d <= 1 && !paired) && !(door_bay && d <= 2)
             };
             let axis = if out_z { "x" } else { "z" };
             let beam = format!("{}[axis={axis}]", s.frame);
@@ -265,13 +321,16 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             let at = source(ix, f, iz);
             let windows = rule(b, at, "windows");
             let finish = rule(b, at, "wall");
-            let window = windows != 1 && edge && !post && glazed(i);
+            // (None in a wall an arch springs from: its way stays plain.)
+            let window = windows != 1 && edge && !post && glazed(i) && !(!inside(x + side[0], z + side[1]) && arched.get(&[x + side[0], z + side[1]]).is_some_and(|floor| y0 < *floor));
             let tall = ch >= 5 && (windows == 3 || (windows == 0 && f > 0 && s.stone_ground));
             // Two panes high (three on a tall one), from the second row.
             let head = if tall { (ch - 2).max(3) } else { (ch - 2).clamp(2, 3) };
             // (Oak or calcite asked for a room stands under another
             // storey too.)
-            let masonry = stone_only || finish == 3 || (finish == 0 && (f < highest || (f == 0 && s.stone_ground)));
+            // (Timber over the void, light on what carries it.)
+            let hangs = f > 0 && !passages.is_empty() && !covered.contains(&[ix, f - 1, iz]);
+            let masonry = stone_only || finish == 3 || (finish == 0 && !hangs && (f < highest || (f == 0 && s.stone_ground)));
             for y in 1..ch {
                 // The ground floor's stone: all of it (wealth 2), its corners
                 // chiseled; or a plinth row under the timber (wealth 1).
@@ -303,6 +362,13 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
                 && let Some((dx, dz, facing)) =
                     [(0i32, -1i32, "north"), (1, 0, "east"), (0, 1, "south"), (-1, 0, "west")].into_iter().find(|(dx, dz, _)| !inside(x + dx, z + dz))
             {
+                // (Its shutters' places, from the first pane of its window.)
+                if paired {
+                    let (l, r) = ((0..).find(|k| !glazed(i - k - 1)).unwrap_or(0), (0..).find(|k| !glazed(i + k + 1)).unwrap_or(0));
+                    let at = |k: i32, h: i32| [x + dx + step[0] * k, y0 + h, z + dz + step[1] * k];
+                    let panes = (-l..=r).map(|k| [x + step[0] * k, y0 + 2, z + step[1] * k]).collect();
+                    windows_of.insert(at(-l, 2), (panes, (2..=head).map(|h| [at(-l - 1, h), at(r + 1, h)]).collect()));
+                }
                 if shutters && windows != 2 {
                     for k in [-1, 1].into_iter().filter(|&k| shutter_at(k)) {
                         for i in 2..=head {
@@ -344,25 +410,62 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             // A porch before the door of a richer house: a slab roof on two
             // spruce posts standing on stone feet, and beside it a lantern
             // on a stone foot.
-            for dz in 1..=2 {
+            // (Under a cell over the void, the door has its shelter.)
+            let porch = !(-1..=2).any(|dx| (1..=2).any(|dz| passage(x + dx, 1, z - dz)));
+            for dz in (1..=2).filter(|_| porch) {
                 for dx in -1..=1 {
                     out.insert([x + dx, 3, z - dz], "minecraft:spruce_slab[type=bottom]".to_owned());
                 }
             }
-            for dx in [-1, 1, 2] {
+            for dx in [-1, 1, 2].into_iter().filter(|_| porch) {
                 out.entry([x + dx, 0, z - 2]).or_insert_with(|| s.corner_stone.into());
             }
-            for dx in [-1, 1] {
+            for dx in [-1, 1].into_iter().filter(|_| porch) {
                 out.insert([x + dx, 1, z - 2], WALL_FOOT.to_owned());
                 out.insert([x + dx, 2, z - 2], "minecraft:spruce_fence".to_owned());
             }
-            out.insert([x + 2, 1, z - 2], WALL_FOOT.to_owned());
-            out.insert([x + 2, 2, z - 2], "minecraft:spruce_fence".to_owned());
-            out.insert([x + 2, 3, z - 2], "minecraft:lantern[hanging=false]".to_owned());
+            if porch {
+                out.insert([x + 2, 1, z - 2], WALL_FOOT.to_owned());
+                out.insert([x + 2, 2, z - 2], "minecraft:spruce_fence".to_owned());
+                out.insert([x + 2, 3, z - 2], "minecraft:lantern[hanging=false]".to_owned());
+            }
+        }
+    }
+    // A part of the ground floor apart from the first (over the way that a
+    // bridge crosses) has a plain door of its own.
+    let mut doors: Vec<(i32, i32)> = door_at.into_iter().collect();
+    if let Some(first) = room.iter().filter(|c| c[1] == 0).min_by_key(|c| (c[2], c[0])) {
+        for part in crate::supports::other_parts(b, source(first[0], 0, first[2])) {
+            let part: HashSet<[i32; 2]> = part.iter().map(|c| [c[0] - lo[0], c[2] - lo[2]]).collect();
+            let Some(&[a, row]) = part.iter().min_by_key(|c| (c[1], c[0])) else { continue };
+            let e = (a..).take_while(|x| part.contains(&[*x, row])).last().unwrap_or(a);
+            let (x, z) = ((a + e + 1) * px / 2, row * pz);
+            out.insert([x, 1, z], "minecraft:spruce_door[half=lower,facing=north,hinge=left]".to_owned());
+            out.insert([x, 2, z], "minecraft:spruce_door[half=upper,facing=north,hinge=left]".to_owned());
+            out.insert([x, 3, z], if s.stone_ground || highest > 0 { s.corner_stone.to_owned() } else { s.infill.to_owned() });
+            out.entry([x, 0, z - 1]).or_insert_with(|| "minecraft:cobblestone_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]".into());
+            doors.push((x, z));
+        }
+    }
+    let other_door = |x: i32, y: i32, z: i32| doors.iter().skip(1).any(|d| y <= 3 && z == d.1 - 1 && (x - d.0).abs() <= 1);
+    // (A wall stands before what leans on it, but a ladder goes up through
+    // the floor it leads to.)
+    for (p, state) in &carried {
+        if state == crate::supports::DRESSED {
+            // (An arch's jambs, up the walls it stands between.)
+            out.insert(*p, state.clone());
+        } else if state.contains("ladder") {
+            out.insert(*p, state.clone());
+            // (It holds to a post, in place of a window that would be there.)
+            let post = [p[0] + 1, p[1], p[2]];
+            if let Some(state) = carried.get(&post) {
+                out.insert(post, state.clone());
+            }
+        } else {
+            out.entry(*p).or_insert_with(|| state.clone());
         }
     }
     // The roofs: over each rectangle of the top cells, the largest first.
-    let covered: HashSet<_> = b.cells.iter().map(|c| [c.at[0] - lo[0], c.at[1] - lo[1], c.at[2] - lo[2]]).collect();
     let top: HashSet<[i32; 3]> = room.iter().filter(|c| !covered.contains(&[c[0], c[1] + 1, c[2]])).copied().collect();
     // Those with an end open to the rest of the house after the others:
     // their rows run on into the roofs they meet, the valleys.
@@ -386,11 +489,14 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         |x: i32, z: i32, f: i32| top.iter().any(|c| c[1] == f && x >= c[0] * px - 1 && x <= (c[0] + 1) * px + 1 && z >= c[2] * pz - 1 && z <= (c[2] + 1) * pz + 1);
     for &(a, b2) in &rects {
         let f = a[1];
-        let main = main_of(f) == Some((a, b2));
+        // (Up to a cell over the void beside it a roof ends as at a wall.)
+        let hung = |x: i32, z: i32| !passages.is_empty() && covered.contains(&[x, f + 1, z]) && !covered.contains(&[x, f, z]);
+        let beside = (a[0]..=b2[0]).any(|x| hung(x, a[2] - 1) || hung(x, b2[2] + 1)) || (a[2]..=b2[2]).any(|z| hung(a[0] - 1, z) || hung(b2[0] + 1, z));
+        let main = main_of(f) == Some((a, b2)) && !beside;
         // The rest of the house round it: cells beside it at its level or
         // above, which a roof's end must not stand in.
         let other =
-            |x: i32, z: i32| (f..f + 8).any(|y| room.contains(&[x, y, z])) && !(a[0] <= x && x <= b2[0] && a[2] <= z && z <= b2[2] && top.contains(&[x, f, z]));
+            |x: i32, z: i32| hung(x, z) || (f..f + 8).any(|y| room.contains(&[x, y, z])) && !(a[0] <= x && x <= b2[0] && a[2] <= z && z <= b2[2] && top.contains(&[x, f, z]));
         let west = (a[2]..=b2[2]).any(|z| other(a[0] - 1, z));
         let east = (a[2]..=b2[2]).any(|z| other(b2[0] + 1, z));
         let north = (a[0]..=b2[0]).any(|x| other(x, a[2] - 1));
@@ -401,6 +507,10 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         let along_z = if roof_mode == 1 || roof_mode == 2 {
             roof_mode == 2
         } else if main {
+            deep > across
+        } else if way > 0 && deep != across {
+            // (Across its longer side its ridge would pass over the roof it
+            // meets, its end open to the sky.)
             deep > across
         } else if (north || south) && !(west || east) {
             true
@@ -413,8 +523,14 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         let j = i32::from(jet && f == highest);
         let (z0, z1) = (z0 - j, z1 + j);
         let ytop = (f + 1) * ch - 1;
+        // (A higher storey beside it closes its end.)
+        let higher = |x: i32, z: i32| room.contains(&[x, f + 1, z]);
         let ends = if main {
             [true, true]
+        } else if way > 1 && along_z {
+            [!(a[0]..=b2[0]).any(|x| higher(x, a[2] - 1)), !(a[0]..=b2[0]).any(|x| higher(x, b2[2] + 1))]
+        } else if way > 1 {
+            [!(a[2]..=b2[2]).any(|z| higher(a[0] - 1, z)), !(a[2]..=b2[2]).any(|z| higher(b2[0] + 1, z))]
         } else if along_z {
             [!north, !south]
         } else {
@@ -480,7 +596,7 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         }
     }
     // A barge return needs its own matching step or ridge directly above.
-    out.retain(|p, s| !s.contains("_stairs[") || !s.contains("half=top") || shell.contains(&[p[0], p[1] + 1, p[2]]));
+    out.retain(|p, s| !s.contains("_stairs[") || !s.contains("half=top") || carried.contains_key(p) || shell.contains(&[p[0], p[1] + 1, p[2]]));
     // A brick chimney in the back wall of the house, beside the middle of
     // its last cell on the ground, up through the roof over it (a gable or
     // a slope), a campfire smoking on top.
@@ -539,7 +655,8 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         let under = [x, y - 1, z];
         // (Nor under a roof before it: a wing's eave running past.)
         let before = [[x + dx, y, z + dz], [x + dx, y + 1, z + dz]];
-        if shell.contains(&behind) || shell.contains(&[x, y + 1, z]) || shell.contains(&under) || before.iter().any(|p| shell.contains(p)) || out.contains_key(&q) || !out.contains_key(&behind) {
+        // (Nor in the way under a cell over the void.)
+        if passage(x, y, z) || other_door(x, y, z) || shell.contains(&behind) || shell.contains(&[x, y + 1, z]) || shell.contains(&under) || before.iter().any(|p| shell.contains(p)) || out.contains_key(&q) || !out.contains_key(&behind) {
             continue;
         }
         if block.contains("open=true") && out[&behind].contains("pane") {
@@ -573,7 +690,7 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
         }
     }
     // Never block the threshold, including when a neighbouring bay has shutters.
-    if let Some((x, z)) = door_at {
+    for &(x, z) in &doors {
         for y in 1..=2 {
             out.remove(&[x, y, z - 1]);
         }
@@ -638,6 +755,7 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
     // other; vines up a corner of one house in three.
     if let Some((x, z)) = door_at
         && !stone_only
+        && !passage(x, 1, z - 1)
     {
         out.entry([x - 1, 1, z - 1]).or_insert_with(|| "minecraft:spruce_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]".into());
         if let std::collections::hash_map::Entry::Vacant(e) = out.entry([x + 1, 1, z - 1]) {
@@ -645,15 +763,28 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
             out.entry([x + 1, 2, z - 1]).or_insert_with(|| "minecraft:lantern[hanging=false]".into());
         }
         if b.seed.is_multiple_of(3) {
-            for y in 1..=3 {
+            for y in (1..=3).filter(|y| passages.is_empty() || (out.contains_key(&[0, *y, 0]) && !carried.contains_key(&[0, *y, 0]))).collect::<Vec<_>>() {
                 out.entry([-1, y, 0]).or_insert_with(|| "minecraft:vine[east=true,north=false,south=false,up=false,west=false]".into());
             }
         }
     }
+    // A window with a shutter that has no fellow across it loses them all,
+    // and one half walled up too; then so does the next one, if it shared one.
+    let is_shutter = |s: Option<&String>| s.is_some_and(|s| s.contains("trapdoor") && s.contains("open=true"));
+    while let Some((_, rows)) = windows_of.iter().find(|(_, (panes, rows))| {
+        let whole = panes.iter().all(|p| out.get(p).is_some_and(|s| s.contains("pane")));
+        rows.iter().map(|row| row.map(|p| is_shutter(out.get(&p)))).any(|[l, r]| l != r || (l && !whole))
+    }).map(|(_, w)| w) {
+        for p in rows.iter().flatten().filter(|p| is_shutter(out.get(*p))).copied().collect::<Vec<_>>() {
+            out.remove(&p);
+        }
+    }
     crate::connect::connect(&mut out);
+    // (One roof alone over a storey is always closed.)
+    let closed = !floors.iter().any(|f| rects.iter().filter(|r| r.0[1] == *f).count() > 1) || !open_to_the_sky(&out, &top, b.cell);
     let mut v: Vec<([i32; 3], String)> = out.into_iter().collect();
     v.sort_by_key(|(p, _)| *p);
-    v
+    (v, closed)
 }
 
 /// A roof by the pack's rules over walls `x0..=x1`, `z0..=z1` (an odd

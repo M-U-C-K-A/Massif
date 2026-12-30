@@ -52,24 +52,6 @@ impl Default for View {
 /// The camera's vertical field of view, the World 3D view's.
 const FOV: f32 = 50.0 * std::f32::consts::PI / 180.0;
 
-impl View {
-    /// Turned by a drag of `d` points, as the World 3D view turns.
-    pub fn dragged(self, d: egui::Vec2) -> View {
-        View { yaw: self.yaw - d.x * 0.008, pitch: (self.pitch + d.y * 0.006).clamp(-1.2, 1.55), ..self }
-    }
-
-    /// Moved by a drag of `d` points in a view `height` points tall.
-    pub fn panned(self, d: egui::Vec2, height: f32) -> View {
-        let k = 2.0 / height.max(1.0);
-        View { pan: [self.pan[0] - d.x * k, self.pan[1] + d.y * k], ..self }
-    }
-
-    /// Brought nearer by a wheel's `scroll` points.
-    pub fn scrolled(self, scroll: f32) -> View {
-        View { zoom: (self.zoom * (scroll * 0.004).exp()).clamp(0.4, 12.0), ..self }
-    }
-}
-
 /// A model, in blocks: x east, y up, z south, the ground at y = 0.
 #[derive(Default)]
 pub struct Model {
@@ -421,34 +403,6 @@ impl Model {
         *self.last.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// Where a point of the model shows in `rect` as [`paint`](Self::paint)
-    /// lays it out for `view`, and how near the eye it is (more is nearer);
-    /// `None` when it is behind the eye. To find what the pointer is over.
-    pub fn projector(&self, rect: Rect, view: View) -> impl Fn(V3) -> Option<(Pos2, f32)> + use<> {
-        let (sy, cy) = view.yaw.sin_cos();
-        let (sp, cp) = view.pitch.sin_cos();
-        let c = self.centre;
-        let mid = rect.center();
-        let tan = (FOV * 0.5).tan();
-        let aspect = rect.width() / rect.height().max(1.0);
-        let tall = self.half_height * cp.abs() + self.radius * sp.abs();
-        let back = (tall / (0.85 * tan)).max(self.radius / (0.92 * tan * aspect)) + self.radius;
-        let distance = back / view.zoom;
-        let focal = rect.height() * 0.5 / tan;
-        let pan = [view.pan[0] * distance * tan, view.pan[1] * distance * tan];
-        let near = (distance * 0.02).max(0.05);
-        move |p: V3| {
-            let (x, y, z) = (p[0] - c[0], p[1] - c[1], p[2] - c[2]);
-            let (xr, zr) = (x * cy + z * sy, -x * sy + z * cy);
-            let v = [xr - pan[0], y * cp - zr * sp - pan[1], zr * cp + y * sp];
-            if v[2] > distance - near {
-                return None;
-            }
-            let k = focal / (distance - v[2]);
-            Some((pos2(mid.x + v[0] * k, mid.y - v[1] * k), v[2]))
-        }
-    }
-
     /// Its mesh as `turn` turns it and `to_screen` lays it out, `scale`
     /// pixels a block where the tree stands; what is turned nearer than
     /// `near_z` left out.
@@ -761,6 +715,12 @@ pub fn ground_for(leaves: &str) -> &'static str {
     if ["needles", "spruce", "pine", "fir"].iter().any(|w| leaves.contains(w)) { "minecraft:podzol" } else { "minecraft:grass_block" }
 }
 
+/// Whether the block `id` fills its place, or near enough, by its name: what
+/// walls, floors and roofs are of.
+fn builds(id: &str) -> bool {
+    ["planks", "stairs", "stone", "bricks", "tiles", "andesite", "diorite", "granite", "calcite", "tuff", "deepslate", "terracotta", "concrete", "wool", "plaster", "glass", "glass_pane", "bookshelf", "barrel", "furnace", "_block"].iter().any(|end| id.ends_with(end))
+}
+
 /// A tree's blocks, each of its model and textures (`cat`; a whole cube
 /// as a box, without the faces between two), or a box of its colour where
 /// there are none. What lies under the foot is in the ground: only the top
@@ -885,6 +845,12 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, inner: bool) -
                 models.push(faces);
                 return Look::Model(models.len() - 1, 1);
             }
+            // A house's blocks, the game not read: whole, or half for a slab.
+            if block.is_none() && id.ends_with("_slab") && !state.contains("type=double") {
+                let y = if state.contains("type=top") { 0.5 } else { 0.0 };
+                return Look::Box { lo: [0.0, y, 0.0], hi: [1.0, y + 0.5, 1.0], tiles, tint, cut: false, whole: false, axis };
+            }
+            let full = full || block.is_none() && builds(id);
             if full {
                 Look::Box { lo: [0.0; 3], hi: [1.0; 3], tiles, tint, cut: leafy, whole: !leafy, axis }
             } else {

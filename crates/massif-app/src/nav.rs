@@ -17,7 +17,7 @@ use egui::{Pos2, Rect, Vec2};
 /// How far the eyes keep from solid blocks.
 pub const EYE_RADIUS: f64 = 0.2;
 /// Radians a point of dragging turns the view.
-const TURN: f64 = 0.007;
+pub const TURN: f64 = 0.007;
 /// How far up and down the view looks.
 const PITCH: (f32, f32) = (-1.5, 1.55);
 /// The wheel stops this far from what is under the pointer.

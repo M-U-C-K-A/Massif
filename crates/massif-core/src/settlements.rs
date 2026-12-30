@@ -912,7 +912,13 @@ impl Building {
                 out.extend((w[0] + 1..w[1]).map(|y| [x, y, z]).filter(|p| !all.contains(p)));
             }
         }
+        // And the way under its cells over the void, over the ground.
+        for ([lx, lz], top) in crate::supports::passages(self) {
+            let [x, z] = self.to_world(lx, lz);
+            out.extend((floor + 1..floor + top).map(|y| [x, y, z]).filter(|p| !all.contains(p)));
+        }
         out.sort_unstable();
+        out.dedup();
         out
     }
 

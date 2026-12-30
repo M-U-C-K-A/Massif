@@ -18,8 +18,9 @@ use egui::{Color32, Painter, Rect, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// How a tool's icon is drawn.
-enum Art {
+/// How an icon is drawn.
+#[derive(Clone, Copy)]
+pub enum Art {
     /// A glyph of the icon font.
     Glyph(Icon),
     /// Paths of our own on Lucide's grid.
@@ -56,6 +57,25 @@ const WATER: &[&str] = &[
     "M9.969 17.031 21.378 5.624a1 1 0 0 0-3.002-3.002L6.967 14.031",
     "@0.5,12,11.75 M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z",
 ];
+// The Building Designer's: what it lays, the houses to start from and the
+// shapes of a roof, seen from the front.
+
+/// A roof on posts.
+pub const PORCH: &[&str] = &["M2.5 9.5 12 4l9.5 5.5z", "M5.5 9.5V20", "M18.5 9.5V20", "M12 9.5V20"];
+/// Houses: small, medium, long, with a wing, tall, large.
+pub const HOUSES: [&[&str]; 6] = [
+    &["M4 13.5 12 7l8 6.5", "M6.5 11.5V20h11v-8.5"],
+    &["M3 10.5 12 3l9 7.5", "M5.5 8.5V20h13V8.5", "M5.5 14.5h13"],
+    &["M4.5 7h15l2.5 5.5H2z", "M4 12.5V20h16v-7.5", "M9.5 12.5V20", "M14.5 12.5V20"],
+    &["M2 12.5 7.5 6l5.5 6.5", "M7.5 6H19l3 6.5h-9", "M4 10.5V20h16v-7.5", "M11.5 11V20"],
+    &["M5.5 8 12 2.5 18.5 8", "M7.5 6.5V21h9V6.5", "M7.5 11.5h9", "M7.5 16.5h9"],
+    &["M2 9.5 7 4l5 5.5L17 4l5 5.5", "M4 7.5V20h16V7.5", "M4 14h16", "M12 9.5V20"],
+];
+/// Roofs: its eaves in front, its gable in front, the gable's tip cut.
+pub const ROOF_SIDE: &[&str] = &["M6 5h12l4 8H2z", "M4.5 13v7h15v-7"];
+pub const ROOF_FRONT: &[&str] = &["M2 12.5 12 4l10 8.5", "M5 10v10h14V10"];
+pub const ROOF_HALF_HIP: &[&str] = &["M2 13.5 8.5 5h7l6.5 8.5", "m8.5 5-1.5 5h10l-1.5-5", "M5 10v10h14V10"];
+
 /// A floating island over the ground: a hill on top, rock tapering under
 /// it.
 const SLAB: &[&str] = &["M6 7c1-2 3-3 6-3s5 1 6 3", "M3 7h18l-3.5 4H15l-3 5-3-5H6.5Z", "M3 21h18"];
@@ -178,8 +198,13 @@ pub fn paint(painter: &Painter, rect: Rect, tool: Tool, color: Color32) {
 
 /// Draw the Line icon of `tool` in `rect` (square), in `color`.
 pub fn paint_line(painter: &Painter, rect: Rect, tool: Tool, color: Color32) {
+    paint_art(painter, rect, art(tool), color);
+}
+
+/// Draw `art` in `rect` (square), in `color`.
+pub fn paint_art(painter: &Painter, rect: Rect, art: Art, color: Color32) {
     let side = rect.width().min(rect.height());
-    match art(tool) {
+    match art {
         Art::Glyph(icon) => glyph(painter, rect.center(), side, icon, color),
         Art::Paths(paths) => {
             // On whole pixels, so the strokes fall the same way every time.
@@ -187,7 +212,7 @@ pub fn paint_line(painter: &Painter, rect: Rect, tool: Tool, color: Color32) {
             let px = (side * ppp).round().max(8.0) as u32;
             let min = ((rect.center().to_vec2() * ppp - vec2(px as f32, px as f32) / 2.0).round() / ppp).to_pos2();
             let at = Rect::from_min_size(min, vec2(px as f32, px as f32) / ppp);
-            let texture = mask(painter.ctx(), tool, paths, px);
+            let texture = mask(painter.ctx(), paths, px);
             painter.image(texture, at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), color);
         }
     }
@@ -211,18 +236,21 @@ pub fn show(ui: &mut egui::Ui, tool: Tool, size: f32, color: Color32) -> egui::R
     response
 }
 
-/// The masks drawn so far, by tool and size in pixels.
-#[derive(Clone, Default)]
-struct Masks(Arc<std::sync::Mutex<HashMap<(Tool, u32), egui::TextureHandle>>>);
+/// The paths of a drawing, and its size in pixels.
+type Drawn = (&'static [&'static str], u32);
 
-fn mask(ctx: &egui::Context, tool: Tool, paths: &[&str], px: u32) -> egui::TextureId {
+/// The masks drawn so far, by drawing and size in pixels.
+#[derive(Clone, Default)]
+struct Masks(Arc<std::sync::Mutex<HashMap<Drawn, egui::TextureHandle>>>);
+
+fn mask(ctx: &egui::Context, paths: &'static [&'static str], px: u32) -> egui::TextureId {
     let masks = ctx.data_mut(|d| d.get_temp_mut_or_default::<Masks>(egui::Id::unique("tool icon masks")).clone());
     let mut masks = masks.0.lock().unwrap();
     masks
-        .entry((tool, px))
+        .entry((paths, px))
         .or_insert_with(|| {
             let image = egui::ColorImage::from_rgba_premultiplied([px as usize, px as usize], &rasterise(paths, px));
-            ctx.load_texture(format!("icon {tool:?} {px}"), image, egui::TextureOptions::LINEAR)
+            ctx.load_texture(format!("icon {} {px}", paths[0]), image, egui::TextureOptions::LINEAR)
         })
         .id()
 }

@@ -33,6 +33,9 @@ struct U {
     roots: array<vec4<f32>, 8>,
     // Where someone stands (x, z), and whether anyone does.
     person: vec4<f32>,
+    // Where no grass grows: a house's floors (x0, z0, x1, z1), empty past
+    // the last.
+    floors: array<vec4<f32>, 16>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -170,10 +173,110 @@ fn vs_back(@builtin(vertex_index) i: u32) -> Back {
     return o;
 }
 
+// ---- the studio ----
+
+// A house stands in a studio rather than a meadow (u.crown.w = 1): a plain
+// backdrop, a grid on the floor and one on the walls behind. What a tree
+// uses for its bark says then: kind, the backdrop's colour and how strong
+// the lines are a block apart; rough, the lines' colour and how strong
+// those a cell apart are; roots[0], a cell across (x, z), the pixels a
+// point and how dark a shade is; roots[1], the house's middle (x, z) and
+// where the grid starts and ends fading; roots[2], the walls (x0, x1, z0,
+// z1); roots[3], how high a storey is. (Colours as they are shown: not
+// through `tone`.)
+
+// The backdrop at `ndc`: a little lighter behind the house. (Grain under
+// a level of grey: no bands.)
+fn studio_back(ndc: vec2<f32>, px: vec2<f32>) -> vec3<f32> {
+    let lit = 1.0 - smoothstep(0.0, 1.35, length(ndc * vec2<f32>(0.75, 0.9)));
+    return mix(u.kind.rgb, u.rough.rgb, 0.055 * lit) + (hash3(vec3<f32>(px, 1.0)) - 0.5) / 255.0;
+}
+
+// Lines at each whole `p`, `w` of it a pixel, `wide` pixels wide: gone
+// where they are too close to tell apart.
+fn ruled(p: vec2<f32>, w: vec2<f32>, wide: f32) -> f32 {
+    let d = abs(fract(p - 0.5) - 0.5) / max(w, vec2<f32>(1e-6));
+    let a = clamp(vec2<f32>(wide * 0.5 + 0.5) - d, vec2<f32>(0.0), vec2<f32>(1.0)) * (1.0 - smoothstep(vec2<f32>(0.12), vec2<f32>(0.4), w));
+    return max(a.x, a.y);
+}
+
+// How much of the grid shows at `p`: `blocks` where it is in blocks,
+// `cells` in cells, both with what a pixel is of them.
+fn grid(blocks: vec2<f32>, wb: vec2<f32>, cells: vec2<f32>, wc: vec2<f32>) -> f32 {
+    let ppp = u.roots[0].z;
+    return max(ruled(blocks, wb, ppp) * u.kind.w, ruled(cells, wc, ppp * 1.25) * u.rough.w);
+}
+
+fn near_house(p: vec3<f32>) -> f32 {
+    return 1.0 - smoothstep(u.roots[1].z, u.roots[1].w, length(p - vec3<f32>(u.roots[1].x, 0.0, u.roots[1].y)));
+}
+
+// The walls behind the house as the eye goes round it (x and z), and how
+// much of each shows: none seen along itself, so that it comes and goes
+// unnoticed, nor from right above.
+fn walls() -> vec4<f32> {
+    let e = u.eye.xyz - vec3<f32>(u.roots[1].x, 0.0, u.roots[1].y);
+    let flat_way = e.xz / max(length(e.xz), 1e-4);
+    let low = 1.0 - smoothstep(0.8, 0.97, e.y / max(length(e), 1e-4));
+    let w = smoothstep(vec2<f32>(0.08), vec2<f32>(0.45), abs(flat_way)) * low;
+    return vec4<f32>(select(u.roots[2].y, u.roots[2].x, e.x > 0.0), select(u.roots[2].w, u.roots[2].z, e.z > 0.0), w);
+}
+
+// Whether `p` is past the wall at `at`, seen from the eye's side.
+fn past(p: f32, at: f32, eye: f32) -> f32 {
+    return select(0.0, 1.0, (p - at) * sign(eye - at) < -0.01);
+}
+
+fn studio_wall(d: vec3<f32>, ndc: vec2<f32>, px: vec2<f32>) -> vec3<f32> {
+    let e = u.eye.xyz;
+    let w = walls();
+    let high = u.roots[3].x;
+    let tx = (w.x - e.x) / select(d.x, 1e-5, abs(d.x) < 1e-5);
+    let tz = (w.y - e.z) / select(d.z, 1e-5, abs(d.z) < 1e-5);
+    let a = e + d * tx;
+    let b = e + d * tz;
+    // (The storeys' floors a block under a whole number of them, the
+    // ground's at 0.)
+    let ca = vec2<f32>(a.z / u.roots[0].y, (a.y + 1.0) / high);
+    let cb = vec2<f32>(b.x / u.roots[0].x, (b.y + 1.0) / high);
+    var la = grid(a.zy, fwidth(a.zy), ca, fwidth(ca)) * w.z * near_house(a) * (1.0 - past(a.z, w.y, e.z) * w.w);
+    var lb = grid(b.xy, fwidth(b.xy), cb, fwidth(cb)) * w.w * near_house(b) * (1.0 - past(b.x, w.x, e.x) * w.z);
+    la = select(0.0, la, tx > 0.0 && a.y > 0.0);
+    lb = select(0.0, lb, tz > 0.0 && b.y > 0.0);
+    return mix(studio_back(ndc, px), u.rough.rgb, max(la, lb) * 0.55);
+}
+
+fn studio_floor(pos: vec3<f32>, clip: vec2<f32>) -> vec3<f32> {
+    let e = u.eye.xyz;
+    let w = walls();
+    let p = pos.xz;
+    let c = p / u.roots[0].xy;
+    let seen = near_house(pos);
+    let on = (1.0 - past(p.x, w.x, e.x) * w.z) * (1.0 - past(p.y, w.y, e.z) * w.w);
+    let line = grid(p, fwidth(p), c, fwidth(c)) * seen * on;
+    let q = u.view_proj * vec4<f32>(pos, 1.0);
+    // (The walls hide the floor past them: what shows there is theirs.)
+    var col = mix(studio_wall(normalize(pos - e), q.xy / q.w, clip), u.rough.rgb, line);
+    // The house's shade, and a darker rim where it meets the floor.
+    var d = 1e4;
+    for (var k = 0; k < 16; k++) {
+        let f = u.floors[k];
+        if (f.z > f.x) {
+            d = min(d, length(max(max(f.xy - p, p - f.zw), vec2<f32>(0.0))));
+        }
+    }
+    let shade = (1.0 - sunlit(pos, vec3<f32>(0.0, 1.0, 0.0), clip)) * u.roots[0].w * seen * on;
+    let rim = exp(-d / 0.8) * u.roots[0].w * 0.8;
+    return col * (1.0 - shade) * (1.0 - rim);
+}
+
 @fragment
 fn fs_back(i: Back) -> @location(0) vec4<f32> {
     let far = u.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
     let d = normalize(far.xyz / far.w - u.eye.xyz);
+    if (u.crown.w > 0.5) {
+        return vec4<f32>(studio_wall(d, i.ndc, i.pos.xy), 1.0);
+    }
     return vec4<f32>(tone(backdrop(d) * 1.0), 1.0);
 }
 
@@ -600,7 +703,10 @@ fn fs_block(i: BlockOut) -> @location(0) vec4<f32> {
         // (Sides that face east or west a shade darker: the edges read in
         // the shade too, as in the game.)
         let side = 1.0 - 0.18 * n.x * n.x;
-        c = albedo * (SUN_LIGHT * lit + (sky_light(n) * 1.15 + vec3<f32>(0.08, 0.08, 0.06)) * ao * side);
+        // (In the studio, the light around is near white: no sky.)
+        let sky = sky_light(n);
+        let around = mix(sky, vec3<f32>(dot(sky, vec3<f32>(0.3, 0.55, 0.15))), 0.75 * u.crown.w);
+        c = albedo * (SUN_LIGHT * lit + (around * 1.15 + vec3<f32>(0.08, 0.08, 0.06)) * ao * side);
     }
     return vec4<f32>(tone(c), a);
 }
@@ -683,6 +789,9 @@ fn soil(p: vec2<f32>, px: f32) -> vec3<f32> {
 
 @fragment
 fn fs_ground(i: GroundOut) -> @location(0) vec4<f32> {
+    if (u.crown.w > 0.5) {
+        return vec4<f32>(studio_floor(i.pos, i.clip.xy), 1.0);
+    }
     let p = i.pos.xz;
     let px = length(fwidth(p));
     let g = grassy(p);
@@ -736,11 +845,17 @@ fn cs_blades(@builtin(global_invocation_id) id: vec3<u32>) {
     let edge = 1.0 - smoothstep(reach * 0.15, reach, rr);
     // (Trodden round someone's feet.)
     let trodden = mix(1.0, smoothstep(0.35, 1.1, length(at - u.person.xy)) * 0.85 + 0.15, u.person.z);
-    let keep = grassy(at) * edge;
+    var keep = grassy(at) * edge;
+    for (var k = 0u; k < 16u; k++) {
+        let f = u.floors[k];
+        if (at.x > f.x && at.y > f.y && at.x < f.z && at.y < f.w) {
+            keep = 0.0;
+        }
+    }
     let meadow = 1.0 + 0.9 * smoothstep(0.45, 0.75, patches(at * 0.2, 4.0));
     var o: Blade;
     o.at = at;
-    o.height = trodden * u.misc.z * meadow * (0.45 + 0.75 * h2) * (0.3 + 0.7 * keep) * step(h3, keep * 1.15);
+    o.height = trodden * u.misc.z * meadow * (0.45 + 0.75 * h2) * (0.3 + 0.7 * keep) * step(h3, keep * 1.15) * step(0.0001, keep);
     o.ao = ground_ao(at);
     o.sun = sunlit(vec3<f32>(at.x, 0.2, at.y), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(f32(b % 1024u), f32(b / 1024u)));
     blades[b] = o;

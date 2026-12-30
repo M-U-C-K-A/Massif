@@ -306,38 +306,75 @@ is paint on the land, and a village lies over it.
 **Building Designer…** opens a window on a copy of one building, its seed,
 wealth, turn and settings kept, its blocks in 3D as the game draws them
 (slabs, stairs, shutters and lanterns as they are, in the game's textures
-when Minecraft is installed). Drag to turn the view, right-drag (or Shift
-and drag) to move it, scroll to zoom. You build on the house itself, as in
-a building game:
+when Minecraft is installed), in a plain studio of the theme's greys: a grid
+on the floor and one on the walls behind the house, whichever side you see it
+from, a fine line for each block and a stronger one for each cell and storey.
+Its front and a side are to the eye.
 
-- **Build** (the default): the pointer shows the cell it is over and,
-  in the accent colour, where a click adds one. A click on a wall adds a
-  cell beside it, on a roof a storey over it; the right button takes a
-  cell away (never the last, one that carries another, nor one that
-  would cut the house in two). A roof dragged up raises its column a
-  storey for each step of the pointer. A storey takes after the room
-  under it (its walls, windows and use), a cell beside after the one it
-  is added to; walls and roofs follow by themselves. Beside **Build**,
-  what a click adds: **Room**, **Covered** (posts and a roof), **Arch**,
-  **Garden** (on the ground) or **Terrace** (over a room; a garden up
-  there is a terrace).
-- **Select**: a click picks a cell, and only its settings show beside
-  the view: its **Kind**, and for a room its **Wall** (Auto, Oak,
-  Calcite, Stone), **Windows** (Auto, none, short, tall), use (Kitchen,
-  Bedroom) and, at the top, its **Roof** (Auto, **Side gable**: the ridge
-  along the front, **Front gable**: from the front to the back, **Half
-  hip**); **Take away** removes it. The cross goes back to the house.
+**The view.** Drag the background, or drag anywhere with the right or middle
+button, to turn round the middle of the house; Shift and drag, or two fingers,
+to move the view; the wheel or a pinch comes toward what is under the pointer.
+The eyes never go under the ground, upside down or into the house, and nothing
+but your hand moves them: a part added leaves the view where it is. **F** or
+**Show all** frames the whole house again; **3/4**, **Front**, **Side** and
+**Top** frame it from there. Under the view, **Whole**, **Ground**, **1**,
+**2**… open the house at a storey: what is over it, and what carries that, is
+hidden, to reach the rooms inside, and a click off the house builds at its height. A press that
+slips a few points is still a click, and a right drag never takes anything
+away.
 
-With no cell picked, the settings are the whole house's: **Start from**
+**The tools**, in the bar at the bottom of the view, one lit at a time:
+
+- **Room**, **Porch** (a roof on posts), **Garden, terrace** (a garden on the
+  ground, a terrace up): the side of the house under the pointer lights up and
+  the part a click adds shows in the accent colour, with what will carry it. A
+  side or a roof pulled adds several in a row; pulled back, they go. A storey
+  takes after the room under it (its walls, windows and use), a part beside
+  after the one it is added to; walls and roofs follow by themselves. Where
+  nothing can go, the place is red and says why.
+- **Change**: a click picks a part, and only its settings show beside the
+  view: its **Kind**, for a room its **Wall** (Auto, Oak, Calcite, Stone),
+  **Windows** (Auto, none, short, tall), use (Kitchen, Bedroom) and, at the
+  top, its **Roof** by their pictures, the one chosen named beside them (Auto,
+  **Side gable**: the ridge along the front, **Front gable**: from the front to
+  the back, **Half hip**); over the void, **What carries it**. The cross goes back to the house.
+- **Eraser**: the part under the pointer is outlined in red, a click takes it
+  away and the house closes itself up. The last room on the ground, a storey
+  with another on it and a part that holds two together stay, and say so.
+
+Whatever the tool, a **right click** on a part opens its menu, **Change** and
+**Take away**, and **Ctrl + right-click** takes it away at once: it is lit red
+while Ctrl is held. On a Mac the key is **⌘**; Ctrl and a click is a right
+click there, and only opens the menu.
+
+**Over the void.** A part can go up with nothing under it: beside a storey,
+or a cell or two off the house. It gets its own support, that changes with
+the parts around it:
+
+- between two parts of the house, a **stone arch** from wall to wall, three
+  blocks high to walk under; longer, a covered way, with a lantern over two
+  cells and piers from three;
+- out of a wall by one cell, **timber brackets**;
+- further out, with a storey on it, or on its own, **timber posts** down to
+  stone feet; one that no other part leads to has a ladder.
+
+**What carries it**, in its settings, changes the support or takes it away.
+Houses made before are built exactly as they were, but for a wing's roof that
+left the attic open to the sky, now closed; an arch laid as a part of its own
+is kept. Once a house is changed here, each of its windows has a pair of
+shutters, or none.
+
+With no part picked, the settings are the whole house's: **Start from**
 lays it out anew (Small, Medium, Long, Corner, Tall, Large), its
 **Wealth** (Poor, Modest, Rich: a plinth of cobblestone or a ground
-floor of stone, oak or deepslate tiles), **New** draws another **Roof**
-(its shape over the whole house), **Facade** (timbers, infill, stone,
-shutters) or **Interior** (the rooms' uses), the **Cell size** (5 to 8:
+floor of stone, oak or deepslate tiles), its **Roof** (as a room's), the
+**Cell size** (5 to 8:
 two cells of 5 make 9 × 5 on the ground, two of 8 make 15 × 8), a
 **Jetty** (the top storey a block out front and back, over a storey of
 the same plan) and a **Dormer** (on its own for rich houses on a wide
-enough slope). A cell added on the west or the north keeps the others
+enough slope). **Draw again** gives it another **Roof** (its shape over the
+whole house), **Facade** (timbers, infill, stone, shutters) or **Interior**
+(the rooms' uses). A cell added on the west or the north keeps the others
 where they stand on the map, turned or not. Every change is a step:
 **Undo** and **Redo** (**⌘Z**, **⇧⌘Z**) go through the window's changes;
 **Apply to the building** puts it on the map as one step of World's

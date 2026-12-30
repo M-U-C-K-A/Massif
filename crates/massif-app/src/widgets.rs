@@ -1631,7 +1631,6 @@ pub fn button_group_named(ui: &mut Ui, id: &str, labels: &[&str], names: &[&str]
     let font = FontId::proportional(12.5);
     let mut galleys: Vec<_> = labels.iter().map(|t| ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), pal.text)).collect();
     let mut widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 26.0).collect();
-    const INSET: f32 = 3.0;
     let seg_h = GROUP_H - 2.0 * INSET;
     let stacked = widths.len() > 1 && widths.iter().sum::<f32>() + 2.0 * INSET > ui.available_width();
     let size = if stacked {
@@ -1652,13 +1651,40 @@ pub fn button_group_named(ui: &mut Ui, id: &str, labels: &[&str], names: &[&str]
     } else {
         vec2(widths.iter().sum::<f32>() + 2.0 * INSET, GROUP_H)
     };
+    let told = |k: usize| names.get(k).is_some_and(|n| *n != labels[k]);
+    let named: Vec<&str> = labels.iter().enumerate().map(|(k, l)| names.get(k).copied().unwrap_or(l)).collect();
+    segments(ui, id, size, stacked, &widths, &named, &told, on, |painter, k, seg, ink| {
+        painter.galley_with_override_text_color(seg.center() - galleys[k].size() / 2.0, galleys[k].clone(), ink);
+    })
+}
+
+/// A [`button_group`] of pictures, each named `names` under the pointer and
+/// for the screen reader.
+pub fn icon_group(ui: &mut Ui, id: &str, names: &[&str], icons: &[crate::icons::Art], on: &[bool]) -> Option<usize> {
+    let widths = vec![34.0; icons.len()];
+    let size = vec2(widths.iter().sum::<f32>() + 2.0 * INSET, GROUP_H);
+    segments(ui, id, size, false, &widths, names, &|_| true, on, |painter, k, seg, ink| {
+        crate::icons::paint_art(painter, Rect::from_center_size(seg.center(), Vec2::splat(17.0)), icons[k], ink);
+    })
+}
+
+/// The room between a group's edge and its segments.
+const INSET: f32 = 3.0;
+
+/// A group's box and its segments, side by side or `stacked`, `draw`
+/// painting what each shows in the ink it is given. `told`: whether its name
+/// is said under the pointer.
+#[allow(clippy::too_many_arguments)]
+fn segments(ui: &mut Ui, id: &str, size: Vec2, stacked: bool, widths: &[f32], names: &[&str], told: &dyn Fn(usize) -> bool, on: &[bool], draw: impl Fn(&egui::Painter, usize, Rect, Color32)) -> Option<usize> {
+    let pal = Palette::of(ui);
+    let seg_h = GROUP_H - 2.0 * INSET;
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter().clone();
     let gr = group_radius(ui);
     painter.rect(rect, gr, if pal.dark { pal.well() } else { pal.header }, Stroke::new(1.0, pal.border), StrokeKind::Inside);
     let mut clicked = None;
     let mut x = rect.min.x + INSET;
-    for (k, (galley, w)) in galleys.into_iter().zip(&widths).enumerate() {
+    for (k, w) in widths.iter().enumerate() {
         let seg = if stacked {
             Rect::from_min_size(pos2(rect.min.x + INSET, rect.min.y + INSET + seg_h * k as f32), vec2(*w, seg_h))
         } else {
@@ -1669,9 +1695,9 @@ pub fn button_group_named(ui: &mut Ui, id: &str, labels: &[&str], names: &[&str]
         // Settings and a layer's dialog) are two controls, each answering
         // its clicks.
         let mut r = ui.interact(seg, ui.make_persistent_id((id, k)), Sense::click());
-        let name = names.get(k).copied().unwrap_or(labels[k]);
+        let name = names[k];
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pressed, name));
-        if name != labels[k] {
+        if told(k) {
             r = r.on_hover_text(name);
         }
         if pressed {
@@ -1684,7 +1710,7 @@ pub fn button_group_named(ui: &mut Ui, id: &str, labels: &[&str], names: &[&str]
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let ink = if pressed { pal.text } else { pal.weak };
-        painter.galley_with_override_text_color(seg.center() - galley.size() / 2.0, galley, ink);
+        draw(&painter, k, seg, ink);
         if r.clicked() {
             clicked = Some(k);
             crate::sounds::play(crate::sounds::Cue::Select);

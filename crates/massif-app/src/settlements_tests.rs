@@ -3713,7 +3713,10 @@ fn building_designer_on_a_village_house() {
     assert_eq!(new.kind, CellKind::Room);
     assert!(new.at[1] > 0 && d.building.cells.iter().any(|c| c.at == [new.at[0], new.at[1] - 1, new.at[2]] && c.kind == CellKind::Room), "over a room: {new:?}");
     save(&mut h, "designer-storey");
-    // Select, the new room, its roof.
+    // The view stayed where it was: the whole house again, then the new
+    // room picked by its roof.
+    h.key_press(egui::Key::F);
+    h.run_steps(120);
     h.state_mut().designer_for_tests().unwrap().tool = crate::settlements_ui::DesignTool::Select;
     h.run_steps(2);
     let p = roof(&mut h, new.at);
@@ -3735,6 +3738,300 @@ fn building_designer_on_a_village_house() {
     assert_eq!(applied.cells.len(), house.cells.len() + 1);
     assert_eq!(applied.params.get(&key), Some(&2.0));
     assert!(!applied.params.contains_key("pack house"), "the user's now");
+}
+
+/// The Building Designer under a hand: every gesture on the view with the
+/// pointer's own events, then parts over the void in each situation. With
+/// MASSIF_SNAPSHOT_DIR, a picture of each (`designer-*`), in the game's
+/// textures if Minecraft is installed.
+#[test]
+fn building_designer_turns_moves_and_builds_over_the_void() {
+    use crate::settlements_ui::{DesignTool, Designer};
+    use massif_core::settlements::{Building, BuildingSource, Cell, CellKind};
+    use massif_core::supports::{self, Support};
+    let mut h = app(Tool::Structure);
+    h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    h.set_size(egui::vec2(1600.0, 900.0));
+    let house = |cells: &[[i32; 3]]| {
+        let mut b = Building::new(9, [0; 3], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
+        b.cells = cells.iter().map(|&at| Cell { at, kind: CellKind::Room }).collect();
+        b
+    };
+    let open = |h: &mut Harness<'_, MassifApp>, b: Building| {
+        h.event(egui::Event::PointerMoved(pos2(4.0, 4.0)));
+        h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(Designer::new(b))));
+        h.run_steps(5);
+    };
+    fn d<'a>(h: &'a mut Harness<'_, MassifApp>) -> &'a mut Designer {
+        h.state_mut().designer_for_tests().expect("open")
+    }
+    let to = |h: &mut Harness<'_, MassifApp>, p: Pos2| {
+        h.event(egui::Event::PointerMoved(p));
+        h.step();
+    };
+    let press = |h: &mut Harness<'_, MassifApp>, p: Pos2, button: PointerButton, pressed: bool| {
+        h.event(egui::Event::PointerButton { pos: p, button, pressed, modifiers: Default::default() });
+        h.step();
+    };
+    let drag = |h: &mut Harness<'_, MassifApp>, from: Pos2, by: egui::Vec2, button: PointerButton| {
+        to(h, from);
+        press(h, from, button, true);
+        for k in 1..=10 {
+            to(h, from + by * (k as f32 / 10.0));
+        }
+        press(h, from + by, button, false);
+    };
+    // The middle of the side `out` of the part at `at`, on the screen.
+    let side = |h: &mut Harness<'_, MassifApp>, at: [i32; 3], out: [i32; 3]| {
+        let (lo, hi) = d(h).box_of(at);
+        let p = [0, 1, 2].map(|k| [lo[k], (lo[k] + hi[k]) / 2.0, hi[k]][(out[k] + 1) as usize]);
+        d(h).screen_of(p).expect("on the screen")
+    };
+    let base = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]];
+    open(&mut h, house(&base));
+    save(&mut h, "designer-first-look");
+    let start = d(&mut h).camera();
+    let view = d(&mut h).shown();
+    let empty = view.left_center() + egui::vec2(40.0, 60.0);
+
+    // The background dragged, or any button but the left anywhere, turns.
+    drag(&mut h, empty, egui::vec2(80.0, 0.0), PointerButton::Primary);
+    let turned = d(&mut h).camera();
+    assert!(turned.yaw != start.yaw && d(&mut h).building.cells.len() == 4);
+    h.run_steps(20);
+    assert_eq!(d(&mut h).camera(), turned, "it stops with the hand");
+    let on_house = side(&mut h, [0, 0, 0], [0, 0, -1]);
+    drag(&mut h, on_house, egui::vec2(-80.0, 0.0), PointerButton::Secondary);
+    assert!((d(&mut h).camera().yaw - start.yaw).abs() < 0.02, "and back");
+    assert_eq!(d(&mut h).building.cells.len(), 4, "a right drag takes nothing away");
+    let click = |h: &mut Harness<'_, MassifApp>, p: Pos2, button: PointerButton, keys: egui::Modifiers| {
+        to(h, p);
+        h.event(egui::Event::ModifiersChanged(keys));
+        h.step();
+        press(h, p, button, true);
+        press(h, p, button, false);
+        h.event(egui::Event::ModifiersChanged(Default::default()));
+        h.run_steps(3);
+    };
+    let has = |h: &mut Harness<'_, MassifApp>, at: [i32; 3]| d(h).building.cells.iter().any(|c| c.at == at);
+    // (What Ctrl or Cmd is to egui: on a Mac, Ctrl is not the command key.)
+    let ctrl_mac = egui::Modifiers { ctrl: true, ..Default::default() };
+    // With Ctrl (Cmd on a Mac) held, a right click takes the part away,
+    // whatever the tool, in one step; a right drag does not.
+    for tool in [DesignTool::Build, DesignTool::Select, DesignTool::Erase] {
+        d(&mut h).tool = tool;
+        let p = side(&mut h, [1, 1, 0], [0, 0, -1]);
+        click(&mut h, p, PointerButton::Secondary, egui::Modifiers::COMMAND);
+        assert!(!has(&mut h, [1, 1, 0]), "{tool:?}");
+        assert_eq!((d(&mut h).building.cells.len(), d(&mut h).undo.len()), (3, 1), "{tool:?}");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+        assert_eq!((d(&mut h).building.cells.len(), d(&mut h).undo.len()), (4, 0), "{tool:?}");
+        // A bare right click, or Ctrl and either button on a Mac, opens the
+        // part's menu and changes nothing.
+        for (button, keys) in [(PointerButton::Secondary, egui::Modifiers::NONE), (PointerButton::Secondary, ctrl_mac), (PointerButton::Primary, ctrl_mac)] {
+            click(&mut h, p, button, keys);
+            assert!(egui::Popup::is_any_open(&h.ctx), "{tool:?} {button:?}");
+            assert_eq!((d(&mut h).building.cells.len(), d(&mut h).undo.len()), (4, 0), "{tool:?} {button:?}");
+            // Escape closes the menu alone.
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(!egui::Popup::is_any_open(&h.ctx) && h.state_mut().designer_for_tests().is_some());
+        }
+    }
+    d(&mut h).tool = DesignTool::Build;
+    d(&mut h).redo.clear();
+    let p = side(&mut h, [1, 1, 0], [0, 0, -1]);
+    to(&mut h, p);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+    h.run_steps(3);
+    save(&mut h, "designer-key-held");
+    // (The key held, the left button adds nothing: the part is lit to go.)
+    press(&mut h, p, PointerButton::Primary, true);
+    press(&mut h, p, PointerButton::Primary, false);
+    drag(&mut h, on_house, egui::vec2(80.0, 0.0), PointerButton::Secondary);
+    h.event(egui::Event::ModifiersChanged(Default::default()));
+    drag(&mut h, on_house, egui::vec2(-80.0, 0.0), PointerButton::Secondary);
+    assert!(d(&mut h).undo.is_empty() && !egui::Popup::is_any_open(&h.ctx), "a right drag opens no menu");
+    // The menu: a click off it closes it and does no more, a right click on
+    // another part opens that one's, and its two entries.
+    click(&mut h, p, PointerButton::Secondary, Default::default());
+    let q = side(&mut h, [0, 0, 0], [0, 0, -1]);
+    click(&mut h, q, PointerButton::Primary, Default::default());
+    assert!(d(&mut h).undo.is_empty() && !egui::Popup::is_any_open(&h.ctx));
+    click(&mut h, q, PointerButton::Secondary, Default::default());
+    click(&mut h, p, PointerButton::Secondary, Default::default());
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    let entry = |h: &Harness<'_, MassifApp>, name: &str| h.get_all_by(|n| n.label().is_some_and(|l| l.starts_with(name))).last().expect("in the menu").rect().center();
+    let at = entry(&h, &crate::theme::with_icon(crate::theme::Icon::Trash2, "Take away"));
+    to(&mut h, at);
+    h.run_steps(3);
+    save(&mut h, "designer-menu");
+    press(&mut h, at, PointerButton::Primary, true);
+    press(&mut h, at, PointerButton::Primary, false);
+    h.run_steps(3);
+    assert!(!has(&mut h, [1, 1, 0]) && d(&mut h).undo.len() == 1 && !egui::Popup::is_any_open(&h.ctx));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    assert!(has(&mut h, [1, 1, 0]));
+    click(&mut h, p, PointerButton::Secondary, Default::default());
+    let at = entry(&h, &crate::theme::with_icon(crate::theme::Icon::MousePointer2, "Change"));
+    to(&mut h, at);
+    press(&mut h, at, PointerButton::Primary, true);
+    press(&mut h, at, PointerButton::Primary, false);
+    h.run_steps(3);
+    assert!(d(&mut h).tool == DesignTool::Select && d(&mut h).selected == Some([1, 1, 0]));
+    // The background right-clicked: nothing. The last room stays, and says why.
+    open(&mut h, house(&base));
+    click(&mut h, empty, PointerButton::Secondary, Default::default());
+    click(&mut h, empty, PointerButton::Secondary, egui::Modifiers::COMMAND);
+    assert!(d(&mut h).undo.is_empty() && !egui::Popup::is_any_open(&h.ctx));
+    open(&mut h, house(&[[0, 0, 0]]));
+    let p = side(&mut h, [0, 0, 0], [0, 0, -1]);
+    click(&mut h, p, PointerButton::Secondary, egui::Modifiers::COMMAND);
+    assert!(d(&mut h).building.cells.len() == 1 && d(&mut h).undo.is_empty(), "a house keeps a room");
+    save(&mut h, "designer-last-room");
+    open(&mut h, house(&base));
+    drag(&mut h, empty, egui::vec2(80.0, 0.0), PointerButton::Primary);
+    drag(&mut h, on_house, egui::vec2(-80.0, 0.0), PointerButton::Secondary);
+    // Far down: never under the ground.
+    drag(&mut h, empty, egui::vec2(0.0, -600.0), PointerButton::Middle);
+    assert!(d(&mut h).camera().eye()[1] > 1.0);
+    // A mouse wheel comes nearer; two fingers move without coming nearer.
+    let wheel = |h: &mut Harness<'_, MassifApp>, unit, source, delta| {
+        h.event(egui::Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, source, modifiers: Default::default() });
+        h.run_steps(12);
+    };
+    let at = side(&mut h, [0, 1, 0], [0, 0, -1]);
+    to(&mut h, at);
+    let far = d(&mut h).camera().distance;
+    let eye = d(&mut h).camera().eye();
+    wheel(&mut h, egui::MouseWheelUnit::Line, egui::MouseWheelSource::Wheel, egui::vec2(0.0, 2.0));
+    let near = d(&mut h).camera().eye();
+    assert_ne!(eye, near);
+    let _ = far;
+    let yaw = d(&mut h).camera().yaw;
+    wheel(&mut h, egui::MouseWheelUnit::Point, egui::MouseWheelSource::Trackpad, egui::vec2(30.0, 0.0));
+    let slid = d(&mut h).camera();
+    assert!(slid.yaw == yaw && slid.eye() != near, "two fingers move the view");
+    // F: the whole house again.
+    h.key_press(egui::Key::F);
+    h.run_steps(120);
+    assert!(view.contains(side(&mut h, [0, 0, 0], [0, 0, 0])) && view.contains(side(&mut h, [1, 1, 0], [0, 1, 0])));
+    h.get_by_label("Three quarters").click();
+    h.run_steps(120);
+
+    // A press held long that slips by four points is a click, and a part
+    // added leaves the camera where it is.
+    let p = side(&mut h, [1, 1, 0], [0, 1, 0]);
+    let was = d(&mut h).camera();
+    to(&mut h, p);
+    press(&mut h, p, PointerButton::Primary, true);
+    h.run_steps(90);
+    to(&mut h, p + egui::vec2(3.0, 2.0));
+    press(&mut h, p + egui::vec2(3.0, 2.0), PointerButton::Primary, false);
+    assert_eq!(d(&mut h).building.cells.len(), 5, "a slow click that slips");
+    h.run_steps(30);
+    assert_eq!(d(&mut h).camera(), was);
+    d(&mut h).undo.clear();
+
+    // The faces to the eye, as the house opens: the north and the west or
+    // the east, whichever shows.
+    let sees = |h: &mut Harness<'_, MassifApp>, at: [i32; 3], out: [i32; 3]| {
+        let p = side(h, at, out);
+        to(h, p);
+        h.run_steps(2);
+        p
+    };
+    // Hanging from a wall: shown before the click, then laid.
+    open(&mut h, house(&base));
+    let eye = d(&mut h).camera().eye();
+    let (lo, _) = d(&mut h).box_of([0, 0, 0]);
+    let way = if (eye[0] as f32) < lo[0] { -1 } else { 1 };
+    let edge = if way < 0 { 0 } else { 1 };
+    let p = sees(&mut h, [edge, 1, 0], [way, 0, 0]);
+    save(&mut h, "designer-void-before-click");
+    press(&mut h, p, PointerButton::Primary, true);
+    press(&mut h, p, PointerButton::Primary, false);
+    let hung = [edge + way, 1, 0];
+    assert_eq!(supports::held(&d(&mut h).building, hung).map(|s| s.support), Some(Support::Brackets));
+    // A side pulled: several, then back.
+    let p = side(&mut h, hung, [way, 0, 0]);
+    let q = side(&mut h, [hung[0] + 2 * way, 1, 0], [way, 0, 0]);
+    to(&mut h, p);
+    press(&mut h, p, PointerButton::Primary, true);
+    for k in 1..=10 {
+        to(&mut h, p + (q - p) * (k as f32 / 10.0));
+    }
+    assert!(d(&mut h).building.cells.len() > 6, "pulled");
+    for k in (0..10).rev() {
+        to(&mut h, p + (q - p) * (k as f32 / 10.0));
+    }
+    press(&mut h, p, PointerButton::Primary, false);
+    assert_eq!(d(&mut h).building.cells.len(), 5, "and pushed back");
+    // Its settings, and its support changed.
+    h.get_by_label("Change").click();
+    h.run_steps(2);
+    let p = side(&mut h, hung, [way, 0, 0]);
+    to(&mut h, p);
+    press(&mut h, p, PointerButton::Primary, true);
+    press(&mut h, p, PointerButton::Primary, false);
+    h.run_steps(2);
+    assert_eq!(d(&mut h).selected, Some(hung));
+    save(&mut h, "designer-support-choice");
+    h.get_by_label("Posts").click();
+    h.run_steps(2);
+    assert_eq!(supports::held(&d(&mut h).building, hung).map(|s| s.support), Some(Support::Posts));
+    // The eraser.
+    h.get_by_label("Eraser").click();
+    h.run_steps(2);
+    let p = sees(&mut h, hung, [way, 0, 0]);
+    save(&mut h, "designer-eraser");
+    press(&mut h, p, PointerButton::Primary, true);
+    press(&mut h, p, PointerButton::Primary, false);
+    assert_eq!(d(&mut h).building.cells.len(), 4);
+    assert_eq!(d(&mut h).tool, DesignTool::Erase);
+
+    // Each situation, from three quarters, nothing under the pointer.
+    for (name, cells) in [
+        ("hanging", &[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [-1, 1, 0]][..]),
+        ("bridge", &[[0, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0], [2, 0, 0]]),
+        ("street", &[[0, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0], [3, 1, 0], [3, 0, 0]]),
+        ("alone", &[[0, 0, 0], [1, 0, 0], [-2, 1, 0]]),
+        ("deep", &[[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1], [-1, 1, 0], [-1, 1, 1], [-2, 1, 0]]),
+    ] {
+        let mut b = house(cells);
+        supports::mark(&mut b);
+        open(&mut h, b);
+        d(&mut h).tool = DesignTool::Select;
+        h.run_steps(3);
+        save(&mut h, &format!("designer-{name}"));
+    }
+    // Opened at its first floor.
+    d(&mut h).storey = Some(0);
+    h.run_steps(3);
+    save(&mut h, "designer-ground-storey");
+    // From above and from each side, the grid behind it; then in the other
+    // themes.
+    open(&mut h, house(&base));
+    for name in ["Top", "Side", "Front"] {
+        h.get_by_label(name).click();
+        h.run_steps(120);
+        save(&mut h, &format!("designer-view-{}", name.to_lowercase()));
+    }
+    h.get_by_label("Three quarters").click();
+    h.run_steps(120);
+    for (name, theme, high) in [("light", egui::ThemePreference::Light, false), ("light-high", egui::ThemePreference::Light, true), ("dark-high", egui::ThemePreference::Dark, true)] {
+        h.state_mut().settings.high_contrast = if high { crate::access::Follow::On } else { crate::access::Follow::Off };
+        h.ctx.set_theme(theme);
+        h.run_steps(6);
+        save(&mut h, &format!("designer-{name}"));
+    }
+    // Without a graphics card: the same grid, drawn by lines.
+    h.state_mut().settings.high_contrast = crate::access::Follow::Off;
+    h.ctx.data_mut(|m| m.insert_temp(egui::Id::unique("no graphics card"), true));
+    open(&mut h, house(&base));
+    save(&mut h, "designer-no-card");
 }
 
 /// Maps with what 1.6 adds, exported for tools/ingame_check.py to open in

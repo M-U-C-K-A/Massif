@@ -17,7 +17,7 @@
 use super::*;
 use crate::grow_trees::Shown;
 use crate::nav::{Hand, Land, Nav};
-use crate::tree_gpu::{BlockV, Blocks, Scene};
+use crate::tree_gpu::{BlockV, Blocks, Scene, Studio};
 use crate::view3d::Camera;
 use egui::Vec2;
 use glam::Vec3;
@@ -641,6 +641,99 @@ fn view_of(c: &Camera, model: &Model, size: Vec2) -> View {
     let tall = model.half_height * cp.abs() + model.radius * sp.abs();
     let whole = (tall / (0.85 * tan)).max(model.radius / (0.92 * tan * size.x / size.y.max(1.0))) + model.radius;
     View { yaw: -c.yaw, pitch: c.pitch, zoom: whole / d, pan: [from.dot(right) / (d * tan), from.dot(up) / (d * tan)] }
+}
+
+// ---- a house on the stage ----------------------------------------------------
+
+/// The blocks of a house in its studio, its corner at `at` (its floor a hair
+/// over the ground), on its `floors` (x0, z0, x1, z1), for [`paint_house`].
+/// `reach`: how far round the middle its shade goes.
+pub fn house(ctx: &egui::Context, def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, at: Vec3, floors: &[[f32; 4]], reach: f32) -> Model {
+    if !crate::tree_gpu::ready(ctx) {
+        let mut m = blocks(ctx, def, cat);
+        m.translate(at.to_array());
+        return m;
+    }
+    let (mut m, image) = build(def, cat, false);
+    let mut faces = faces(&m, &image, def);
+    for v in &mut faces.vertices {
+        v.pos = (Vec3::from_array(v.pos) + Vec3::new(0.5, 0.02, 0.5) + at).to_array();
+    }
+    m.translate(at.to_array());
+    m.scene = Some(Scene::house(faces, floors, reach));
+    m
+}
+
+/// The house `m` in `rect`, seen by `camera`, rounded by `corner`, standing
+/// in `studio`.
+pub fn paint_house(m: &mut Model, ui: &egui::Ui, rect: Rect, camera: &Camera, corner: f32, studio: &Studio) {
+    let eye = Vec3::from_array(camera.eye().map(|v| v as f32));
+    let seen = crate::tree_gpu::Camera::looking(eye, camera.yaw, camera.pitch, FOV, rect.size(), camera.distance, m.radius * 1.5);
+    if let Some(s) = &mut m.scene {
+        s.studio = Some(*studio);
+    }
+    if m.paint_gpu(ui, rect, &seen, corner, false) {
+        return;
+    }
+    ui.painter().rect_filled(rect, corner, studio.back);
+    studio_lines(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect, &seen, studio);
+    // (Framed as if a block round what the camera looks at: the same view.)
+    let (tan, aspect) = ((FOV * 0.5).tan(), rect.width() / rect.height().max(1.0));
+    let whole = ((camera.pitch.cos().abs() + camera.pitch.sin().abs()) / (0.85 * tan)).max(1.0 / (0.92 * tan * aspect)) + 1.0;
+    let target = camera.target.map(|v| v as f32);
+    if m.framing() != (target, 1.0, 1.0) {
+        m.frame_as((target, 1.0, 1.0));
+    }
+    m.paint(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect, View { yaw: -camera.yaw, pitch: camera.pitch, zoom: whole / camera.distance, pan: [0.0; 2] }, false);
+}
+
+/// The studio's grid without a graphics card: a line for each cell on the
+/// floor and on the walls behind, a cell's length at a time, fading as the
+/// card's does.
+fn studio_lines(painter: &egui::Painter, rect: Rect, camera: &crate::tree_gpu::Camera, st: &Studio) {
+    let eye = camera.eye;
+    let [cw, ch, cd] = st.cell;
+    let middle = Vec3::new(st.middle[0], 0.0, st.middle[1]);
+    let to = eye - middle;
+    let [x0, x1, z0, z1] = st.walls;
+    let (wx, wz) = (if to.x > 0.0 { x0 } else { x1 }, if to.z > 0.0 { z0 } else { z1 });
+    let screen = |p: Vec3| {
+        let q = camera.view_proj * p.extend(1.0);
+        (q.w > 0.1).then(|| egui::pos2(rect.center().x + q.x / q.w * rect.width() * 0.5, rect.center().y - q.y / q.w * rect.height() * 0.5))
+    };
+    let line = |a: Vec3, b: Vec3| {
+        let t = (((a + b) * 0.5 - middle).length() - st.fades[0]) / (st.fades[1] - st.fades[0]).max(0.1);
+        let shown = 1.0 - t.clamp(0.0, 1.0);
+        if shown > 0.02
+            && let (Some(p), Some(q)) = (screen(a), screen(b))
+        {
+            painter.line_segment([p, q], egui::Stroke::new(1.0, st.line.gamma_multiply(st.strong * shown)));
+        }
+    };
+    let far = st.fades[1];
+    // (From the wall toward the eye, as far as the grid goes.)
+    let steps = |wall: f32, size: f32, eye: f32| {
+        let s = if eye > wall { size } else { -size };
+        (0..=(2.0 * far / size) as i32).map(move |k| (wall + s * k as f32, s))
+    };
+    for (x, sx) in steps(wx, cw, eye.x) {
+        for (z, sz) in steps(wz, cd, eye.z) {
+            let p = Vec3::new(x, 0.0, z);
+            line(p, p + Vec3::X * sx);
+            line(p, p + Vec3::Z * sz);
+        }
+    }
+    for k in 0..(far / ch) as i32 {
+        let (y, top) = ((k as f32 * ch - 1.0).max(0.0), (k + 1) as f32 * ch - 1.0);
+        for (z, sz) in steps(wz, cd, eye.z) {
+            line(Vec3::new(wx, y, z), Vec3::new(wx, top, z));
+            line(Vec3::new(wx, top, z), Vec3::new(wx, top, z + sz));
+        }
+        for (x, sx) in steps(wx, cw, eye.x) {
+            line(Vec3::new(x, y, wz), Vec3::new(x, top, wz));
+            line(Vec3::new(x, top, wz), Vec3::new(x + sx, top, wz));
+        }
+    }
 }
 
 // ---- a tree on the stage -----------------------------------------------------
