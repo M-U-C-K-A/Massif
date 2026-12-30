@@ -101,9 +101,10 @@ pub type GpuMaterial = [u32; 12];
 /// floats as their bits.
 ///
 /// * 0..3: its corner (the block's space, 0 to 1), its texture layer |
-///   tinted << 18 | its texture has holes << 19 | a triangle << 20 | its
-///   layer is a fine one (see [`FINE`]) << 21 | how many of the faces after
-///   it lie in the same plane << 22 (4 bits, see [`face_tables`])
+///   how many of the faces after it lie in the same plane << 14 (4 bits, see
+///   [`face_tables`]) | tinted << 18 | its texture has holes << 19 | a
+///   triangle << 20 | its layer is a fine one (see [`FINE`]) << 21 | how its
+///   pattern is spread over several blocks << 22
 /// * 4..6: its first edge, 7: the texture's s at the corner
 /// * 8..10: its second edge, 11: the texture's t at the corner
 /// * 12..15: how far s and t go along the first edge, then the second
@@ -213,6 +214,34 @@ fn face_tables(looks: &[Vec<Quad>], count: usize) -> (Vec<u32>, Vec<GpuQuad>) {
     (after, words.chunks(16).map(|row| row.try_into().unwrap()).collect())
 }
 
+/// What a face's fourth word holds, its 32 bits all taken: `quad_at` and
+/// `faces_hit` in trace.wgsl read it, and a test holds them to this layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FaceWord {
+    /// 14 bits: no card has as many as 16,384 layers.
+    layer: u32,
+    /// How many faces lie on after it in its plane: 4 bits (see [`face_tables`]).
+    after: u32,
+    tinted: bool,
+    holes: bool,
+    triangle: bool,
+    fine: bool,
+    /// 10 bits (see [`Materials::spread`]).
+    spread: u32,
+}
+
+impl FaceWord {
+    fn pack(self) -> u32 {
+        debug_assert!(self.layer < 1 << 14 && self.after < 1 << 4 && self.spread < 1 << 10, "{self:?}");
+        self.layer | self.after << 14 | (self.tinted as u32) << 18 | (self.holes as u32) << 19 | (self.triangle as u32) << 20 | (self.fine as u32) << 21 | self.spread << 22
+    }
+
+    fn unpack(w: u32) -> Self {
+        let bit = |k: u32| w >> k & 1 != 0;
+        Self { layer: w & 0x3fff, after: w >> 14 & 15, tinted: bit(18), holes: bit(19), triangle: bit(20), fine: bit(21), spread: w >> 22 }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Material {
     top: u16,
@@ -308,6 +337,9 @@ struct Inner {
     fine: Vec<Vec<u8>>,
     fine_of: HashMap<String, u16>,
     fine_small: Vec<u16>,
+    /// How each fine layer's texture is spread over several (see
+    /// [`Materials::spread`]; 0: it is alone).
+    fine_spread: Vec<u32>,
     /// The fine layer of each layer, `u16::MAX` where it has none: a
     /// resource pack's textures larger than the game's on whole blocks.
     fine_by_layer: Vec<u16>,
@@ -363,7 +395,7 @@ impl Materials {
 
     /// Materials whose models and packs come from `library`.
     pub fn with_library(cat: Option<Arc<Catalogue>>, library: Option<crate::models::Library>, most_layers: usize) -> Self {
-        let inner = Inner { by_state: HashMap::new(), list: vec![Material::AIR], quads: Vec::new(), layers: vec![[255; LAYER_BYTES]], normals: vec![FLAT], speculars: vec![[0; LAYER_BYTES]], pbr: false, layer_of: HashMap::new(), fine: Vec::new(), fine_of: HashMap::new(), fine_small: Vec::new(), fine_by_layer: vec![u16::MAX], ghosted: HashMap::new(), ghosted_of: HashMap::new(), revision: 1 };
+        let inner = Inner { by_state: HashMap::new(), list: vec![Material::AIR], quads: Vec::new(), layers: vec![[255; LAYER_BYTES]], normals: vec![FLAT], speculars: vec![[0; LAYER_BYTES]], pbr: false, layer_of: HashMap::new(), fine: Vec::new(), fine_of: HashMap::new(), fine_small: Vec::new(), fine_spread: Vec::new(), fine_by_layer: vec![u16::MAX], ghosted: HashMap::new(), ghosted_of: HashMap::new(), revision: 1 };
         Self { blades: RwLock::new(Blades::default()), cat, library, inner: Mutex::new(inner), classes: RwLock::new(vec![Class::Air]), lights: RwLock::new(vec![0]), most_layers: most_layers.clamp(1, u16::MAX as usize) }
     }
 
@@ -595,7 +627,7 @@ impl Materials {
         if inner.fine_by_layer.iter().all(|&f| f == u16::MAX) {
             return Vec::new();
         }
-        inner.fine_by_layer.chunks(4).map(|c| std::array::from_fn(|k| c.get(k).map_or(0, |&f| if f == u16::MAX { 0 } else { f as u32 + 1 }))).collect()
+        inner.fine_by_layer.chunks(4).map(|c| std::array::from_fn(|k| c.get(k).map_or(0, |&f| if f == u16::MAX { 0 } else { (f as u32 + 1) | (inner.fine_spread[f as usize] << 16) }))).collect()
     }
 
     /// The LabPBR maps of every layer (normals, speculars), if a pack has
@@ -778,7 +810,7 @@ impl Materials {
                 f(q.origin[0]),
                 f(q.origin[1]),
                 f(q.origin[2]),
-                layer | (q.tinted as u32) << 18 | (holes as u32) << 19 | (q.triangle as u32) << 20 | (fine.is_some() as u32) << 21 | after << 22,
+                FaceWord { layer, after, tinted: q.tinted, holes, triangle: q.triangle, fine: fine.is_some(), spread: fine.map_or(0, |k| inner.fine_spread[k as usize]) }.pack(),
                 f(q.u[0]),
                 f(q.u[1]),
                 f(q.u[2]),
@@ -858,15 +890,40 @@ impl Materials {
         let k = match self.texture(key) {
             Some(tex) if tex.width as usize > SIDE && !maps && inner.fine.len() < self.most_layers.min(MOST_FINE) => {
                 let small = self.layer(inner, key);
-                inner.fine.push(make_fine(&tex));
-                inner.fine_small.push(small);
+                // (The game-sized layer may have made it already.)
+                if let Some(&k) = inner.fine_of.get(key) {
+                    return (k != u16::MAX).then_some(k);
+                }
+                let first = inner.fine.len();
+                // A pattern repeated over several blocks (OptiFine's CTM), or
+                // tiles picked at random: all of them, side by side.
+                let (tiles, spread) = self.spread(key).filter(|(t, _)| first + t.len() <= self.most_layers.min(MOST_FINE)).unwrap_or((vec![Arc::new(tex)], 0));
+                for tile in &tiles {
+                    inner.fine.push(make_fine(tile));
+                    inner.fine_small.push(small);
+                    inner.fine_spread.push(spread);
+                }
                 inner.revision += 1;
-                (inner.fine.len() - 1) as u16
+                first as u16
             }
             _ => u16::MAX,
         };
         inner.fine_of.insert(key.to_owned(), k);
         (k != u16::MAX).then_some(k)
+    }
+
+    /// The tiles a texture is spread over by the blocks' places, and how: the
+    /// pattern's width | its height << 5, or their count | 0 for tiles at
+    /// random, 0 | 1 << 5 for a column's and 0 | 2 << 5 for a row's (see `spread_layer` in trace.wgsl).
+    fn spread(&self, key: &str) -> Option<(Vec<Arc<Texture>>, u32)> {
+        use massif_assets::connected::Kind;
+        match &self.cat.as_ref()?.connected.get(key)?.kind {
+            Kind::Repeat { width, height, tiles } if *width < 32 && *height < 32 && tiles.len() > 1 && tiles.len() == (*width * *height) as usize => Some((tiles.clone(), *width | *height << 5)),
+            Kind::Vertical(tiles) => Some((tiles.to_vec(), 1 << 5)),
+            Kind::Horizontal(tiles) => Some((tiles.to_vec(), 2 << 5)),
+            Kind::Random(tiles) if (2..32).contains(&tiles.len()) => Some((tiles.iter().map(|t| t.0.clone()).collect(), tiles.len() as u32)),
+            _ => None,
+        }
     }
 
     /// The fine layers from the `from`th on (see [`FINE`]).
@@ -1056,8 +1113,9 @@ pub fn make_layer(tex: &Texture) -> Layer {
     out
 }
 
-/// The most fine layers (see [`FINE`]): 16 MB with their smaller levels.
-const MOST_FINE: usize = 768;
+/// The most fine layers (see [`FINE`]): 45 MB with their smaller levels
+/// (a pattern repeated over several blocks takes one for each of its tiles).
+const MOST_FINE: usize = 2048;
 
 /// A texture as a fine layer (see [`FINE`]): averaged down from a larger
 /// one by coverage (holes stay holes), or its pixels repeated up from a
@@ -1144,6 +1202,9 @@ fn light_level<'a>(short: &str, prop: &impl Fn(&str) -> Option<&'a str>) -> u8 {
         "cave_vines" | "cave_vines_plant" => if prop("berries") == Some("true") { 14 } else { 0 },
         "respawn_anchor" => [0, 3, 7, 11, 15][prop("charges").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(4)],
         _ if short.ends_with("candle") && prop("lit") == Some("true") => 3 * count("candles").min(4),
+        // Conquest Reforged's lamps (paper lanterns, braziers, chandeliers):
+        // how bright they are set, from off to full.
+        _ if prop("light").is_some() => 5 * prop("light").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(3),
         _ => 0,
     }
 }
@@ -1209,6 +1270,44 @@ mod tests {
     fn asphalt_has_a_grain_and_flat_concrete_none() {
         let of = |by: u32| Texture { width: 64, height: 64, rgba: (0..64u32 * 64).flat_map(|k| { let v = (130 + (k.wrapping_mul(2_654_435_761) >> 16) % (by + 1)) as u8; [v, v, v, 255] }).collect() };
         assert!(grain(&of(2)) < 0.03 && grain(&of(40)) > 0.05, "{} {}", grain(&of(2)), grain(&of(40)));
+    }
+
+    /// Each field of a face's word at its largest leaves the others at nothing,
+    /// all together fill it, and the shader reads it where it is written.
+    #[test]
+    fn a_faces_word_holds_all_its_fields() {
+        let none = FaceWord { layer: 0, after: 0, tinted: false, holes: false, triangle: false, fine: false, spread: 0 };
+        let each = [FaceWord { layer: 0x3fff, ..none }, FaceWord { after: 15, ..none }, FaceWord { tinted: true, ..none }, FaceWord { holes: true, ..none }, FaceWord { triangle: true, ..none }, FaceWord { fine: true, ..none }, FaceWord { spread: 31 | 31 << 5, ..none }];
+        let mut taken = 0u32;
+        for f in each {
+            let w = f.pack();
+            assert_eq!((FaceWord::unpack(w), taken & w), (f, 0), "{f:?}");
+            taken |= w;
+        }
+        assert_eq!(taken, u32::MAX);
+        let all = FaceWord { layer: 0x3fff, after: 15, tinted: true, holes: true, triangle: true, fine: true, spread: 1023 };
+        assert_eq!(FaceWord::unpack(all.pack()), all);
+        let shader = include_str!("trace.wgsl");
+        for read in ["q.layer = a.w & 0x3fffu;", "q.tinted = ((a.w >> 18u) & 1u) != 0u;", "q.holes = ((a.w >> 19u) & 1u) != 0u;", "q.triangle = ((a.w >> 20u) & 1u) != 0u;", "q.fine = ((a.w >> 21u) & 1u) != 0u;", "q.spread = a.w >> 22u;", ".w >> 14u) & 15u;"] {
+            assert_eq!(shader.matches(read).count(), 1, "{read}");
+        }
+    }
+
+    /// Conquest Reforged's lamps light the picture as bright as they are
+    /// set, and not at all when off; the game's own as they did.
+    #[test]
+    fn a_mods_lamps_give_light() {
+        let of = |short: &str, props: &[(&str, &str)]| light_level(short, &|k: &str| props.iter().find(|p| p.0 == k).map(|p| p.1));
+        assert_eq!([0, 1, 2, 3].map(|n| of("small_red_paper_lantern", &[("light", &n.to_string())])), [0, 5, 10, 15]);
+        assert_eq!(of("round_bronze_lantern", &[("facing", "south"), ("light", "1"), ("toggle", "4")]), 5);
+        assert_eq!(of("oak_planks", &[]), 0);
+        assert_eq!(of("lantern", &[("hanging", "true")]), 15);
+        assert_eq!(of("furnace", &[("lit", "false")]), 0);
+        // And so in the material the shaders read.
+        let m = Materials::new(None, 64);
+        let id = |light: &str| m.id("conquest:round_bronze_lantern", &[("light", light), ("toggle", "4")]) as usize;
+        let (off, on) = (id("0"), id("1"));
+        assert_eq!((m.lights()[off], m.lights()[on]), (0, 5));
     }
 
     /// However many blocks models around reach into, each in its own way, the
@@ -1582,7 +1681,7 @@ fn top_view(m: &Material, quads: &[GpuQuad], layers: &[Layer], fine_small: &[u16
     let Some(&first) = up.first().or(faces.first()) else {
         return TopView::AIR;
     };
-    let layer = (first[3] & 0xffff) as u16;
+    let layer = FaceWord::unpack(first[3]).layer as u16;
     let layer = if first[3] >> 21 & 1 == 1 { fine_small.get(layer as usize).copied().unwrap_or(0) } else { layer };
     // How much of the square the faces looking up cover, on a 16 × 16 grid.
     let mut covered = [false; 256];

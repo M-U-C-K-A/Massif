@@ -372,7 +372,7 @@ The example pack, **Hautbourg**, declares every kind of step: main and
 secondary roads, walls and inner walls, a rich district, a poor one, a
 harbour, farmland, a square and gates.
 
-### A village round a rallying point
+### A village round a square
 
 A layout may ask for no more than a square, a step of kind `point` and
 role `square`, and let Massif grow the rest round it:
@@ -382,7 +382,7 @@ role `square`, and let Massif grow the rest round it:
   "version": 1,
   "reach": 80,
   "steps": [
-    { "id": "square", "kind": "point", "role": "square", "name": "Rallying point", "need": "required" },
+    { "id": "square", "kind": "point", "role": "square", "name": "Village square", "need": "required" },
     { "id": "main_road", "kind": "road", "role": "main", "name": "Main road", "need": "optional" }
   ],
   "centre": [
@@ -404,7 +404,7 @@ role `square`, and let Massif grow the rest round it:
   and following the land, most with a branch or two; a main road drawn is
   joined to the square by a lane if it does not pass by.
 
-Massif's **Medieval** asks for a rallying point and, if one wants, a main
+Massif's **Medieval** asks for a square and, if one wants, a main
 road: its church faces the square and its town hall stands beside it.
 
 ## Checking a pack

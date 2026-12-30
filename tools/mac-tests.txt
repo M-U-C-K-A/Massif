@@ -25,6 +25,9 @@ massif-app the_render_side_rains
 # such a test returns at once and says nothing.
 massif-app the_render_side_shows_edits_made_elsewhere
 massif-app mod_blocks_show_and_paint
+massif-app a_village_of_a_mods_blocks
+massif-app a_conquest_house_goes_through_the_designer
+massif-app villages_of_three_peoples_in_a_mods_blocks
 massif-app a_block_typed_by_hand
 massif-app every_panel_fits_the_narrowest_sidebar
 massif-app every_panel_fits_the_narrowest_sidebar_in_a_wide_typeface

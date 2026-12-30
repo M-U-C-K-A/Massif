@@ -309,6 +309,8 @@ struct Quad {
     triangle: bool,
     // Its layer is in the fine atlas.
     fine: bool,
+    // How it is spread over several layers (see spread_layer; 0: alone).
+    spread: u32,
 }
 
 fn quad_at(i: u32) -> Quad {
@@ -319,16 +321,53 @@ fn quad_at(i: u32) -> Quad {
     let d = materials[at + 3u];
     var q: Quad;
     q.origin = bitcast<vec3<f32>>(a.xyz);
-    q.layer = a.w & 0xffffu;
+    q.layer = a.w & 0x3fffu;
     q.tinted = ((a.w >> 18u) & 1u) != 0u;
     q.holes = ((a.w >> 19u) & 1u) != 0u;
     q.triangle = ((a.w >> 20u) & 1u) != 0u;
     q.fine = ((a.w >> 21u) & 1u) != 0u;
+    q.spread = a.w >> 22u;
     q.u = bitcast<vec3<f32>>(b.xyz);
     q.v = bitcast<vec3<f32>>(c.xyz);
     q.st = vec2<f32>(bitcast<f32>(b.w), bitcast<f32>(c.w));
     q.ds = bitcast<vec4<f32>>(d);
     return q;
+}
+
+// The fine layer of a texture spread over several blocks, on the face of
+// normal n of the block at `cell`: a pattern `spread & 31` wide and
+// `spread >> 5` high, seen the right way round from every side; one of
+// `spread` tiles picked by the block's place (no height); or, with no width,
+// the ends and the middle of a column (1) or a row (2) of the same block.
+fn spread_layer(first: u32, spread: u32, cell: vec3<i32>, n: vec3<f32>) -> u32 {
+    if (spread == 0u) {
+        return first;
+    }
+    let w = i32(spread & 31u);
+    let h = i32(spread >> 5u);
+    if (w == 0) {
+        if (abs(n.y) > 0.5) {
+            return first;
+        }
+        let toward = select(vec3<i32>(i32(round(n.z)), 0, i32(round(-n.x))), vec3<i32>(0, 1, 0), h == 1);
+        let own = material_at(cell);
+        let before = material_at(cell - toward) == own;
+        let after = material_at(cell + toward) == own;
+        return first + select(select(0u, 1u, after), select(3u, 2u, after), before);
+    }
+    if (h == 0) {
+        return first + pcg(u32(cell.x) * 0x8da6b343u ^ u32(cell.y) * 0xd8163841u ^ u32(cell.z) * 0xcb1ab31fu) % u32(w);
+    }
+    var at: vec2<i32>;
+    let a = abs(n);
+    if (a.y > a.x && a.y > a.z) {
+        at = vec2<i32>(cell.x, cell.z);
+    } else if (a.x > a.z) {
+        at = vec2<i32>(select(cell.z, -1 - cell.z, n.x > 0.0), -1 - cell.y);
+    } else {
+        at = vec2<i32>(select(cell.x, -1 - cell.x, n.z < 0.0), -1 - cell.y);
+    }
+    return first + u32(((at.y % h + h) % h) * w + (at.x % w + w) % w);
 }
 
 // Where on a face the point h (the block's space) lies: (a, b) along its
@@ -417,7 +456,7 @@ fn faces_hit(w: vec4<u32>, mat: u32, owner: vec3<i32>, part: u32, order: u32, ro
                 continue;
             }
             // The face, and those after it in the same plane.
-            var more = (materials[u32(P.lens.z) + (w.y + k) * 4u].w >> 22u) & 15u;
+            var more = (materials[u32(P.lens.z) + (w.y + k) * 4u].w >> 14u) & 15u;
             loop {
                 let q = quad_at(w.y + k);
                 let n = cross(q.u, q.v);
@@ -1902,7 +1941,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
                 n = -n;
             }
             let ab = quad_coords(q, p - vec3<f32>(hit.cell));
-            uvl = vec3<f32>(quad_uv(q, clamp(ab, vec2<f32>(0.0), vec2<f32>(1.0))), f32(q.layer));
+            uvl = vec3<f32>(quad_uv(q, clamp(ab, vec2<f32>(0.0), vec2<f32>(1.0))), f32(spread_layer(q.layer, q.spread, vec3<i32>(hit.cell), n)));
             fine = q.fine;
             tint = select(vec3<f32>(1.0), unpack_rgb(m.z), q.tinted);
             tangent = normalize(q.u);
@@ -1952,7 +1991,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             let w = materials[P.history.y + li / 4u][li % 4u];
             if (w != 0u) {
                 fine = true;
-                uvl.z = f32(w - 1u);
+                uvl.z = f32(spread_layer((w & 0xffffu) - 1u, w >> 16u, vec3<i32>(floor(p - n * 0.01)), n));
             }
         }
         var tex: vec4<f32>;

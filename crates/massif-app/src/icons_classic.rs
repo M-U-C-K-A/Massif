@@ -241,7 +241,7 @@ pub fn paint(painter: &Painter, rect: Rect, tool: Tool, color: Color32) {
             pen.line(&[(10.0, 21.0), (10.0, 15.0), (14.0, 15.0), (14.0, 21.0)]);
         }
         // Two houses by a road.
-        Tool::Village | Tool::VillagePlan => {
+        Tool::Village | Tool::VillagePlan | Tool::Villages => {
             pen.line(&[(2.0, 21.0), (22.0, 21.0)]);
             pen.line(&[(4.0, 21.0), (4.0, 13.0), (8.0, 9.0), (12.0, 13.0), (12.0, 21.0)]);
             pen.line(&[(13.5, 21.0), (13.5, 15.0), (17.0, 11.5), (20.5, 15.0), (20.5, 21.0)]);

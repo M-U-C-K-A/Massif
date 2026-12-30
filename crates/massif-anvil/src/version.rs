@@ -305,15 +305,11 @@ impl Target {
             return (current, kept);
         }
         // A wood the version lacks: the same thing of the closest wood.
-        for (wood, older) in OLDER_WOODS {
-            if short.contains(wood) {
-                let alike = short.replacen(wood, older, 1);
-                if let Some((&name, _)) = blocks().get_key_value(alike.as_str())
-                    && self.has_block(name)
-                {
-                    return (qualified(name), kept);
-                }
-            }
+        if let Some(alike) = massif_core::objects::older_wood(short)
+            && let Some((&name, _)) = blocks().get_key_value(alike.as_str())
+            && self.has_block(name)
+        {
+            return (qualified(name), kept);
         }
         (unknown, false)
     }
@@ -505,10 +501,6 @@ fn qualified(short: &'static str) -> &'static str {
 /// fixers: "Rename grass block to short_grass", "Rename chain to
 /// iron_chain").
 const RENAMED_BLOCKS: &[(&str, &str, i32)] = &[("grass", "minecraft:short_grass", 3698), ("chain", "minecraft:iron_chain", 4554)];
-
-/// Woods a version may not have yet, and the closest older wood: its logs,
-/// planks, stairs and the rest stand for theirs.
-const OLDER_WOODS: [(&str, &str); 5] = [("pale_oak_", "dark_oak_"), ("cherry_", "birch_"), ("mangrove_", "oak_"), ("bamboo_", "oak_"), ("poplar_", "birch_")];
 
 /// The biomes of 1.18.2.
 const BIOMES_1_18_2: [&str; 61] = [
@@ -896,6 +888,11 @@ mod tests {
         assert_eq!(v("1.19.2").block("minecraft:cherry_leaves"), ("minecraft:birch_leaves", true));
         assert_eq!(v("1.16.5").block("minecraft:mangrove_log"), ("minecraft:oak_log", true));
         assert_eq!(v("1.21.1").block("minecraft:pale_oak_leaves"), ("minecraft:dark_oak_leaves", true));
+        // The trunks of the beeches in villages' gardens.
+        for part in ["log", "wood"] {
+            let (name, kept) = v("1.20.1").block(if part == "log" { "minecraft:pale_oak_log" } else { "minecraft:pale_oak_wood" });
+            assert_eq!((name, kept), (format!("minecraft:dark_oak_{part}").as_str(), true));
+        }
         assert_eq!(v("1.16.5").block("minecraft:flowering_azalea_leaves"), ("minecraft:oak_leaves", true));
         assert_eq!(v("1.16.5").block("minecraft:azalea"), ("minecraft:oak_leaves", false));
         assert_eq!(v("1.16.5").block("minecraft:deepslate"), ("minecraft:stone", false));

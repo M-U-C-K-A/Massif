@@ -165,6 +165,10 @@ pub struct Structure {
     /// anything else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub way: Vec<[i32; 3]>,
+    /// Of a road laid between two villages: why it is there. The roads
+    /// between villages are laid again together; none for any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
     /// Of a path, the columns whose water its banks filled and the level it
     /// stood at, given back with their ground.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -174,6 +178,15 @@ pub struct Structure {
     /// built before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laid: Option<Box<crate::path::Laid>>,
+}
+
+/// Why a road between villages is there.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    /// The villages it was first laid for.
+    pub between: [u32; 2],
+    /// The trips that take it, those of other villages with them.
+    pub trips: f32,
 }
 
 /// What a structure's block is to a wild plant: one the map grows (a
@@ -680,7 +693,7 @@ pub(crate) mod tests {
             ground: Vec::new(),
             owner: None,
             wild: Vec::new(),
-            way: Vec::new(), wet: Vec::new(), laid: None,
+            way: Vec::new(), link: None, wet: Vec::new(), laid: None,
         };
         // A floor of planks 3 × 3 at y 64 across a section's edge, air
         // above it, a chest in the middle.

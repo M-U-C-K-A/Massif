@@ -146,7 +146,7 @@ pub fn structure_color(cat: &Catalogue, state: &str) -> [u8; 3] {
     if let Some(c) = crop_color(cat, state) {
         return c;
     }
-    match cat.block(state.split('[').next().unwrap_or(state)) {
+    match cat.drawn(state.split('[').next().unwrap_or(state)) {
         Some(b) if (crate::block_shapes::is_cross(state) || b.cross) && b.top_tint == Tint::None && b.side_tint != Tint::None => {
             let t = b.side_tint.color();
             std::array::from_fn(|k| (b.color[k] as u32 * t[k] as u32 / 255) as u8)

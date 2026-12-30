@@ -129,7 +129,7 @@ Woodland mansions and ocean monuments are not offered yet.
 
 ## Changing one building
 
-The **Building** tool (Decor group, beside Structures) changes one building
+The **Selection** tool (Buildings group, beside Structures) changes one building
 of a village placed from a pack, the others left as they are:
 
 - **Click** a building to select it: its outline in the accent colour, with

@@ -1,0 +1,3 @@
+**Conquest Reforged's grass is green on the map, in the 3D View and in the Render**
+
+With Conquest Reforged's blocks read, the grass of the 2D map was nearly black in True Colour, under the specks of its plants. The mod lays the top of its grass in two steps, first a pattern of empty tiles, then the ones to show, and Massif read the first step alone. It follows both now, for any pack made this way, and the ground has the colour of its tiles in the biome's tint, from near as from afar, on the map as in the 3D View and the Render. A tile that a pack leaves empty on a whole block shows the block's plain texture.

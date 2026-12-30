@@ -28,7 +28,7 @@ fn save(h: &mut Harness<'_, MassifApp>, name: &str) {
 
 /// The whole app on a map of gentle hills, `tool` in hand, the map at
 /// `(200, 200)`.
-fn app(tool: Tool) -> Harness<'static, MassifApp> {
+pub(super) fn app(tool: Tool) -> Harness<'static, MassifApp> {
     let mut h = harness_with(ThemeChoice::Dark, ppp());
     h.run_steps(3);
     {
@@ -39,6 +39,9 @@ fn app(tool: Tool) -> Harness<'static, MassifApp> {
         app.view3d.invalidate_all();
         app.tools = crate::tools::ToolState::default();
         app.tools.select(tool);
+        // Built when a test asks for it (`village_tools_tests` has Build as
+        // you draw).
+        app.tools.settle.live = false;
         // The Village and Building tools' gestures, under the hood: the
         // Tools panel no longer shows them, but they still make the
         // villages, districts and buildings these tests start from.
@@ -52,7 +55,7 @@ fn app(tool: Tool) -> Harness<'static, MassifApp> {
 }
 
 /// The map at `zoom`, centred on `centre`.
-fn zoom(h: &mut Harness<'_, MassifApp>, zoom: f32, centre: [f64; 2]) {
+pub(super) fn zoom(h: &mut Harness<'_, MassifApp>, zoom: f32, centre: [f64; 2]) {
     for _ in 0..2 {
         let m = h.state_mut().maps.values_mut().next().unwrap();
         m.zoom = zoom;
@@ -71,7 +74,7 @@ fn press(h: &mut Harness<'_, MassifApp>, p: Pos2, pressed: bool, modifiers: Modi
 }
 
 /// A drag on the map from `(x0, z0)` to `(x1, z1)`.
-fn drag(h: &mut Harness<'_, MassifApp>, from: (f64, f64), to: (f64, f64)) {
+pub(super) fn drag(h: &mut Harness<'_, MassifApp>, from: (f64, f64), to: (f64, f64)) {
     let a = screen_of(h, from.0, from.1);
     h.event(egui::Event::PointerMoved(a));
     h.step();
@@ -86,7 +89,7 @@ fn drag(h: &mut Harness<'_, MassifApp>, from: (f64, f64), to: (f64, f64)) {
     h.run_steps(2);
 }
 
-fn click(h: &mut Harness<'_, MassifApp>, x: f64, z: f64) {
+pub(super) fn click(h: &mut Harness<'_, MassifApp>, x: f64, z: f64) {
     let p = screen_of(h, x, z);
     h.event(egui::Event::PointerMoved(p));
     h.step();
@@ -94,14 +97,14 @@ fn click(h: &mut Harness<'_, MassifApp>, x: f64, z: f64) {
     h.run_steps(2);
 }
 
-fn key(h: &mut Harness<'_, MassifApp>, k: egui::Key) {
+pub(super) fn key(h: &mut Harness<'_, MassifApp>, k: egui::Key) {
     h.event(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.step();
     h.event(egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
 }
 
-fn settlements(h: &Harness<'_, MassifApp>) -> massif_core::settlements::Settlements {
+pub(super) fn settlements(h: &Harness<'_, MassifApp>) -> massif_core::settlements::Settlements {
     (*h.state().doc.dimension().settlements).clone()
 }
 
@@ -349,7 +352,7 @@ fn the_3d_view_shows_the_buildings_volumes() {
 
 /// Step until no job is running and no village is being built (at most
 /// `secs`).
-fn settle_jobs(h: &mut Harness<'_, MassifApp>, secs: u64) {
+pub(super) fn settle_jobs(h: &mut Harness<'_, MassifApp>, secs: u64) {
     let started = std::time::Instant::now();
     loop {
         h.step();
@@ -475,7 +478,7 @@ fn a_village_is_built_from_its_pack_inside_its_outline() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None });
+        s.villages.push(massif_core::settlements::Village { id, name: "Ell".into(), outline: l.clone(), districts: Vec::new(), pack: Some(format!("folder:{}", dir.display())), seed: 5, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None });
         crate::settlements_ui::commit(&mut app.doc, "L", s);
         crate::settlements_ui::build_village(&app.doc, &mut app.tools, id);
         id
@@ -701,10 +704,9 @@ fn a_pack_with_layout_steps_lists_them_as_a_checklist() {
     // Tall enough for the whole checklist in Tool Settings.
     h.set_size(egui::vec2(1920.0, 1080.0));
     h.run_steps(2);
-    // The pack picked in the Structures tool's list: nothing drawn yet.
+    // The pack picked in the Villages tool: nothing drawn yet.
     h.state_mut().tools.village.packs = vec![root.clone()];
-    h.state_mut().tools.settle.village_pack = pack.clone();
-    h.state_mut().tools.settle.laying = true;
+    crate::settlements_ui::start_village(&mut h.state_mut().tools, &pack);
     zoom(&mut h, 2.6, [220.0, 205.0]);
     h.run_steps(3);
     let layout = crate::settlements_ui::layout_in(&h.state().tools, &pack).expect("the pack's layout read");
@@ -751,7 +753,7 @@ fn a_pack_with_layout_steps_lists_them_as_a_checklist() {
         let app = h.state_mut();
         let mut s = (*app.doc.dimension().settlements).clone();
         let id = s.take_id();
-        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None, built_marks: None });
+        s.villages.push(massif_core::settlements::Village { id, name: "Village 1".into(), outline: vec![[110, 110], [331, 110], [331, 301], [110, 301]], districts: Vec::new(), pack: Some(pack.clone()), seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks, settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None });
         crate::settlements_ui::commit(&mut app.doc, "layout", s);
         app.tools.settle.selected = vec![Item::Village(id)];
         app.tools.settle.step = Some("rich".into());
@@ -770,12 +772,9 @@ fn a_pack_with_layout_steps_lists_them_as_a_checklist() {
     }
     assert_eq!((checks[3].state, checks[9].state), (State::Optional, State::Optional), "inner walls and gates not added");
     save(&mut h, "village-steps-drawn");
-    // The Structure tool picked anew: the pack on top, the game's
-    // structures below.
+    // The Structures tool lays nothing out.
     h.state_mut().tools.select(Tool::Structure);
-    assert!(!h.state().tools.settle.laying);
-    h.run_steps(4);
-    save(&mut h, "structures-village-packs");
+    assert!(!crate::settlements_ui::laying(&h.state().tools));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1083,7 +1082,7 @@ fn the_example_pack_comes_with_massif() {
 
 /// Massif's own packs written into a folder of the tests' rather than the
 /// user's: the same for every test of the run.
-fn builtin_packs_dir() {
+pub(super) fn builtin_packs_dir() {
     let dir = std::env::temp_dir().join(format!("massif-builtin-packs-{}", std::process::id()));
     // SAFETY: every test that sets it sets it to this same value.
     unsafe { std::env::set_var("MASSIF_BUILTIN_PACKS_DIR", &dir) };
@@ -1153,23 +1152,19 @@ fn houses_of_cells_have_framed_walls_and_pitched_roofs() {
     }
 }
 
-/// The Villages panel: it opens by itself when a Village Pack is first
-/// picked; a village built and another laid out after New village, each
-/// with its own steps (a point drawn for the second never counts for the
-/// first); a click on a row makes it active. Rendered, with the short
-/// Structures settings, with MASSIF_SNAPSHOT_DIR.
+/// A village built and another laid out after New village, each with its
+/// own steps (a point drawn for the second never counts for the first); the
+/// menu of the Villages tool goes from one to the other. Rendered with
+/// MASSIF_SNAPSHOT_DIR.
 #[test]
-fn the_villages_panel_keeps_each_village_s_steps_apart() {
+fn the_villages_tool_keeps_each_village_s_steps_apart() {
     builtin_packs_dir();
-    let mut h = app(Tool::Structure);
+    let mut h = app(Tool::Villages);
     h.set_size(egui::vec2(1920.0, 1080.0));
     h.run_steps(4);
     new_village_of(&mut h, "Bourg (example)");
-    h.run_steps(4);
-    assert!(h.state().layout.current().root.shows(crate::layout::EditorKind::Villages), "the panel opened");
     zoom(&mut h, 1.2, [260.0, 250.0]);
     h.run_steps(3);
-    h.state_mut().tools.settle.step = Some("square".into());
     click(&mut h, 200.0, 250.0);
     h.run_steps(3);
     let a = settlements(&h).villages[0].id;
@@ -1179,72 +1174,38 @@ fn the_villages_panel_keeps_each_village_s_steps_apart() {
     }
     h.run_steps(2);
     settle_jobs(&mut h, 120);
-    // A second village: with none active, the first step drawn starts it.
-    h.state_mut().tools.settle.active = None;
-    h.state_mut().tools.settle.selected.clear();
-    h.state_mut().tools.select(Tool::Structure);
-    h.state_mut().tools.settle.laying = true;
-    h.state_mut().tools.settle.step = Some("square".into());
-    h.run_steps(2);
+    // A second one, from its button.
+    h.get_by_label("New village").click();
+    h.run_steps(3);
+    assert_eq!(h.state().tools.settle.active, None);
+    assert_eq!(settlements(&h).villages.len(), 1, "nothing on the map before a step is drawn");
     click(&mut h, 330.0, 250.0);
     h.run_steps(3);
     let b = settlements(&h).villages.iter().map(|v| v.id).find(|v| *v != a).expect("a new village");
     assert_eq!(h.state().tools.settle.active, Some(b));
     let marks = |h: &Harness<'_, MassifApp>, v| settlements(h).village(v).map(|v| v.marks.len()).unwrap_or(0);
     assert_eq!((marks(&h, a), marks(&h, b)), (1, 1), "each its own rallying point");
-    save(&mut h, "villages-panel");
-    // A click on the first's row makes it active.
-    let name = settlements(&h).village(a).unwrap().name.clone();
-    let n = h.get_all_by_label_contains(&name).count();
-    for k in 0..n {
-        h.get_all_by_label_contains(&name).nth(k).expect("a row").click();
-        h.run_steps(3);
-        if h.state().tools.settle.active == Some(a) {
-            break;
-        }
-    }
+    save(&mut h, "villages-tool");
+    // The first, picked in the menu of villages.
+    let (first, second) = (settlements(&h).village(a).unwrap().name.clone(), settlements(&h).village(b).unwrap().name.clone());
+    let menu = h.get_all_by_role(egui::accesskit::Role::ComboBox).find(|n| n.value().is_some_and(|v| v.contains(&second))).expect("the menu of villages");
+    menu.click();
+    h.run_steps(3);
+    let rows: Vec<_> = h.get_all_by_label(&first).collect();
+    rows.last().expect("the first village").click();
+    drop(rows);
+    h.run_steps(3);
     assert_eq!(h.state().tools.settle.active, Some(a));
-    save(&mut h, "villages-panel-first");
+    save(&mut h, "villages-tool-first");
 }
 
-/// A new village of Village Pack `pack` (its label), as a user makes one:
-/// the Villages panel opened from the Structures tool, New village, the
-/// pack picked.
-fn new_village_of(h: &mut Harness<'_, MassifApp>, pack: &str) {
-    h.state_mut().tools.settle.open_panel = true;
+/// The Villages tool about to start a village of Village Pack `pack` (its
+/// name), as its card does: the pack's first step in hand.
+pub(super) fn new_village_of(h: &mut Harness<'_, MassifApp>, pack: &str) {
+    let tools = &mut h.state_mut().tools;
+    let id = crate::settlements_ui::village_packs(tools).into_iter().find(|p| p.1 == pack).unwrap_or_else(|| panic!("no pack {pack}")).0;
+    crate::settlements_ui::start_village(tools, &id);
     h.run_steps(3);
-    h.get_by_label_contains("New village").scroll_to_me();
-    h.run_steps(30);
-    h.get_by_label_contains("New village").click();
-    h.run_steps(2);
-    h.get_by_label_contains(pack).scroll_to_me();
-    h.run_steps(30);
-    h.get_by_label_contains(pack).click();
-    h.run_steps(3);
-}
-
-/// New village twice in a row, as a user does: the menu opens each time,
-/// and each pack picked starts a village of its own.
-#[test]
-fn new_village_opens_its_menu_each_time() {
-    builtin_packs_dir();
-    let mut h = app(Tool::Structure);
-    h.set_size(egui::vec2(1920.0, 1080.0));
-    h.run_steps(4);
-    new_village_of(&mut h, "Bourg (example)");
-    assert_eq!(settlements(&h).villages.len(), 1);
-    // Scrolled to, the scroll's glide over before the click.
-    h.get_by_label_contains("New village").scroll_to_me();
-    h.run_steps(30);
-    h.get_by_label_contains("New village").click();
-    h.run_steps(3);
-    save(&mut h, "new-village-second-menu");
-    assert_eq!(h.query_all_by_label_contains("Bourg (example)").count(), 1, "the packs listed again");
-    h.get_by_label_contains("Bourg (example)").scroll_to_me();
-    h.run_steps(30);
-    h.get_by_label_contains("Bourg (example)").click();
-    h.run_steps(3);
-    assert_eq!(settlements(&h).villages.len(), 2, "a second village");
 }
 
 /// Massif's Medieval pack, built from one rallying point: its church (one
@@ -1552,6 +1513,10 @@ fn the_corners_of_a_village_s_sando_round_by_its_curves() {
     h.state_mut().tools.select(Tool::Selection);
     h.state_mut().tools.settle.selected = vec![Item::Village(vid)];
     h.run_steps(3);
+    h.get_by_label_contains("More settings").scroll_to_me();
+    h.run_steps(30);
+    h.get_by_label_contains("More settings").click();
+    h.run_steps(30);
     h.get_by_label("Curves").scroll_to_me();
     h.run_steps(30);
     if shots {
@@ -2320,12 +2285,9 @@ fn a_medieval_village_grows_round_its_square() {
 #[test]
 fn village_controls_round_trip_and_move_a_single_point() {
     builtin_packs_dir();
-    let mut h = app(Tool::Structure);
+    let mut h = app(Tool::Villages);
     h.set_size(egui::vec2(1920.0, 1080.0));
     h.run_steps(3);
-    h.get_by_label_contains("Show village panel").click();
-    h.run_steps(4);
-    assert!(h.state().layout.current().shows(EditorKind::Villages));
     new_village_of(&mut h, "Bourg (example)");
     zoom(&mut h, 1.2, [260.0, 250.0]);
     h.run_steps(3);
@@ -2342,7 +2304,7 @@ fn village_controls_round_trip_and_move_a_single_point() {
     assert_eq!(v.marks.len(), 1);
     assert_ne!(v.marks, first);
     let mut s = settlements(&h);
-    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), curves: Some(0.25), gardens: Some(false), fields: Some(0.3), houses: None };
+    s.villages[0].settings = massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.6), road_width: Some(4), curves: Some(0.25), gardens: Some(false), fields: Some(0.3), houses: None, materials: None, modded: None };
     let text = serde_json::to_string(&s).unwrap();
     let again: massif_core::settlements::Settlements = serde_json::from_str(&text).unwrap();
     assert_eq!(s, again);
@@ -2350,9 +2312,9 @@ fn village_controls_round_trip_and_move_a_single_point() {
     h.run_steps(3);
     save(&mut h, "village-manual");
     h.state_mut().doc.undo();
-    // (A new village's own: its Curves alone.)
-    assert_eq!(settlements(&h).villages[0].settings, massif_core::settlements::Settings { curves: Some(0.5), ..Default::default() });
-    h.get_by_label_contains("Place a structure").click();
+    // (A new village's own: its Curves, and the materials of its land.)
+    assert_eq!(settlements(&h).villages[0].settings, massif_core::settlements::Settings { curves: Some(0.5), materials: Some("land".into()), ..Default::default() });
+    h.state_mut().tools.select(Tool::Structure);
     h.run_steps(3);
     assert!(!crate::settlements_ui::laying(&h.state().tools));
 }
@@ -3372,7 +3334,7 @@ fn ten_medieval_villages() {
             zoom(&mut h, 6.0, c);
             h.run_steps(4);
             let _ = h.get_by_label_contains("Building Designer");
-            let _ = h.get_by_label_contains("Reroll");
+            let _ = h.get_by_label_contains("Another draw");
             save(&mut h, "close-panel");
         }
         if [0, 2, 5, 8].contains(&k) {
@@ -3448,7 +3410,7 @@ fn ten_medieval_villages() {
 
 /// The 3D view, alone in the window, on `target` from `distance` blocks,
 /// saved as `name`.
-fn shot3d(h: &mut Harness<'_, MassifApp>, target: [f64; 3], distance: f32, pitch: f32, yaw: f32, name: &str) {
+pub(super) fn shot3d(h: &mut Harness<'_, MassifApp>, target: [f64; 3], distance: f32, pitch: f32, yaw: f32, name: &str) {
     {
         let app = h.state_mut();
         app.tools.settle.selected.clear();

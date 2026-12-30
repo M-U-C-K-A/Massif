@@ -256,6 +256,11 @@ pub struct Theme {
     /// (`"land": false`): left as it is.
     #[serde(default)]
     pub land: Option<super::land::LandStyle>,
+    /// What the village found round it, which the pack's stone and wood are
+    /// changed for as they are laid ([`super::survey::localised`]); never
+    /// part of a pack.
+    #[serde(skip)]
+    pub local: Option<massif_core::local_materials::Palette>,
 }
 
 /// A pack's paving: its blocks on the squares, then along the streets out
@@ -311,6 +316,7 @@ pub fn built_in() -> Vec<Theme> {
         paving: None,
         gardens: false,
         land: None,
+        local: None,
     };
     let dirt = [("minecraft:dirt_path", 4), ("minecraft:coarse_dirt", 1)];
     vec![
@@ -801,6 +807,7 @@ pub fn read_pack_checked(dir: &Path) -> Result<Read, String> {
             }),
             gardens: get("gardens").and_then(|v| v.as_bool()).unwrap_or(false),
             land,
+            local: None,
         });
     }
     if themes.is_empty() {

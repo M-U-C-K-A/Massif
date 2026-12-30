@@ -89,6 +89,13 @@ const AUTO_BIOME: &[&str] = &[
     "M22 4h-4",
 ];
 
+/// Two houses side by side, one behind the other.
+const VILLAGES: &[&str] = &[
+    "M3 21V12.5L8.5 7.5L14 12.5V21Z",
+    "M7 21v-4.5h3V21",
+    "M11 6.5L15.5 3L21 7.7V21H14",
+];
+
 /// A swatch going from full to empty, left to right: a solid band, dots
 /// thinning out, then nothing — terrains blending over an edge.
 const GRADIENT: &[&str] = &[
@@ -132,6 +139,7 @@ fn art(tool: Tool) -> Art {
         Tool::Layer => Art::Glyph(Icon::SquareSplitVertical),
         Tool::Combined => Art::Glyph(Icon::Combine),
         Tool::Structure => Art::Glyph(Icon::Castle),
+        Tool::Villages => Art::Paths(VILLAGES),
         Tool::Building => Art::Glyph(Icon::SquareMousePointer),
         Tool::Village => Art::Glyph(Icon::House),
         Tool::VillagePlan => Art::Glyph(Icon::Castle),
@@ -475,7 +483,7 @@ mod tests {
     use super::*;
 
     /// Every tool, in the order of the Tools panel.
-    pub(super) const ALL: [Tool; 45] = [
+    pub(super) const ALL: [Tool; 46] = [
         Tool::Raise,
         Tool::Smooth,
         Tool::Flatten,
@@ -499,6 +507,7 @@ mod tests {
         Tool::Layer,
         Tool::Combined,
         Tool::Structure,
+        Tool::Villages,
         Tool::Building,
         Tool::Village,
         Tool::River,

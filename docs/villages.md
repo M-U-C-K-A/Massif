@@ -12,20 +12,33 @@ until the Architecture Packs' generators come. The interface says
 
 The direction behind it is `docs/villages-design.md`.
 
-## Two tools
+## Three tools
 
-Villages take two tools: **Structures** (in **Decor**) places them, and
-**Selection** (in **Navigate**, by the hand) selects anything placed: a
-house, a road, a village's rallying point, or a structure placed with the
-Structures tool (one of the game's, one of your schematics), in a village
-or not. Drag it to move it; **R** turns it, **⌘C** and **⌘V** copy and
-paste it, **Delete** takes it away, each a step to undo. A rallying point
-moved rebuilds its village there. Tool Settings shows the settings of the
-tool in hand, or of what is selected.
+What is built has three tools, side by side in **Buildings** in the Tools
+panel, and all their settings are in Tool Settings:
 
-### Structures: laying a village out
+- **Structures** places one structure: the game's, its villages among them,
+  the Workshop's, your schematics.
+- **Villages** generates a village of a Village Pack, and works on it.
+- **Selection** picks anything placed: a house, a road, a village's square,
+  a structure, in a village or not. Drag it to move it; **R** turns
+  it, **⌘C** and **⌘V** copy and paste it, **Delete** takes it away, each a
+  step to undo. A square moved rebuilds its village there. With
+  nothing selected, Tool Settings lists what stands on the map: a village
+  folded over its buildings, then the buildings and structures on their own;
+  a click on a row selects it and glides the map to it.
 
-- The Structures tool lists the **Village Packs** on top: first
+While one of them is in hand, **Brush Settings** right under Tool Settings
+folds to its header and leaves it its room.
+
+### Villages: a village in two clicks
+
+Take the **Villages** tool and click on the map: the square goes
+there and the village is built round it. The click and its build are one step
+to undo.
+
+- Before the first click, Tool Settings shows the **Village Packs** as
+  pictures, the last used in hand: first
   **Medieval**, Massif's own pack (a church facing the square, of two
   models, the town hall beside it, a chapel one time in two in villages of
   40 buildings or more, up to four market stalls in rows along the square's free sides; its
@@ -39,25 +52,24 @@ tool in hand, or of what is selected.
   the town hall, a manor at the edge, one or two watchtowers and a
   fountain in the middle of the square instead of the well), then
   **Japanese** (a village of cherry trees grown round a temple's
-  forecourt, its rallying point, the sandō its main road: the hondō
+  forecourt, the sandō its main road: the hondō
   facing the forecourt, a pagoda beside it, a bell tower, a torii and a
   gate, minka and machiya along the lanes, a tea house, a chōzuya, a
   well, yatai on the forecourt, stone lanterns along the roads),
   then those installed from the Workshop and the folders added with **Add a
-  pack…**. Below come
-  the game's structures, its villages among them (Plains, Desert, Savanna,
-  Taiga, Snowy), placed as one like a temple, then your schematics.
-- A click on a Village Pack picks it: Tool Settings lists the steps of its
+  pack…**.
+- Under them, or under the village once it is started, are the steps of its
   layout (see [Village packs](village-packs.md)) as a checklist. No outline
   is drawn first: the first step drawn starts a new village of the pack,
   and the village spreads over what is drawn, 16 blocks round its roads
   and zones. **New village** starts another one.
 - Every pack's checklist ends with **Area**, an optional zone: painted
   with the Brush, it is where the village may grow, its outline following
-  the largest patch painted (a patch touching it only corner to corner
-  is apart) and the village built in it alone; rubbed out, the village
+  the patch painted its square stands in, else the largest (a patch
+  touching it only corner to corner is apart), and the village built in it
+  alone, never in a hole or a notch rubbed out of it; rubbed out, the village
   grows again in a square round what is drawn. Its districts are painted
-  apart from it and lie in it. A village grown from its rallying point
+  apart from it and lie in it. A village grown from its square
   grows over all of its Area, out to its farthest lobes: its lots and
   paths are sought in the whole of it, the nearer the square the likelier,
   along the roads drawn in it, and it holds as many houses as the Area
@@ -68,8 +80,8 @@ tool in hand, or of what is selected.
 - The checklist: red, a required step not drawn yet (**Build the village**
   waits for it); yellow, drawn but off the pack's ideal values (main roads
   too close, a district too large, a road across water), which still
-  builds; green, done, or made by Massif when left empty; blue, an optional
-  step you may add (inner walls, gates, a poor district). A click on a step
+  builds; green, done, or made by Massif when left empty; the accent colour, an
+  optional step you may add (inner walls, gates, a poor district). A click on a step
   takes it in hand and says what to draw; what is drawn for each step
   shows on the map in the step's colour: roads as lines (main ones wider),
   walls as dashed closed lines, zones painted, a square or a gate as a
@@ -95,7 +107,7 @@ tool in hand, or of what is selected.
   painted zone builds what its step says: the pack's buildings for that
   zone (a rich district's manors and cathedral, a harbour's houses) only
   there, as tight or airy as it asks, and lanes into the parts of it no
-  road comes near. A pack that asks only for a rallying point grows the
+  road comes near. A pack that asks only for a square grows the
   village round it, as far as the pack says: its centre first (a church
   facing the square, a town hall beside it), then the rest as its people
   would walk it. Its 2 or 3 roads out come first, where the land climbs
@@ -135,37 +147,40 @@ tool in hand, or of what is selected.
   back. A built village keeps its whole area when a terrain is applied.
   The 2D map draws its streets as pale ribbons three blocks wide.
 
-### The Villages panel
+### Working on a village
 
-The **Villages** panel (Tools ▸ Villages in the panel menus; it opens by
-itself the first time a Village Pack is picked) lists the villages of
-Village Packs on the map, each with its pack and where it stands: steps
-missing (red), ready to build, or built with its number of buildings
-(green). One is **active**, framed in the accent: the steps drawn on the
-map go to it, and only its own marks count in its checklist. A click on a
-row makes that village active, selects it and glides the map to it;
-selecting a village on the map does too. The active village unfolds its
-checklist (a step taken in hand is drawn with the Structures tool),
-**Build the village** (**Build it again** once built) and a ⋯ menu to
-**Rename** or **Delete** it, all in one list: the villages as rows, the
-active one's steps as rows under it (a dot of where each stands, how many
-or Add), the step in hand's hint one line under its row. **New village**, above the list,
-lists the Village Packs (the last used first) and **Add a pack…**: the pack picked starts an empty village of it,
-made active, its first required step in hand (a click on the map places
-it); a step that takes only one, placed, hands over to the next required
-or suggested one; its row then reads **Move point**: a click on it, then on the
-map, moves it (**Cancel** leaves it). A rallying point is refused under water
-or outside the village. While a village is laid out, the Structures tool's
-settings show the step in hand, **Show village panel** if the panel is not
-on screen, and **Place a structure** to go back to the schematics. A village
+A menu at the top of Tool Settings names the village worked on, among those
+of Village Packs on the map; another one picked there glides the map to it,
+and with no step in hand a click on a village takes it too. **New village**,
+beside it, starts another: nothing is on the map until its first step is
+drawn. Under the menu a line says where the village stands: steps missing
+(red), ready to build, built with its number of buildings (green), or
+changed since it was built (yellow). Then come its steps, a row each (a dot
+of where it stands, how many or Add; the step in hand's hint under its row).
+A step that takes only one reads **Move point** once placed: a click on it,
+then on the map, moves it. A square is refused under water or
+outside the village. **Esc** puts the step in hand down.
+
+**Build as you draw**, on at first, builds the village as soon as what its
+pack requires is drawn, and again each time a step or a setting is changed,
+once the pointer is let go: the change and its build are one step to undo.
+Changes made while it builds go in the next build, which follows at once:
+what was under way is of a village that is no more, and is dropped. Off,
+the village waits for **Build the village** (**Build it again** once built). The die beside it
+draws another village of the same settings, and the ⋯ menu has **Rename**,
+**Show it on the map** and **Delete**.
+
+A layout saved with the former Villages panel gives its room to the panel
+beside it, or shows Tool Settings there if it had none. A village
 of the former example pack, Bourg, keeps what it built and is built with
-Medieval when built again. The Structures tool keeps only the schematics (the
-game's villages and structures, your own). Glass panes, iron bars, fences
+Medieval when built again. Glass panes, iron bars, fences
 and walls of a pack's schematics are joined to their neighbours as the game
 joins them, whatever joins they were saved with (none, from a script, or a
 pane turned into its wall).
 
-A village selected on the map shows its own settings, over its pack's:
+Its own settings, over its pack's, are under that, the same with the village
+selected: Buildings, Wealth, Walls, Pack and Built of at once, the others folded
+under **More settings**.
 **Density** (20 % sparse to 100 % dense: at 100 % the lots stand side
 by side, at 20 % with 5 blocks between them and the village spread
 farther out; with Buildings left as it comes, it also makes the village
@@ -181,13 +196,110 @@ pack says, on or off), **Fields** (how much of the open land round its
 houses is worked: 80 % unless changed, none at 0 %) and **Draw** with a
 die for another one. Changed
 after it was built, it says so: **Build it again** builds it with them.
+Under that, the panel says what one would not expect: how many buildings
+its land has room for when that is fewer than asked, how many were left out
+because no path inside the Area leads from their door to the square, that
+an Area painted in patches is built only in the one its square stands in,
+and how many buildings **moved by hand stay in place** (or locked, or
+designed), those outside the Area counted. A building you moved, turned, locked or designed is kept by
+every build, wherever the Area is painted next; one you only clicked is not
+moved. **Let the village move them** builds it again with its own places
+for those moved or turned, in one step to undo.
 Its **Walls**, an enclosure from a wooden fence to ramparts, run round
 what it built, unless walls are drawn for it.
 A corner is rounded to an arc: the longer its two sides, the wider the
 bend, and the sharper the corner, the further from its point, 12 blocks
 at most. The bend stays in the Area painted and by the square and the
 gates its road goes through; a lane drawn up to it still meets it.
-The Medieval pack's houses are of three wealths: 27 hand-built houses (nine poor, nine middle, nine rich) make seven in ten, the others come from its house grammar; the rich ones stand by the square and the poor ones out on the edges, and lanes are joined by cross lanes halfway out. Houses take every stretch of street they fit along each side, A village's **Houses** setting picks which: **Editable** (the default) lays only the houses of its grammar, each a building of 5×5 cells that **Reroll** and the **Building Designer** work on, with the same blocks as before; **Hand-built** only the 27 built by hand (models, which neither changes); **Mixed** both, seven in ten built by hand. A house rerolled or designed, or whose type, wealth or seed is changed in its settings, is kept when its village is built again, and so is a building copied and pasted into it. The church, town hall, chapel, manor, tavern, forge, bakery, mill, stable, watchtower and stalls stay models.
+**Built of** says what it is built of. **The land's blocks**, which every new
+village has, reads the ground up to 224 blocks round its square, what is
+near weighing most: the rock that shows, or lies under the soil, takes the
+place of its pack's stone in plinths, walls, corners and paving (sandstone
+in the sand, calcite and diorite on pale rock, granite, andesite, tuff,
+deepslate, basalt, bricks of mud on clay), and the tree painted most round
+it takes the place of its woods. Where trees stand thick, many houses have
+walls of boards; where rock shows and trees are few, walls of stone; in bare
+sand or rock, roofs are tiled. Its roads are of the broken stone of the
+place. The same map gives the same village; blocks no rule knows, a mod's
+among them, stay as the pack has them. **Its pack's blocks** keeps the pack's own,
+and so does every village saved before this setting, until it is changed. A
+village built near a larger one that was built from the land takes some of its fashion too: a
+share of its houses, seven in ten at most, have the woods and the walls of
+the larger one, on foundations of their own stone. Whichever is built first:
+a larger village built near passes its fashion to the smaller ones there
+already, whose houses change blocks where they stand, but for a village or a
+house locked, and a house moved or made over by hand. The game's own villages
+keep their blocks.
+
+Once the blocks of a mod that has some for villages are read (Conquest
+Reforged), **Built of** offers them too: the walls, frames, roofs, roads and
+squares take the mod's closest blocks: plaster, beams, shingles, thatch,
+slates, flagstones, chosen after the land's stone and wood (**after the
+land**) or after the pack's (**after its pack**). What the mod's list has no block for stays the game's, as do doors,
+beds, chests and workstations. The choice is saved with the village; where
+the mod is not read when the map is opened again, its settings say so, and
+its blocks are kept. With one of the first two choices, it is the game's blocks
+once more. The roads of **Join the villages** follow the village whose ways they
+take.
+
+Two rows say it all: **Pack**, whose village it is, and **Built of**, in what.
+With Conquest Reforged read, a third people joins the packs, **Desert**, which
+builds in its blocks alone; for the Medieval and the Japanese packs, **Built
+of** offers it as one choice, since their own rules pick each block.
+
+With Conquest Reforged's blocks, three peoples build by rules of their own,
+along the same roads the village would have had anyway:
+
+- **The Medieval pack** has rows of houses by its main street
+  and its square: ground floors of stone, some with arcades, jettied storeys
+  of timber on their joists, dormers; further out they stand apart, in
+  gardens, before fields. From eight houses up it has a church (a gabled
+  portal, a rose window, bell openings, buttresses, traceried windows), from
+  fourteen a town hall over its arcade, from eighteen a watch tower, and a
+  market of covered stalls round a cross and a well.
+
+- **The Desert** is a town of mud walls, whatever the land it is on: closed houses wall to wall round their courts, lanes three wide with
+  rooms, arches and cloths over them, a market round its well, a caravanserai
+  from sixteen houses up, wind towers. Where it ends, walled gardens are
+  watered by a channel under date palms, and the earth is trodden out into
+  the sand; no grass and no hay.
+- **The Japanese pack** keeps its temple, pagoda, gates and bell tower, and
+  has town houses in rows by its lanes, larger ones in walled gardens, a
+  shrine, stone lanterns, bamboo, cherry trees, and rice in flooded terraces
+  where the land is flat enough.
+
+**Wealth** changes their plans, not only their finish. A poor village is
+low: cottages of a room or two under thatch, one storey nearly all, no town
+hall and no tower, lanes of earth (in the sand, small houses of bare mud with
+no tower and no caravanserai). A rich one has houses of two and three
+storeys, stone ground floors, more arcades and dormers, lanes laid with
+stone and walls round its gardens; Japanese, white plaster and more large
+houses in their gardens; in the sand, large houses round their courts with
+wind towers.
+
+Each of their houses is a plan of cells, as in the game's blocks: the
+**Building Designer** opens it, and draws it again by its village's rules
+with a storey more or a cell less. A plan those rules have no house for (a
+room over nothing) is drawn cell by cell, in the same wood and stone. What a
+village has one of (church, town hall, watch tower, market stalls,
+caravanserai, temple, shrine) is drawn whole: it moves, turns and is deleted
+like any building, and the Selection says that it has no cells to edit.
+
+**Join the villages**, under the settings once two are built, lays the roads
+people would walk between them. Each village has a land of its own, what one
+walks to from its square: larger for a larger village, less far up a slope
+or over water. Where two lands touch and people enough would go from one to
+the other (more for larger villages, fewer the farther they are), there is a
+road, on the way that costs them least: round a hill or through its pass,
+over a river by a bridge, never through a house, a garden or a field. The
+pairs with most trips come first and the others take their roads where that
+is shorter, so roads branch, and one that serves several villages is wider.
+Each is a path like the Path tool's, named after the two villages it was
+laid for, of earth and gravel on the green and of dried mud in the sand. The
+button pressed again lays them anew in place of the last ones, the same where
+nothing changed; it is one step to undo.
+
+The Medieval pack's houses are of three wealths: 27 hand-built houses (nine poor, nine middle, nine rich) make seven in ten, the others come from its house grammar; the rich ones stand by the square and the poor ones out on the edges, and lanes are joined by cross lanes halfway out. Houses take every stretch of street they fit along each side, A village's **Houses** setting picks which: **Editable** (the default) lays only the houses of its grammar, each a building of 5×5 cells that **Another draw** and the **Building Designer** work on, with the same blocks as before; **Hand-built** only the 27 built by hand (models, which neither changes); **Mixed** both, seven in ten built by hand. A house rerolled or designed, or whose type, wealth or seed is changed in its settings, is kept when its village is built again, and so is a building copied and pasted into it. The church, town hall, chapel, manor, tavern, forge, bakery, mill, stable, watchtower and stalls stay models.
 each side on its own, the margin between two neighbours counted once: 1
 to 3 blocks apart in a dense village, wider where it is airier and out on
 its edge, a straight way kept from each door to its street. The streets
@@ -199,15 +311,6 @@ not built twice side by side, and gardens fill up to three rows behind
 the houses. A recipe of a village (a `.massif` file, a script) may say
 `size` for `houses` and `road_width` for `street_width`, and give a seed
 of its own.
-
-### Building: Selection for buildings
-
-The **Building** tool, beside Structures in the Décor row, is Selection
-for buildings alone: a click picks a house or a building of a village
-(never a road, a village or a structure), and Tool Settings shows what
-Selection shows for it (**Another building**, **As drawn**, **Reroll**,
-**Locked**, **Building Designer…**); **R** turns it and **Delete**
-takes it away. Selection still selects anything.
 
 ### Selection: one piece, or the whole
 
@@ -226,7 +329,7 @@ takes it away. Selection still selects anything.
 - A **whole village**: click its name over its outline (or double-click
   one of its houses) and drag to move it; a corner of its box grows or
   shrinks its area, the round handle turns it a quarter at a time, its
-  outline, rallying point, roads and zones drawn following the pointer.
+  outline, square, roads and zones drawn following the pointer.
   Let go, it is built again where it now is, and the gesture and the
   building again are one step to undo. Its houses moved by hand are built
   again with it when it is grown or turned (those locked stay).
@@ -234,7 +337,7 @@ takes it away. Selection still selects anything.
   selected as the round handle does; **⌘C** / **⌘V** copy and paste it;
   **Delete** deletes it; **Escape** lets it go.
 - With one house selected, Tool Settings shows its name, type, seed
-  (**Reroll** draws another), **Locked** and **Building Designer…**; one
+  (**Another draw** draws another), **Locked** and **Building Designer…**; one
   building of a game village shows **Another building**, the variants of
   its pack to swap it for, and **As drawn** to put it back. A structure selected shows
   **Draw it again** and **Take it away**, a game village its size and
@@ -381,6 +484,28 @@ where they stand on the map, turned or not. Every change is a step:
 history; **Close** leaves the map as it was. A terrace
 over a room takes the roof's place there, with a door from the room
 beside it; every storey under the top one is of stone.
+
+Where Conquest Reforged's blocks are read, the house's settings start with
+two rows more. **Blocks** (Minecraft, Conquest) draws the house in the
+mod's own pieces, by rules made for them: not the game's house with its
+blocks swapped, but beams, braces, corbels, shutters and tiles laid as a
+carpenter would, each piece resting on another. **Style** says which rules:
+
+- **Medieval**: a ground floor of masonry with arched windows (of plaster
+  over a stone foot for a poor house), timber-framed storeys with braces in
+  the bays that have no window, joists under a jetty, tiled roofs with
+  boards along their gables, a chimney of stone from the ground up. **Arch**
+  is an arcade on piers, **Terrace** has a balustrade.
+- **Japanese**: posts on a stone foot, paper screens, lattices and
+  shutters between them, a skirt of tiles on brackets round every storey
+  that has another over it, a curved hipped roof with a small gable.
+
+A room's **Wall** then offers that style's own (Timber, Plaster, Stone;
+Boards, Plaster). Everything else works as with the game's blocks: roofs of
+any plan close by themselves, their valleys cut to the slopes that meet. A
+house of a village built of Conquest Reforged's blocks opens in the style of its
+village, and is built again the same from its cells. A house in
+Conquest's blocks opened where the mod is not read keeps them, and says so.
 
 The rooms are laid as a timber-framed house. Cells side by side share the
 wall between them, so that a house of n cells is 4n + 1 blocks across (5,

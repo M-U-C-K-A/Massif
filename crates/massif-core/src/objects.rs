@@ -260,6 +260,18 @@ impl ObjectRules {
     }
 }
 
+/// Woods a version of the game may not have yet, and the closest older wood:
+/// its logs, planks, stairs and the rest stand for theirs.
+const OLDER_WOODS: [(&str, &str); 5] = [("pale_oak_", "dark_oak_"), ("cherry_", "birch_"), ("mangrove_", "oak_"), ("bamboo_", "oak_"), ("poplar_", "birch_")];
+
+/// The same thing as `name` of the closest older wood, for a version of the
+/// game that lacks its own: `dark_oak_log` for `pale_oak_log`. What an export
+/// for that version writes, and what the views draw with that version's
+/// textures.
+pub fn older_wood(name: &str) -> Option<String> {
+    OLDER_WOODS.iter().find(|(wood, _)| name.contains(wood)).map(|(wood, older)| name.replacen(wood, older, 1))
+}
+
 /// A colour for a block, told from its name, when the game's own is not
 /// known: leaves green, logs brown, stone grey…
 pub fn guess_color(state: &str) -> [u8; 3] {

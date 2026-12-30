@@ -209,7 +209,7 @@ fn structure_of(blocks: &std::collections::BTreeMap<(i32, i32, i32), &str>) -> m
         ground: Vec::new(),
         owner: None,
         wild: Vec::new(),
-        way: Vec::new(), wet: Vec::new(), laid: None,
+        way: Vec::new(), link: None, wet: Vec::new(), laid: None,
     };
     st.finish();
     st
@@ -265,14 +265,10 @@ fn a_village_up_close_in_true_colour() {
         m.center = [230.0, 250.0];
         h.run_steps(2);
     }
-    // A new village of the example pack, from the Villages panel.
-    h.state_mut().tools.settle.open_panel = true;
-    h.run_steps(3);
-    h.get_by_label_contains("New village").scroll_to_me();
-    h.run_steps(2);
-    h.get_by_label_contains("New village").click();
-    h.run_steps(2);
-    h.get_by_label_contains("Bourg (example)").click();
+    // A new village of the example pack, with the Villages tool.
+    // (Built when asked for.)
+    h.state_mut().tools.settle.live = false;
+    crate::settlements_ui::start_village(&mut h.state_mut().tools, crate::settlements_ui::EXAMPLE_PACK);
     h.run_steps(3);
     h.state_mut().tools.settle.step = Some("square".into());
     click(&mut h, 230.0, 250.0);
@@ -802,13 +798,9 @@ fn the_medieval_church_s_roof_in_both_views() {
         m.center = [mid.0, mid.1];
         h.run_steps(2);
     }
-    h.state_mut().tools.settle.open_panel = true;
-    h.run_steps(3);
-    h.get_by_label_contains("New village").scroll_to_me();
-    h.run_steps(2);
-    h.get_by_label_contains("New village").click();
-    h.run_steps(2);
-    h.get_by_label_contains("Medieval").click();
+    // (Built when asked for.)
+    h.state_mut().tools.settle.live = false;
+    crate::settlements_ui::start_village(&mut h.state_mut().tools, crate::settlements_ui::MEDIEVAL_PACK);
     h.run_steps(3);
     h.state_mut().tools.settle.step = Some("square".into());
     click(&mut h, mid.0, mid.1);
@@ -1389,13 +1381,9 @@ fn the_camera_slides_along_a_village_s_walls_and_roofs() {
         m.center = [mid.0, mid.1];
         h.run_steps(2);
     }
-    h.state_mut().tools.settle.open_panel = true;
-    h.run_steps(3);
-    h.get_by_label_contains("New village").scroll_to_me();
-    h.run_steps(2);
-    h.get_by_label_contains("New village").click();
-    h.run_steps(2);
-    h.get_by_label_contains("Medieval").click();
+    // (Built when asked for.)
+    h.state_mut().tools.settle.live = false;
+    crate::settlements_ui::start_village(&mut h.state_mut().tools, crate::settlements_ui::MEDIEVAL_PACK);
     h.run_steps(3);
     h.state_mut().tools.settle.step = Some("square".into());
     click(&mut h, mid.0, mid.1);

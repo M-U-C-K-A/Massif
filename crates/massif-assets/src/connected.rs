@@ -12,6 +12,11 @@
 //! tiles gives its five. A row (`horizontal`), a column (`vertical`), a
 //! pattern repeated (`repeat`, Fusion's `continuous`) and tiles at random
 //! (`random`) keep their own.
+//!
+//! A pack may lay its tiles in two steps: a pattern of empty pictures, each
+//! then named by a file of its own (`matchTiles=./1.png`) that picks the
+//! tile shown (Conquest Reforged's grass). [`Connected::followed`] puts the
+//! second step's tiles in the first's.
 
 use crate::Texture;
 use serde_json::Value;
@@ -86,7 +91,106 @@ fn quarter(side: bool, vertical: bool, corner: bool) -> usize {
     }
 }
 
+/// The tiles a second step picks among, with their weights.
+type Picks = Vec<(Arc<Texture>, u32)>;
+
+/// The most tiles a pattern is made of once its second step is followed.
+const MOST_PATTERN: u32 = 256;
+
+/// Whether nothing of a picture shows.
+fn empty(t: &Texture) -> bool {
+    t.rgba.iter().skip(3).step_by(4).all(|&a| a <= 16)
+}
+
 impl Connected {
+    /// Its tiles, for a second step that names them.
+    fn picks(&self) -> Option<Picks> {
+        match &self.kind {
+            Kind::Repeat { tiles, .. } => Some(tiles.iter().map(|t| (t.clone(), 1)).collect()),
+            Kind::Random(t) => Some(t.iter().map(|x| (x.0.clone(), x.1.max(1))).collect()),
+            _ => None,
+        }
+    }
+
+    /// Its empty tiles that a second step replaces by others (`second`: for
+    /// each tile, those picked among in its place). A pattern repeats over
+    /// more blocks, so that each of them has its places in it.
+    fn followed(&mut self, second: &dyn Fn(&Arc<Texture>) -> Option<Picks>) {
+        let of = |t: &Arc<Texture>| if empty(t) { second(t) } else { None };
+        match &mut self.kind {
+            Kind::Repeat { width, height, tiles } => {
+                let picks: Vec<Option<Picks>> = tiles.iter().map(of).collect();
+                let Some(most) = picks.iter().flatten().map(Vec::len).max() else { return };
+                let (w, h) = (*width, *height);
+                // (The Render takes patterns of up to 31 blocks.)
+                let times = (1..).find(|m| (m * m) as usize >= most || (m + 1) * w.max(h) > 31 || (m + 1) * (m + 1) * w * h > MOST_PATTERN).unwrap_or(1);
+                let out = (0..h * times).flat_map(|z| (0..w * times).map(move |x| (x, z))).map(|(x, z)| {
+                    let k = ((z % h) * w + x % w) as usize;
+                    let Some(p) = &picks[k] else { return tiles[k].clone() };
+                    // Each pick as often as its weight says, in another order
+                    // from one tile to the next.
+                    let n = times * times;
+                    let nth = (z / h * times + x / w + hash(k as i32, 0, 0) % n) % n;
+                    let mut at = (2 * nth + 1) * p.iter().map(|t| t.1).sum::<u32>() / (2 * n);
+                    for (t, weight) in p {
+                        if at < *weight {
+                            return t.clone();
+                        }
+                        at -= weight;
+                    }
+                    p[p.len() - 1].0.clone()
+                });
+                let out = out.collect();
+                (*width, *height, *tiles) = (w * times, h * times, out);
+            }
+            Kind::Random(tiles) => {
+                let picks: Vec<Option<Picks>> = tiles.iter().map(|t| of(&t.0)).collect();
+                // One tile's share is split between those that replace it.
+                let all: u32 = picks.iter().flatten().map(|p| p.iter().map(|t| t.1).sum::<u32>()).fold(1, |a, b| (a * b).min(1 << 12));
+                if picks.iter().any(Option::is_some) {
+                    *tiles = tiles
+                        .iter()
+                        .zip(picks)
+                        .flat_map(|(t, p)| {
+                            let share = t.1.max(1) * all;
+                            match p {
+                                Some(p) => {
+                                    let sum: u32 = p.iter().map(|t| t.1).sum();
+                                    p.into_iter().map(|(t, w)| (t, (share * w / sum).max(1))).collect()
+                                }
+                                None => vec![(t.0.clone(), share)],
+                            }
+                        })
+                        .collect();
+                }
+            }
+            Kind::Compact(t) => t.iter_mut().for_each(|t| first(t, &of)),
+            Kind::Horizontal(t) | Kind::Vertical(t) => t.iter_mut().for_each(|t| first(t, &of)),
+        }
+    }
+
+    /// With `plain`, the texture it replaces, in the place of its empty
+    /// tiles, where that one is whole: a tile no step fills leaves no hole in
+    /// a block of ground. (One seen through, as a rope's, may have ends that
+    /// are empty.) `None` when it changes nothing.
+    pub fn filled(&self, plain: &Arc<Texture>) -> Option<Connected> {
+        if plain.rgba.iter().skip(3).step_by(4).any(|&a| a < 255) {
+            return None;
+        }
+        let mut out = self.clone();
+        let tiles: Vec<&mut Arc<Texture>> = match &mut out.kind {
+            Kind::Compact(t) => t.iter_mut().collect(),
+            Kind::Horizontal(t) | Kind::Vertical(t) => t.iter_mut().collect(),
+            Kind::Repeat { tiles, .. } => tiles.iter_mut().collect(),
+            Kind::Random(t) => t.iter_mut().map(|t| &mut t.0).collect(),
+        };
+        let mut any = false;
+        for t in tiles.into_iter().filter(|t| empty(t)) {
+            (*t, any) = (plain.clone(), true);
+        }
+        any.then_some(out)
+    }
+
     /// The tile a face shows when nothing joins it: what a block alone and
     /// the palette's picture show.
     pub fn alone(&self) -> Arc<Texture> {
@@ -177,6 +281,13 @@ fn pieced(t: &[Arc<Texture>; 5], q: [usize; 4]) -> Texture {
     Texture { width: w, height: h, rgba }
 }
 
+/// The first of those a second step picks for `t`, in its place.
+fn first(t: &mut Arc<Texture>, of: &dyn Fn(&Arc<Texture>) -> Option<Picks>) {
+    if let Some(p) = of(t).and_then(|p| p.into_iter().next()) {
+        *t = p.0;
+    }
+}
+
 /// The tiles of a sheet `columns` × `rows`, row by row.
 pub fn slice(sheet: &Texture, columns: u32, rows: u32) -> Vec<Arc<Texture>> {
     let (tw, th) = (sheet.width / columns.max(1), sheet.height / rows.max(1));
@@ -235,6 +346,15 @@ pub fn fusion(meta: &Value, sheet: &Texture, source: &str) -> Option<Connected> 
 pub struct Rule {
     pub tiles: Vec<String>,
     pub blocks: Vec<String>,
+    /// The files of the tiles it replaces in other rules (`./1.png`), and
+    /// those of its own.
+    second: Vec<String>,
+    files: Vec<(String, Arc<Texture>)>,
+    /// The texture that stands for those it replaces, where all its tiles are
+    /// a second step's: a pack that lays its ground so never shows the plain
+    /// one, which may be another colour (Conquest Reforged's grass is olive
+    /// before any tint, its tiles grey).
+    pub plain: Option<Arc<Texture>>,
     pub connected: Connected,
 }
 
@@ -277,7 +397,19 @@ pub fn optifine(file: &str, text: &str, png: &dyn Fn(&str) -> Option<Texture>) -
     let get = |k: &str| props.iter().find(|(p, _)| p == k).map(|(_, v)| v.as_str());
     let folder = &file[..file.rfind('/').map_or(0, |i| i + 1)];
     let stem = file.rsplit('/').next().unwrap_or(file).trim_end_matches(".properties");
-    let tiles: Vec<Option<Arc<Texture>>> = tile_files(get("tiles").unwrap_or(""), folder).into_iter().map(|f| f.and_then(|f| png(&f)).map(Arc::new)).collect();
+    let mut files: Vec<(String, Arc<Texture>)> = Vec::new();
+    let tiles: Vec<Option<Arc<Texture>>> = tile_files(get("tiles").unwrap_or(""), folder)
+        .into_iter()
+        .map(|f| {
+            let f = f?;
+            if let Some(known) = files.iter().find(|k| k.0 == f) {
+                return Some(known.1.clone());
+            }
+            let t = Arc::new(png(&f)?);
+            files.push((f, t.clone()));
+            Some(t)
+        })
+        .collect();
     let all: Option<Vec<Arc<Texture>>> = tiles.iter().cloned().collect();
     let pick = |ks: &[usize]| -> Option<Vec<Arc<Texture>>> { ks.iter().map(|&k| tiles.get(k).cloned().flatten()).collect() };
     let kind = match get("method").unwrap_or("ctm") {
@@ -322,16 +454,18 @@ pub fn optifine(file: &str, text: &str, png: &dyn Fn(&str) -> Option<Texture>) -
             }
         })
         .collect();
-    let mut tiles_named: Vec<String> = names("matchTiles").iter().map(|t| texture_key(t)).collect();
+    let (beside, named): (Vec<String>, Vec<String>) = names("matchTiles").into_iter().partition(|t| t.starts_with("./"));
+    let second: Vec<String> = beside.iter().map(|t| format!("{folder}{}.png", t[2..].trim_end_matches(".png"))).collect();
+    let mut tiles_named: Vec<String> = named.iter().map(|t| texture_key(t)).collect();
     // Neither: the file's name says which, `block_<id>` a block, else a
     // texture.
-    if blocks.is_empty() && tiles_named.is_empty() {
+    if blocks.is_empty() && tiles_named.is_empty() && second.is_empty() {
         match stem.strip_prefix("block_") {
             Some(b) => blocks.push(format!("minecraft:{b}")),
             None => tiles_named.push(texture_key(stem)),
         }
     }
-    Some(Rule { tiles: tiles_named, blocks, connected: Connected { kind, faces, source: file.to_owned() } })
+    Some(Rule { tiles: tiles_named, blocks, second, files, plain: None, connected: Connected { kind, faces, source: file.to_owned() } })
 }
 
 /// Every connected texture an archive's OptiFine files describe.
@@ -345,7 +479,23 @@ pub fn read_optifine(archive: &crate::zip::Archive) -> Vec<Rule> {
         let side = w.min(h);
         Some(Texture { width: w, height: side, rgba: image::imageops::crop_imm(&img, 0, 0, w, side).to_image().into_raw() })
     };
-    files.iter().filter_map(|f| optifine(f, &String::from_utf8_lossy(&archive.read(f)?.ok()?), &png)).collect()
+    let mut rules: Vec<Rule> = files.iter().filter_map(|f| optifine(f, &String::from_utf8_lossy(&archive.read(f)?.ok()?), &png)).collect();
+    follow(&mut rules);
+    rules
+}
+
+/// Put the tiles of the rules that replace others' tiles in their place.
+fn follow(rules: &mut [Rule]) {
+    let second: HashMap<String, Picks> = rules.iter().filter_map(|r| Some((r, r.connected.picks()?))).flat_map(|(r, p)| r.second.iter().map(move |f| (f.clone(), p.clone()))).collect();
+    if second.is_empty() {
+        return;
+    }
+    for r in rules {
+        let files = &r.files;
+        let first_step = r.connected.faces & UP != 0 && r.connected.picks().is_some_and(|p| p.iter().all(|t| empty(&t.0)));
+        r.connected.followed(&|t| second.get(&files.iter().find(|f| Arc::ptr_eq(&f.1, t))?.0).cloned());
+        r.plain = Some(r.connected.alone()).filter(|t| first_step && !empty(t));
+    }
 }
 
 /// The connected textures of the blocks read, by texture key.
@@ -418,6 +568,46 @@ mod tests {
         assert!(optifine("x/y.properties", "method=overlay\ntiles=0-16\n", &png).is_none(), "overlays are left out");
         assert_eq!(texture_key("conquest:block/old_bricks"), "conquest:block/old_bricks");
         assert_eq!(texture_key("minecraft:textures/block/glass.png"), "block/glass");
+    }
+
+    /// A pattern of empty tiles, each replaced by one of its own files: the
+    /// pattern repeats over more blocks, every tile in it.
+    #[test]
+    fn a_second_step_names_the_tiles_of_the_first() {
+        let png = |name: &str| -> Option<Texture> {
+            let k: u8 = name.rsplit('/').next()?.trim_end_matches(".png").parse().ok()?;
+            Some(Texture { width: 4, height: 4, rgba: [k, k, k, if k < 10 { 0 } else { 255 }].repeat(16) })
+        };
+        let read = |name: &str, text: &str| optifine(&format!("assets/minecraft/optifine/ctm/grass/{name}.properties"), text, &png).unwrap();
+        let mut rules = [
+            read("grass", "matchTiles=grass_block_top\nmethod=repeat\nwidth=2\nheight=1\ntiles=1-2\n"),
+            read("random_1", "matchTiles=./1.png\nmethod=random\ntiles=10-13\nfaces=top\n"),
+            read("random_2", "matchTiles=./2\nmethod=random\ntiles=20 21\nweights=3 1\n"),
+            read("stone", "matchTiles=stone\nmethod=random\ntiles=3 30\nweights=1 2\n"),
+            read("random_3", "matchTiles=./3.png\nmethod=random\ntiles=40 41\n"),
+        ];
+        assert!(rules[1].tiles.is_empty(), "not a texture's: {:?}", rules[1].tiles);
+        follow(&mut rules);
+        let Kind::Repeat { width: 4, height: 2, tiles } = &rules[0].connected.kind else { panic!("{:?}", rules[0].connected.kind) };
+        let mut shades: [Vec<u8>; 2] = [0, 1].map(|c| tiles.iter().skip(c).step_by(2).map(|t| t.rgba[0]).collect());
+        shades.iter_mut().for_each(|s| s.sort_unstable());
+        assert_eq!(shades, [vec![10, 11, 12, 13], vec![20, 20, 20, 21]]);
+        assert_eq!(rules.iter().map(|r| r.plain.is_some()).collect::<Vec<_>>(), [true, false, false, false, false]);
+        let Kind::Random(t) = &rules[3].connected.kind else { panic!("random") };
+        let total: u32 = t.iter().map(|t| t.1).sum();
+        assert_eq!(t.iter().map(|t| (t.0.rgba[0], 6 * t.1 / total)).collect::<Vec<_>>(), [(40, 1), (41, 1), (30, 4)]);
+    }
+
+    /// An empty tile that no step fills shows the texture it is in the place
+    /// of, but where that one is seen through.
+    #[test]
+    fn an_empty_tile_leaves_no_hole_in_the_ground() {
+        let clear = Arc::new(Texture { width: 4, height: 4, rgba: [0, 0, 0, 0].repeat(16) });
+        let c = Connected { kind: Kind::Random(vec![(clear.clone(), 1), (tile(5), 1)]), faces: ALL, source: String::new() };
+        let Kind::Random(t) = c.filled(&tile(9)).expect("filled").kind else { panic!("random") };
+        assert_eq!(t.iter().map(|t| t.0.rgba[0]).collect::<Vec<_>>(), [9, 5]);
+        assert!(c.filled(&clear).is_none());
+        assert!(compact().filled(&tile(9)).is_none(), "nothing empty: as it was");
     }
 
     #[test]

@@ -87,9 +87,33 @@ pub struct Buildings {
     pub heights: Vec<([i32; 2], i32)>,
     /// What could not be used, in plain words.
     pub notes: Vec<String>,
+    /// How many were left out of a painted Area: no path inside it leads
+    /// from their door to the square.
+    #[serde(default, skip_serializing_if = "no")]
+    pub cut_off: usize,
+}
+
+fn no(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Buildings {
+    /// Take out those `gone` says, with their fields: the land levelled
+    /// again.
+    pub fn drop_those(&mut self, gone: &dyn Fn(&Placement) -> bool, ground: &dyn Ground) {
+        let left: Vec<bool> = self.placed.iter().map(|p| !gone(p)).collect();
+        self.fields.retain(|f| left.get(f.farm).copied().unwrap_or(true));
+        for f in &mut self.fields {
+            f.farm -= left[..f.farm.min(left.len())].iter().filter(|l| !**l).count();
+        }
+        let mut k = 0;
+        self.placed.retain(|_| {
+            k += 1;
+            left[k - 1]
+        });
+        self.heights = levelled(&self.placed, &self.fields, ground);
+    }
+
     pub fn height_map(&self) -> HashMap<(i32, i32), i32> {
         self.heights.iter().map(|&([x, z], h)| ((x, z), h)).collect()
     }
@@ -295,7 +319,10 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
     // The centre's buildings, which come first.
     let centre = plots.iter().filter(|p| p.kind.is_some()).count();
     let want = params.houses.map(|n| n.clamp(3, 120));
-    let bias = (params.size_bias + (params.wealth - 0.5) * 0.6).clamp(-1.0, 1.0);
+    // (Wealth weighs on the size of the houses and on their tier enough to be
+    // seen from across the village: poor, small houses of the lowest tier
+    // almost alone; rich, large ones of the highest.)
+    let bias = (params.size_bias + (params.wealth - 0.5) * if legacy { 0.6 } else { 2.8 }).clamp(-1.0, 1.0);
     let total_share: f32 = theme.types.iter().map(|t| t.share).sum::<f32>().max(0.001);
     let villagers = params.villagers.unwrap_or(theme.villagers);
     // The median height of the squares: what "high ground" is above.
@@ -347,7 +374,7 @@ pub fn buildings(ground: &dyn Ground, area: &Area, site: &Site, roads: &Roads, r
         let zone = params.plan.as_ref().and_then(|pl| pl.zone_at(plot.door[0] + into[0] * 4, plot.door[1] + into[1] * 4));
         let radius = params.plan.as_ref().map_or(site.reach, |p| p.reach).max(1) as f32;
         let edge = (plot.from_centre / radius).clamp(0.0, 1.0);
-        let wealth = (params.wealth + 0.65 * (0.5 - edge) + if plot.main { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
+        let wealth = (0.5 + (params.wealth - 0.5) * 2.6 + 0.65 * (0.5 - edge) + if plot.main { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
         let density = zone.and_then(|z| z.density).unwrap_or(params.density).clamp(0.0, 1.0);
         if plot.kind.is_none() && !legacy && taken.contains(&(plot.door[0], plot.door[1])) {
             continue;

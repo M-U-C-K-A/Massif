@@ -133,6 +133,20 @@ pub fn checklist(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, la
     checks
 }
 
+/// What the packs Massif comes with call their steps, for the language
+/// files: a pack's own texts are shown as it has them.
+const _: [&str; 9] = [
+    tn!("Village square"),
+    tn!("Where the village square lies: the village grows round it."),
+    tn!("Main road"),
+    tn!("The road through, which the lanes join."),
+    tn!("Area"),
+    tn!("Where the village may grow, painted: left unpainted, it grows in a square round what is drawn."),
+    tn!("Temple forecourt"),
+    tn!("Where the temple's forecourt lies: the village grows round it."),
+    tn!("The approach to the temple, through its torii, which the lanes join."),
+];
+
 /// The steps of `layout` for village `v` as rows of the well they are
 /// drawn in, flat: a hairline above each, a dot of where it stands, its
 /// name in its colour's bar, how many or Add at the right; the step in
@@ -141,10 +155,12 @@ pub fn checklist(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, la
 pub fn step_rows(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, layout: &Layout, water: &dyn Fn(i32, i32) -> bool) -> Vec<Check> {
     let pal = Palette::of(ui);
     let checks = check_on(layout, &v.marks, &v.outline, water);
-    for (step, c) in layout.steps.iter().zip(&checks) {
+    for (k, (step, c)) in layout.steps.iter().zip(&checks).enumerate() {
         let on = step_in_hand.as_deref() == Some(step.id.as_str());
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::click());
-        ui.painter().hline(r.x_range().expand(12.0), r.top(), egui::Stroke::new(1.0, pal.border));
+        if k > 0 {
+            ui.painter().hline(r.x_range().expand(12.0), r.top(), egui::Stroke::new(1.0, pal.border));
+        }
         let back = r.expand2(vec2(6.0, -2.0));
         if on {
             ui.painter().rect_filled(back, theme::MIN_RADIUS, pal.accent_soft);
@@ -170,20 +186,27 @@ pub fn step_rows(ui: &mut Ui, step_in_hand: &mut Option<String>, v: &Village, la
             _ => pal.weak,
         };
         let dg = ui.painter().layout_no_wrap(detail, egui::FontId::proportional(11.0), detail_color);
-        let dw = dg.size().x;
-        ui.painter().galley(pos2(r.right() - 2.0 - dw, mid - dg.size().y / 2.0), dg, detail_color);
-        let room = (r.width() - 38.0 - dw).max(1.0);
-        let name = egui::WidgetText::from(egui::RichText::new(&step.name).size(12.5).color(pal.text))
+        // Where both do not fit (a narrow panel), its name alone: the dot
+        // says where it stands.
+        let whole = ui.painter().layout_no_wrap(crate::i18n::tr_name(&step.name).to_owned(), egui::FontId::proportional(12.5), pal.text).size().x;
+        let beside = r.width() - 38.0 - dg.size().x;
+        let (room, resp) = if whole <= beside {
+            ui.painter().galley(pos2(r.right() - 2.0 - dg.size().x, mid - dg.size().y / 2.0), dg, detail_color);
+            (beside.max(1.0), resp)
+        } else {
+            ((r.width() - 34.0).max(1.0), resp.on_hover_text(dg.text()))
+        };
+        let name = egui::WidgetText::from(egui::RichText::new(crate::i18n::tr_name(&step.name)).size(12.5).color(pal.text))
             .into_galley(ui, Some(egui::TextWrapMode::Truncate), room, egui::FontSelection::Default);
-        let resp = if name.elided { resp.on_hover_text(&step.name) } else { resp };
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &step.name));
+        let resp = if name.elided { resp.on_hover_text(crate::i18n::tr_name(&step.name)) } else { resp };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, crate::i18n::tr_name(&step.name)));
         ui.painter().galley(pos2(r.left() + 32.0, mid - name.size().y / 2.0), name, pal.text);
         if resp.clicked() {
             *step_in_hand = if on { None } else { Some(step.id.clone()) };
         }
         // The step in hand: its notes, else what to draw, one muted line.
         if on {
-            let line = c.notes.first().map(note_text).unwrap_or_else(|| if move_point { tr!("Click its new position on the map.").to_owned() } else if step.help.is_empty() { how(step.kind).to_owned() } else { format!("{} {}", step.help, how(step.kind)) });
+            let line = c.notes.first().map(note_text).unwrap_or_else(|| if move_point { tr!("Click its new position on the map.").to_owned() } else if step.help.is_empty() { how(step.kind).to_owned() } else { format!("{} {}", crate::i18n::tr_name(&step.help), how(step.kind)) });
             let color = if c.notes.is_empty() { pal.weak } else { ui.visuals().warn_fg_color };
             ui.horizontal(|ui| {
                 ui.add_space(32.0);

@@ -290,6 +290,12 @@ pub fn tool_card(tool: Tool) -> Card<'static> {
             Some(tr!("Its chests keep their loot tables, its spawners their mobs, its villages their villagers.")),
             Some(Demo::Structure),
         ),
+        Tool::Villages => card(
+            tr!("Generates a village where you click, of the Village Pack chosen: its square and church, its streets, its houses and their gardens, its fields. Draw its roads or its area, change its size or its wealth: it is built again as you go."),
+            vec![(tr!("Click"), tr!("Build a village there")), (tr!("Right-click"), tr!("Take a step away")), (tr!("Enter"), tr!("End a road")), (tr!("Esc"), tr!("Put the step down"))],
+            Some(tr!("Each house can then be picked, moved and designed with the Selection tool.")),
+            Some(Demo::Village),
+        ),
         Tool::VillagePlan => card(
             tr!("Draws a village on the map — a rectangle or a free outline — then its districts inside it. Tool Settings lists the village's districts and buildings, and fills it with buildings."),
             vec![(tr!("Drag"), tr!("Draw a village or a district")), (tr!("Click"), tr!("Select a village")), (tr!("Delete"), tr!("Delete it"))],

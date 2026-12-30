@@ -30,9 +30,71 @@ pub struct ModProfile {
     /// [`crate::shapes`]).
     #[serde(default)]
     pub smooth: Option<crate::shapes::SmoothProfile>,
+    /// What villages are built of with its blocks, in place of the game's.
+    #[serde(default)]
+    pub villages: Option<Villages>,
     /// A palette of its blocks, offered once the mod is read.
     #[serde(skip)]
     pub palette: Option<Palette>,
+}
+
+/// The mod's blocks a village takes in place of the game's, each by the
+/// game's block without its namespace (`stone_bricks`). The mod's is written
+/// without its own either, as it is set: `[axis]` keeps the axis, a slab has
+/// what makes it half a block high and, after a `|`, the block a double one
+/// is (`yellow_thatch_slab[layers=4]|yellow_thatch`). `roof_oak_stairs` is
+/// the block on a wooden roof, where it differs. What is not listed
+/// stays the game's.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Villages {
+    /// In its buildings.
+    pub buildings: std::collections::BTreeMap<String, String>,
+    /// In its roads, its squares and what stands beside them, where it is
+    /// not as in its buildings.
+    pub roads: std::collections::BTreeMap<String, String>,
+}
+
+impl Villages {
+    /// Block `state` of the game as the mod `namespace` has it, in a
+    /// building or in a road; none where it stays.
+    pub fn of(&self, namespace: &str, state: &str, road: bool) -> Option<String> {
+        let (name, props) = state.strip_prefix("minecraft:")?.split_once('[').map_or((state.strip_prefix("minecraft:")?, ""), |(a, b)| (a, b.trim_end_matches(']')));
+        let to = self.roads.get(name).filter(|_| road).or_else(|| self.buildings.get(name))?;
+        let prop = |k: &str| props.split(',').find_map(|p| p.split_once('=').filter(|p| p.0 == k).map(|p| p.1));
+        let (to, double) = to.split_once('|').map_or((to.as_str(), None), |(a, b)| (a, Some(b)));
+        let (block, with) = to.split_once('[').map_or((to, ""), |(a, b)| (a, b.trim_end_matches(']')));
+        let mut out: Vec<String> = Vec::new();
+        let keep = |k: &str, or: &str| format!("{k}={}", prop(k).unwrap_or(or));
+        if block.ends_with("_slab") {
+            if prop("type") == Some("double") {
+                return Some(format!("{namespace}:{}", double?));
+            }
+            out.push(keep("type", "bottom"));
+            out.push(keep("waterlogged", "false"));
+            out.push(with.to_owned());
+        } else if block.ends_with("_stairs") {
+            out.push(keep("facing", "north"));
+            out.push(keep("half", "bottom"));
+            out.push(keep("shape", "straight"));
+            out.push(keep("waterlogged", "false"));
+        } else if block.ends_with("_wall") {
+            // (Its walls' sides are none, low or tall by other names.)
+            for side in ["east", "north", "south", "west"] {
+                out.push(format!("{side}={}", match prop(side) { Some("low") => "low", Some("tall") => "true", _ => "false" }));
+            }
+            out.push(keep("up", "true"));
+            out.push(keep("waterlogged", "false"));
+        } else if with == "axis" {
+            out.push(keep("axis", "y"));
+        }
+        out.sort();
+        Some(if out.is_empty() { format!("{namespace}:{block}") } else { format!("{namespace}:{block}[{}]", out.join(",")) })
+    }
+
+    /// The mod's blocks it names, by id.
+    pub fn ids<'a>(&'a self, namespace: &'a str) -> impl Iterator<Item = String> + 'a {
+        self.buildings.values().chain(self.roads.values()).flat_map(|v| v.split('|')).map(move |b| format!("{namespace}:{}", b.split('[').next().unwrap_or(b)))
+    }
 }
 
 /// The bundled files: (profile.json, palette.json), one per mod.
@@ -51,6 +113,12 @@ pub fn all() -> &'static [ModProfile] {
             })
             .collect()
     })
+}
+
+/// Block `state` of the game as a village built with the blocks of mod
+/// `namespace` has it, in a building or in a road; none where it stays.
+pub fn in_village(namespace: &str, state: &str, road: bool) -> Option<String> {
+    of(namespace)?.villages.as_ref()?.of(namespace, state, road)
 }
 
 /// The profile of the mod whose blocks are in `namespace`.

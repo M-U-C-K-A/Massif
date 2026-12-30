@@ -207,6 +207,8 @@ pub enum Outcome {
         parts: Vec<(u32, massif_structures::vanilla::Built, massif_structures::placed::Recipe, Option<u32>)>,
         /// Structures to take away.
         remove: Vec<u32>,
+        /// The village as it was when this was asked.
+        drawn: Option<Box<massif_core::settlements::Village>>,
     },
     Failed(String),
     Cancelled,
@@ -1071,7 +1073,7 @@ impl Job {
     pub fn village(ctx: &egui::Context, snapshot: World, dim: usize, lib: Option<Arc<massif_structures::Library>>, themes: Vec<massif_structures::village::Theme>, job: crate::structure_tool::VillageJob, old_ground: Vec<(i32, i32, f32)>, id: u32) -> Job {
         Job::spawn(JobKind::Structure, tr!("Building the village").to_owned(), None, ctx, move || {
             let map = massif_structures::ground::MapGround::new(&snapshot, dim);
-            let ground = massif_structures::vanilla::Adapted { inner: &map, heights: old_ground.iter().map(|&(x, z, h)| ((x, z), h.round() as i32)).collect() };
+            let ground = massif_structures::ground::Before { inner: &map, heights: old_ground.iter().map(|&(x, z, h)| ((x, z), h.round() as i32)).collect() };
             // The village, then each district of a pack of its own, on the
             // same land (their masks apart).
             let one = |theme: &massif_structures::village::Theme, recipe: &massif_structures::placed::Recipe, mask: &Option<Arc<massif_core::selection::Selection>>, id: u32| {
@@ -1093,7 +1095,7 @@ impl Job {
                     Err(e) => return Outcome::Failed(tr!("The village could not be built: {e}", e)),
                 }
             }
-            Outcome::Village { built: Box::new(built), dim, replace: job.replace, recipe: job.recipe, village: job.village, parts, remove: job.remove }
+            Outcome::Village { built: Box::new(built), dim, replace: job.replace, recipe: job.recipe, village: job.village, parts, remove: job.remove, drawn: job.drawn }
         })
     }
 

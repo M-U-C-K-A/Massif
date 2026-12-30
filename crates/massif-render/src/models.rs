@@ -177,10 +177,10 @@ impl Library {
         out
     }
 
-    /// The states' file of block `name`; short grass by its name of before
-    /// 1.20.3 (`grass`) in a game of then.
+    /// The states' file of block `name`, or of the block that stands for it
+    /// in the game read (see [`massif_assets::stand_in`]).
     fn state(&self, name: &str) -> Option<Arc<Value>> {
-        let file = self.states.get(name).or_else(|| self.states.get(massif_assets::other_name(name)?));
+        let file = self.states.get(name).or_else(|| self.states.get(massif_assets::stand_in(name)?.as_str()));
         self.json(&format!("state {name}"), file)
     }
 
@@ -368,7 +368,9 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 /// The texture of each material of an MTL file: `map_Kd`, a model's
-/// variable (`#name`) or a texture's path; and whether Forge tints it.
+/// variable (`#name`) or a texture's path; and whether Forge tints it. The
+/// path is the line's last word: some of Conquest Reforged's have `map_Kd`
+/// and the path's start twice, and that path is the one that is there.
 fn mtl_textures(text: &str) -> HashMap<String, (String, bool)> {
     let mut out = HashMap::new();
     let mut current: Option<String> = None;
@@ -377,7 +379,7 @@ fn mtl_textures(text: &str) -> HashMap<String, (String, bool)> {
         match words.next() {
             Some("newmtl") => current = words.next().map(str::to_owned),
             Some("map_Kd") => {
-                if let (Some(name), Some(tex)) = (&current, words.next()) {
+                if let (Some(name), Some(tex)) = (&current, words.last()) {
                     out.entry(name.clone()).or_insert((String::new(), false)).0 = tex.to_owned();
                 }
             }
@@ -818,7 +820,7 @@ mod tests {
     #[test]
     fn obj_models_are_read_with_their_materials() {
         let obj = "mtllib plate.mtl\nv 0 0.5 0\nv 1.5 0.5 0\nv 1.5 0.5 1\nv 0 0.5 1\nv 0 0 0\nv 1 0 0\nv 1 1 1\nv 0 0 1\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl m\nf 1/1 2/2 3/3 4/4\nf 5/1/1 6/2/1 7/3/1 8/4/1\n";
-        let mtl = "newmtl m\nKd 1 1 1\nmap_Kd #needles\n";
+        let mtl = "newmtl m\nKd 1 1 1\nmap_Kd mod:block/map_Kd #needles\n";
         let model = r##"{"loader":"porting_lib:obj","model":"mod:models/block/obj/plate.obj","flip_v":true,"textures":{"needles":"mod:block/needles"}}"##;
         let state = r##"{"variants":{"facing=east":{"model":"mod:block/plate"},"facing=south":{"model":"mod:block/plate","y":90}}}"##;
         let zip = crate::tests::stored_zip(&[

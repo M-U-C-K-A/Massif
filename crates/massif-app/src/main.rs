@@ -10,6 +10,8 @@ mod asset_sections;
 mod asset_library;
 mod settlements_ui;
 mod building_view;
+mod designer_blocks;
+mod village_links;
 mod layout_ui;
 mod structure_pictures;
 mod workshop_cover;

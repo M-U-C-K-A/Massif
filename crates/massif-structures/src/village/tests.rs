@@ -1691,3 +1691,118 @@ fn village_settings_follow_the_recipe_and_honour_user_strokes() {
     req.params.plan.as_mut().unwrap().squares = vec![[125, 62]];
     assert!(stages(None, &Banks(false), &req).is_err());
 }
+
+/// Shapes of a painted Area round a square at (0, 0), in blocks.
+#[allow(clippy::type_complexity)]
+fn areas() -> Vec<(&'static str, Box<dyn Fn(i32, i32) -> bool + Sync>)> {
+    let d = |x: i32, z: i32, r: i32| x * x + z * z <= r * r;
+    vec![
+        ("disc", Box::new(move |x, z| d(x, z, 60))),
+        ("small disc", Box::new(move |x, z| d(x, z, 26))),
+        // The user's: thick, open to the south, its square on its east arm.
+        ("C", Box::new(move |x, z| d(x + 34, z, 74) && !((-62..-14).contains(&x) && z > -12))),
+        ("ring", Box::new(move |x, z| d(x + 45, z, 78) && !d(x + 45, z, 28))),
+        ("crescent", Box::new(move |x, z| d(x + 30, z, 80) && !d(x + 70, z, 62))),
+        ("L", Box::new(|x, z| (-20..24).contains(&x) && (-90..24).contains(&z) || (-20..100).contains(&x) && (-20..24).contains(&z))),
+        ("cross", Box::new(|x, z| x.abs() < 18 && z.abs() < 90 || z.abs() < 18 && x.abs() < 90)),
+        ("two lobes and a neck", Box::new(move |x, z| d(x, z, 38) || d(x - 100, z, 40) || (0..100).contains(&x) && z.abs() < 4)),
+        ("strip", Box::new(|x, z| x.abs() < 100 && z.abs() < 16)),
+        ("star", Box::new(|x, z| { let (r, a) = (((x * x + z * z) as f32).sqrt(), (z as f32).atan2(x as f32)); r < 50.0 + 34.0 * (a * 5.0).cos() })),
+        ("comb", Box::new(|x, z| x.abs() < 90 && ((-20..16).contains(&z) || (16..80).contains(&z) && (x + 90) % 60 < 28))),
+        ("zigzag", Box::new(|x, z| x.abs() < 100 && (z - ((x + 25).rem_euclid(100) - 50).abs() + 25).abs() < 20)),
+    ]
+}
+
+/// In an Area painted, whatever its shape, on flat land and on hills: every
+/// building stands in it to its last column, no two on the same land, each
+/// one's door is joined to the square by roads inside it, and no bit of
+/// road leads nowhere. As many as were asked for where they fit, never
+/// more.
+#[test]
+fn a_painted_area_holds_its_village_whatever_its_shape() {
+    use massif_core::settlements::{Mark, Shape};
+    let dir = Temp::new("areas");
+    let themes = read_pack(&medieval::write_medieval_pack(&dir.0).unwrap()).unwrap();
+    let th = &themes[0];
+    let rect = BlockRect::new(0, 0, 240, 240);
+    const AT: i32 = 120;
+    let (mut villages, mut left_out) = (0, 0);
+    // (Its doors no way joins to the square, its columns of road that lead
+    // nowhere, of each village that has some.)
+    let mut bad: Vec<(String, usize, usize)> = Vec::new();
+    for (name, shape) in areas() {
+        // (Painted in cells of 4 blocks.)
+        let inside = |x: i32, z: i32| rect.contains(x, z) && shape(x.div_euclid(4) * 4 - AT, z.div_euclid(4) * 4 - AT);
+        for hill in [false, true] {
+            for seed in [1u64, 7, 42] {
+                for houses in [None, Some(29)] {
+                    let mut plan = layout::plan(th.layout.as_ref().unwrap(), &[Mark { step: "square".into(), shape: Shape::Point([AT, AT]) }]);
+                    (plan.painted, plan.curves) = (true, 0.5);
+                    let mut req = request(th, rect, &inside, Params { density: 0.6, houses, houses_by_hand: houses.is_some(), plan: Some(Box::new(plan)), ..Params::default() });
+                    req.seed = seed;
+                    let what = format!("{name}, hill {hill}, seed {seed}, {houses:?}");
+                    let (st, _) = stages(None, &Slopes(hill), &req).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let all = &st.buildings.placed;
+                    let mut on = std::collections::BTreeSet::new();
+                    for b in all {
+                        for (x, z) in (b.min[0]..=b.max[0]).flat_map(|x| (b.min[2]..=b.max[2]).map(move |z| (x, z))) {
+                            assert!(inside(x, z), "{what}: {} out of the Area at {x}, {z}", b.kind);
+                            assert!(on.insert((x, z)), "{what}: two buildings at {x}, {z}");
+                        }
+                    }
+                    let cells = st.roads.cells(&st.area);
+                    let four = |(x, z): (i32, i32)| [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)];
+                    let mut met = std::collections::HashSet::from([(AT, AT)]);
+                    let mut todo = vec![(AT, AT)];
+                    while let Some(c) = todo.pop() {
+                        for n in four(c) {
+                            if cells.contains_key(&n) && met.insert(n) {
+                                todo.push(n);
+                            }
+                        }
+                    }
+                    let lost = all.iter().filter(|b| !th.kind(&b.kind).is_some_and(|t| t.middle)).filter(|b| {
+                        let f = (b.front()[0], b.front()[1]);
+                        !met.contains(&f) && !four(f).iter().any(|c| met.contains(c))
+                    }).count();
+                    // (A block of the square's ragged rim stands alone here
+                    // and there.)
+                    let loose = cells.iter().filter(|(c, k)| **k != roads::RoadKind::Square && !met.contains(c)).count();
+                    if lost + loose > 0 {
+                        bad.push((what.clone(), lost, loose));
+                    }
+                    let homes = all.iter().filter(|b| th.kind(&b.kind).is_some_and(|t| t.is_dwelling() && !t.middle)).count();
+                    if let Some(n) = houses {
+                        assert!(homes <= n as usize, "{what}: {homes} for {n}");
+                    }
+                    villages += 1;
+                    left_out += st.buildings.cut_off;
+                    if seed == 7 {
+                        eprintln!("{what}: {} buildings, {homes} of them homes, {} left out, {} columns of road", all.len(), st.buildings.cut_off, cells.len());
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{villages} villages, {left_out} buildings left out for want of a way; with doors not joined to the square or loose road: {}, {} doors and {} columns in all", bad.len(), bad.iter().map(|b| b.1).sum::<usize>(), bad.iter().map(|b| b.2).sum::<usize>());
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// Hills as the user's, or flat land, dry.
+struct Slopes(bool);
+
+impl crate::ground::Ground for Slopes {
+    fn min_y(&self) -> i32 { -64 }
+    fn max_y(&self) -> i32 { 320 }
+    fn floor(&self, x: i32, z: i32) -> i32 {
+        if !self.0 {
+            return 70;
+        }
+        let (x, z) = (x as f32, z as f32);
+        (80.0 + 9.0 * (x / 23.0 + z / 60.0).sin() + 7.0 * (z / 19.0 - x / 50.0).cos()).round() as i32
+    }
+    fn surface(&self, x: i32, z: i32) -> i32 { self.floor(x, z) }
+    fn block(&self, x: i32, y: i32, z: i32) -> crate::ground::WorldBlock {
+        if y >= self.floor(x, z) { crate::ground::WorldBlock::Air } else { crate::ground::WorldBlock::Solid("minecraft:stone".into()) }
+    }
+}

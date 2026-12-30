@@ -559,7 +559,7 @@ fn seat(mut s: Structure, recipe: Option<&Recipe>, mut hand: Hand, ground: &dyn 
         }
     };
     keep(&mut s, recipe, &hand);
-    Built { structure: s, heights, land: Default::default(), unknown: Vec::new() }
+    Built { structure: s, heights, land: Default::default(), unknown: Vec::new(), palette: None, pack: Default::default(), homes: Vec::new(), cut_off: 0, ways: Default::default() }
 }
 
 /// Build what `recipe` says as the game (or its file) has it, on `ground`,

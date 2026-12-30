@@ -153,6 +153,20 @@ pub struct Built {
     /// have none: what grows under their eaves, a fence up to their wall.
     /// The village's, not theirs.
     pub land: HashSet<[i32; 3]>,
+    /// What a village found round it, if it is built of that.
+    pub palette: Option<massif_core::local_materials::Palette>,
+    /// Its pack's block, without properties, where another of the place's
+    /// was laid in its stead.
+    pub pack: HashMap<[i32; 3], String>,
+    /// Its houses that are plans of cells (their blocks are in the structure
+    /// as well), as the Building Designer opens them.
+    pub homes: Vec<massif_core::settlements::Building>,
+    /// How many of a village's buildings were left out, no path reaching
+    /// its square from their door inside its area.
+    pub cut_off: usize,
+    /// The columns of a village's roads and paths, where its Area was
+    /// painted; none: they are told by their blocks.
+    pub ways: HashSet<(i32, i32)>,
 }
 
 /// The land, some of its columns given another height (flattened under a
@@ -203,6 +217,10 @@ impl Ground for Adapted<'_> {
 
     fn structures(&self) -> &[Arc<Structure>] {
         self.inner.structures()
+    }
+
+    fn woods(&self, rect: massif_core::BlockRect, step: i32) -> Vec<crate::ground::Growth> {
+        self.inner.woods(rect, step)
     }
 }
 
@@ -319,7 +337,7 @@ pub fn build(lib: &Library, ground: &dyn Ground, req: &Request) -> Result<Built,
     if structure.sections.is_empty() {
         return Err(format!("{} has no blocks", kind.name));
     }
-    Ok(Built { structure, heights, unknown: lib.unknowns(), land: HashSet::new() })
+    Ok(Built { structure, heights, unknown: lib.unknowns(), land: HashSet::new(), palette: None, pack: HashMap::new(), homes: Vec::new(), cut_off: 0, ways: HashSet::new() })
 }
 
 /// Put `built` on the map being edited: the land flattened under it, the

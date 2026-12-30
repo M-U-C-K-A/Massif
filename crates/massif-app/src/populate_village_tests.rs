@@ -7,7 +7,6 @@ use super::tests::harness_with;
 use super::*;
 use egui::PointerButton;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use massif_core::generate::{GenParams, Landform, generate};
 
 fn zoom(h: &mut Harness<'_, MassifApp>, zoom: f32, centre: [f64; 2]) {
@@ -71,15 +70,9 @@ fn populate_leaves_no_empty_disc_round_a_built_village() {
     }
     h.run_steps(5);
     // A Medieval village, built.
-    h.state_mut().tools.settle.open_panel = true;
-    h.run_steps(3);
-    h.get_by_label_contains("New village").scroll_to_me();
-    h.run_steps(30);
-    h.get_by_label_contains("New village").click();
-    h.run_steps(2);
-    h.get_by_label_contains("Medieval").scroll_to_me();
-    h.run_steps(30);
-    h.get_by_label_contains("Medieval").click();
+    // (Built when asked for.)
+    h.state_mut().tools.settle.live = false;
+    crate::settlements_ui::start_village(&mut h.state_mut().tools, crate::settlements_ui::MEDIEVAL_PACK);
     h.run_steps(3);
     zoom(&mut h, 1.6, [230.0, 250.0]);
     click(&mut h, 230.0, 250.0);

@@ -77,6 +77,10 @@ pub struct Models {
     table: RwLock<Table>,
 }
 
+/// The most the graphics card holds in one texture (256 on the smallest): the
+/// blocks met past it are drawn as those without a model are.
+static CARD_LAYERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
 /// The most layers of textures: 16 MB with their smaller levels.
 const MOST_LAYERS: usize = 768;
 
@@ -165,7 +169,7 @@ impl Models {
         if let Some(&k) = t.layer_of.get(key) {
             return k;
         }
-        let k = (t.layers.len() < MOST_LAYERS)
+        let k = (t.layers.len() < MOST_LAYERS.min(CARD_LAYERS.load(std::sync::atomic::Ordering::Relaxed)))
             .then(|| match texture_of(&self.cat, key) {
                 Some(tex) => Some(make_fine(tex)),
                 None => self.lib.texture(key).map(|tex| make_fine(&tex)),
@@ -295,6 +299,7 @@ pub struct ModelTable {
 
 impl ModelTable {
     pub fn new(device: &wgpu::Device) -> Self {
+        CARD_LAYERS.fetch_min(device.limits().max_texture_array_layers as usize, std::sync::atomic::Ordering::Relaxed);
         let entry = |binding: u32, visibility: wgpu::ShaderStages, filterable: bool, view_dimension: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -370,7 +375,7 @@ impl ModelTable {
                 self.table = larger;
             }
             if layers > deep {
-                let larger = Self::textures(device, layers.next_power_of_two().clamp(32, MOST_LAYERS.max(layers)));
+                let larger = Self::textures(device, layers.next_power_of_two().clamp(32, MOST_LAYERS.max(layers)).min((device.limits().max_texture_array_layers as usize).max(layers)));
                 for mip in 0..self.textures.mip_level_count() {
                     let side = (FINE >> mip) as u32;
                     let at = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: mip, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };

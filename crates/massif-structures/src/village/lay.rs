@@ -85,12 +85,20 @@ impl PlanSource for DiskPlans {
 }
 
 /// The plans a village is laid from, what could not be read noted once.
-struct Plans<'a> {
+pub(super) struct Plans<'a> {
     source: &'a dyn PlanSource,
     failed: std::collections::HashSet<PathBuf>,
+    /// What the place has, the buildings made of it, drawn by `seed`.
+    local: Option<&'a massif_core::local_materials::Palette>,
+    seed: u64,
 }
 
-impl Plans<'_> {
+impl<'a> Plans<'a> {
+    /// Those of `source`, as they are.
+    pub(super) fn none(source: &'a dyn PlanSource, seed: u64) -> Plans<'a> {
+        Plans { source, failed: Default::default(), local: None, seed }
+    }
+
     fn get(&mut self, file: &Path, unknown: &mut Vec<String>) -> Option<Arc<Plan>> {
         match self.source.plan(file) {
             Ok(p) => Some(p),
@@ -107,11 +115,19 @@ impl Plans<'_> {
 /// A schematic laid as placed.
 fn lay_placement(b: &mut Builder, plans: &mut Plans, p: &Placement, villagers: u32, unknown: &mut Vec<String>) {
     let Some(plan) = plans.get(&p.file, unknown) else { return };
+    b.materials = plans.local.map(|l| l.building(plans.seed, [p.min[0], p.min[2]]));
+    // Slates set among the bricks of a wall are of the wall, not of a roof:
+    // where the place has its own stone, they go with its bricks.
+    let walled = |state: &str| matches!(state, "minecraft:deepslate_bricks" | "minecraft:cracked_deepslate_bricks" | "minecraft:polished_blackstone_bricks");
+    let wall: HashSet<[i32; 3]> = if b.materials.as_ref().is_some_and(|m| m.stone.is_some_and(|s| s != massif_core::local_materials::Stone::Stone)) { plan.blocks.iter().filter(|(_, s, _)| walled(s)).map(|(q, _, _)| *q).collect() } else { HashSet::new() };
+    let near = |q: &[i32; 3]| (0..3).any(|a| [-1, 1].into_iter().any(|d| wall.contains(&std::array::from_fn(|k| q[k] + if k == a { d } else { 0 }))));
     for (q, state, data) in &plan.blocks {
         let w = place(*q, p.origin, p.turn);
+        let state = if state == "minecraft:deepslate_tiles" && near(q) { "minecraft:deepslate_bricks" } else { state.as_str() };
         let state = massif_core::objects::transform_state(state, p.turn, false);
         b.set(w, &state, data.clone());
     }
+    b.materials = None;
     // Villagers inside the door.
     let inward = p.facing.opposite().step();
     for k in 0..villagers {
@@ -272,7 +288,7 @@ fn enclosure_state(id: &str, beside: [Option<&str>; 4], along_x: bool, beam: boo
 /// A fence, hedge or low wall along the walls' line, as `style` makes it:
 /// each column on the land, gates where the roads cross, nothing over
 /// water nor on `paths`.
-fn lay_enclosure(b: &mut Builder, ground: &dyn Ground, style: Enclosure, walls: &Walls, paths: &Paths, seed: u64) {
+pub(super) fn lay_enclosure(b: &mut Builder, ground: &dyn Ground, style: Enclosure, walls: &Walls, paths: &Paths, seed: u64) {
     let line = four_connected(&walls.line);
     let on: std::collections::HashSet<(i32, i32)> = line.iter().map(|p| (p[0], p[1])).collect();
     let mut cols: HashMap<(i32, i32), (i32, Vec<&'static str>, bool)> = HashMap::new();
@@ -314,7 +330,7 @@ fn lay_enclosure(b: &mut Builder, ground: &dyn Ground, style: Enclosure, walls: 
 
 /// The walls along their line, on the land: crenellated, towers at the
 /// corners and every few blocks, a gate where a road crosses.
-fn lay_walls(b: &mut Builder, ground: &dyn Ground, theme: &Theme, walls: &Walls, plans: &mut Plans, unknown: &mut Vec<String>) {
+pub(super) fn lay_walls(b: &mut Builder, ground: &dyn Ground, theme: &Theme, walls: &Walls, plans: &mut Plans, unknown: &mut Vec<String>) {
     let style = &theme.walls;
     let h = style.height;
     let block = style.block.as_str();
@@ -499,7 +515,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
     heights.retain(|c, _| !paths.has(*c));
     let adapted = Adapted { inner: ground, heights };
     let mut b = Builder::new(&adapted, seed);
-    let mut plans = Plans { source: plans, failed: Default::default() };
+    let mut plans = Plans { source: plans, failed: Default::default(), local: theme.local.as_ref(), seed };
     // The game's villages.
     if let Some(j) = jigsaw {
         for pieces in &j.pieces {
@@ -680,9 +696,13 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         lay_placement(&mut b, &mut plans, p, 0, &mut unknown);
         keep_earth(&mut b, &adapted, p);
     }
+    // (What is laid for all: of the place's stone and wood too.)
+    let common = theme.local.as_ref().map(|l| l.common());
+    b.materials = common.clone();
     for p in &stages.props.builtin {
         lay_builtin(&mut b, &adapted, p, seed);
     }
+    b.materials = None;
     // Walls, towers and gates.
     if let Some(w) = &stages.walls
         && !w.line.is_empty()
@@ -690,7 +710,9 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         if params.enclosure == Enclosure::Ramparts {
             lay_walls(&mut b, &adapted, theme, w, &mut plans, &mut unknown);
         } else {
+            b.materials = common;
             lay_enclosure(&mut b, &adapted, params.enclosure, w, paths, seed);
+            b.materials = None;
         }
     }
     // Its gardens, its fields and the ground between, round all that.
@@ -706,6 +728,7 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
         land = empty.into_iter().filter(|q| b.get(*q).is_some()).collect();
     }
     let name = if theme.pack.is_empty() { format!("{} village", theme.name) } else { theme.name.clone() };
+    let pack = std::mem::take(&mut b.pack);
     let mut s = b.finish(id, &name, "", true, lib.map_or(0, |l| l.data_version()));
     // (What is not laid column by column: a wall, a branch, a building moved
     // there by hand, a piece of the game's.)
@@ -718,5 +741,6 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
     if let Some(l) = lib {
         unknown.extend(l.unknowns());
     }
-    Ok(Built { structure: s, heights: adapted.heights.clone(), unknown, land })
+    let ways = if params.plan.as_ref().is_some_and(|p| p.painted) { stages.roads.cells(&stages.area).into_keys().collect() } else { Default::default() };
+    Ok(Built { structure: s, heights: adapted.heights.clone(), unknown, land, palette: theme.local.clone(), pack, homes: Vec::new(), cut_off: stages.buildings.cut_off, ways })
 }

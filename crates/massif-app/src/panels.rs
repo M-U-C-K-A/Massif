@@ -471,14 +471,13 @@ pub fn tool_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blo
     ui.spacing_mut().slider_width = (ui.available_width() - label_width(ui) - 4.0 - 84.0).clamp(30.0, 220.0);
     let tool = tools.tool;
     // Its help on demand, behind the title's (i); kept in view for a tool
-    // with nothing to set, and none while a village's points are laid.
-    let laying = crate::settlements_ui::laying(tools);
-    let name = crate::i18n::tr_name(if laying { "Villages" } else { tool.label() }).to_owned();
+    // with nothing to set.
+    let name = crate::i18n::tr_name(tool.label()).to_owned();
     let bare = matches!(tool, Tool::Eyedropper | Tool::Smooth | Tool::EraseSlab | Tool::Pan);
     let help_id = egui::Id::unique("tool settings help");
-    let mut help = !laying && (bare || ui.data(|d| d.get_temp::<bool>(help_id)).unwrap_or(false));
+    let mut help = bare || ui.data(|d| d.get_temp::<bool>(help_id)).unwrap_or(false);
     ui.horizontal(|ui| {
-        if !bare && !laying {
+        if !bare {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let color = if help { pal.accent } else { pal.weak };
                 let r = ui.add(egui::Button::new(RichText::new(theme::glyph(Icon::Info).to_string()).color(color)).frame_when_inactive(false)).on_hover_text(if help { tr!("Hide help") } else { tr!("Show help") });
@@ -586,8 +585,8 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
         Tool::Layer => crate::caves::layer_settings(ui, tools, doc),
         Tool::Combined => combined_settings(ui, tools, doc),
         Tool::Structure => crate::structure_tool::settings(ui, tools, doc, blocks.catalogue.clone()),
-        Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Building => {
-            if let Some(note) = crate::settlements_ui::settings(ui, tools, doc) {
+        Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Building | Tool::Villages => {
+            if let Some(note) = crate::settlements_ui::settings(ui, tools, doc, blocks.catalogue.clone()) {
                 tools.structure.rt.say(note);
             }
         }
@@ -801,7 +800,7 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
     }
 
     // Which level the tool edits.
-    if !matches!(tool, Tool::Pan | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::Flood | Tool::Eyedropper | Tool::Structure | Tool::Building | Tool::Village | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection) && !tool.is_sculpt() && !tool.is_select() {
+    if !matches!(tool, Tool::Pan | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::Flood | Tool::Eyedropper | Tool::Structure | Tool::Building | Tool::Village | Tool::Villages | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection) && !tool.is_sculpt() && !tool.is_select() {
         section(ui, Icon::Layers, tr!("Level"));
         let levels: Vec<(String, LevelKind)> = doc.dimension().levels.iter().map(|l| (crate::i18n::tr_name(&l.name).to_owned(), l.kind)).collect();
         let pick = |ui: &mut Ui, doc: &mut Document| {

@@ -7,6 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// The name its theme goes by.
+pub const NAME: &str = "Japanese";
+
 /// The pack's schematics, by type folder.
 const FILES: &[(&str, &[u8])] = &[
     ("bell_tower/04_shoro.schem", include_bytes!("../../assets/japanese/bell_tower/04_shoro.schem")),

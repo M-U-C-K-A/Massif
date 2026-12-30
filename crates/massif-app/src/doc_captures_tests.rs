@@ -947,8 +947,8 @@ fn doc_captures_buildings() {
     h.run_steps(6);
     let r = areas_of(&h, &[EditorKind::Tools, EditorKind::ToolSettings, EditorKind::Map]);
     save(&mut h, "structures-tool", Some(r));
-    // A house chosen with the Building tool.
-    h.state_mut().tools.select(Tool::Building);
+    // A house chosen with the Selection tool.
+    h.state_mut().tools.select(Tool::Selection);
     h.run_steps(3);
     let house = h.state().doc.dimension().structures[0].pieces.iter().find(|p| p.template == "house" && p.key.is_some()).cloned().expect("a house");
     let (mx, mz) = ((house.min[0] + house.max[0] + 1) as f64 / 2.0, (house.min[2] + house.max[2] + 1) as f64 / 2.0);

@@ -60,6 +60,29 @@ pub fn patch<'a>(w: &'a [(String, u32)], seed: u64, x: i32, z: i32, r: &mut Rng)
     w.last().map_or("minecraft:coarse_dirt", |w| w.0.as_str())
 }
 
+impl LandStyle {
+    /// The same land where people are poor (`wealth` 0) or rich (1): the
+    /// former leave their gardens open or behind a fence of wood, with more
+    /// beds than flowers; the latter close them with walls and hedges, for
+    /// flowers. At 0.5, as it is.
+    pub fn of_wealth(mut self, wealth: f32) -> Self {
+        let lean = ((wealth - 0.5) * 2.0).clamp(-1.0, 1.0);
+        // (Weights in tenths, so that a small share is not lost.)
+        let scale = |all: &mut Weights, by: &dyn Fn(&str) -> f32| {
+            if lean != 0.0 {
+                all.iter_mut().for_each(|(k, w)| *w = (*w as f32 * 10.0 * 6f32.powf(lean * by(k))).round() as u32);
+            }
+        };
+        scale(&mut self.fences, &|k| if k.ends_with("_wall") { 1.0 } else if k.ends_with("_leaves") { 0.4 } else { -0.6 });
+        scale(&mut self.gardens, &|k| match k {
+            "flowers" | "pond" => 0.8,
+            "beds" | "yard" => -0.4,
+            _ => 0.0,
+        });
+        self
+    }
+}
+
 /// What the land of a pack's villages is like: `"land"` in its manifest
 /// (see [`LandStyle::read`]), each part by weight; by default a temperate
 /// country's, hedges and wheat.
@@ -83,6 +106,9 @@ pub struct LandStyle {
     /// Those along its main lane and round the buildings of its centre; none:
     /// as elsewhere.
     pub avenue: Vec<String>,
+    /// Whether its trees stand far apart, by its houses and its lanes, and
+    /// nowhere in copses: in the sand.
+    pub sparse: bool,
     /// Whether petals lie under its trees.
     pub petals: bool,
     /// Its fields in flooded terraces, rather than in strips on the land.
@@ -111,6 +137,7 @@ impl Default for LandStyle {
             fruit: names(&["oak", "beech"]),
             trees: names(&["oak", "birch", "beech", "oak"]),
             avenue: Vec::new(),
+            sparse: false,
             petals: false,
             paddies: false,
             fields: weights(&[("wheat", 9), ("hay", 3), ("fallow", 2), ("carrots", 2), ("potatoes", 2), ("beetroots", 1), ("ploughed", 1), ("stubble", 1)]),
@@ -2009,7 +2036,7 @@ fn lay_parcel(p: &mut Pen, v: &Parcel) {
 /// of it thinner away from the houses. Returns the ground left wild, in rows
 /// (see [`massif_core::structures::Structure::wild`]): none of the columns
 /// `laid` before the land.
-fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], avenue: &[ObjectDef], laid: &[bool]) -> Vec<[i32; 3]> {
+fn lay_between(p: &mut Pen, v: &Land, village: &Village, (trees, sparse): (&[ObjectDef], bool), avenue: &[ObjectDef], laid: &[bool]) -> Vec<[i32; 3]> {
     let g = p.c.g;
     let placed = village.placed;
     let n = g.len();
@@ -2090,6 +2117,11 @@ fn lay_between(p: &mut Pen, v: &Land, village: &Village, trees: &[ObjectDef], av
                 if shrine[i] <= 12.0 { 6.5 } else { 8.0 }
             } else if !avenue.is_empty() && main[i] <= 9.0 {
                 continue;
+            } else if sparse {
+                if house[i] > 9.0 || lane[i] <= 2.0 {
+                    continue;
+                }
+                26.0
             } else if house[i] <= 20.0 && copse <= 0.5 {
                 if lane[i] <= 5.0 || wall[i] <= 5.0 { 17.0 + 8.0 * noise(p.c.seed ^ 0x5f, fx, fz, 17.0).abs() } else { 26.0 }
             } else if copse > if avenue.is_empty() { 0.42 } else { 0.3 } {
@@ -2343,7 +2375,7 @@ pub fn lay(b: &mut Builder, ground: &dyn Ground, before: &dyn Ground, v: &Villag
     for g in &land.gardens {
         lay_garden(&mut p, g, &fruit);
     }
-    lay_between(&mut p, land, v, &trees, &saplings(&style.avenue, 4, 1.0), &laid)
+    lay_between(&mut p, land, v, (&trees, style.sparse), &saplings(&style.avenue, 4, 1.0), &laid)
 }
 
 #[cfg(test)]

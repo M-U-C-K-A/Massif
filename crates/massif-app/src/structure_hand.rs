@@ -98,7 +98,7 @@ pub fn turn(doc: &Document, tools: &mut ToolState, turns: u8) -> Feedback {
 /// Whether R turns something of this tool rather than the map's light.
 pub fn takes_r(tools: &ToolState) -> bool {
     match tools.tool {
-        Tool::Structure => !crate::settlements_ui::laying(tools) && !tools.structure.village,
+        Tool::Structure => !tools.structure.village,
         Tool::Building => tools.building.selected.is_some(),
         Tool::BuildingPlace => true,
         Tool::Selection => tools.structure.selected.is_some() || tools.building.selected.is_some() || !tools.settle.selected.is_empty(),
@@ -111,7 +111,7 @@ pub fn takes_r(tools: &ToolState) -> bool {
 /// Esc lets a drag go, then what is selected.
 pub fn keys(ctx: &egui::Context, doc: &Document, tools: &mut ToolState) -> Feedback {
     use crate::keymap::{Action, take};
-    if !matches!(tools.tool, Tool::Structure | Tool::Selection) || crate::settlements_ui::laying(tools) {
+    if !matches!(tools.tool, Tool::Structure | Tool::Selection) {
         return None;
     }
     let ids = group(doc, tools);
@@ -276,7 +276,7 @@ pub fn remove(doc: &mut Document, tools: &mut ToolState) -> Feedback {
 /// the free column under the pointer.
 pub fn wanted(doc: &Document, tools: &ToolState) -> Want {
     let rt = &tools.structure.rt;
-    if !matches!(tools.tool, Tool::Structure | Tool::Selection) || crate::settlements_ui::laying(tools) {
+    if !matches!(tools.tool, Tool::Structure | Tool::Selection) {
         return Want::Nothing;
     }
     if rt.is_busy() {
@@ -507,7 +507,7 @@ fn ground_line(doc: &Document, p: (f64, f64)) -> f32 {
 
 /// Whether the tool works in a 3D view.
 pub fn active_3d(tools: &ToolState, walking: bool) -> bool {
-    tools.tool == Tool::Structure && !walking && tools.filter_pick.is_none() && !crate::settlements_ui::laying(tools)
+    tools.tool == Tool::Structure && !walking && tools.filter_pick.is_none()
 }
 
 /// Where the ray through `p` meets height `y`.

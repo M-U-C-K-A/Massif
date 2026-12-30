@@ -173,8 +173,8 @@ fn a_path_is_made_wider_at_its_points() {
         h.state_mut().command(&ctx, crate::menu::Command::Undo);
         h.run_steps(3);
         assert_eq!((h.state().doc.history.can_undo(), widths(&h)), (false, steps[0].clone()), "{kind:?}");
-        // Built as shown. (In the whole suite, other apps note their own blocks
-        // meanwhile.)
+        // Built as shown (unless another test has read other blocks since:
+        // they are the same for all the tests of a run).
         let noted = crate::true_color::noted();
         settle(&mut h);
         let shown = laid(h.state().tools.path_preview.world(&h.state().doc).expect("shown"));

@@ -1392,6 +1392,7 @@ pub(crate) mod tests {
             owner: None,
             wild: vec![[2, 0, 3]],
             way: vec![[0, 1, 2]],
+            link: Some(massif_core::structures::Link { between: [1, 2], trips: 12.5 }),
             laid: None, wet: vec![(2, 1, 62)],
         };
         hut.finish();
@@ -1523,7 +1524,7 @@ pub(crate) mod tests {
         assert!(!String::from_utf8_lossy(&plain).contains("\"settlements\""), "nothing written for no village");
         let mut s = Settlements::default();
         let id = s.take_id();
-        s.villages.push(Village { id, name: "Northbrook".into(), outline: vec![[0, 0], [40, 0], [40, 40], [0, 40]], districts: Vec::new(), pack: None, seed: 3, locked: true, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.5), road_width: Some(3), curves: Some(0.25), gardens: Some(false), fields: Some(0.4), houses: None }, built_with: None, built_marks: None });
+        s.villages.push(Village { id, name: "Northbrook".into(), outline: vec![[0, 0], [40, 0], [40, 40], [0, 40]], districts: Vec::new(), pack: None, seed: 3, locked: true, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: massif_core::settlements::Settings { density: Some(0.9), buildings: Some(31), wealth: Some(0.5), road_width: Some(3), curves: Some(0.25), gardens: Some(false), fields: Some(0.4), houses: None, materials: Some("land".into()), modded: Some("conquest".into()) }, built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None });
         let b = s.take_id();
         s.buildings.push(Building::new(b, [4, 64, 4], BuildingSource::Architecture { pack: "preview".into(), style: "House".into() }));
         s.settle(b);

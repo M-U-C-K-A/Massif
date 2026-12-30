@@ -34,6 +34,16 @@ impl WorldBlock {
     }
 }
 
+/// The trees of the land about a column: their wood (one of
+/// [`massif_core::local_materials::WOODS`]) and how much of the ground they
+/// cover there, 0 to 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Growth {
+    pub at: [i32; 2],
+    pub wood: &'static str,
+    pub cover: f32,
+}
+
 /// The land, as structures read it.
 pub trait Ground: Sync {
     fn min_y(&self) -> i32;
@@ -56,6 +66,68 @@ pub trait Ground: Sync {
     /// nothing of.
     fn structures(&self) -> &[Arc<Structure>] {
         &[]
+    }
+
+    /// The woods of `rect`, read every `step` blocks: what is painted there,
+    /// whether a village stands on it or not.
+    fn woods(&self, _rect: BlockRect, _step: i32) -> Vec<Growth> {
+        Vec::new()
+    }
+}
+
+/// The land as it was before what stands on it levelled some of its columns:
+/// each of those from its height then, soil over rock as it lay. (Read at
+/// its height now, a column raised under a house would show its rock.)
+pub struct Before<'a> {
+    pub inner: &'a dyn Ground,
+    pub heights: std::collections::HashMap<(i32, i32), i32>,
+}
+
+impl Before<'_> {
+    /// How far up column `x`, `z` was levelled.
+    fn raised(&self, x: i32, z: i32) -> Option<i32> {
+        self.heights.get(&(x, z)).map(|h| self.inner.floor(x, z) - h)
+    }
+}
+
+impl Ground for Before<'_> {
+    fn min_y(&self) -> i32 {
+        self.inner.min_y()
+    }
+
+    fn max_y(&self) -> i32 {
+        self.inner.max_y()
+    }
+
+    fn surface(&self, x: i32, z: i32) -> i32 {
+        self.heights.get(&(x, z)).copied().unwrap_or_else(|| self.inner.surface(x, z))
+    }
+
+    fn floor(&self, x: i32, z: i32) -> i32 {
+        self.heights.get(&(x, z)).copied().unwrap_or_else(|| self.inner.floor(x, z))
+    }
+
+    fn is_air(&self, x: i32, y: i32, z: i32) -> bool {
+        match self.heights.get(&(x, z)) {
+            Some(&h) => y >= h,
+            None => self.inner.is_air(x, y, z),
+        }
+    }
+
+    fn block(&self, x: i32, y: i32, z: i32) -> WorldBlock {
+        match self.raised(x, z) {
+            Some(up) if y + up >= self.inner.floor(x, z) => WorldBlock::Air,
+            Some(up) => self.inner.block(x, (y + up).max(self.inner.min_y()), z),
+            None => self.inner.block(x, y, z),
+        }
+    }
+
+    fn structures(&self) -> &[Arc<Structure>] {
+        self.inner.structures()
+    }
+
+    fn woods(&self, rect: BlockRect, step: i32) -> Vec<Growth> {
+        self.inner.woods(rect, step)
     }
 }
 
@@ -357,6 +429,70 @@ impl Ground for MapGround<'_> {
     fn structures(&self) -> &[Arc<Structure>] {
         &self.dim.structures
     }
+
+    fn woods(&self, rect: BlockRect, step: i32) -> Vec<Growth> {
+        let layers: Vec<Vec<(&'static str, f32)>> = (1..=self.reg.object_layers.len() as u16).map(|n| layer_woods(self.reg, n)).collect();
+        let t = massif_core::coords::TILE_SIZE;
+        let mut out = Vec::new();
+        for tz in rect.z0.div_euclid(t)..=(rect.z1 - 1).div_euclid(t) {
+            for tx in rect.x0.div_euclid(t)..=(rect.x1 - 1).div_euclid(t) {
+                let Some(stack) = TileStack::new(self.dim, TilePos::new(tx, tz), true) else { continue };
+                for z in (tz * t..(tz + 1) * t).filter(|z| z.rem_euclid(step) == 0 && *z >= rect.z0 && *z < rect.z1) {
+                    for x in (tx * t..(tx + 1) * t).filter(|x| x.rem_euclid(step) == 0 && *x >= rect.x0 && *x < rect.x1) {
+                        let cell = local_index(x, z);
+                        let Some(top) = stack.spans_top(cell) else { continue };
+                        let mut found = false;
+                        for (n, strength) in [false, true].into_iter().flat_map(|under| stack.surface_tree_layers(cell, &top, under)) {
+                            for &(wood, cover) in layers.get(n as usize - 1).into_iter().flatten() {
+                                found = true;
+                                out.push(Growth { at: [x, z], wood, cover: cover * strength as f32 / 255.0 });
+                            }
+                        }
+                        // No tree painted: what its biome, painted, says
+                        // grows there.
+                        let biome = stack.ground().biome.get(cell);
+                        if !found && biome != 0 && let Some(wood) = biome_wood(&self.reg.biome(massif_core::registry::BiomeId(biome)).id) {
+                            out.push(Growth { at: [x, z], wood, cover: 0.3 });
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The woods of object layer `n` of `reg` and how much of the ground each
+/// covers where it is painted; none for rocks and bushes.
+fn layer_woods(reg: &massif_core::registry::Registry, n: u16) -> Vec<(&'static str, f32)> {
+    let Some(l) = reg.object_layer(n).filter(|l| !l.removed) else { return Vec::new() };
+    let sum = l.objects.iter().map(|o| o.1 as f32).sum::<f32>().max(1.0);
+    let mut out: Vec<(&'static str, f32)> = Vec::new();
+    for &(o, w) in &l.objects {
+        let Some(def) = reg.objects.get(o as usize).filter(|d| d.size[1] >= 4) else { continue };
+        // The log it has most of.
+        let mut count = vec![0u32; def.palette.len()];
+        for &b in &def.blocks {
+            if let Some(c) = count.get_mut(b as usize) {
+                *c += 1;
+            }
+        }
+        let wood = def.palette.iter().zip(&count).filter(|(_, c)| **c > 0).filter_map(|(p, c)| Some((*c, massif_core::local_materials::wood_of(p)?))).max();
+        if let Some((_, wood)) = wood {
+            let share = w as f32 / sum * l.density.clamp(0.0, 1.0);
+            match out.iter_mut().find(|e| e.0 == wood) {
+                Some(e) => e.1 += share,
+                None => out.push((wood, share)),
+            }
+        }
+    }
+    out
+}
+
+/// The wood of the trees of biome `id`, if trees make it.
+fn biome_wood(id: &str) -> Option<&'static str> {
+    let name = id.rsplit(':').next().unwrap_or(id);
+    [("cherry", "cherry"), ("mangrove", "mangrove"), ("birch", "birch"), ("taiga", "spruce"), ("grove", "spruce"), ("pine", "spruce"), ("jungle", "jungle"), ("savanna", "acacia"), ("dark_forest", "dark_oak"), ("pale_garden", "pale_oak"), ("forest", "oak"), ("swamp", "oak")].into_iter().find(|(k, _)| name.contains(k)).map(|(_, w)| w)
 }
 
 #[cfg(test)]

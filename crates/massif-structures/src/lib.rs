@@ -16,6 +16,7 @@
 
 pub mod build;
 pub mod code;
+pub use massif_core::facade;
 pub mod features;
 pub mod geom;
 pub mod ground;

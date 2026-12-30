@@ -373,8 +373,9 @@ The **Tools** panel holds every tool of the World side, a row for each theme. Ho
 | | **Underground pockets** | Paint pockets of other blocks into the rock under the ground. |
 | | **Smoothing** | Paint where Smooth terrain builds the top of the land in partial blocks, or where it does not. |
 | | **Combined layer** | Paint several layers at once: a terrain, a biome, a cover, trees, pockets. |
-| | **Structures** | Villages and the game's structures, placed with a click. See [Structures and villages](#structures-and-villages). |
-| | **Building** | One building of a village placed from a pack: select, move, turn, swap. |
+| **Buildings** | **Structures** | The game's structures and villages and your schematics, placed with a click. See [Structures and villages](#structures-and-villages). |
+| | **Villages** | A village generated where you click, from a Village Pack. See [Villages and buildings](villages.md). |
+| | **Selection** | Anything placed: a house, a road, a structure, a whole village: select, move, turn, copy, delete. |
 | **Water** | **Water brush** | Lay water under the brush; right button: take it off. See [Water](#water). |
 | | **Flood** (⌥F in the WorldPainter keys) | Fill a basin with water; on water, raise it a block; right button: lower it; Shift: drain it. |
 | | **River** | Click a source: the water finds its way down. See [Rivers](#rivers). |
@@ -2488,17 +2489,17 @@ height beside it.
 
 ## Structures and villages
 
-The **Structures** tool (Decor group) places villages and the game's own structures, read from your own Minecraft and mods and assembled the way the game does. In Tool Settings, pick what to place: under **Villages**, a theme (the game's plains, desert, savanna, taiga, snowy, or a builder's pack added with **Add a pack…**); under **Structures…**, the game's own (a pillager outpost, the desert and jungle temples, a witch hut, an igloo, a shipwreck, ocean ruins, an Ancient City, Trial Chambers, a stronghold, trail ruins, a bastion remnant), each structures package installed from the Workshop in a section of its own, and your own schematics (**Add structures…** copies them into Massif's `structures` folder; each folder in it is a section). The sections order and fold as the Brushes panel's do. A schematic is centred on the click, its bottom layer set into the ground, turned and with the land under it levelled as you choose. Then click the map to place it there, or, for a village, drag a rectangle that it fills. With a selection, **Fill the selection** builds a village in it.
+The **Structures** tool (Buildings group) places villages and the game's own structures, read from your own Minecraft and mods and assembled the way the game does. In Tool Settings, pick what to place: under **Villages**, a theme (the game's plains, desert, savanna, taiga, snowy, or a builder's pack added with **Add a pack…**); under **Structures…**, the game's own (a pillager outpost, the desert and jungle temples, a witch hut, an igloo, a shipwreck, ocean ruins, an Ancient City, Trial Chambers, a stronghold, trail ruins, a bastion remnant), each structures package installed from the Workshop in a section of its own, and your own schematics (**Add structures…** copies them into Massif's `structures` folder; each folder in it is a section). The sections order and fold as the Brushes panel's do. A schematic is centred on the click, its bottom layer set into the ground, turned and with the land under it levelled as you choose. Then click the map to place it there, or, for a village, drag a rectangle that it fills. With a selection, **Fill the selection** builds a village in it.
 
 Click a structure placed to select it: drag it to move it, drag its corners to resize a village, change its theme, seed, roads, walls and density in Tool Settings; the right button takes it away. Villages lay their roads into the land, level their plots and can be walled.
 
-The **Building** tool changes one building of a village placed from a pack: a click selects it (its outline, handles and name on the map, its picture, file and size in Tool Settings), a drag moves it and lays a path from its door to the nearest road, **Shift + R** turns it a quarter (**Alt + Shift + R** back), **Delete** takes it away (a farm with its field), and Tool Settings puts another building of the pack in its place from a menu of pictures seen from above, draws another of its type, or puts it back as drawn. Each change is one step to undo and is kept with the village when it is built again.
+The **Selection** tool changes one building of a village placed from a pack: a click selects it (its outline, handles and name on the map, its picture, file and size in Tool Settings), a drag moves it and lays a path from its door to the nearest road, **Shift + R** turns it a quarter (**Alt + Shift + R** back), **Delete** takes it away (a farm with its field), and Tool Settings puts another building of the pack in its place from a menu of pictures seen from above, draws another of its type, or puts it back as drawn. Each change is one step to undo and is kept with the village when it is built again.
 
 The whole story, with every setting, is in [Structures and villages](structures.md); [Village packs](village-packs.md) says how to make a pack of your own builds.
 
 ![The Structures tool in hand: its Tool Settings beside the map](images/structures-tool.png)
 
-![The Building tool: one house of a pack village selected, its Tool Settings beside the map](images/building-tool.png)
+![The Selection tool: one house of a pack village selected, its Tool Settings beside the map](images/building-tool.png)
 
 ## The whole map at once
 

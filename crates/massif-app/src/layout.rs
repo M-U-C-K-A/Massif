@@ -96,7 +96,6 @@ impl EditorKind {
                 EditorKind::Brushes,
                 EditorKind::BrushSettings,
                 EditorKind::AssetLibrary,
-                EditorKind::Villages,
             ],
         )],
         &[(tn!("Paint"), &[EditorKind::Terrain, EditorKind::Layers, EditorKind::Packs, EditorKind::Blocks, EditorKind::Biomes, EditorKind::Levels])],
@@ -122,7 +121,7 @@ impl EditorKind {
             EditorKind::Sculpt3d => tr!("Build, dig and smooth in 3D, or walk it as a player"),
             EditorKind::Diorama => tr!("The map from above as the game shows it, block by block, and its caves"),
             EditorKind::Tools => tr!("Every tool, a row for each theme"),
-            EditorKind::ToolSettings => tr!("The options of the tool in hand"),
+            EditorKind::ToolSettings | EditorKind::Villages => tr!("The options of the tool in hand"),
             EditorKind::BrushSettings => tr!("Size, intensity, rotation and where the brush paints"),
             EditorKind::Brushes => tr!("Shapes, terrain stamps, brush packs and your own brushes"),
             EditorKind::Terrain => tr!("The block on top of the ground, to paint"),
@@ -132,7 +131,6 @@ impl EditorKind {
             EditorKind::Packs => tr!("Ready-made trees, plants and mixes of blocks to paint"),
             EditorKind::AssetLibrary => tr!("Every brush, structure and tree you have, by category: order, hide and rename them"),
             EditorKind::Levels => tr!("Levels that add rock over the ground or carve it away"),
-            EditorKind::Villages => tr!("The villages of Village Packs on the map: the active one's steps to draw, and Build"),
             EditorKind::Info => tr!("What is under the cursor: height, water, terrain, biome and every layer painted there"),
             EditorKind::TerrainGraph => crate::terrain::text::t("The new terrain generator: nodes, lit previews and the Map Output"),
             EditorKind::GenLibrary => crate::terrain::text::t("The generator's nodes by category, to search and add"),
@@ -157,7 +155,7 @@ impl EditorKind {
             EditorKind::Sculpt3d => tr!("3D Sculpt"),
             EditorKind::Diorama => tr!("Diorama"),
             EditorKind::Tools => tr!("Tools"),
-            EditorKind::ToolSettings => tr!("Tool Settings"),
+            EditorKind::ToolSettings | EditorKind::Villages => tr!("Tool Settings"),
             EditorKind::BrushSettings => tr!("Brush Settings"),
             EditorKind::Brushes => tr!("Brushes"),
             EditorKind::Terrain => tr!("Terrain"),
@@ -167,7 +165,6 @@ impl EditorKind {
             EditorKind::Packs => tr!("Packs"),
             EditorKind::AssetLibrary => tr!("Asset Library"),
             EditorKind::Levels => tr!("Levels"),
-            EditorKind::Villages => tr!("Villages"),
             EditorKind::Info => tr!("Info"),
             EditorKind::TerrainGraph => crate::terrain::text::t("Terrain Generator"),
             EditorKind::GenLibrary => crate::terrain::text::t("Node Library"),
@@ -197,7 +194,7 @@ impl EditorKind {
             EditorKind::Sculpt3d => Icon::Pickaxe,
             EditorKind::Diorama => Icon::Earth,
             EditorKind::Tools => Icon::Wrench,
-            EditorKind::ToolSettings => Icon::SlidersHorizontal,
+            EditorKind::ToolSettings | EditorKind::Villages => Icon::SlidersHorizontal,
             EditorKind::BrushSettings => Icon::Settings2,
             EditorKind::Brushes => Icon::Brush,
             EditorKind::Terrain => Icon::Mountain,
@@ -207,7 +204,6 @@ impl EditorKind {
             EditorKind::Packs => Icon::Package,
             EditorKind::AssetLibrary => Icon::LayoutGrid,
             EditorKind::Levels => Icon::Layers,
-            EditorKind::Villages => Icon::Castle,
             EditorKind::Info => Icon::Info,
             EditorKind::TerrainGraph | EditorKind::GenGraph => Icon::Network,
             EditorKind::GenLibrary => Icon::Boxes,
@@ -540,6 +536,7 @@ impl Workspace {
     }
 
     /// Whether an area of it, docked or floating, shows `kind`.
+    #[cfg(test)]
     pub fn shows(&self, kind: EditorKind) -> bool {
         self.root.shows(kind) || self.floating.iter().any(|f| f.editor == kind)
     }
@@ -1046,6 +1043,31 @@ impl Layout {
                 }
             }
         }
+        // The Villages panel is gone, its villages in Tool Settings: its
+        // area goes to its neighbour, or shows Tool Settings where the
+        // workspace has none.
+        for w in &mut self.workspaces {
+            let mut areas = Vec::new();
+            w.root.areas(&mut areas);
+            let mut settings = areas.iter().any(|a| a.1 == EditorKind::ToolSettings) || w.floating.iter().any(|f| f.editor == EditorKind::ToolSettings);
+            for (id, _) in areas.into_iter().filter(|a| a.1 == EditorKind::Villages) {
+                if settings && w.root.remove(id).is_some() {
+                    if w.maximized == Some(id) {
+                        w.maximized = None;
+                    }
+                } else {
+                    w.root.set_editor(id, EditorKind::ToolSettings);
+                    settings = true;
+                }
+            }
+            w.floating.retain_mut(|f| {
+                if f.editor != EditorKind::Villages {
+                    return true;
+                }
+                f.editor = EditorKind::ToolSettings;
+                !std::mem::replace(&mut settings, true)
+            });
+        }
         // A floating panel whose id an area has too: a new id.
         for k in 0..self.workspaces.len() {
             for f in 0..self.workspaces[k].floating.len() {
@@ -1230,16 +1252,6 @@ impl Layout {
 
     pub fn current_mut(&mut self) -> &mut Workspace {
         &mut self.workspaces[self.active]
-    }
-
-    /// Show `kind` in the current workspace, under the first of `above`
-    /// it shows (else in place of nothing): whether it shows now.
-    pub fn open_below(&mut self, above: &[EditorKind], kind: EditorKind) -> bool {
-        let w = &mut self.workspaces[self.active];
-        if w.root.shows(kind) {
-            return true;
-        }
-        above.iter().any(|a| w.root.add_below(*a, kind, 0.45, &mut self.next_id))
     }
 
     fn fresh_id(&mut self) -> AreaId {
@@ -1475,6 +1487,40 @@ mod tests {
         // Read again: as it is.
         let again = serde_json::from_str::<Layout>(&serde_json::to_string(&layout).unwrap()).unwrap().sanitize();
         assert_eq!(again, layout);
+    }
+
+    /// A layout saved with the Villages panel: its area goes to its
+    /// neighbour, or shows Tool Settings where the workspace has none.
+    #[test]
+    fn the_villages_panel_of_an_older_layout_leaves_its_room() {
+        let mut old = Layout::default();
+        let area = |id, editor| Box::new(Node::Area { id, editor });
+        let split = |a, b| Node::Split { dir: Dir::Row, ratio: 0.7, a, b };
+        let floating = |id| Floating { id, editor: EditorKind::Villages, pos: [10.0, 10.0], size: [300.0, 400.0], screen: false };
+        let mut with = |name: &str, root: Node, floating: Vec<Floating>, maximized| {
+            let mut w = old.workspaces[0].clone();
+            (w.name, w.root, w.floating, w.maximized) = (name.into(), root, floating, maximized);
+            old.workspaces.push(w);
+        };
+        with("Beside", split(area(900, EditorKind::ToolSettings), Box::new(split(area(901, EditorKind::Map), area(902, EditorKind::Villages)))), vec![], Some(902));
+        with("Without", split(area(910, EditorKind::Map), area(911, EditorKind::Villages)), vec![], None);
+        with("Alone", *area(920, EditorKind::Villages), vec![], None);
+        with("Floating", split(area(930, EditorKind::ToolSettings), area(931, EditorKind::Map)), vec![floating(932)], None);
+        with("Floating, without", *area(940, EditorKind::Map), vec![floating(941)], None);
+        let back = serde_json::from_str::<Layout>(&serde_json::to_string(&old).unwrap()).unwrap().sanitize();
+        let of = |name: &str| {
+            let w = back.workspaces.iter().find(|w| w.name == name).unwrap();
+            let mut areas = Vec::new();
+            w.root.areas(&mut areas);
+            (areas.into_iter().map(|a| a.1).collect::<Vec<_>>(), w.floating.iter().map(|f| f.editor).collect::<Vec<_>>(), w.maximized)
+        };
+        assert_eq!(of("Beside"), (vec![EditorKind::ToolSettings, EditorKind::Map], vec![], None));
+        assert_eq!(of("Without"), (vec![EditorKind::Map, EditorKind::ToolSettings], vec![], None));
+        assert_eq!(of("Alone"), (vec![EditorKind::ToolSettings], vec![], None));
+        assert_eq!(of("Floating"), (vec![EditorKind::ToolSettings, EditorKind::Map], vec![], None));
+        assert_eq!(of("Floating, without"), (vec![EditorKind::Map], vec![EditorKind::ToolSettings], None));
+        // Read again: as it is.
+        assert_eq!(back.clone().sanitize(), back);
     }
 
     /// A workspace changed, or a copy of one, goes back to how it was.

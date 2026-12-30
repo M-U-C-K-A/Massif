@@ -5669,7 +5669,7 @@ impl MassifApp {
                         self.lay_by_hand(ctx, &laid, &ask, secs);
                     }
                 }
-                Outcome::Village { built, dim, replace, recipe, village, parts, remove } => {
+                Outcome::Village { built, dim, replace, recipe, village, parts, remove, drawn } => {
                     // The village of the Village tool it was built for (or that
                     // owned the one it replaces), deleted meanwhile: nothing to do.
                     let owner = village.or_else(|| replace.and_then(|r| self.doc.world.dims.get(dim)?.structures.iter().find(|s| s.id == r)).and_then(|s| match s.owner {
@@ -5681,8 +5681,19 @@ impl MassifApp {
                         self.tools.village.rt.done(None);
                         crate::sounds::play(Cue::Warning);
                         self.say(ctx, tr!("Village: {meanwhile}, nothing was done", meanwhile), true, None);
+                    } else if let Some(v) = owner.filter(|v| drawn.as_ref().is_some_and(|d| crate::settlements_ui::overtaken(&self.doc, &self.tools, *v, d))) {
+                        // Drawn or set otherwise while it was built: what it
+                        // was is not laid over what it is, which is built next.
+                        self.tools.village.rt.done(None);
+                        crate::settlements_ui::build_next(&self.doc, &mut self.tools, v);
+                        ctx.request_repaint();
                     } else {
                         let mut built = *built;
+                        // What it found round it, and the draw of its houses.
+                        let local = |b: &massif_structures::vanilla::Built, r: &massif_structures::placed::Recipe| b.palette.clone().zip(match r {
+                            massif_structures::placed::Recipe::Village { seed, .. } => Some(*seed),
+                            _ => None,
+                        });
                         crate::structure_tool::colors_of(&mut built.structure, self.blocks.catalogue.as_deref());
                         built.structure.id = self.doc.world.dims[dim].next_structure_id();
                         built.structure.recipe = Some(recipe.to_json());
@@ -5694,8 +5705,12 @@ impl MassifApp {
                         }
                         // A village of the Village tool: each of its buildings one
                         // of the map's, to select, move, turn and delete.
+                        let homes = owner.map(|_| crate::settlements_ui::take_homes(&mut built)).unwrap_or_default();
                         let pieces = owner.map(|_| crate::settlements_ui::take_buildings(&mut built)).unwrap_or_default();
-                        let streets = if owner.is_some() { crate::settlements_ui::streets_of(&built.structure) } else { Vec::new() };
+                        let streets = if owner.is_some() { crate::settlements_ui::streets_of(&built) } else { Vec::new() };
+                        let modded = owner.and_then(|v| self.doc.world.dims[dim].settlements.village(v)).and_then(|v| v.settings.modded.clone());
+                        crate::settlements_ui::pave(&mut built.structure, modded.as_deref());
+                        crate::structure_tool::colors_of(&mut built.structure, catalogue.as_deref());
                         self.doc.history.begin(if replace.is_some() { tr!("Build the village again") } else { tr!("Build a village") }, dim);
                         {
                             let mut edit = self.doc.history.edit(&mut self.doc.world, 0);
@@ -5707,7 +5722,10 @@ impl MassifApp {
                             crate::structure_tool::apply_placed(&mut edit, &mut built, replace);
                             if let Some(v) = owner {
                                 let mut s = (*edit.dim().settlements).clone();
-                                crate::settlements_ui::settle_built(&mut s, v, None, pieces, streets);
+                                crate::settlements_ui::settle_built(&mut s, v, None, (homes, pieces), streets, local(&built, &recipe), drawn.as_deref());
+                                if let Some(v) = s.village_mut(v) {
+                                    v.cut_off = built.cut_off as u32;
+                                }
                                 // Its districts of a pack of their own, each
                                 // a structure the district owns.
                                 for (d, mut part, recipe, replace) in parts {
@@ -5719,13 +5737,23 @@ impl MassifApp {
                                     part.structure.recipe = Some(recipe.to_json());
                                     part.structure.owner = Some(massif_core::settlements::Item::District(d));
                                     part.structure.name = s.district(d).map(|(_, d)| d.name.clone()).unwrap_or_default();
+                                    let homes = crate::settlements_ui::take_homes(&mut part);
                                     let pieces = crate::settlements_ui::take_buildings(&mut part);
-                                    let streets = crate::settlements_ui::streets_of(&part.structure);
+                                    let streets = crate::settlements_ui::streets_of(&part);
+                                    crate::settlements_ui::pave(&mut part.structure, modded.as_deref());
+                                    crate::structure_tool::colors_of(&mut part.structure, catalogue.as_deref());
                                     crate::structure_tool::apply_placed(&mut edit, &mut part, replace);
-                                    crate::settlements_ui::settle_built(&mut s, v, Some(d), pieces, streets);
+                                    crate::settlements_ui::settle_built(&mut s, v, Some(d), (homes, pieces), streets, local(&part, &recipe), drawn.as_deref());
                                 }
                                 edit.set_settlements(s);
                             }
+                        }
+                        // Its fashion reaches the smaller villages built before
+                        // it, and larger ones' reach it.
+                        if owner.is_some() {
+                            let mut s = (*self.doc.world.dims[dim].settlements).clone();
+                            crate::village_links::pass_on(&massif_structures::ground::MapGround::new(&self.doc.world, dim), &mut s);
+                            self.doc.history.edit(&mut self.doc.world, 0).set_settlements(s);
                         }
                         self.doc.commit();
                         // Built again where a gesture left it: one step with
@@ -6716,7 +6744,7 @@ impl MassifApp {
         let mut seps = Vec::new();
         match ws.maximized.and_then(|id| ws.root.editor_of(id).map(|e| (id, e))) {
             Some((id, editor)) => areas.push((id, editor, rect)),
-            None => compute(&ws.root, rect, gap(self.settings.compact), &mut Vec::new(), &mut areas, &mut seps),
+            None => compute(&ws.root, rect, gap(self.settings.compact), self.tools.tool.folds_brush(), &mut Vec::new(), &mut areas, &mut seps),
         }
         // Floating panels: each in a window of the system's own where egui
         // can open more windows, else over the layout, kept where some of it
@@ -7419,11 +7447,7 @@ impl MassifApp {
                 }
             }
             EditorKind::Tools => scrolled(&mut cui, &mut |ui| panels::tools_panel(ui, &mut self.tools)),
-            EditorKind::ToolSettings => {
-                let ws = self.layout.current();
-                self.tools.settle.panel_visible = ws.maximized.is_none() && ws.shows(EditorKind::Villages);
-                scrolled(&mut cui, &mut |ui| panels::tool_settings(ui, &mut self.tools, &mut self.doc, &mut self.blocks))
-            }
+            EditorKind::ToolSettings | EditorKind::Villages => scrolled(&mut cui, &mut |ui| panels::tool_settings(ui, &mut self.tools, &mut self.doc, &mut self.blocks)),
             EditorKind::Blocks => {
                 let mut feedback = None;
                 scrolled(&mut cui, &mut |ui| {
@@ -7539,13 +7563,6 @@ impl MassifApp {
             EditorKind::Layers => {
                 let mut said = None;
                 scrolled(&mut cui, &mut |ui| said = crate::layers::layers_panel(ui, &mut self.tools, &mut self.doc, &mut self.blocks, &mut self.layers_ui));
-                if said.is_some() {
-                    self.feedback = said;
-                }
-            }
-            EditorKind::Villages => {
-                let mut said = None;
-                scrolled(&mut cui, &mut |ui| said = crate::settlements_ui::villages_panel(ui, &mut self.tools, &mut self.doc));
                 if said.is_some() {
                     self.feedback = said;
                 }
@@ -7772,7 +7789,7 @@ impl MassifApp {
         }
         // The Structure tool: the game's files read once, a click built off
         // the interface's thread.
-        if self.tools.tool == Tool::Structure || self.tools.structure.rt.is_busy() {
+        if matches!(self.tools.tool, Tool::Structure | Tool::Selection) || self.tools.structure.rt.is_busy() {
             self.tools.structure.rt.ensure_library(ctx, self.settings.minecraft_jar.clone(), self.settings.mod_jars.clone());
             if let Some((ask, lib)) = self.tools.structure.rt.take_pending() {
                 // Shown already: the very blocks shown.
@@ -7788,10 +7805,10 @@ impl MassifApp {
         // Villages: the game's files read (for its own themes), each built
         // off the interface's thread; one whose settings were changed is
         // built again once they rest.
-        if matches!(self.tools.tool, Tool::Structure | Tool::Building) && let Some((id, recipe)) = self.tools.structure.rt.due_regen() {
+        if matches!(self.tools.tool, Tool::Structure | Tool::Villages | Tool::Selection) && let Some((id, recipe)) = self.tools.structure.rt.due_regen() {
             crate::structure_tool::redo(&mut self.tools, id, recipe);
         }
-        if matches!(self.tools.tool, Tool::Structure | Tool::Building) || self.tools.village.rt.is_busy() {
+        if matches!(self.tools.tool, Tool::Structure | Tool::Villages | Tool::Selection) || self.tools.village.rt.is_busy() {
             self.tools.structure.rt.ensure_library(ctx, self.settings.minecraft_jar.clone(), self.settings.mod_jars.clone());
             let lib = self.tools.structure.rt.library();
             let lib_failed = self.tools.structure.rt.error();
@@ -7839,22 +7856,12 @@ impl MassifApp {
             self.tools.library_tab = tab;
             self.show_editor(EditorKind::AssetLibrary);
         }
-        if std::mem::take(&mut self.tools.settle.open_panel) {
-            // Keep a useful map alongside the complete village inspector.
-            // Respect panels already docked or floated by the user.
-            let ws = self.layout.current();
-            let rects = ctx.data(|d| d.get_temp::<Vec<(AreaId, Rect)>>(Id::unique("massif areas"))).unwrap_or_default();
-            let wide = rects.iter().filter(|(id, r)| ws.root.editor_of(*id) == Some(EditorKind::Map) && r.width() >= 800.0)
-                .max_by(|a, b| a.1.width().total_cmp(&b.1.width()));
-            if !ws.shows(EditorKind::Villages) {
-                if let Some(&(id, rect)) = wide {
-                    let panel = self.layout.split_at(id, crate::layout::Dir::Row, false, 1.0 - 306.0 / rect.width());
-                    self.layout.set_editor(panel, EditorKind::Villages);
-                } else if !self.layout.open_below(&[EditorKind::ToolSettings, EditorKind::Layers, EditorKind::Terrain, EditorKind::BrushSettings], EditorKind::Villages) {
-                    self.layout.open_below(&[EditorKind::Map, EditorKind::View3d], EditorKind::Villages);
-                }
-            }
-            self.layout.current_mut().maximized = None;
+        // The Villages tool kept ready, and the villages drawn or set
+        // otherwise built once the pointer is let go.
+        let held = ctx.input(|i| i.pointer.any_down());
+        if let Some(note) = crate::settlements_ui::tick(&self.doc, &mut self.tools, held) {
+            self.feedback = Some(note);
+            ctx.request_repaint();
         }
         if let Some(rect) = self.tools.settle.glide.take() {
             for view in self.maps.values_mut() {
@@ -11387,10 +11394,19 @@ fn export_world(ui: &mut Ui, form: &mut ExportForm) {
 /// lot, so that everyone gets the new editors.
 const LAYOUT_KEY: &str = "massif.layout.v6";
 
-/// Lay out the area tree.
-fn compute(node: &Node, rect: Rect, gap: f32, path: &mut Vec<bool>, areas: &mut Vec<(AreaId, EditorKind, Rect)>, seps: &mut Vec<Sep>) {
+/// Lay out the area tree. `folded`: the tool in hand has much to set and no
+/// brush, so Brush Settings right under Tool Settings leaves it its room,
+/// down to its header, until another tool is taken.
+fn compute(node: &Node, rect: Rect, gap: f32, folded: bool, path: &mut Vec<bool>, areas: &mut Vec<(AreaId, EditorKind, Rect)>, seps: &mut Vec<Sep>) {
     match node {
         Node::Area { id, editor } => areas.push((*id, *editor, rect)),
+        Node::Split { dir: Dir::Column, a, b, .. }
+            if let (true, Node::Area { id: ia, editor: EditorKind::ToolSettings }, Node::Area { id: ib, editor: EditorKind::BrushSettings }) = (folded, &**a, &**b) =>
+        {
+            let y = (rect.bottom() - HEADER).max(rect.top());
+            areas.push((*ia, EditorKind::ToolSettings, Rect::from_min_max(rect.min, pos2(rect.max.x, y - gap))));
+            areas.push((*ib, EditorKind::BrushSettings, Rect::from_min_max(pos2(rect.min.x, y), rect.max)));
+        }
         Node::Split { dir, ratio, a, b } => {
             let (ra, rb, sep) = match dir {
                 Dir::Row => {
@@ -11417,10 +11433,10 @@ fn compute(node: &Node, rect: Rect, gap: f32, path: &mut Vec<bool>, areas: &mut 
                 parent: rect,
             });
             path.push(false);
-            compute(a, ra, gap, path, areas, seps);
+            compute(a, ra, gap, folded, path, areas, seps);
             path.pop();
             path.push(true);
-            compute(b, rb, gap, path, areas, seps);
+            compute(b, rb, gap, folded, path, areas, seps);
             path.pop();
         }
     }
@@ -11645,6 +11661,24 @@ mod structures_tests;
 #[cfg(test)]
 #[path = "settlements_tests.rs"]
 mod settlements_tests;
+#[cfg(test)]
+#[path = "village_tools_tests.rs"]
+mod village_tools_tests;
+#[cfg(test)]
+#[path = "village_area_tests.rs"]
+mod village_area_tests;
+#[cfg(test)]
+#[path = "village_cultures_tests.rs"]
+mod village_cultures_tests;
+#[cfg(test)]
+#[path = "village_audit_tests.rs"]
+mod village_audit_tests;
+#[cfg(test)]
+#[path = "village_links_tests.rs"]
+mod village_links_tests;
+#[cfg(test)]
+#[path = "designer_conquest_tests.rs"]
+mod designer_conquest_tests;
 #[cfg(test)]
 #[path = "populate_village_tests.rs"]
 mod populate_village_tests;
@@ -14513,9 +14547,9 @@ mod tests {
         assert_eq!(app.doc.world.dims.len(), 1);
         let revision = app.doc.revision;
         let structure = massif_core::settlements::structure_of(1, "Village", massif_core::settlements::Item::Village(1), &[([3, 70, 3], "minecraft:stone")]);
-        let built = Box::new(massif_structures::vanilla::Built { structure, heights: Default::default(), unknown: Vec::new(), land: Default::default() });
+        let built = Box::new(massif_structures::vanilla::Built { structure, heights: Default::default(), unknown: Vec::new(), land: Default::default(), palette: None, pack: Default::default(), homes: Vec::new(), cut_off: 0, ways: Default::default() });
         let recipe = massif_structures::placed::Recipe::Village { pack: String::new(), theme: "plains".into(), centre: [0, 0], size: [64, 64], params: Default::default(), seed: 1 };
-        let outcome = jobs::Outcome::Village { built, dim: 1, replace: Some(1), recipe, village: None, parts: Vec::new(), remove: Vec::new() };
+        let outcome = jobs::Outcome::Village { built, dim: 1, replace: Some(1), recipe, village: None, parts: Vec::new(), remove: Vec::new(), drawn: None };
         app.jobs.push(Job::ready(&ctx, jobs::JobKind::Structure, outcome).on(app.doc.generation + 1));
         let started = std::time::Instant::now();
         while !h.state().jobs.is_empty() && started.elapsed().as_secs() < 60 {
@@ -27103,7 +27137,7 @@ mod tests {
         let mut areas = Vec::new();
         let mut seps = Vec::new();
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0));
-        compute(&layout.workspaces[0].root, rect, GAP, &mut Vec::new(), &mut areas, &mut seps);
+        compute(&layout.workspaces[0].root, rect, GAP, false, &mut Vec::new(), &mut areas, &mut seps);
         assert_eq!(areas.len(), 10);
         assert_eq!(seps.len(), 9);
         // Areas tile the rectangle without overlapping.

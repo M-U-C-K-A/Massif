@@ -1204,7 +1204,7 @@ fn structure(id: u32, name: &str, seed: u64, blocks: BTreeMap<[i32; 3], String>)
         ground: Vec::new(),
         owner: None,
         wild: Vec::new(),
-        way: Vec::new(), wet: Vec::new(), laid: None,
+        way: Vec::new(), link: None, wet: Vec::new(), laid: None,
     };
     s.finish();
     s

@@ -1,0 +1,8 @@
+**Villages and houses made for Conquest Reforged's blocks**
+
+A village **Built of** Conquest Reforged's blocks is no longer the game's with its blocks swapped: three peoples build by rules of their own, along the roads the village draws for itself. The **Medieval** pack has stone ground floors with arcades, jettied timber storeys, dormers, a church with its portal and bell tower, a town hall, a watch tower and a market of covered stalls. The **Desert** village, new beside the two packs, is a town of the sand: mud houses wall to wall round their courts, lanes under rooms, arches and cloths, wind towers, a caravanserai, and walled palm gardens watered by channels where the town ends. The **Japanese** pack has rows of town houses, larger ones in walled gardens, stone lanterns, bamboo and flooded rice terraces round its temple.
+
+Every house of the three opens in the **Building Designer**: add or stack a cell, take one away, and it is drawn again in its village's style. Where the mod's blocks are read, any house of cells can be drawn that way too: **Blocks** says Minecraft or Conquest, and **Style** Medieval, Japanese or Desert. The mod's lamps (paper lanterns, bronze lanterns, braziers) light the Render as bright as they are set, and the 3D View no longer stops on graphics cards of 256 texture layers when a map holds more of a mod's models than that.
+
+**Wealth** is seen from afar there: a poor village is of low cottages under thatch, or of bare mud in the desert; a rich one of houses of two and three storeys, with more arcades, garden walls and paved lanes, or more wind towers.
+

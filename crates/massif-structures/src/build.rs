@@ -34,6 +34,11 @@ pub struct Builder<'a> {
     entities: Vec<([f64; 3], Compound)>,
     pub markers: Vec<Marker>,
     pub pieces: Vec<Piece>,
+    /// What the blocks set are made of in place of a pack's, while it is
+    /// some.
+    pub materials: Option<massif_core::local_materials::Materials>,
+    /// What was asked for, without its properties, where these changed it.
+    pub pack: HashMap<[i32; 3], String>,
 }
 
 impl<'a> Builder<'a> {
@@ -48,6 +53,8 @@ impl<'a> Builder<'a> {
             entities: Vec::new(),
             markers: Vec::new(),
             pieces: Vec::new(),
+            materials: None,
+            pack: HashMap::new(),
         }
     }
 
@@ -67,7 +74,21 @@ impl<'a> Builder<'a> {
         if p[1] < self.ground.min_y() || p[1] >= self.ground.max_y() {
             return;
         }
-        let k = self.intern(state) + 1;
+        let k = match &self.materials {
+            Some(m) => {
+                let new = m.swap(state).into_owned();
+                if new == state {
+                    self.pack.remove(&p);
+                } else {
+                    self.pack.insert(p, state.split('[').next().unwrap_or(state).to_owned());
+                }
+                self.intern(&new)
+            }
+            None => {
+                self.pack.remove(&p);
+                self.intern(state)
+            }
+        } + 1;
         let section = self.sections.entry([p[0] >> 4, p[1] >> 4, p[2] >> 4]).or_insert_with(|| Box::new([0; 4096]));
         section[Section::index(p[0], p[1], p[2]) as usize] = k;
         match data {
@@ -181,7 +202,7 @@ impl<'a> Builder<'a> {
             ground: Vec::new(),
             owner: None,
             wild: Vec::new(),
-            way: Vec::new(), wet: Vec::new(), laid: None,
+            way: Vec::new(), link: None, wet: Vec::new(), laid: None,
         };
         s.finish();
         s

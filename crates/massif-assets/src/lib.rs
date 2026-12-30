@@ -829,13 +829,24 @@ pub fn namespace(id: &str) -> &str {
 }
 
 /// The name block `id` had before the game renamed it, or has since: short
-/// grass was `grass` until 1.20.3.
+/// grass was `grass` until 1.20.3, the iron chain `chain` until 1.21.9.
 pub fn other_name(id: &str) -> Option<&'static str> {
     match id.split('[').next()? {
         "minecraft:short_grass" => Some("minecraft:grass"),
         "minecraft:grass" => Some("minecraft:short_grass"),
+        "minecraft:iron_chain" => Some("minecraft:chain"),
+        "minecraft:chain" => Some("minecraft:iron_chain"),
         _ => None,
     }
+}
+
+/// The block drawn for the game's `id` where the game read has none of that
+/// name: itself by its [`other_name`], or the same thing of the closest wood
+/// it has, as an export for that game writes (a pale oak's log came with
+/// 1.21.4; Conquest Reforged plays 1.20.1).
+pub fn stand_in(id: &str) -> Option<String> {
+    let id = id.split('[').next()?;
+    other_name(id).map(str::to_owned).or_else(|| massif_core::objects::older_wood(id.strip_prefix("minecraft:")?).map(|n| format!("minecraft:{n}")))
 }
 
 impl Catalogue {
@@ -844,10 +855,10 @@ impl Catalogue {
         self.blocks.binary_search_by(|b| b.id.as_str().cmp(id)).ok().map(|i| &self.blocks[i])
     }
 
-    /// Block `id` to be drawn: as [`Self::block`], or by its name in the
-    /// game read when that is another (see [`other_name`]).
+    /// Block `id` to be drawn: as [`Self::block`], or the one that stands for
+    /// it in the game read (see [`stand_in`]).
     pub fn drawn(&self, id: &str) -> Option<&Block> {
-        self.block(id).or_else(|| self.block(other_name(id)?))
+        self.block(id).or_else(|| self.block(&stand_in(id)?))
     }
 
     /// The tint of the tinted faces of block `id`'s model, whichever way
@@ -1867,9 +1878,16 @@ pub fn load_with_mods(path: &Path, version: &str, mods: &[PathBuf]) -> Result<Ca
     // textures.
     for (a, _) in &archives {
         for rule in connected::read_optifine(a) {
+            if let Some(plain) = &rule.plain {
+                // (The colours, the 3D View and the far Render read this one.)
+                for t in &rule.tiles {
+                    textures.insert(t.clone(), plain.clone());
+                }
+            }
             let c = Arc::new(rule.connected);
+            let shown = |t: &String| textures.get(t).and_then(|plain| c.filled(plain)).map_or_else(|| c.clone(), Arc::new);
             for t in &rule.tiles {
-                joined.insert(t.clone(), c.clone());
+                joined.insert(t.clone(), shown(t));
             }
             for id in &rule.blocks {
                 if let Ok(i) = blocks.binary_search_by(|b| b.id.as_str().cmp(id)) {
@@ -1879,7 +1897,7 @@ pub fn load_with_mods(path: &Path, version: &str, mods: &[PathBuf]) -> Result<Ca
                         if let Some(t) = t
                             && c.faces & face != 0
                         {
-                            joined.insert(t.clone(), c.clone());
+                            joined.insert(t.clone(), shown(t));
                         }
                     }
                 }
@@ -3207,6 +3225,14 @@ mod tests {
         assert!(matches!(cat.check_state("conquest:cheese_cut"), Err(materials::StateProblem::UnknownBlock(_))));
         assert_eq!(cat.check_state("minecraft:basalt[axis=x]"), Ok(()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What an older game lacks is drawn as what stands for it there.
+    #[test]
+    fn a_later_block_is_drawn_as_an_older_one() {
+        for (id, by) in [("minecraft:pale_oak_log[axis=y]", Some("minecraft:dark_oak_log")), ("minecraft:pale_oak_wood", Some("minecraft:dark_oak_wood")), ("minecraft:stripped_cherry_log", Some("minecraft:stripped_birch_log")), ("minecraft:short_grass", Some("minecraft:grass")), ("minecraft:iron_chain[axis=y]", Some("minecraft:chain")), ("minecraft:oak_log", None), ("conquest:cherry_wood_beam", None)] {
+            assert_eq!(stand_in(id).as_deref(), by, "{id}");
+        }
     }
 
     /// Conquest Reforged's own instances, when MASSIF_CONQUEST_DIR names

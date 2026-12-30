@@ -8,7 +8,7 @@ use crate::nbt::Compound;
 use crate::testing::template_bytes;
 use std::path::Path;
 
-pub(crate) type Blocks = Vec<([i32; 3], String, Option<Compound>)>;
+pub type Blocks = Vec<([i32; 3], String, Option<Compound>)>;
 
 /// The look of a box: its walls, its roof, its trim.
 struct Look {
@@ -210,7 +210,7 @@ fn prop(kind: &str) -> ([i32; 3], Blocks) {
     (size, b)
 }
 
-pub(crate) fn write(dir: &Path, rel: &str, (size, blocks): ([i32; 3], Blocks)) -> std::io::Result<()> {
+pub fn write(dir: &Path, rel: &str, (size, blocks): ([i32; 3], Blocks)) -> std::io::Result<()> {
     let refs: Vec<([i32; 3], &str, Option<Compound>)> = blocks.iter().map(|(p, s, c)| (*p, s.as_str(), c.clone())).collect();
     let path = dir.join(rel);
     if let Some(p) = path.parent() {

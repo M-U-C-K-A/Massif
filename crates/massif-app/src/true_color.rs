@@ -474,4 +474,96 @@ mod tests {
         let c = t.block_u8(grass, red, 64);
         assert_eq!(c, [255, 0, 0]);
     }
+
+    /// A pack that lays its grass in two steps, as Conquest Reforged does: a
+    /// pattern of empty tiles, each replaced by one of its grey ones, over a
+    /// texture that is olive already. The ground is those tiles in the
+    /// biome's tint, near and far; stone, sand and dirt, whose tiles the
+    /// pack picks at random, are what they were.
+    #[test]
+    fn grass_laid_in_two_steps_is_green() {
+        let dir = std::env::temp_dir().join(format!("massif-two-steps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (game, pack) = (dir.join("game.jar"), dir.join("Two Steps"));
+        let write = |name: &str, bytes: &[u8]| {
+            let path = pack.join("assets/minecraft").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        let picture = |c: [u8; 4]| {
+            let mut png = Vec::new();
+            image::RgbaImage::from_pixel(4, 4, image::Rgba(c)).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+            png
+        };
+        let mut jar = Vec::new();
+        let mut add = |name: String, bytes: Vec<u8>| jar.push(crate::report::Part { name: format!("assets/minecraft/{name}"), about: "", bytes, text: false });
+        for (name, texture, tint, c) in [("grass_block", "grass_block_top", r#","tintindex":0"#, [147, 147, 147, 255]), ("stone", "stone", "", [125, 125, 125, 255]), ("sand", "sand", "", [219, 207, 163, 255]), ("dirt", "dirt", "", [134, 96, 67, 255])] {
+            add(format!("blockstates/{name}.json"), format!(r#"{{"variants":{{"":{{"model":"block/{name}"}}}}}}"#).into_bytes());
+            let up = format!(r##"{{"textures":{{"all":"block/{texture}"}},"elements":[{{"from":[0,0,0],"to":[16,16,16],"faces":{{"up":{{"texture":"#all"{tint}}},"north":{{"texture":"#all"}}}}}}]}}"##);
+            add(format!("models/block/{name}.json"), up.into_bytes());
+            add(format!("textures/block/{texture}.png"), picture(c));
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::report::zip(&mut std::fs::File::create(&game).unwrap(), &jar).unwrap();
+        write("textures/block/grass_block_top.png", &picture([95, 89, 49, 255]));
+        let ctm = "optifine/ctm/grass";
+        write(&format!("{ctm}/grass_top.properties"), b"matchTiles=minecraft:grass_block_top\nmethod=repeat\nwidth=2\nheight=2\ntiles=1-4\n");
+        for k in 1..=4u8 {
+            write(&format!("{ctm}/{k}.png"), &picture([0, 0, 0, 0]));
+            write(&format!("{ctm}/random_{k}.properties"), format!("matchTiles=./{k}.png\nmethod=random\nfaces=top\ntiles={} {}\n", 10 + k, 20 + k).as_bytes());
+            write(&format!("{ctm}/{}.png", 10 + k), &picture([110, 110, 110, 255]));
+            write(&format!("{ctm}/{}.png", 20 + k), &picture([122, 122, 122, 255]));
+        }
+        // A tile that stays empty shows the plain texture.
+        for (name, c) in [("stone", [125, 125, 125, 255]), ("sand", [219, 207, 163, 255]), ("dirt", [134, 96, 67, 255])] {
+            write(&format!("optifine/ctm/{name}/{name}.properties"), format!("matchTiles={name}\nmethod=random\ntiles=0 1\n").as_bytes());
+            write(&format!("optifine/ctm/{name}/0.png"), &picture(c));
+            write(&format!("optifine/ctm/{name}/1.png"), &picture([0, 0, 0, 0]));
+        }
+        let cat = massif_assets::load_with_mods(&game, "1.20.1", std::slice::from_ref(&pack)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let reg = Registry::vanilla();
+        let t = TrueColors::new(&reg, Some(&cat));
+        let id = |name: &str| BlockId(reg.blocks.iter().position(|b| b.name() == name).unwrap() as u16);
+        let plains = reg.biomes.iter().position(|b| b.id == "minecraft:plains").unwrap() as u16;
+        let near = |name: &str| -> Vec<Rgb> { (0..64).map(|k| t.block_at(id(name), plains, massif_assets::connected::Around::INSIDE, k % 8, 70, k / 8)).collect() };
+        let tint = f(t.rules.grass(t.climate(plains), 64));
+        let grass = near("minecraft:grass_block");
+        let of = |grey: f32| tint.map(|c| c * grey / 255.0);
+        let close = |a: Rgb, b: Rgb| (0..3).all(|k| (a[k] - b[k]).abs() < 0.01);
+        for grey in [110.0, 122.0] {
+            assert_eq!(grass.iter().filter(|c| close(**c, of(grey))).count(), 32, "half the ground in each of its tiles: {grass:?}");
+        }
+        let far = t.block(id("minecraft:grass_block"), plains, 70);
+        assert!((close(far, of(110.0)) || close(far, of(122.0))) && far[1] > far[0] && far[1] > far[2], "{far:?}");
+        for (name, c) in [("minecraft:stone", [125.0; 3]), ("minecraft:sand", [219.0, 207.0, 163.0]), ("minecraft:dirt", [134.0, 96.0, 67.0])] {
+            assert!(near(name).iter().chain([&t.block(id(name), plains, 70)]).all(|x| close(*x, c)), "{name}");
+        }
+    }
+
+    /// The same of Conquest Reforged itself, where it is installed: its grass
+    /// green in every place, stone, sand and dirt as their textures.
+    /// Needs MASSIF_CONQUEST_DIR.
+    #[test]
+    fn conquest_reforgeds_ground_is_not_black() {
+        let Some(files) = std::env::var_os("MASSIF_CONQUEST_DIR").and_then(|d| Some(massif_assets::instance::with_mod_in(std::path::Path::new(&d), "conquest").into_iter().next()?.files())) else {
+            eprintln!("needs MASSIF_CONQUEST_DIR=<a Conquest Reforged instance>: skipping");
+            return;
+        };
+        let jar = massif_assets::find_jars().into_iter().next().expect("the game");
+        let cat = massif_assets::load_with_mods(&jar.path, &jar.version, &files).unwrap();
+        let reg = Registry::vanilla();
+        let t = TrueColors::new(&reg, Some(&cat));
+        for name in ["grass_block", "stone", "sand", "dirt"] {
+            let id = BlockId(reg.blocks.iter().position(|b| b.name() == format!("minecraft:{name}")).unwrap() as u16);
+            let near: Vec<Rgb> = (0..256).map(|k| t.block_at(id, 1, massif_assets::connected::Around::INSIDE, k % 16, 70, k / 16)).collect();
+            let mean: Rgb = std::array::from_fn(|k| near.iter().map(|c| c[k]).sum::<f32>() / 256.0);
+            let far = t.block(id, 1, 70);
+            eprintln!("{name}: near {mean:?}, far {far:?}, tint {:?}", t.rules.grass(t.climate(1), 64));
+            assert!((0..3).all(|k| (mean[k] - far[k]).abs() < 16.0), "{name}: {mean:?} near, {far:?} far");
+            if name == "grass_block" {
+                assert!(near.iter().all(|c| c[1] > 50.0 && c[1] > c[0] && c[0] > c[2]), "{near:?}");
+            }
+        }
+    }
 }

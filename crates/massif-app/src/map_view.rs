@@ -1858,7 +1858,7 @@ impl MapView {
                 }
             } else if crate::settlements_ui::settles(tools) {
                 // Villages, buildings, walls: drawn, placed, picked; the
-                // steps of a village laid out with the Structures tool.
+                // steps of a village laid out.
                 if let Some(p) = pointer {
                     let screen = |a: f64, b: f64| self.to_screen(canvas, a, b);
                     // The box round buildings placed by hand, or ⇧ and one
@@ -2632,9 +2632,8 @@ impl MapView {
         }
         if matches!(tools.tool, Tool::Structure | Tool::Village | Tool::Selection) {
             let screen = |q: (f32, f32)| self.to_screen(canvas, q.0 as f64, q.1 as f64);
-            // No structure in hand to place while selecting or laying a
-            // village out.
-            let hover = pointer.filter(|_| response.hovered() && tools.tool != Tool::Selection && !crate::settlements_ui::laying(tools)).map(|p| self.to_world(canvas, p)).map(|(x, z)| (x.floor() as i32, z.floor() as i32));
+            // No structure in hand to place while selecting.
+            let hover = pointer.filter(|_| response.hovered() && tools.tool != Tool::Selection).map(|p| self.to_world(canvas, p)).map(|(x, z)| (x.floor() as i32, z.floor() as i32));
             if tools.tool == Tool::Structure && hover.is_some() {
                 tools.structure.rt.hover(hover.filter(|&(x, z)| crate::structure_tool::hit(doc, None, x, z).is_none()));
             }

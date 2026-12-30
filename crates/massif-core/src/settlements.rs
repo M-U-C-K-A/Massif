@@ -84,6 +84,16 @@ pub struct Village {
     /// roads): drawn otherwise since, it is to build again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_marks: Option<Vec<Mark>>,
+    /// Its Village Pack and its Walls when it was last built, as above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_as: Option<(Option<String>, Option<String>)>,
+    /// The buildings its last build left out: no way to its square inside
+    /// its area.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cut_off: u32,
+    /// What it found round it when it was last built, built of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<crate::local_materials::Palette>,
 }
 
 /// A village's own settings, over its Village Pack's: each none keeps the
@@ -119,6 +129,15 @@ pub struct Settings {
     /// none: editable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub houses: Option<String>,
+    /// What it is built of: "land", what the ground round it has (see
+    /// [`crate::local_materials`]); none (every village saved before there was a choice):
+    /// its pack's blocks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub materials: Option<String>,
+    /// The mod whose blocks it is built of, by their namespace, in place of
+    /// the game's; none: the game's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modded: Option<String>,
 }
 
 impl Settings {
@@ -130,8 +149,12 @@ impl Settings {
 impl Village {
     /// Built, but with other settings or another draw than it has now.
     pub fn to_rebuild(&self) -> bool {
-        self.built && (self.built_with.as_ref().is_some_and(|(s, seed)| *s != self.settings || *seed != self.seed) || self.built_marks.as_ref().is_some_and(|m| *m != self.marks))
+        self.built && (self.built_with.as_ref().is_some_and(|(s, seed)| *s != self.settings || *seed != self.seed) || self.built_marks.as_ref().is_some_and(|m| *m != self.marks) || self.built_as.as_ref().is_some_and(|(pack, walls)| *pack != self.pack || *walls != self.walls))
     }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What the user drew for one step of a Village Pack's layout.
@@ -226,12 +249,18 @@ impl Shape {
     }
 }
 
+/// What the lanes of a village drawn in Conquest Reforged's blocks are laid
+/// of, a plural or a slab of it.
+const LANES: [&str; 12] = ["loamy_dirt", "gray_limestone_cobble", "dark_gray_limestone_cobble", "dirty_dark_gray_limestone_cobble", "fine_yellow_dirt", "dusty_yellow_dirt", "light_cracked_dirt", "tan_sandstone_cobble", "irregular_sandstone_tile", "dirty_gray_flagstone", "small_gray_flagstone", "mossy_gray_flagstone"];
+
 /// What block state `state` of a village is to its map: 1 a street (a
 /// path, gravel), 2 ground its pieces lay (dirt, grass), which the map
 /// leaves to the land, 0 anything else.
 pub fn street_kind(state: &str) -> u8 {
     match state.split('[').next().unwrap_or(state) {
-        "minecraft:dirt_path" | "minecraft:gravel" | "minecraft:smooth_sandstone" | "minecraft:packed_mud" => 1,
+        "minecraft:dirt_path" | "minecraft:gravel" | "minecraft:smooth_sandstone" | "minecraft:smooth_red_sandstone" | "minecraft:packed_mud" => 1,
+        // The lanes of the villages drawn in Conquest Reforged's blocks.
+        b if b.strip_prefix("conquest:").is_some_and(|b| LANES.contains(&b.trim_end_matches("_slab").trim_end_matches('s'))) => 1,
         // Where a street crosses water the game lays planks.
         b if b.ends_with("_planks") => 1,
         "minecraft:coarse_dirt" | "minecraft:grass_block" | "minecraft:dirt" | "minecraft:rooted_dirt" | "minecraft:podzol" | "minecraft:sand" | "minecraft:red_sand" | "minecraft:snow_block" | "minecraft:snow" => 2,
@@ -448,6 +477,10 @@ pub struct Building {
     /// is, when the village is built again (as a locked one).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
+    /// What it is made of in place of its pack's blocks, which its cells and
+    /// its model keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<crate::local_materials::Materials>,
 }
 
 /// The blocks of a building made of a schematic: its box's size, and each
@@ -466,34 +499,7 @@ pub struct Model {
     pub block_entities: Vec<BlockEntity>,
 }
 
-/// Block state `state` turned a quarter clockwise `turns` times (seen from
-/// above): its facing, axis, rotation and the sides it joins.
-pub fn turn_state(state: &str, turns: u8) -> String {
-    let t = (turns % 4) as usize;
-    let Some((name, rest)) = state.split_once('[') else { return state.to_owned() };
-    if t == 0 {
-        return state.to_owned();
-    }
-    const DIRS: [&str; 4] = ["north", "east", "south", "west"];
-    let turned = |d: &str| DIRS.iter().position(|x| *x == d).map(|i| DIRS[(i + t) % 4]);
-    let mut out: Vec<String> = rest.trim_end_matches(']').split(',').map(|kv| {
-        let Some((k, v)) = kv.split_once('=') else { return kv.to_owned() };
-        let key = turned(k).unwrap_or(k);
-        let value = match k {
-            "facing" => turned(v).unwrap_or(v).to_owned(),
-            "axis" if t % 2 == 1 => match v {
-                "x" => "z".to_owned(),
-                "z" => "x".to_owned(),
-                o => o.to_owned(),
-            },
-            "rotation" => v.parse::<usize>().map_or_else(|_| v.to_owned(), |r| ((r + 4 * t) % 16).to_string()),
-            _ => v.to_owned(),
-        };
-        format!("{key}={value}")
-    }).collect();
-    out.sort();
-    format!("{name}[{}]", out.join(","))
-}
+pub use crate::facade::turn_state;
 
 /// Take out of `s` the blocks and block entities inside each box of
 /// `boxes` (both corners inclusive) but those at `kept`: a model of each,
@@ -526,6 +532,16 @@ pub fn take_models(s: &mut Structure, boxes: &[([i32; 3], [i32; 3])], kept: &std
     });
     s.finish();
     models
+}
+
+/// Take the blocks and block entities of `s` at `places` away.
+pub fn take_blocks(s: &mut Structure, places: &std::collections::HashSet<[i32; 3]>) {
+    for sec in &mut s.sections {
+        let probe = Section { pos: sec.pos, blocks: Vec::new() };
+        sec.blocks.retain(|&(i, _)| !places.contains(&probe.block(i)));
+    }
+    s.block_entities.retain(|e| !places.contains(&e.pos));
+    s.finish();
 }
 
 fn default_cell() -> [i32; 3] {
@@ -605,17 +621,15 @@ pub fn inside(outline: &[[i32; 2]], x: f64, z: f64) -> bool {
     c
 }
 
-/// The outline of the largest patch of painted `cells` (each `size` ×
-/// `size` blocks, by its corner over `size`; a patch's cells side by
-/// side; cells meeting corner to corner only are apart): the corners of
-/// the polygon round its outer edge, in blocks, clockwise on the map.
-pub fn cells_outline(cells: &[[i32; 2]], size: i32) -> Vec<[i32; 2]> {
-    use std::collections::{HashMap, HashSet};
+/// The patches of painted `cells` (a patch's cells side by side; cells
+/// meeting corner to corner only are apart), in order of their first cell.
+pub fn cell_patches(cells: &[[i32; 2]]) -> Vec<std::collections::HashSet<[i32; 2]>> {
+    use std::collections::HashSet;
     let all: HashSet<[i32; 2]> = cells.iter().copied().collect();
     let mut sorted: Vec<[i32; 2]> = all.iter().copied().collect();
     sorted.sort_unstable();
     let mut seen: HashSet<[i32; 2]> = HashSet::new();
-    let mut best: Vec<[i32; 2]> = Vec::new();
+    let mut out = Vec::new();
     for &c in &sorted {
         if !seen.insert(c) {
             continue;
@@ -631,11 +645,18 @@ pub fn cells_outline(cells: &[[i32; 2]], size: i32) -> Vec<[i32; 2]> {
                 }
             }
         }
-        if patch.len() > best.len() {
-            best = patch;
-        }
+        out.push(patch.into_iter().collect());
     }
-    let patch: HashSet<[i32; 2]> = best.into_iter().collect();
+    out
+}
+
+/// The outline of the largest patch of painted `cells` (each `size` ×
+/// `size` blocks, by its corner over `size`): the corners of the polygon
+/// round its outer edge, in blocks, clockwise on the map.
+pub fn cells_outline(cells: &[[i32; 2]], size: i32) -> Vec<[i32; 2]> {
+    use std::collections::{HashMap, HashSet};
+    // (The first of two as large.)
+    let patch = cell_patches(cells).into_iter().rev().max_by_key(|p| p.len()).unwrap_or_default();
     // Its edges, each with the patch on its right as one walks it.
     let mut edges: HashMap<[i32; 2], Vec<[i32; 2]>> = HashMap::new();
     for &[x, z] in &patch {
@@ -698,7 +719,7 @@ impl Village {
 impl Building {
     /// A building of `source` of one room at `origin`.
     pub fn new(id: Id, origin: [i32; 3], source: BuildingSource) -> Self {
-        Building { id, name: String::new(), village: None, district: None, origin, turns: 0, source, cell: default_cell(), cells: vec![Cell { at: [0, 0, 0], kind: CellKind::Room }], params: BTreeMap::new(), seed: id as u64, locked: false, model: None, moved: false }
+        Building { id, name: String::new(), village: None, district: None, origin, turns: 0, source, cell: default_cell(), cells: vec![Cell { at: [0, 0, 0], kind: CellKind::Room }], params: BTreeMap::new(), seed: id as u64, locked: false, model: None, moved: false, materials: None }
     }
 
     /// The box of its cells in the grid of cells: lowest and highest.
@@ -756,29 +777,43 @@ impl Building {
 
     /// Its blocks before it is turned, `(x, y, z)` from its corner, with
     /// their state: its rooms a timber-framed house under a pitched roof
-    /// (see [`crate::house`]), its other cells a few plain blocks each.
+    /// (see [`crate::house`]), its other cells a few plain blocks each; or
+    /// all of it as its style has it (see [`crate::facade_house`]).
     pub fn blocks(&self) -> Vec<([i32; 3], String)> {
-        let mut blocks: std::collections::HashMap<_, _> = crate::house::rooms(self).into_iter().collect();
+        let drawn = crate::facade_house::blocks(self);
+        let own = drawn.is_some();
+        let mut blocks: std::collections::HashMap<_, _> = drawn.unwrap_or_else(|| crate::house::rooms(self).into_iter().collect());
         // Architectural walls win shared columns. An open deck cannot
         // overwrite a window or close the front door with a fence.
-        let mut extra = self.other_cells();
+        let mut extra = if own { Vec::new() } else { self.other_cells() };
         extra.sort_by_key(|(p, s)| (*p, *s));
         for (p, s) in extra {
             blocks.entry(p).or_insert_with(|| s.to_owned());
         }
-        crate::connect::connect(&mut blocks);
-        // Its foundation: `params.foundation` layers of cobblestone under
-        // the plinth's columns (a village pack's house sunk in the land).
+        if !own {
+            crate::connect::connect(&mut blocks);
+        }
+        // Its foundation: `params.foundation` layers of cobblestone (of its
+        // style's stone, if it has one) under the plinth's columns (a
+        // village's house sunk in the land).
         let found = self.params.get("foundation").copied().unwrap_or(0.0).round() as i32;
         if found > 0 {
+            let of = crate::facade_house::foundation(self).unwrap_or_else(|| "minecraft:cobblestone".to_owned());
             let plinth: Vec<[i32; 3]> = blocks.keys().filter(|p| p[1] == 0).copied().collect();
             for p in plinth {
                 for y in -found..0 {
-                    blocks.entry([p[0], y, p[2]]).or_insert_with(|| "minecraft:cobblestone".to_owned());
+                    blocks.entry([p[0], y, p[2]]).or_insert_with(|| of.clone());
                 }
             }
         }
         let mut out: Vec<_> = blocks.into_iter().collect();
+        if let Some(m) = &self.materials {
+            for (_, s) in out.iter_mut().filter(|(p, _)| !own || p[1] < 0) {
+                if let std::borrow::Cow::Owned(new) = m.swap(s) {
+                    *s = new;
+                }
+            }
+        }
         out.sort_by_key(|(p, _)| *p);
         out
     }
@@ -858,7 +893,7 @@ impl Building {
     /// its blocks and block entities turned and put in place.
     pub fn model_structure(&self, id: u32, name: &str) -> Option<Structure> {
         let m = self.model.as_ref()?;
-        let states: Vec<String> = m.palette.iter().map(|p| turn_state(p, self.turns)).collect();
+        let states: Vec<String> = m.palette.iter().map(|p| turn_state(&self.materials.as_ref().map_or(p.into(), |l| l.swap(p)), self.turns)).collect();
         let blocks: Vec<([i32; 3], &str)> = m.blocks.iter().map(|b| {
             let [x, z] = self.to_world(b[0] as i32, b[2] as i32);
             ([x, self.origin[1] + b[1] as i32, z], states[b[3] as usize].as_str())
@@ -1024,7 +1059,7 @@ pub fn structure_of(id: u32, name: &str, owner: Item, blocks: &[([i32; 3], &str)
         ground: Vec::new(),
         owner: Some(owner),
         wild: Vec::new(),
-        way: Vec::new(), wet: Vec::new(), laid: None,
+        way: Vec::new(), link: None, wet: Vec::new(), laid: None,
     };
     s.finish();
     s
@@ -1581,7 +1616,7 @@ mod tests {
         let mut s = Settlements::default();
         let vid = s.take_id();
         let did = s.take_id();
-        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None });
+        s.villages.push(Village { id: vid, name: "Northbrook".into(), outline: vec![[0, 0], [100, 0], [100, 100], [0, 100]], districts: vec![District::new(did, "Market".into(), vec![[0, 0], [50, 0], [50, 50], [0, 50]])], pack: None, seed: 1, locked: false, built: false, streets: Vec::new(), walls: None, marks: Vec::new(), settings: Default::default(), built_with: None, built_marks: None, built_as: None, cut_off: 0, palette: None });
         let bid = s.take_id();
         s.buildings.push(Building::new(bid, [10, 64, 10], BuildingSource::Architecture { pack: "preview".into(), style: "House".into() }));
         s.settle(bid);

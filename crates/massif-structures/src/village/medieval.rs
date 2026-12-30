@@ -8,6 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// Its name, as its pack says it.
+pub const NAME: &str = "Medieval";
+
 /// The pack's schematics: those `tools/medieval_pack.py` writes (the
 /// church, chapel, town hall and Massif's stalls), and the user's tavern,
 /// forge, bakery, mill, manor, watchtower, barn, fountain, three houses and
@@ -94,14 +97,14 @@ type Cells = &'static [[i32; 2]];
 /// two wealths and two seeds. Their front, with the door, faces north.
 const HOUSES: &[(Cells, Cells)] = &[
     (&[[0, 0], [0, 1]], &[]),
-    (&[[0, 0], [1, 0]], &[]),
-    (&[[0, 0], [1, 0], [0, 1], [1, 1]], &[]),
+    (&[[0, 0], [1, 0]], &[[0, 0], [1, 0]]),
+    (&[[0, 0], [1, 0], [0, 1], [1, 1]], &[[0, 0], [1, 0], [0, 1], [1, 1]]),
     (&[[0, 0], [1, 0], [0, 1], [1, 1]], &[[0, 0], [1, 0]]),
     (&[[0, 0], [1, 0], [0, 1]], &[]),
     (&[[0, 0], [1, 0], [0, 1]], &[[0, 0], [1, 0]]),
     (&[[0, 0], [1, 0], [2, 0]], &[[0, 0], [1, 0], [2, 0]]),
-    (&[[0, 0], [1, 0], [2, 0], [1, 1]], &[]),
-    (&[[0, 0], [1, 0], [0, 1], [1, 1], [0, 2], [1, 2]], &[]),
+    (&[[0, 0], [1, 0], [2, 0], [1, 1]], &[[0, 0], [1, 0], [2, 0]]),
+    (&[[0, 0], [1, 0], [0, 1], [1, 1], [0, 2], [1, 2]], &[[0, 0], [1, 0], [0, 1], [1, 1]]),
 ];
 
 /// The houses written as schematics into `root/house/`, from the house
@@ -125,10 +128,9 @@ pub fn grammar_houses() -> Vec<(String, massif_core::settlements::Building)> {
         // Poor, middle and rich, two of each.
         for (wealth, seed) in [(1.5, 1u64), (1.5, 6), (2.0, 2), (2.0, 5), (3.0, 3), (3.0, 4)] {
             let mut b = Building::new(1, [0, 0, 0], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
-            // One timber storey at most: over a stone ground floor, and
-            // only on the largest plans; the others are a storey under
-            // their roof.
-            let upper: &[[i32; 2]] = if wealth >= 2.5 && ground.len() >= 4 { upper } else { &[] };
+            // One timber storey at most: over a rich house's stone ground
+            // floor; the others are a storey under their roof.
+            let upper: &[[i32; 2]] = if wealth >= 2.5 { upper } else { &[] };
             b.cells = ground.iter().map(|c| Cell { at: [c[0], 0, c[1]], kind: CellKind::Room }).chain(upper.iter().map(|c| Cell { at: [c[0], 1, c[1]], kind: CellKind::Room })).collect();
             b.params.insert("wealth".into(), wealth);
             b.seed = seed + k as u64 * 8;
@@ -306,7 +308,7 @@ pub fn write_medieval_pack(dir: &Path) -> std::io::Result<PathBuf> {
     }
     let one = |file: &str, door: [i32; 3]| serde_json::json!({ file: { "door": door, "entrance": "south" } });
     let manifest = serde_json::json!({
-        "name": "Medieval",
+        "name": NAME,
         "author": "Massif",
         "description": "A medieval village grown round its square: a church facing it, the town hall beside it, a tavern, a forge and a bakery, stalls in rows on the square, houses along winding lanes; a manor, a mill, watchtowers and a barn on its outskirts, a fountain in larger villages.",
         "foundation": 3,
@@ -358,7 +360,7 @@ pub fn write_medieval_pack(dir: &Path) -> std::io::Result<PathBuf> {
             "version": 1,
             "reach": 80,
             "steps": [
-                { "id": "square", "kind": "point", "role": "square", "name": "Rallying point", "need": "required", "help": "Where the market square stands: the village grows round it.", "color": "#e07b39", "ideal": { "count": [1, 1] } },
+                { "id": "square", "kind": "point", "role": "square", "name": "Village square", "need": "required", "help": "Where the village square lies: the village grows round it.", "color": "#e07b39", "ideal": { "count": [1, 1] } },
                 { "id": "main_road", "kind": "road", "role": "main", "name": "Main road", "need": "optional", "help": "The road through, which the lanes join.", "color": "#c8a46e" }
             ],
             "centre": [
@@ -417,7 +419,7 @@ mod tests {
     }
 
     /// One storey of timber at most: only rich houses (a stone ground
-    /// floor) of four cells or more have a storey over the ground.
+    /// floor) of three cells or more have a storey over the ground.
     #[test]
     fn houses_have_one_timber_storey_at_most() {
         for (name, blocks) in house_variants() {
@@ -425,7 +427,7 @@ mod tests {
             // a storey's at 9.
             let upper = blocks.iter().any(|(p, s)| s.contains("glass_pane") && p[1] > 6);
             let rich = name.contains("_w3_");
-            let large = name.starts_with("house_4_");
+            let large = !["house_1_", "house_5_"].iter().any(|n| name.starts_with(n));
             assert_eq!(upper, rich && large, "{name}: a storey over the ground {upper}");
         }
     }

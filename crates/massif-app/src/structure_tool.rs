@@ -563,7 +563,7 @@ fn place(doc: &Document, tools: &mut ToolState, x: i32, z: i32, rect: Option<mas
         let side = tools.village.size.side();
         let rect = rect.unwrap_or_else(|| massif_core::BlockRect::new(x - side / 2, z - side / 2, x - side / 2 + side, z - side / 2 + side));
         let recipe = tools.village.recipe(rect);
-        tools.village.rt.ask(VillageJob { recipe, mask: None, replace: None, village: None, parts: Vec::new(), remove: Vec::new() });
+        tools.village.rt.ask(VillageJob { recipe, mask: None, replace: None, village: None, parts: Vec::new(), remove: Vec::new(), drawn: None });
         return Some(tr!("Building the village…").to_owned());
     }
     let settings = &tools.structure;
@@ -587,7 +587,7 @@ pub fn fill_selection(doc: &Document, tools: &mut ToolState) -> Feedback {
     let Some(rect) = sel.bounds() else { return Some(tr!("Nothing is selected").to_owned()) };
     let recipe = tools.village.recipe(rect);
     tools.structure.selected = None;
-    tools.village.rt.ask(VillageJob { recipe, mask: Some(sel), replace: None, village: None, parts: Vec::new(), remove: Vec::new() });
+    tools.village.rt.ask(VillageJob { recipe, mask: Some(sel), replace: None, village: None, parts: Vec::new(), remove: Vec::new(), drawn: None });
     Some(tr!("Building the village…").to_owned())
 }
 
@@ -595,7 +595,7 @@ pub fn fill_selection(doc: &Document, tools: &mut ToolState) -> Feedback {
 /// draw), in its place.
 pub fn redo(tools: &mut ToolState, id: u32, recipe: Recipe) {
     match &recipe {
-        Recipe::Village { .. } => tools.village.rt.ask(VillageJob { recipe, mask: None, replace: Some(id), village: None, parts: Vec::new(), remove: Vec::new() }),
+        Recipe::Village { .. } => tools.village.rt.ask(VillageJob { recipe, mask: None, replace: Some(id), village: None, parts: Vec::new(), remove: Vec::new(), drawn: None }),
         Recipe::Game { .. } | Recipe::Schematic { .. } => tools.structure.rt.ask(Ask::Redo(id, recipe)),
     }
 }
@@ -611,7 +611,7 @@ pub fn paste(tools: &mut ToolState, recipe: Recipe, at: Option<(f64, f64)>) -> F
     let from = recipe;
     let recipe = from.moved(dx, dz);
     match &recipe {
-        Recipe::Village { .. } => tools.village.rt.ask(VillageJob { recipe, mask: None, replace: None, village: None, parts: Vec::new(), remove: Vec::new() }),
+        Recipe::Village { .. } => tools.village.rt.ask(VillageJob { recipe, mask: None, replace: None, village: None, parts: Vec::new(), remove: Vec::new(), drawn: None }),
         Recipe::Game { .. } | Recipe::Schematic { .. } => tools.structure.rt.ask(Ask::Paste(from, recipe)),
     }
     Some(tr!("Pasting it…").to_owned())
@@ -1240,29 +1240,9 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, catalogu
     use crate::widgets::{button, checkbox, combo, row, well};
     selected_settings(ui, tools, doc);
 
-    // Custom villages are the Villages panel's; here, the schematics.
+    // A Village Pack's villages are the Villages tool's; here, what is
+    // placed as one structure.
     let village_now = tools.structure.village;
-    if crate::settlements_ui::laying(tools) {
-        crate::settlements_ui::read_picked(tools);
-        if let Some(step) = crate::settlements_ui::layout_in(tools, &tools.settle.village_pack)
-            .and_then(|l| l.step(tools.settle.step.as_deref()?).cloned())
-        {
-            ui.label(egui::RichText::new(step.name).strong());
-        }
-        if !tools.settle.panel_visible && button(ui, tr!("Show village panel")).clicked() {
-            tools.settle.open_panel = true;
-        }
-        if button(ui, tr!("Place a structure")).clicked() {
-            tools.settle.laying = false;
-            tools.settle.step = None;
-            tools.settle.line.clear();
-            tools.structure.village = false;
-        }
-        return;
-    }
-    if !tools.settle.panel_visible && button(ui, theme::with_icon(Icon::Castle, tr!("Show village panel"))).clicked() {
-        tools.settle.open_panel = true;
-    }
     // The other list folded away while a village is picked, so that its
     // settings come close under the list.
     if village_now {
@@ -1483,7 +1463,7 @@ pub fn list_sections() -> Arc<Vec<ListSection>> {
         return list;
     }
     let mut out = Vec::new();
-    for (group, title) in [(Group::Villages, tn!("Villages")), (Group::Surface, tn!("On the land")), (Group::Water, tn!("In the water")), (Group::Underground, tn!("Underground")), (Group::Nether, tn!("From the Nether"))] {
+    for (group, title) in [(Group::Villages, tn!("The game's villages")), (Group::Surface, tn!("On the land")), (Group::Water, tn!("In the water")), (Group::Underground, tn!("Underground")), (Group::Nether, tn!("From the Nether"))] {
         let game = KINDS.iter().filter(|k| k.group == group).collect();
         out.push(ListSection { key: format!("game:{title}"), icon: Icon::Castle, title: crate::i18n::tr_name(title).to_owned(), game, files: Vec::new(), own: None });
     }
@@ -1630,8 +1610,6 @@ pub(crate) fn file_answers(file: &std::path::Path, query: &str, section: &str) -
 /// Take a structure of the list in hand: a click on the map places it.
 pub(crate) fn take_in_hand(tools: &mut ToolState, pick: Pick) {
     tools.structure.village = false;
-    tools.settle.laying = false;
-    tools.settle.step = None;
     match pick {
         Pick::Game(id) => {
             tools.structure.schematic = None;
@@ -1648,7 +1626,7 @@ fn pick_cards(ui: &Ui, tools: &ToolState, game: &[&'static Kind], files: &[PathB
     // A card for each: its picture (as the Asset Library's) and name.
     let mut cards: Vec<PickCard> = Vec::new();
     for k in game {
-        let on = !tools.structure.village && !tools.settle.laying && tools.structure.schematic.is_none() && k.id == tools.structure.kind;
+        let on = !tools.structure.village && tools.structure.schematic.is_none() && k.id == tools.structure.kind;
         // The game's own picture, else (a structure the game chosen
         // lacks, or no game) the one shipped with the app.
         let picture = lib.as_ref().filter(|l| vanilla::in_game(l, k)).and_then(|l| crate::structure_pictures::picture(ui.ctx(), &format!("game:{version}:{}", k.id), || Some(crate::structure_pictures::Subject::Game { kind: k, library: l.clone() }), catalogue.clone()));
@@ -1661,7 +1639,7 @@ fn pick_cards(ui: &Ui, tools: &ToolState, game: &[&'static Kind], files: &[PathB
         cards.push(PickCard { picture, icon: Icon::Castle, name: crate::i18n::tr_name(k.name).to_owned(), on, why, pick: Pick::Game(k.id) });
     }
     for f in files {
-        let on = !tools.structure.village && !tools.settle.laying && tools.structure.schematic.as_ref() == Some(f);
+        let on = !tools.structure.village && tools.structure.schematic.as_ref() == Some(f);
         let stamp = std::fs::metadata(f).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
         let picture = crate::structure_pictures::picture(ui.ctx(), &format!("file:{}:{stamp}", f.display()), || Some(crate::structure_pictures::Subject::File(f.clone())), catalogue.clone());
         cards.push(PickCard { picture, icon: Icon::Box, name: schematic_name(f), on, why: None, pick: Pick::File(f.clone()) });
@@ -1691,19 +1669,38 @@ struct PickCard {
 /// The cards in rows as many as the width holds, each its picture over
 /// its name; the one in hand in the accent. What is clicked.
 fn card_grid(ui: &mut Ui, cards: &[PickCard]) -> Option<Pick> {
+    card_clicked(ui, cards).map(|k| cards[k].pick.clone())
+}
+
+/// The Village Packs `(id, name, a schematic that shows it)` as cards, the
+/// one of `current` in hand: which was clicked.
+pub(crate) fn pack_cards(ui: &mut Ui, packs: &[(String, String, Option<PathBuf>)], current: &str, catalogue: Option<Arc<massif_assets::Catalogue>>) -> Option<usize> {
+    let cards: Vec<PickCard> = packs
+        .iter()
+        .map(|(id, name, face)| {
+            let picture = face.as_ref().and_then(|f| crate::structure_pictures::picture(ui.ctx(), &format!("file:{}", f.display()), || Some(crate::structure_pictures::Subject::File(f.clone())), catalogue.clone()));
+            PickCard { picture, icon: Icon::House, name: name.clone(), on: id == current, why: None, pick: Pick::File(PathBuf::new()) }
+        })
+        .collect();
+    card_clicked(ui, &cards)
+}
+
+/// The cards drawn, and which was clicked.
+fn card_clicked(ui: &mut Ui, cards: &[PickCard]) -> Option<usize> {
     let pal = theme::Palette::of(ui);
     const GAP: f32 = 6.0;
     const PAD: f32 = 6.0;
-    const NAME: f32 = 26.0;
+    // (Two lines of a name.)
+    const NAME: f32 = 38.0;
     let width = ui.available_width();
     let cols = (((width + GAP) / (76.0 + GAP)).floor() as usize).max(1);
     let w = ((width - GAP * (cols - 1) as f32) / cols as f32).floor();
     let h = w + NAME;
     let mut picked = None;
-    for row in cards.chunks(cols) {
+    for (r, row) in cards.chunks(cols).enumerate() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
-            for c in row {
+            for (k, c) in row.iter().enumerate() {
                 let enabled = c.why.is_none();
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
                 let fill = if c.on {
@@ -1727,15 +1724,8 @@ fn card_grid(ui: &mut Ui, cards: &[PickCard]) -> Option<Pick> {
                 }
                 let name = egui::Rect::from_min_max(egui::pos2(rect.left() + PAD, pic.bottom()), egui::pos2(rect.right() - PAD, rect.bottom() - PAD));
                 let ink = if !enabled { pal.weak } else if c.on { pal.accent } else { pal.text };
-                let galley = ui.painter().layout(c.name.clone(), egui::FontId::proportional(11.0), ink, f32::INFINITY);
-                let text = if galley.size().x > name.width() {
-                    let mut job = egui::text::LayoutJob::simple_singleline(c.name.clone(), egui::FontId::proportional(11.0), ink);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(name.width());
-                    ui.painter().layout_job(job)
-                } else {
-                    galley
-                };
-                ui.painter().galley(egui::pos2(name.center().x - text.size().x / 2.0, name.center().y - text.size().y / 2.0), text, ink);
+                let text = ui.painter().layout_job(card_name(&c.name, name.width(), ink));
+                ui.painter().galley(egui::pos2(name.center().x, name.center().y - text.size().y / 2.0), text, ink);
                 // A picture to pick among others: an option of a list, not a
                 // button of words.
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, enabled, c.on, &c.name));
@@ -1745,7 +1735,7 @@ fn card_grid(ui: &mut Ui, cards: &[PickCard]) -> Option<Pick> {
                     None => resp,
                 };
                 if resp.clicked() {
-                    picked = Some(c.pick.clone());
+                    picked = Some(r * cols + k);
                 }
             }
         });
@@ -1753,9 +1743,17 @@ fn card_grid(ui: &mut Ui, cards: &[PickCard]) -> Option<Pick> {
     picked
 }
 
-/// Whether `name` is cut short at `width`.
+/// The name of a card, centred, on two lines at most.
+fn card_name(name: &str, width: f32, ink: egui::Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(name.to_owned(), egui::FontId::proportional(11.0), ink, width);
+    job.halign = egui::Align::Center;
+    job.wrap.max_rows = 2;
+    job
+}
+
+/// Whether `name` is cut short at `width`, on its two lines.
 fn galley_cut(name: &str, width: f32, ui: &Ui) -> bool {
-    ui.painter().layout_no_wrap(name.to_owned(), egui::FontId::proportional(11.0), egui::Color32::WHITE).size().x > width
+    ui.painter().layout_job(card_name(name, width, egui::Color32::WHITE)).elided
 }
 
 /// Copy schematics into the user's structures folder, under names not
@@ -2062,6 +2060,9 @@ pub struct VillageJob {
     /// The structures its districts built with a pack they no longer have,
     /// taken away in the same step.
     pub remove: Vec<u32>,
+    /// That village as it was drawn and set when this was asked: what is
+    /// built is of that one, whatever was changed meanwhile.
+    pub drawn: Option<Box<massif_core::settlements::Village>>,
 }
 
 /// A district of a village built with a pack of its own (`recipe`) inside

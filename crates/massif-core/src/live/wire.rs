@@ -467,7 +467,7 @@ fn structure(s: &Structure) -> Checked {
     rows(&s.wild)?;
     rows(&s.way)?;
     at_most(s.wet.len(), 1 << 22)?;
-    that(s.wet.iter().all(|&(x, z, _)| near(x, z)))?;
+    that(s.wet.iter().all(|&(x, z, _)| near(x, z)) && s.link.is_none_or(|l| l.trips.is_finite()))?;
     s.laid.as_deref().map_or(Ok(()), laid)
 }
 
@@ -493,6 +493,16 @@ fn laid(l: &crate::path::Laid) -> Checked {
     Ok(())
 }
 
+/// Whether `w` can be a wood's name or a mod's, of which blocks are named.
+fn wood(w: &Option<String>) -> bool {
+    w.as_ref().is_none_or(|w| w.len() <= 64 && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+}
+
+fn found(p: &crate::local_materials::Palette) -> Checked {
+    that(wood(&p.wood) && p.timber.is_finite() && p.masonry.is_finite())?;
+    p.fashion.as_ref().map_or(Ok(()), |f| that(f.share.is_finite()).and_then(|_| found(&f.palette)))
+}
+
 fn village(v: &Village) -> Checked {
     let marks = |m: &crate::settlements::Mark| match &m.shape {
         Shape::Line(p) => columns(p.iter().copied()),
@@ -508,6 +518,8 @@ fn village(v: &Village) -> Checked {
         columns(d.outline.iter().chain(&d.streets).copied())?;
         that(d.density.is_none_or(f32::is_finite))?;
     }
+    that(wood(&v.settings.modded))?;
+    v.palette.as_ref().map_or(Ok(()), found)?;
     v.marks.iter().try_for_each(marks)
 }
 
@@ -515,6 +527,7 @@ fn building(b: &Building) -> Checked {
     that(block(b.origin) && b.cell.iter().all(|c| (1..=64).contains(c)))?;
     at_most(b.cells.len(), 1 << 14)?;
     that(b.cells.iter().all(|c| c.at.iter().all(|v| v.abs() <= 1024)))?;
+    that(b.materials.as_ref().is_none_or(|m| wood(&m.wood) && wood(&m.modded)))?;
     if let Some(m) = &b.model {
         blocks(&m.palette)?;
         that(m.size.iter().all(|s| (0..=4096).contains(s)) && m.sunk.abs() <= 4096)?;

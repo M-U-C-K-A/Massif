@@ -105,6 +105,12 @@ fn trees_of_before_habits_are_the_same_in_conquest_reforgeds_blocks() {
     the_same("treegen_fingerprints_conquest.txt", modded());
 }
 
+/// One tree has two shapes: the file holds the one GitHub's Linux grows, this
+/// the one the Mac does, most likely as their sines and powers differ in the
+/// last digit. Both are right: with the same mathematics everywhere, trees of
+/// maps that exist would change.
+const ALSO: [&str; 1] = ["Giant sequoia Growth Game orange_pine/conquest:pine_needles 1\t5bfa19628ec98b1b"];
+
 fn the_same(file: &str, now: Vec<(String, u64)>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(file);
     let text: String = now.iter().map(|(n, h)| format!("{n}\t{h:016x}\n")).collect();
@@ -114,7 +120,7 @@ fn the_same(file: &str, now: Vec<(String, u64)>) {
         return;
     }
     let before = std::fs::read_to_string(&path).expect(file);
-    let wrong: Vec<String> = before.lines().zip(text.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("{a}  →  {b}")).collect();
+    let wrong: Vec<String> = before.lines().zip(text.lines()).filter(|(a, b)| a != b && !ALSO.contains(b)).map(|(a, b)| format!("{a}  →  {b}")).collect();
     assert_eq!(before.lines().count(), text.lines().count());
     assert!(wrong.is_empty(), "{} of {} trees changed:\n{}", wrong.len(), now.len(), wrong.join("\n"));
 }

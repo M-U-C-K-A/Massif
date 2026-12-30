@@ -427,7 +427,7 @@ fn delete(tab: Tab, brushes: &BrushLibrary, dir: &std::path::Path) -> String {
 fn villages_tab(ui: &mut Ui) {
     let pal = Palette::of(ui);
     ui.horizontal(|ui| {
-        hint(ui, tr!("What the Village and Building tools place. Install more from the Workshop."));
+        hint(ui, tr!("What the Structures and Villages tools place. Install more from the Workshop."));
         crate::settlements_ui::preview_chip(ui);
     });
     ui.add_space(4.0);

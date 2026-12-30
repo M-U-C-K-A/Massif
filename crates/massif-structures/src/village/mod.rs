@@ -31,6 +31,7 @@
 //! `docs/village-packs.md`).
 
 pub mod buildings;
+pub mod culture;
 pub mod edits;
 pub mod from_game;
 pub mod from_world;
@@ -45,7 +46,9 @@ pub mod pack;
 pub mod plots;
 pub mod props;
 pub mod roads;
+pub mod realm;
 pub mod site;
+pub mod survey;
 pub mod japanese;
 pub mod testpack;
 pub mod walls;
@@ -292,6 +295,20 @@ pub struct Params {
     /// What was drawn for the steps of its pack's layout: built from when
     /// it has a main road, in place of roads of its own.
     pub plan: Option<Box<plan::Plan>>,
+    /// Built of what the ground round it has, in place of its pack's stone
+    /// and wood; none: its pack's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<survey::Ask>,
+    /// The mod whose blocks it is built with (`conquest`), as far as its
+    /// people's houses have rules for them ([`culture::of`]); none: its
+    /// pack's buildings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modded: Option<String>,
+    /// Whose village it is where a mod's own rules draw it: "medieval",
+    /// "desert" or "japanese"; "pack": its pack's buildings, by no such
+    /// rules; none: as its pack and its land say ([`culture::of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<String>,
 }
 
 /// How many houses a village of `area` holds at `density` (0.2 sparse … 1
@@ -305,7 +322,7 @@ pub fn houses_for(area: massif_core::coords::BlockRect, density: f32) -> u32 {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { seed: None, wealth: 0.5, gardens: None, houses: None, size_bias: 0.0, road: RoadType::Theme, walls: false, enclosure: walls::Enclosure::WoodenFence, density: 0.6, spread: 0.5, flat: 0.7, fields: 1.0, props: 0.5, mill: MillMode::Auto, max_slope: 10, margin: 1, street_width: None, spacing: 1, foundation: None, villagers: None, counts: Vec::new(), houses_by_hand: false, house_kind: None, edits: Vec::new(), plan: None }
+        Params { seed: None, wealth: 0.5, gardens: None, houses: None, size_bias: 0.0, road: RoadType::Theme, walls: false, enclosure: walls::Enclosure::WoodenFence, density: 0.6, spread: 0.5, flat: 0.7, fields: 1.0, props: 0.5, mill: MillMode::Auto, max_slope: 10, margin: 1, street_width: None, spacing: 1, foundation: None, villagers: None, counts: Vec::new(), houses_by_hand: false, house_kind: None, edits: Vec::new(), plan: None, materials: None, modded: None, people: None }
     }
 }
 
@@ -846,6 +863,12 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
                 break;
             }
         }
+        // In an Area painted, whatever its shape: every door has its path to
+        // the square inside it, however long; one no path reaches is left
+        // out, and so are the bits of road that lead nowhere.
+        if plan.is_some_and(|pl| pl.painted) {
+            reach_all(ground, &area, &mut roads, &mut buildings, theme, drawn);
+        }
         roads.extra.sort_unstable();
         roads.extra.dedup();
         // The paths at their smoothed heights, whatever the land under the
@@ -876,7 +899,7 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
         buildings.heights.retain(|e| !area.paths.has((e.0[0], e.0[1])));
         // Round each house its garden, on the land as it is levelled; none
         // with Gardens off.
-        let style = theme.land.clone().unwrap_or_default();
+        let style = theme.land.clone().unwrap_or_default().of_wealth(req.params.wealth);
         let mut walled = walls.as_ref().map(|w| w.reserved()).unwrap_or_default();
         walled.extend(area.paths.stands());
         let gardens = if theme.land.is_none() || req.params.gardens == Some(false) {
@@ -974,8 +997,100 @@ pub fn stages(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Resu
     Ok((Stages { area, site, roads, walls, plots, buildings, props, land: Default::default() }, jigsaw))
 }
 
+/// Lead every building of a village to its square by the roads of `area`:
+/// a path from the door of one that is not, over free dry land, however
+/// long; those none reaches taken out ([`buildings::Buildings::cut_off`]),
+/// then every bit of road that does not join the square, but for the first
+/// `drawn` lines, the user's.
+fn reach_all(ground: &dyn Ground, area: &Area, roads: &mut roads::Roads, buildings: &mut buildings::Buildings, theme: &Theme, drawn: usize) {
+    let four = |(x, z): (i32, i32)| [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)];
+    let Some(start) = roads.lines.iter().find(|r| r.kind == roads::RoadKind::Square).or_else(|| roads.lines.iter().find(|r| r.kind == roads::RoadKind::Main)).and_then(|r| r.points.first().copied()) else { return };
+    // The road's columns the square's own lead to, each side by side with
+    // the next (the paths of the Path tool among them).
+    let joined = |roads: &roads::Roads| -> HashSet<(i32, i32)> {
+        let cells = roads.cells(area);
+        let first = (start[0], start[1]);
+        let mut out: HashSet<(i32, i32)> = HashSet::new();
+        let mut todo = Vec::new();
+        if cells.contains_key(&first) {
+            out.insert(first);
+            todo.push(first);
+        }
+        while let Some(c) = todo.pop() {
+            for n in four(c) {
+                if cells.contains_key(&n) && out.insert(n) {
+                    todo.push(n);
+                }
+            }
+        }
+        out
+    };
+    let mut have = joined(roads);
+    if have.is_empty() {
+        return;
+    }
+    let taken: roads::Cells = buildings.placed.iter().flat_map(|p| (p.min[2]..=p.max[2]).flat_map(move |z| (p.min[0]..=p.max[0]).map(move |x| (x, z)))).chain(area.paths.stands()).collect();
+    let free = |[x, z]: [i32; 2]| area.contains(x, z) && !taken.contains(&(x, z)) && !height(ground, x, z).1;
+    let middle = |b: &buildings::Placement| theme.kind(&b.kind).is_some_and(|t| t.middle);
+    let met = |have: &HashSet<(i32, i32)>, f: [i32; 2]| have.contains(&(f[0], f[1])) || four((f[0], f[1])).iter().any(|c| have.contains(c));
+    let mut lost: HashSet<[i32; 3]> = HashSet::new();
+    for b in buildings.placed.iter().filter(|b| !middle(b)) {
+        let f = b.front();
+        if met(&have, f) {
+            continue;
+        }
+        let mut near: Vec<(i32, i32)> = have.iter().copied().collect();
+        near.sort_unstable_by_key(|c| (dist2([c.0, c.1], f), *c));
+        let way = if free(f) { near.first().map(|&(x, z)| roads::route(ground, area, &taken, f, [x, z], 1)).filter(|p| !p.is_empty() && p.iter().all(|&c| free(c) || have.contains(&(c[0], c[1])))) } else { None };
+        let Some(way) = way else {
+            lost.insert(b.origin);
+            continue;
+        };
+        // Side by side, never corner to corner.
+        let mut prev: Option<[i32; 2]> = None;
+        for c in way {
+            if let Some(p) = prev
+                && p[0] != c[0]
+                && p[1] != c[1]
+            {
+                let side = [[c[0], p[1]], [p[0], c[1]]].into_iter().find(|&s| free(s)).unwrap_or([c[0], p[1]]);
+                roads.extra.push((side[0], side[1]));
+            }
+            roads.extra.push((c[0], c[1]));
+            prev = Some(c);
+        }
+        have = joined(roads);
+        if !met(&have, f) {
+            lost.insert(b.origin);
+        }
+    }
+    if !lost.is_empty() {
+        buildings.drop_those(&|b| lost.contains(&b.origin), ground);
+        buildings.cut_off = lost.len();
+    }
+    roads.extra.retain(|c| have.contains(c));
+    let mut k = 0;
+    roads.lines.retain(|r| {
+        k += 1;
+        k <= drawn || r.kind == roads::RoadKind::Square || r.points.iter().any(|p| have.contains(&(p[0], p[1])))
+    });
+}
+
 /// Build the village `req` asks for on `ground`: the six stages, laid.
 pub fn build(lib: Option<&Library>, ground: &dyn Ground, req: &Request) -> Result<Built, String> {
+    // Of what the ground has (not the game's own villages, whose pieces are
+    // the game's): the pack made over before anything is laid.
+    if let Some(ask) = &req.params.materials
+        && req.theme.vanilla.is_none()
+        && req.theme.local.is_none()
+    {
+        let centre = req.params.plan.as_ref().and_then(|p| p.squares.first().copied()).unwrap_or([(req.rect.x0 + req.rect.x1) / 2, (req.rect.z0 + req.rect.z1) / 2]);
+        let theme = survey::localised(req.theme, survey::palette(ground, centre, req.params.houses, ask));
+        return build(lib, ground, &Request { theme: &theme, rect: req.rect, inside: req.inside, seed: req.seed, params: req.params.clone(), id: req.id });
+    }
+    if let Some(culture) = culture::of(req.theme, &req.params) {
+        return culture::build(ground, req, culture);
+    }
     let (stages, jigsaw) = stages(lib, ground, req)?;
     lay::lay(lib, &lay::DiskPlans::default(), ground, req.theme, &req.params, &stages, jigsaw.as_ref(), req.params.seed.unwrap_or(req.seed), req.id)
 }

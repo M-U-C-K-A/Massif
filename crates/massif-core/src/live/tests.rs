@@ -150,8 +150,12 @@ fn what_is_out_of_bounds_is_refused() {
         ("land levelled to nowhere", structure(&|s| s.ground.push((0, 0, 1.0e30)))),
         ("a path without end", structure(&|s| s.way.push([0, 0, i32::MAX]))),
         ("water given back far away", structure(&|s| s.wet.push((i32::MAX, 0, 62)))),
+        ("a road of endless trips", structure(&|s| s.link = Some(crate::structures::Link { between: [1, 2], trips: f32::INFINITY }))),
         ("a village as wide as the world", village(json!({"outline": [[-20_000_000, 0], [20_000_000, 0], [0, 9]]}))),
         ("a zone of cells beyond measure", village(json!({"marks": [{"step": "a", "shape": {"cells": {"size": 2_000_000_000, "cells": [[9, 9]]}}}]}))),
+        ("a village of a wood that is none", village(json!({"palette": {"wood": "../oak[", "timber": 0.5, "masonry": 0.1}}))),
+        ("a fashion beyond measure", village(json!({"palette": {"timber": 0.5, "masonry": 0.1, "fashion": {"from": 1, "share": 1.0e39, "palette": {"timber": 0.5, "masonry": 0.1}}}}))),
+        ("a building of a wood that is none", building(&|b| b.materials = Some(crate::local_materials::Materials { wood: Some("oak planks".into()), ..Default::default() }))),
         ("a building of cells beyond measure", building(&|b| b.cell = [1 << 30; 3])),
         ("a wall without end", Op::Wall { dim: DIM, put: put(3, Wall { id: 3, village: None, points: vec![[0; 3]], height: i32::MAX, thickness: 1, locked: false }) }),
         ("a wall under another number", Op::Wall { dim: DIM, put: put(9, Wall { id: 3, village: None, points: vec![[0; 3]], height: 3, thickness: 1, locked: false }) }),
@@ -179,6 +183,38 @@ fn what_is_out_of_bounds_is_refused() {
     let good = vec![tile(TilePos::new(1, 1), &Tile::ground(80.0, 1, 0)), structure(&|_| {}), building(&|_| {}), village(json!({})), area(AreaShape::Rect(BlockRect::new(0, 0, 64, 64))), river("before", packed(&ground(0, 5, 70.0)))];
     let out = give(&mut host, &mut w, good).unwrap();
     assert_eq!(out.spots.len(), 5);
+}
+
+/// What a village is built of, and the road that joins it to another, reach
+/// the others as they are, and nothing differs afterwards.
+#[test]
+fn what_a_village_is_built_of_reaches_the_others() {
+    use crate::local_materials::{Fashion, Materials, Palette, Stone};
+    let mut w = map();
+    let mut host = Session::host(&mut w).unwrap();
+    let larger = Palette { stone: Some(Stone::Granite), wood: Some("dark_oak".into()), timber: 0.3, masonry: 0.45, ..Default::default() };
+    let palette = Palette { stone: Some(Stone::Sandstone), wood: None, timber: 0.1, masonry: 0.7, treeless: true, fashion: Some(Box::new(Fashion { from: 3, share: 0.35, palette: larger })) };
+    let Op::Village { put: v, .. } = village(json!({"settings": {"materials": "land", "modded": "conquest"}})) else { unreachable!() };
+    let v = Village { palette: Some(palette), ..(**v.value.as_ref().unwrap()).clone() };
+    let mut b = Building::new(6, [0, 64, 0], BuildingSource::Structure { asset: "x".into() });
+    b.materials = Some(Materials { stone: Some(Stone::Sandstone), wood: Some("pale_oak".into()), tiled: true, modded: Some("conquest".into()), ..Default::default() });
+    let mut s = hut();
+    s.link = Some(crate::structures::Link { between: [5, 3], trips: 12.3 });
+    s.wet = vec![(4, -5, 62)];
+    give(&mut host, &mut w, vec![Op::Structure { dim: DIM, put: put(7, s.clone()) }, Op::Village { dim: DIM, put: put(5, v.clone()) }, Op::Building { dim: DIM, put: put(6, b.clone()) }]).unwrap();
+    let d = &w.dims[0];
+    assert_eq!((d.settlements.village(5), d.settlements.building(6)), (Some(&v), Some(&b)));
+    let laid = d.structures.iter().find(|s| s.id == 7).unwrap();
+    assert_eq!((laid.link, &laid.wet), (s.link, &s.wet));
+    // A change to one of them is a change.
+    let before = w.snapshot();
+    let settlements = Arc::make_mut(&mut w.dims[0].settlements);
+    settlements.buildings[0].materials = None;
+    settlements.villages[0].palette = None;
+    assert_eq!(change::diff(&before, &w, &change::Hints::default()).there.len(), 2);
+    let before = w.snapshot();
+    Arc::make_mut(&mut w.dims[0].settlements).villages[0].settings.modded = None;
+    assert_eq!(change::diff(&before, &w, &change::Hints::default()).there.len(), 1);
 }
 
 /// A peer whose Massif does not take the paths out of what it sends has
