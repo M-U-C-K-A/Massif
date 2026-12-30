@@ -15,6 +15,12 @@ pub(crate) const LID: u8 = 8;
 /// Seconds the smoke takes to be what it was: a film this long loops.
 pub const LOOP: f32 = 10.0;
 
+/// Where in its ten seconds the smoke is at `time`, 0 to 1: by steps of a
+/// sixth of a millisecond, so that it is the very same ten seconds later.
+pub(crate) fn clock(time: f32) -> f32 {
+    ((time as f64 / LOOP as f64 * 65536.0).round() as i64).rem_euclid(65536) as f32 / 65536.0
+}
+
 /// How high the smoke of each kind of fire rises (blocks), from the least to
 /// the most, at an Amount of one half.
 const TALL: [[f32; 2]; 2] = [[12.0, 30.0], [24.0, 60.0]];
@@ -102,6 +108,16 @@ mod tests {
         assert_eq!(how("soul_campfire", 10, "false"), COSY | SOUL);
         assert_eq!(how("campfire", 0, "true"), 0, "put out");
         assert_eq!(how("torch", 14, "true"), 0);
+    }
+
+    #[test]
+    fn the_smoke_loops() {
+        for k in 0..300 {
+            let t = k as f32 / 30.0;
+            assert_eq!(clock(t), clock(t + LOOP), "{t}");
+            assert!((clock(t) - t / LOOP).abs() < 1e-5);
+        }
+        assert_eq!((clock(0.0), clock(LOOP), clock(-2.5)), (0.0, 0.0, 0.75));
     }
 
     /// Each plume is in the lists of the chunks around its fire, and in the

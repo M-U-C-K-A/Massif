@@ -1492,7 +1492,7 @@ fn campfires_smoke() {
     let low = rows(&bare, &smoke);
     assert!(low > 25, "seen over {low} rows");
     assert!(smoke == shot(&mut r, 0.6, 3.0), "the same at the same time");
-    assert!(rows(&smoke, &shot(&mut r, 0.6, 13.0)) == 0, "it loops");
+    assert!(smoke == shot(&mut r, 0.6, 13.0), "it loops");
     assert!(rows(&smoke, &shot(&mut r, 0.6, 5.5)) > 10, "it moves");
     assert!(bare == shot(&mut r, 0.0, 3.0), "off, as before");
     let mut r = scene(signal, None);

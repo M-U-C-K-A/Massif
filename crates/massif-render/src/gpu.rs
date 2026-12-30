@@ -1843,7 +1843,7 @@ impl Renderer {
             place: [e.x0 * 16, e.min_y, e.z0 * 16, 0],
             rain: [rain, light.rain_lens.clamp(0.0, 1.0), slant[0], slant[1]],
             soaked: [(rain / 0.35).min(1.0), 0.45 * rain.sqrt() + 0.2 * rain, (rain * 1.5).min(1.0) * 0.6 + 0.35 * rain, 0.0],
-            smoke: [if self.smokes(light) { light.smoke.clamp(0.0, 1.0) } else { 0.0 }, (light.time / smoke::LOOP).rem_euclid(1.0), lean[0], lean[1]],
+            smoke: [if self.smokes(light) { light.smoke.clamp(0.0, 1.0) } else { 0.0 }, smoke::clock(light.time), lean[0], lean[1]],
             hearths: [self.hearths.at, self.hearths.low.to_bits(), self.hearths.high.to_bits(), 0],
         };
         Some((params, state))
