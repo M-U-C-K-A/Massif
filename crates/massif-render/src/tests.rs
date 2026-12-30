@@ -1454,7 +1454,8 @@ fn campfires_smoke() {
         for (cx, cz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let mut air = Box::new([crate::materials::AIR; VOLUME]);
             if (cx, cz) == (1, 1) {
-                air[0] = m;
+                // (Where a fire burns well: a third are nearly out.)
+                air[103] = m;
             }
             if let Some(y) = roof {
                 air[y * 256..(y + 1) * 256].fill(stone);
@@ -1474,7 +1475,7 @@ fn campfires_smoke() {
         let mut light = Light { smoke, rain_wind: 0.0, ..Light::default() };
         light.set_time(9.0, 172.0, 45.0, 0.0);
         light.time = time;
-        let camera = Camera::orbit([16.5, 27.0, 16.5], 0.0, -0.05, 60.0, 30f32.to_radians());
+        let camera = Camera::orbit([23.5, 36.0, 22.5], 0.0, -0.05, 60.0, 45f32.to_radians());
         r.reseed(7);
         while r.samples < 24 {
             let cmd = r.render(&camera, &light, false).unwrap();
