@@ -152,6 +152,9 @@ pub struct Rules {
     pub blocks: HashMap<String, Custom>,
     /// The packs whose colours were read, in order.
     pub packs: Vec<String>,
+    /// Whether a pack (or a mod) draws lava its own way, in place of the
+    /// game's texture.
+    pub lava: bool,
 }
 
 /// A temperature and downfall's colour in a map, or `default`.
@@ -243,6 +246,8 @@ impl Rules {
             .filter(|n| wanted(n))
             .filter_map(|n| Some((n.to_owned(), archive.read(n)?.ok()?)))
             .collect();
+        // (The game itself has no name here.)
+        self.lava |= !name.is_empty() && archive.names().any(|n| n == "assets/minecraft/textures/block/lava_still.png");
         self.read_files(&files, name);
     }
 

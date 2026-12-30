@@ -43,6 +43,7 @@
 const UNIFORM: u32 = 0x80000000u;
 const CLASS_CUTOUT: u32 = 2u;
 const CLASS_WATER: u32 = 3u;
+const CLASS_LAVA: u32 = 4u;
 const CLASS_SHAPED: u32 = 5u;
 const CLASS_BLADES: u32 = 6u;
 const MAX_STEPS: i32 = 1536;
@@ -1249,6 +1250,120 @@ fn value_noise(p: vec3<f32>) -> f32 {
     return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
 }
 
+// The Render's own lava, where no resource pack has one: its one texture
+// repeated reads as a carpet, and shows its pixels under anything finer.
+// Its light against the other glowing blocks', a whole surface of it.
+const LAVA_LIGHT: f32 = 8.0;
+// Its own face's: soft, so that its colour holds beside the rock it lights.
+const LAVA_FACE: f32 = 1.8;
+
+// How much of both there is under the scene's sky: all by day, for a cave
+// seen at the exposure of the day; little by night and at the blue hour,
+// exposed 40 to 60 times more, where it would burn white and flood the land.
+fn lava_power() -> f32 {
+    return mix(0.07, 1.0, smoothstep(0.1, 1.5, SUN_LIGHT.y));
+}
+
+// Fine grain, around 0: as many sizes as there is room for at `t` blocks, so
+// that it holds close up and does not shimmer far away.
+fn lava_grain(q: vec3<f32>, t: f32) -> f32 {
+    var sum = 0.0;
+    var size = 2.6;
+    var part = 0.5;
+    for (var k = 0; k < 5; k++) {
+        let room = 1.0 - smoothstep(0.25, 0.7, size * t * 0.0012);
+        if (room <= 0.0) { break; }
+        sum += (value_noise(q * size + f32(k) * 7.3) - 0.5) * part * room;
+        size *= 2.3;
+        part *= 0.62;
+    }
+    return sum;
+}
+
+// How hot lava is at `q` of its top, 0 to 1: a few soft veins that come and
+// go between wide plates of crust, wider pools where it is molten.
+fn lava_heat(q: vec2<f32>, grain: f32) -> f32 {
+    // Drawn out one way, and bent, as what flows is.
+    let bend = vec2<f32>(value_noise(vec3<f32>(q * 0.17, 3.5)), value_noise(vec3<f32>(q * 0.17, 8.5))) * 5.0;
+    let a = value_noise(vec3<f32>((q + bend) * vec2<f32>(0.3, 0.2), 1.5));
+    let b = value_noise(vec3<f32>((q + bend) * vec2<f32>(0.9, 0.7), 5.5));
+    let v = abs(a * 0.78 + b * 0.22 - 0.5 + grain * 0.05);
+    let open = smoothstep(0.2, 0.62, value_noise(vec3<f32>(q * 0.13, 21.5)));
+    let vein = (0.6 * exp(-v * 42.0) + 0.4 * exp(-v * 13.0)) * open;
+    let pool = smoothstep(0.5, 0.85, value_noise(vec3<f32>(q * 0.1, 12.5)) + 0.25 * (b - 0.5));
+    return clamp(max(vein * 0.7, pool * 0.5) + 0.05 + grain * 0.22, 0.0, 1.0);
+}
+
+// Whether the block at v is lava.
+fn lava_at(v: vec3<i32>) -> bool {
+    return class_of(materials[material_at(v) * 3u]) == CLASS_LAVA;
+}
+
+// How hot lava that falls is at `p` of its side: a bright core in strands
+// that wander and part down the fall, cooling dark along its two edges and
+// up where it leaves the basin, hot again where it meets a pool.
+fn lava_fall(p: vec3<f32>, n: vec3<f32>, grain: f32) -> f32 {
+    let cell = vec3<i32>(floor(p - n * 0.01));
+    let out = vec3<i32>(round(n));
+    let along = select(vec3<i32>(1, 0, 0), vec3<i32>(0, 0, 1), n.x != 0.0);
+    let u = dot(p, vec3<f32>(along));
+    let fu = fract(u);
+    // Its edges, and how far its top and its foot are.
+    var left = fu;
+    var right = 1.0 - fu;
+    for (var k = 1; k <= 2; k++) {
+        if (!lava_at(cell - along * k)) { break; }
+        left += 1.0;
+    }
+    for (var k = 1; k <= 2; k++) {
+        if (!lava_at(cell + along * k)) { break; }
+        right += 1.0;
+    }
+    var top = 1.0 - fract(p.y);
+    for (var k = 1; k <= 6; k++) {
+        if (!lava_at(cell + vec3<i32>(0, k, 0))) { break; }
+        top += 1.0;
+    }
+    var foot = fract(p.y);
+    var pool = false;
+    for (var k = 1; k <= 3; k++) {
+        let under = material_at(cell + out - vec3<i32>(0, k, 0));
+        if (under != 0u) {
+            pool = class_of(materials[under * 3u]) == CLASS_LAVA;
+            break;
+        }
+        foot += 1.0;
+    }
+    // (As it runs down: the noise goes by with the time.)
+    let y = p.y + P.water.z * 1.2;
+    let wander = u + 0.5 * (value_noise(vec3<f32>(u * 0.7, y * 0.45, 31.5)) - 0.5);
+    let wide = value_noise(vec3<f32>(wander * 2.6, y * 0.35, 7.5));
+    let thin = value_noise(vec3<f32>(wander * 7.5, y * 0.8, 2.5));
+    let strand = smoothstep(0.3, 0.72, 0.62 * wide + 0.38 * thin + 0.25 * grain);
+    // The cooled skin eats in from the edges, more here, less there.
+    let skin = 0.1 + 0.3 * value_noise(vec3<f32>(y * 0.8, left - fu + u, 17.5)) + 0.25 * grain;
+    let edge = smoothstep(skin * 0.35, skin + 0.22, min(left, right));
+    let high = smoothstep(0.0, 2.6, top + 0.8 * (thin - 0.5));
+    var heat = (0.1 + 0.72 * strand) * mix(0.12, 1.0, edge) * mix(0.35, 1.0, high);
+    if (pool) { heat += 0.5 * exp(-foot * 1.5) * mix(0.45, 1.0, edge); }
+    return clamp(heat + 0.15 * grain, 0.0, 1.0);
+}
+
+// The heat a fall gives the pool at `p` of its top, where it comes down.
+fn lava_foot(p: vec3<f32>, grain: f32) -> f32 {
+    let over = vec3<i32>(floor(p + vec3<f32>(0.0, 0.5, 0.0)));
+    var near = 9.0;
+    for (var k = 0; k < 9; k++) {
+        let o = vec3<i32>(k % 3 - 1, 0, k / 3 - 1);
+        if (lava_at(over + o)) {
+            let lo = vec3<f32>(over + o);
+            let d = max(max(lo.xz - p.xz, p.xz - lo.xz - 1.0), vec2<f32>(0.0));
+            near = min(near, length(d));
+        }
+    }
+    return 0.75 * (1.0 - smoothstep(0.0, 1.0, near + 0.9 * grain));
+}
+
 fn remap01(v: f32, lo: f32, hi: f32) -> f32 {
     return clamp((v - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
 }
@@ -1830,6 +1945,11 @@ fn block_light(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, s: Surface, seed: ptr<f
     }
     let level = f32(glow >> 24u) / 15.0;
     let intensity = level * level * 24.0 * GLOW * P.media.z;
+    // Lava's, warm beside it, hardly tints the rock farther away.
+    if (P.water.w > 0.0 && class_of(materials[lights[at + 3u] * 3u]) == CLASS_LAVA) {
+        let color = mix(vec3<f32>(1.0, 0.31, 0.089), vec3<f32>(0.66, 0.4, 0.28), smoothstep(2.0, 20.0, d));
+        return brdf(s, n, v, l, color * (LAVA_LIGHT * lava_power() * intensity) / d2) * f32(count);
+    }
     return brdf(s, n, v, l, unpack_rgb(glow) * intensity / d2) * f32(count);
 }
 
@@ -2074,6 +2194,22 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
         }
         var surf: Surface;
         surf.albedo = min(tex.rgb * tint * blade, vec3<f32>(1.0));
+        // Lava, unless a resource pack draws it: crust, veins and pools.
+        var heat = -1.0;
+        if (realistic && class_of(m) == CLASS_LAVA && (look.z & 256u) == 0u && hit.axis >= 0) {
+            // (What falls is drawn out down its fall, and has less crust.)
+            var grain = 0.0;
+            if (hit.axis == 1) {
+                grain = lava_grain(p, hit.t);
+                heat = max(lava_heat(p.xz, grain), select(0.0, lava_foot(p, grain), n.y > 0.0));
+            } else {
+                grain = lava_grain(p * vec3<f32>(1.0, 0.22, 1.0), hit.t);
+                heat = lava_fall(p, n, grain);
+            }
+            let crust = vec3<f32>(0.06, 0.05, 0.046) * (1.0 + 1.6 * grain);
+            surf.albedo = mix(crust, mix(vec3<f32>(0.62, 0.075, 0.012), vec3<f32>(0.95, 0.3, 0.05), heat), smoothstep(0.03, 0.4, heat));
+            surf.albedo = min(surf.albedo, vec3<f32>(1.0));
+        }
         if (white) {
             surf.albedo = vec3<f32>(0.78, 0.86, 0.88);
         }
@@ -2175,9 +2311,13 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
                 // Its bright pixels glow (a torch's flame, not its stick).
                 let level = f32(glow >> 24u) / 15.0;
                 // All of a lichen does, so that it is seen in its own light.
-                let bright = select(smoothstep(0.35, 0.7, max(tex.r, max(tex.g, tex.b))), 0.53, (look.z & 128u) != 0u);
+                var bright = select(smoothstep(0.35, 0.7, max(tex.r, max(tex.g, tex.b))), 0.53, (look.z & 128u) != 0u);
+                // Lava by its heat, the crust hardly.
+                if (heat >= 0.0) { bright = LAVA_FACE * lava_power() * (0.02 + heat * (0.35 + 0.65 * heat)); }
                 sum += capped(throughput * surf.albedo * (8.0 * level * bright * GLOW * P.media.z), bounce);
             }
+            // (Its own light hides most of what falls on it.)
+            if (heat >= 0.0) { surf.albedo *= 0.35; }
         }
         let v = -rd;
         // Off the surface by more far from the scene's corner, where floats

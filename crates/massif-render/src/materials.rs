@@ -282,6 +282,8 @@ struct Material {
     /// A film on the faces of the blocks around it that gives a soft light
     /// of its own, all over (glow lichen).
     film: bool,
+    /// Lava whose texture is a resource pack's: drawn as the pack has it.
+    packed: bool,
     /// The blocks around a shaped block its model reaches into (see
     /// [`reach_bit`]), and those around one whose models reach into it.
     reach: u32,
@@ -306,10 +308,10 @@ impl Material {
     fn gpu(&self) -> GpuMaterial {
         let flags = self.class as u32 | (self.axis as u32) << 3 | ((self.light > 0) as u32) << 5;
         let rgb = |c: [u8; 3]| c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16;
-        [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32 | (if self.looks > 1 { self.looks as u32 } else { 0 }) << 16, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.land as u32) << 2 | (self.leaf as u32) << 3 | (self.plant as u32) << 4 | (self.glass as u32) << 5 | (self.falling as u32) << 6 | (self.film as u32) << 7 | (self.turns as u32) << 16, self.ghosts]
+        [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32 | (if self.looks > 1 { self.looks as u32 } else { 0 }) << 16, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.land as u32) << 2 | (self.leaf as u32) << 3 | (self.plant as u32) << 4 | (self.glass as u32) << 5 | (self.falling as u32) << 6 | (self.film as u32) << 7 | (self.packed as u32) << 8 | (self.turns as u32) << 16, self.ghosts]
     }
 
-    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, looks: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, falling: false, land: false, leaf: false, plant: false, glass: false, film: false, reach: 0, ghosts: 0 };
+    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, looks: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, falling: false, land: false, leaf: false, plant: false, glass: false, film: false, packed: false, reach: 0, ghosts: 0 };
 
     /// A light without a block to draw yet (a torch, a lantern: their
     /// models come with milestone 3).
@@ -701,7 +703,8 @@ impl Materials {
             return Material { falling, ..self.fluid(inner, Class::Water, "block/water_still", Tint::Water.color()) };
         }
         if short == "lava" {
-            return self.fluid(inner, Class::Lava, "block/lava_still", [255; 3]);
+            let packed = self.cat.as_ref().is_some_and(|c| c.colors.lava);
+            return Material { packed, ..self.fluid(inner, Class::Lava, "block/lava_still", [255; 3]) };
         }
         let axis = match prop("axis") {
             Some("x") => 1,

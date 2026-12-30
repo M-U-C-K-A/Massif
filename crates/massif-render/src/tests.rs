@@ -355,6 +355,48 @@ fn a_fall_froths_and_still_water_does_not() {
     assert!(calm < 150 && white > calm + 30, "lake at most {calm}, about the fall {white}");
 }
 
+/// A lake of lava from right above: dark crust and bright veins, and no two
+/// blocks of it alike, where one tile was repeated (MASSIF_SNAPSHOT_DIR: the
+/// image).
+#[test]
+fn lava_has_crust_and_veins_and_no_tile_repeats() {
+    use crate::chunk::{Chunk, Section};
+    use crate::scene::Patch;
+    let Some((device, queue)) = device() else { return };
+    let cat = massif_assets::load_newest().and_then(Result::ok).map(Arc::new);
+    let materials = Materials::new(cat, device.limits().max_texture_array_layers as usize);
+    let lava = materials.id("minecraft:lava", &[("level", "0")]);
+    let mut patch = Patch::new(0, 0, 4, 4, 4);
+    for (cx, cz) in (0..16).map(|i| (i % 4, i / 4)) {
+        patch.put(Chunk { x: cx, z: cz, sections: vec![Section::Uniform(lava), Section::EMPTY, Section::EMPTY, Section::EMPTY] });
+    }
+    let built = patch.build(&materials.classes(), &materials.lights());
+    let mut r = Renderer::new(&device, &queue, Extent { x0: 0, z0: 0, width: 4, depth: 4, min_y: 0, sections: 4 });
+    r.sync_materials(&materials);
+    assert!(r.put(built));
+    r.flush();
+    // (Exposed as the Night look is.)
+    let mut night = Light { exposure: 40.0, haze: 0.0, cloud_cover: 0.0, sea: false, ..Light::default() };
+    night.set_time(0.0, 172.0, 45.0, 0.0);
+    // (Straight down on 24 blocks by 24, ten pixels each.)
+    let camera = Camera { eye: [32.0, 46.0, 32.0], yaw: 0.0, pitch: -1.5706, fov_y: 2.0 * (12.0f32 / 30.0).atan() };
+    r.resize(240, 240);
+    while r.samples < 48 {
+        queue.submit([r.render(&camera, &night, false).unwrap()]);
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let (w, h, rgba) = r.read_image().unwrap();
+    if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
+        image::save_buffer(dir.join("render-lava.png"), &rgba, w, h, image::ColorType::Rgba8).unwrap();
+    }
+    let light = |x: u32, y: u32| { let i = ((y * w + x) * 4) as usize; rgba[i] as u32 + rgba[i + 1] as u32 + rgba[i + 2] as u32 };
+    let mut blocks: Vec<u32> = (0..576).map(|b| (0..100).map(|k| light(b % 24 * 10 + k % 10, b / 24 * 10 + k / 10)).sum::<u32>() / 300).collect();
+    blocks.sort_unstable();
+    let (cold, hot) = (blocks[57], blocks[518]);
+    eprintln!("lava's blocks: a tenth under {cold}, a tenth over {hot}");
+    assert!(hot > cold * 4 && hot > 50, "a tenth of the blocks under {cold}, a tenth over {hot}");
+}
+
 /// A sea 16 blocks deep over sand, seen at a slant with realistic water:
 /// the sand is never seen bare through it (no pixel redder than blue). A ray
 /// under the surface stopped at the next block of the surface layer (kept,
