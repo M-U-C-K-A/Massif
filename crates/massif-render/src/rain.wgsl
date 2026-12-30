@@ -120,7 +120,9 @@ fn streaks(ro: vec3<f32>, rd: vec3<f32>, end: f32, near: f32, far: f32, side: f3
             let t = dot(c, sd) / flat;
             if (t > near && t < last) {
                 let off = abs(c.x * across.x + c.y * across.z) * inv_across;
-                let half = spread_of(r, t);
+                // (No wider than some two thousandths of the view, up close.)
+                let thin = min(r, 0.0017 * t);
+                let half = spread_of(thin, t);
                 if (off < half * 2.2) {
                     let size = unit(hk >> 8u);
                     let long = 0.5 + 0.55 * size + 0.25 * P.rain.x;
@@ -132,7 +134,7 @@ fn streaks(ro: vec3<f32>, rd: vec3<f32>, end: f32, near: f32, far: f32, side: f3
                         let ends = smoothstep(0.0, 0.12, along) * (1.0 - smoothstep(0.35, 1.0, along) * 0.85) * (1.0 - smoothstep(0.93, 1.0, along));
                         let shown = smoothstep(near, near * 1.35, t) * (1.0 - smoothstep(far * 0.72, far, t));
                         let air = exp(-P.fog.x * density(2, ro.y) * t);
-                        let a = r / half * exp(-d * d) * ends * shown * air * (0.45 + 0.5 * size);
+                        let a = thin / half * (0.45 + 0.55 * smoothstep(1.0, 5.0, t)) * exp(-d * d) * ends * shown * air * (0.45 + 0.5 * size);
                         if (a > 0.004 && LOOKS > 0) {
                             let x = ro + rd * t;
                             LOOKS -= 1;
@@ -222,58 +224,118 @@ fn drips(ro: vec3<f32>, rd: vec3<f32>, end: f32) {
     }
 }
 
-// Drops thrown up where one lands on the flat ground or the water seen at
-// `end`: the ray is over it by a hand's height for the last of its way.
-fn splashes(ro: vec3<f32>, rd: vec3<f32>, end: f32) {
-    let side = 0.5;
-    let floor_y = ro.y + rd.y * end;
-    let back = min(0.2 / max(-rd.y, 0.02), min(2.4, end - 0.8));
-    if (back <= 0.0) {
+// How sharp the edge of a thing is drawn: 1 at `d` inside it, 0 outside, over
+// a pixel `px` wide.
+fn edge(d: f32, px: f32) -> f32 {
+    return smoothstep(px, -px, d);
+}
+
+// The water where a drop lands, thrown up: a crown that opens, a column that
+// rises in the middle and falls back, with a drop at its head, and a few drops
+// on their arcs. The ray meets them on the last of its way to the flat ground
+// or water at `end`, at the height floor_y. `scale`: less on stone than on
+// water. Up close only.
+fn splashes(ro: vec3<f32>, rd: vec3<f32>, end: f32, floor_y: f32, scale: f32) {
+    let reach = 14.0;
+    let first = max(0.5, (floor_y + 0.45 - ro.y) / min(rd.y, -1e-4));
+    let last = min(end + 0.2, reach);
+    if (first >= last) {
         return;
     }
-    let steps = i32(ceil(back * length(rd.xz) / side)) + 1;
-    var before = vec2<i32>(-2000000);
-    for (var i = 0; i < min(steps, 6); i++) {
-        let q = (ro + rd * (end - back * f32(i) / f32(max(steps - 1, 1)))).xz;
-        for (var j = 0; j < 4; j++) {
-            let c = vec2<i32>(floor(q / side - 0.5)) + vec2<i32>(j & 1, j >> 1);
-            // (Two steps may look at the same cell: drops are drawn over
-            // themselves then, a little brighter.)
-            let h = pcg((bitcast<u32>(c.x) * 19349663u) ^ (bitcast<u32>(c.y) * 83492791u) ^ 0x7f31u);
-            let beat = P.water.z / 0.55 + unit(h);
-            let turn = floor(beat);
-            let g = pcg(h ^ (bitcast<u32>(i32(turn)) * 0x85ebca6bu));
-            let tau = (beat - turn) * 0.55;
-            if (tau > 0.3 || unit(g) > 0.15 + 0.8 * P.rain.x) {
-                continue;
-            }
-            let g2 = pcg(g);
-            let at = vec3<f32>((f32(c.x) + unit(g2)) * side, floor_y, (f32(c.y) + unit(g2 >> 16u)) * side);
-            var lit = 0.0;
-            for (var k = 0u; k < 4u; k++) {
-                let w = pcg(g2 + k);
-                let a = 1.5708 * (f32(k) + unit(w));
-                let up = 0.9 + 0.8 * unit(w >> 16u);
-                let y = up * tau - 6.0 * tau * tau;
-                if (y < 0.0) {
+    // Along the longest of x and z, a cell after the other; across, the one
+    // the ray is in and those beside.
+    let major = select(1, 0, abs(rd.x) > abs(rd.z));
+    let minor = 1 - major;
+    for (var k = 0; k < ring_grids(); k++) {
+        let q0 = (ro.xz + rd.xz * first) / RING_SIDE + ring_shift(k);
+        let q1 = (ro.xz + rd.xz * last) / RING_SIDE + ring_shift(k);
+        let go = select(-1, 1, q1[major] > q0[major]);
+        let from_ = i32(floor(q0[major])) - go;
+        let count = min(abs(i32(floor(q1[major])) - from_) + 2, 26);
+        let lean = (q1[minor] - q0[minor]) / select(q1[major] - q0[major], 1e-4, abs(q1[major] - q0[major]) < 1e-4);
+        for (var i = 0; i < count; i++) {
+            let a = from_ + go * i;
+            let b = i32(floor(q0[minor] + (f32(a) + 0.5 - q0[major]) * lean));
+            for (var j = -1; j <= 1; j++) {
+                var c = vec2<i32>(0);
+                c[major] = a;
+                c[minor] = b + j;
+                let l = landing(c, k);
+                if (l.ago < 0.0 || l.ago > 0.62) {
                     continue;
                 }
-                let x = at + vec3<f32>(cos(a) * 0.45 * tau, y, sin(a) * 0.45 * tau);
-                let t = dot(x - ro, rd);
-                let off = length(x - ro - rd * t);
-                let half = spread_of(0.0045, t);
-                let d = off / half;
-                if (d < 2.2 && t < end + 0.05) {
-                    lit += 0.0045 / half * exp(-d * d) * (1.0 - tau / 0.3);
+                let base = l.at - ro.xz;
+                let t = dot(base, rd.xz) / max(dot(rd.xz, rd.xz), 1e-6);
+                if (t < 0.5 || t > last) {
+                    continue;
                 }
-            }
-            if (lit > 0.01 && LOOKS > 0) {
-                LOOKS -= 1;
-                if (!trace(at + vec3<f32>(0.0, 0.05, 0.0), rain_from(), 1e30, SHADOW).found) {
-                    over(drop_light(at + vec3<f32>(0.0, 0.05, 0.0), rd), min(lit, 1.0) * 0.85);
+                let across = (base.x * rd.z - base.y * rd.x) / length(rd.xz);
+                if (abs(across) > 0.45) {
+                    continue;
                 }
+                splash(ro, rd, t, across, l, floor_y, scale);
             }
         }
+    }
+}
+
+fn splash(ro: vec3<f32>, rd: vec3<f32>, t: f32, across: f32, l: Landing, floor_y: f32, scale: f32) {
+    let s = l.size * scale;
+    let px = 0.8 * P.up.w * t;
+    let y = ro.y + rd.y * t - floor_y;
+    var lit = 0.0;
+    // The crown: a thin wall of water, its rim in points.
+    let open = l.ago / (0.13 + 0.1 * s);
+    if (open < 1.0) {
+        let r = (0.015 + 0.075 * sqrt(open)) * s;
+        let tall = 0.062 * s * (0.6 + 0.6 * unit(l.seed >> 9u)) * 4.0 * open * (1.0 - open) + 0.002;
+        if (abs(across) < r + px) {
+            // Its far side and its near one.
+            let half = sqrt(max(r * r - across * across, 0.0)) / length(rd.xz);
+            for (var side = -1.0; side < 2.0; side += 2.0) {
+                let yy = y + rd.y * half * side;
+                let turn = atan2(across, side * half) * 1.0 + f32(l.seed & 7u);
+                let rim = tall * (0.62 + 0.2 * sin(turn * 5.0) + 0.18 * sin(turn * 11.0 + 1.7));
+                let wall = 0.1 + 0.45 * smoothstep(0.5, 1.0, yy / max(rim, 1e-4)) + 0.25 * smoothstep(0.8, 1.0, abs(across) / r);
+                lit = max(lit, edge(-yy, px) * edge(yy - rim, px) * wall * (1.0 - open * open));
+            }
+        }
+    }
+    // The column and the drop at its head.
+    let tall = column_height(l) * scale;
+    if (tall > 0.01) {
+        let up = clamp(y / tall, 0.0, 1.0);
+        let foot = (1.0 - up) * (1.0 - up);
+        let r = s * (0.03 * foot * foot + 0.0065 + 0.003 * sin(up * 9.0 + f32(l.seed & 7u)));
+        // Light on one side and at its edges, the water behind through it.
+        let side = 0.16 + 0.5 * smoothstep(0.1, 0.9, across / r) + 0.25 * smoothstep(0.6, 1.0, abs(across) / r);
+        lit = max(lit, edge(abs(across) - r, px) * edge(-y, px) * edge(y - tall, px) * side * min(r / px, 1.0));
+        let head = length(vec2<f32>(across, (y - tall) * length(rd.xz)));
+        let bead = 0.0125 * s;
+        lit = max(lit, edge(head - bead, px) * (0.4 + 0.45 * smoothstep(-0.3, 0.8, (across + y - tall) / bead)) * min(bead / px, 1.0));
+    }
+    // The drops on their arcs.
+    let many = select(1u + (l.seed >> 13u & 1u), 5u, l.size > 0.75);
+    for (var j = 0u; j < many; j++) {
+        let v = thrown(l, j);
+        let z = v.y * l.ago - 0.5 * THROW_G * l.ago * l.ago;
+        if (z < 0.0) {
+            continue;
+        }
+        let x = vec3<f32>(l.at.x + v.x * l.ago, floor_y + z * scale, l.at.y + v.z * l.ago) - ro;
+        let off = length(x - rd * dot(x, rd));
+        let r = (0.0045 + 0.006 * unit(pcg(l.seed + j))) * sqrt(s);
+        lit = max(lit, edge(off - r, px) * min(r / px, 1.0) * (0.65 + 0.35 * smoothstep(0.0, 1.0, 1.0 - off / r)));
+    }
+    // Gone with the distance, before it is smaller than the pixels.
+    lit *= 1.0 - smoothstep(6.0, 13.0, t);
+    if (lit < 0.015 || LOOKS <= 0) {
+        return;
+    }
+    LOOKS -= 1;
+    let x = vec3<f32>(l.at.x, floor_y + 0.04, l.at.y);
+    if (!trace(x, UPRIGHT, 1e30, SHADOW).found) {
+        over(drop_light(x + vec3<f32>(0.0, 0.05, 0.0), rd) * 0.95, lit * 0.85);
     }
 }
 
@@ -306,11 +368,11 @@ fn on_lens(q: vec2<f32>) -> vec4<f32> {
             var d = p - at;
             // Not quite round: heavier below.
             d.y *= select(1.0, 0.8, d.y < 0.0);
-            d.x *= 1.0 + 0.25 * sin(f32(g & 63u) + d.y * 9.0);
+            d.x *= 1.0 + 0.1 * sin(f32(g & 63u) + d.y * 9.0);
             let r = length(d) / max(size, 1e-4);
             if (r < 1.0) {
                 let round = sqrt(1.0 - r * r);
-                best = vec4<f32>(-d * side * (2.2 + 2.5 * round), smoothstep(0.62, 1.0, r) * 0.55, smoothstep(0.35, 0.0, length(d / max(size, 1e-4) - vec2<f32>(-0.3, -0.42))) * 0.5);
+                best = vec4<f32>(-d * side * (2.2 + 2.5 * round), smoothstep(0.7, 1.0, r) * 0.32, smoothstep(0.35, 0.0, length(d / max(size, 1e-4) - vec2<f32>(-0.3, -0.42))) * 0.5);
             }
         }
     }
@@ -322,26 +384,27 @@ fn on_lens(q: vec2<f32>) -> vec4<f32> {
 // is light, its back dark.
 fn crests(ro: vec3<f32>, rd: vec3<f32>, end: f32, water: bool) {
     let p = ro + rd * end;
-    let near = 1.0 - smoothstep(0.05, 0.16, end * P.up.w * 1.6 / max(-rd.y, 0.05) * 0.12 + end * P.up.w);
+    // (Thinner than the pixels, they fade into an even sheen.)
+    let near = 1.0 - smoothstep(0.012, 0.055, footprint(end, rd));
     var much = 1.0;
     if (!water) {
         much = 0.05 + 0.6 * rain_puddle(p, vec3<f32>(0.0, 1.0, 0.0), false);
     }
-    if (near * much <= 0.0) {
-        return;
+    var s = vec2<f32>(0.0);
+    if (near > 0.0) {
+        s = ring_slope(p.xz);
     }
-    let s = ring_slope(p.xz);
     let up = dot(s, normalize(rd.xz + vec2<f32>(1e-6, 0.0)));
-    let light = smoothstep(0.05, 0.45, up) * 0.55 + smoothstep(0.1, 0.6, length(s)) * 0.12;
-    let dark = smoothstep(0.08, 0.5, -up) * 0.3;
-    if (max(light, dark) * near * much < 0.01) {
+    let light = mix(0.05 * P.rain.x, smoothstep(0.06, 0.6, up) * 0.55 + smoothstep(0.1, 0.6, length(s)) * 0.1, near);
+    let dark = smoothstep(0.08, 0.6, -up) * 0.32 * near;
+    if (max(light, dark) * much < 0.008) {
         return;
     }
-    if (trace(p + vec3<f32>(0.0, 0.02, 0.0), rain_from(), 1e30, SHADOW).found) {
+    if (trace(p + vec3<f32>(0.0, 0.02, 0.0), UPRIGHT, 1e30, SHADOW).found) {
         return;
     }
     // (The mist before them.)
-    let k = near * much * exp(-P.fog.x * density(2, ro.y) * end);
+    let k = much * exp(-P.fog.x * density(2, ro.y) * end);
     over(DROP_SKY * 0.75 + lamps_at(p + vec3<f32>(0.0, 0.1, 0.0)) * 0.6, light * k);
     over(vec3<f32>(0.0), dark * k);
 }
@@ -385,12 +448,25 @@ fn rain_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     streaks(ro, rd, end, 0.7, 9.0, 0.75, 2.1, 0.005, 0x1d3fu);
     drips(ro, rd, end);
     streaks(ro, rd, end, 6.5, 32.0, 1.5, 2.3, 0.0095, 0x77a1u);
-    if (end < 26.0 && rd.y < -0.01 && normal_of(unpack2x16snorm(g.w)).y > 0.75) {
-        splashes(ro, rd, end);
+    let water = min(unpack2x16float(g.x).x, min(unpack2x16float(g.x).y, unpack2x16float(g.y).x)) > 0.98;
+    let level = normal_of(unpack2x16snorm(g.w)).y > 0.75;
+    if (rd.y < -0.01 && end < 26.0) {
+        let p = ro + rd * end;
+        if (level) {
+            splashes(ro, rd, end, p.y, select(0.55, 1.0, water));
+        } else if (end < 14.0) {
+            // Before the foot of a wall or a bank: the floor or the water
+            // under where the ray ends, if it is near enough to be over it.
+            let back = p - rd * 0.06;
+            let under = trace(back, vec3<f32>(1.1e-4, -1.0, 0.7e-4), 0.45, SEE);
+            if (under.found && under.axis == 1) {
+                splashes(ro, rd, end, back.y - under.t, 0.7);
+            }
+        }
     }
     streaks(ro, rd, end, 23.0, 95.0, 3.6, 4.0, 0.026, 0xc3e5u);
-    if (end < 60.0 && rd.y < -0.01 && normal_of(unpack2x16snorm(g.w)).y > 0.75) {
-        crests(ro, rd, end, min(unpack2x16float(g.x).x, min(unpack2x16float(g.x).y, unpack2x16float(g.y).x)) > 0.98);
+    if (end < 60.0 && rd.y < -0.01 && level) {
+        crests(ro, rd, end, water);
     }
     // The drops on the lens: a dark rim, the sky's light in their top.
     var color = LAYER.color;

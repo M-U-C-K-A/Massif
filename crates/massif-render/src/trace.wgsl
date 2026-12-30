@@ -1497,7 +1497,7 @@ fn rain_sky() {
     let mean = (a + b + c) / 3.0 + SUN_LIGHT * max(P.sun.y, 0.0) * 0.035;
     let grey = mix(mean, vec3<f32>(luminance(mean)) * vec3<f32>(0.93, 1.0, 1.07), 0.75);
     GREY = vec4<f32>(grey * mix(1.0, 0.85, k), k);
-    SUN_LIGHT *= mix(0.03, 1.0, (1.0 - k) * (1.0 - k) * (1.0 - k));
+    SUN_LIGHT *= mix(0.005, 1.0, (1.0 - k) * (1.0 - k) * (1.0 - k));
 }
 
 // The sky toward d under the rain's clouds: long banks of them, darker
@@ -1531,7 +1531,10 @@ fn rain_from() -> vec3<f32> {
 // drops come from is looked along, a little spread: drops drift.
 fn under_rain(p: vec3<f32>, n: vec3<f32>, seed: ptr<function, u32>) -> f32 {
     let spread = (vec2<f32>(rand(seed), rand(seed)) - 0.5) * 0.3;
-    let from_ = normalize(vec3<f32>(spread.x - P.rain.z, 1.0, spread.y - P.rain.w));
+    // (Floors are wet wherever the sky is over them: the wind turns, water
+    // runs. Walls, on the side it blows from.)
+    let blown = P.rain.zw * select(1.0, 0.12, n.y > 0.5);
+    let from_ = normalize(vec3<f32>(spread.x - blown.x, 1.0, spread.y - blown.y));
     let lee = dot(n, from_) <= 0.02;
     let way = select(from_, UPRIGHT, lee);
     if (trace(p + n * select(0.0, 0.2, lee), way, 1e30, SHADOW).found) {
@@ -1540,58 +1543,126 @@ fn under_rain(p: vec3<f32>, n: vec3<f32>, seed: ptr<function, u32>) -> f32 {
     return select(1.0, 0.45, lee || n.y < -0.1);
 }
 
-// The slope of the water where drops have landed around p: in each cell of a
-// grid, a drop at a time of its own at a place of its own, its ring going out
-// and dying away; a few grids one over the other.
+// Where drops land on the water, on a grid of cells RING_SIDE wide: one a
+// cell at a time, each at a time and a place of its own, a new one every
+// RING_LIFE seconds; a few grids one over the other.
+const RING_SIDE: f32 = 0.62;
+const RING_LIFE: f32 = 0.85;
+const THROW_G: f32 = 7.0;
+
+struct Landing {
+    // Where it lands (x, z), how many seconds ago (negative: none does), and
+    // how big it is: small for the most part, now and then a big one.
+    at: vec2<f32>,
+    ago: f32,
+    size: f32,
+    seed: u32,
+}
+
+fn ring_grids() -> i32 {
+    return 1 + i32(ceil(P.rain.x * 2.0));
+}
+
+fn ring_shift(k: i32) -> vec2<f32> {
+    return vec2<f32>(0.37, 0.71) * f32(k);
+}
+
+fn landing(c: vec2<i32>, k: i32) -> Landing {
+    var l: Landing;
+    let h = pcg((bitcast<u32>(c.x) * 73856093u) ^ (bitcast<u32>(c.y) * 19349663u) ^ (u32(k) * 0x9e3779b9u));
+    let beat = P.water.z / RING_LIFE + unit(h);
+    let turn = floor(beat);
+    let g = pcg(h ^ (bitcast<u32>(i32(turn)) * 0x85ebca6bu));
+    l.ago = select((beat - turn) * RING_LIFE, -1.0, unit(g) > 0.35 + 0.65 * P.rain.x);
+    let u = unit(g >> 16u);
+    l.size = (0.42 + 0.3 * u + 0.75 * smoothstep(0.7, 1.0, u)) * (0.75 + 0.3 * P.rain.x);
+    l.seed = pcg(g);
+    l.at = (vec2<f32>(c) + vec2<f32>(unit(l.seed), unit(l.seed >> 16u)) - ring_shift(k)) * RING_SIDE;
+    return l;
+}
+
+// The j-th drop a landing throws up: how fast out (x, z) and up.
+fn thrown(l: Landing, j: u32) -> vec3<f32> {
+    let w = pcg(l.seed + 17u * j + 5u);
+    let a = 2.4 * (f32(j) + 0.8 * unit(w));
+    let out = (0.3 + 0.35 * unit(w >> 16u)) * sqrt(l.size);
+    let up = (0.75 + 0.65 * unit(w >> 8u)) * sqrt(l.size);
+    return vec3<f32>(cos(a) * out, up, sin(a) * out);
+}
+
+// A ring at r from where it started, `ago` seconds before, of a drop `size`
+// big: steep near the middle, lower as it goes out.
+fn ring_at(r: f32, ago: f32, size: f32) -> f32 {
+    let age = ago / RING_LIFE;
+    let front = 0.02 + age * 0.5 * (0.5 + 0.5 * size);
+    let wide = 0.028 + 0.045 * age;
+    let x = (r - front) / wide;
+    if (abs(x) > 2.6) {
+        return 0.0;
+    }
+    return sin(x * 2.4) * exp(-x * x * 0.7) * (1.0 - age) * smoothstep(0.0, 0.05, age) * (0.55 + 0.75 * exp(-r * 7.0)) * min(size + 0.35, 1.3);
+}
+
+// The slope of the water where drops have landed around p: each one's ring
+// going out and dying away, the hump it rises to in the middle, and the small
+// rings of the drops a big one throws up, where they come down.
 fn ring_slope(p: vec2<f32>) -> vec2<f32> {
-    let life = 0.85;
-    let side = 0.62;
     var slope = vec2<f32>(0.0);
-    let grids = 1 + i32(ceil(P.rain.x * 2.0));
+    let grids = ring_grids();
     for (var k = 0; k < grids; k++) {
-        let shift = vec2<f32>(0.37, 0.71) * f32(k);
-        let q = p / side + shift;
-        let cell = vec2<i32>(floor(q));
+        let cell = vec2<i32>(floor(p / RING_SIDE + ring_shift(k)));
         for (var j = 0; j < 9; j++) {
-            let c = cell + vec2<i32>(j % 3 - 1, j / 3 - 1);
-            let h = pcg((bitcast<u32>(c.x) * 73856093u) ^ (bitcast<u32>(c.y) * 19349663u) ^ (u32(k) * 0x9e3779b9u));
-            let beat = P.water.z / life + unit(h);
-            let turn = floor(beat);
-            let g = pcg(h ^ (bitcast<u32>(i32(turn)) * 0x85ebca6bu));
-            if (unit(g) > 0.35 + 0.65 * P.rain.x) {
+            let l = landing(cell + vec2<i32>(j % 3 - 1, j / 3 - 1), k);
+            if (l.ago < 0.0) {
                 continue;
             }
-            let g2 = pcg(g);
-            let at = (vec2<f32>(c) + vec2<f32>(unit(g2), unit(g2 >> 16u)) - shift) * side;
-            let d = p - at;
-            let r = length(d);
-            let age = beat - turn;
-            // The front, some half a block out at the end of its life.
-            let size = 0.6 + 0.4 * unit(g >> 16u);
-            let front = 0.02 + age * 0.56 * size;
-            let wide = 0.03 + 0.045 * age;
-            let x = (r - front) / wide;
-            if (abs(x) > 2.6 || r < 1e-4) {
-                continue;
+            let d = p - l.at;
+            let r = max(length(d), 1e-4);
+            var s = ring_at(r, l.ago, l.size);
+            let hump = 0.055 * l.size;
+            s += r / hump * exp(-r * r / (hump * hump)) * 6.0 * column_height(l);
+            slope += d / r * s;
+            if (l.size > 0.75) {
+                for (var i = 0u; i < 2u; i++) {
+                    let v = thrown(l, i);
+                    let t = 2.0 * v.y / THROW_G;
+                    let e = d - v.xz * t;
+                    let q = max(length(e), 1e-4);
+                    if (l.ago > t && q < 0.3) {
+                        slope += e / q * ring_at(q, (l.ago - t) * 1.6, 0.35) * 0.8;
+                    }
+                }
             }
-            let fade = (1.0 - age) * smoothstep(0.0, 0.05, age);
-            slope += d / r * (sin(x * 2.4) * exp(-x * x * 0.7) * fade * 0.85 * size);
         }
     }
     return slope;
 }
 
-// The water's normal w at p, seen t from the eyes, with the rain's rings, as
-// strong as `much`. Far off, where a ring is smaller than a pixel, a slope at
-// random as steep as theirs: the mirror as rough, without looking for them.
-fn ringed(w: vec3<f32>, p: vec2<f32>, t: f32, much: f32, seed: ptr<function, u32>) -> vec3<f32> {
-    let near = 1.0 - smoothstep(0.1, 0.2, t * P.up.w);
+// How high the water stands up in the middle where a drop landed: it opens,
+// then rises in a column, which falls back.
+fn column_height(l: Landing) -> f32 {
+    let x = clamp((l.ago - 0.09) / (0.26 + 0.12 * l.size), 0.0, 1.0);
+    // (One landing in two has one worth seeing.)
+    let tall = 0.035 + 0.13 * unit(l.seed >> 7u) * unit(l.seed >> 11u) * 2.0;
+    return tall * l.size * 4.0 * x * (1.0 - x);
+}
+
+// How wide a pixel is on flat ground seen t away along rd.
+fn footprint(t: f32, rd: vec3<f32>) -> f32 {
+    return t * P.up.w / max(abs(rd.y), 0.02);
+}
+
+// The water's normal w at p, where a pixel is `wide`, with the rain's rings,
+// as strong as `much`. Far off, where a ring is smaller than a pixel, a slope
+// at random as steep as theirs: the mirror as rough, without looking for them.
+fn ringed(w: vec3<f32>, p: vec2<f32>, wide: f32, much: f32, seed: ptr<function, u32>) -> vec3<f32> {
+    let near = 1.0 - smoothstep(0.03, 0.12, wide);
     var s = vec2<f32>(0.0);
     if (rand(seed) < near) {
         s = ring_slope(p);
     } else {
         let a = 6.2831853 * rand(seed);
-        s = vec2<f32>(cos(a), sin(a)) * (0.09 * sqrt(P.rain.x) * sqrt(-2.0 * log(max(rand(seed), 1e-4))));
+        s = vec2<f32>(cos(a), sin(a)) * (0.075 * sqrt(P.rain.x) * sqrt(-2.0 * log(max(rand(seed), 1e-4))));
     }
     return normalize(w - vec3<f32>(s.x, 0.0, s.y) * much);
 }
@@ -1724,7 +1795,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             if (realistic) {
                 n = wave_normal(x.xz);
                 if (RAIN && P.rain.x > 0.0) {
-                    n = ringed(n, x.xz, sea_t, 1.0, seed);
+                    n = ringed(n, x.xz, footprint(sea_t, rd), 1.0, seed);
                 }
             }
             let c = clamp(-dot(rd, n), 0.0, 1.0);
@@ -1845,7 +1916,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             if (hit.axis == 1) {
                 var w = wave_normal(p.xz);
                 if (RAIN && P.rain.x > 0.0 && n.y > 0.0 && under_rain(p + n * 0.01, n, seed) > 0.0) {
-                    w = ringed(w, p.xz, hit.t, 1.0, seed);
+                    w = ringed(w, p.xz, footprint(hit.t, rd), 1.0, seed);
                 }
                 let perturbed = select(-w, w, n.y > 0.0);
                 if (dot(rd,perturbed) < 0.0 && dot(geometric,reflect(rd,perturbed)) > 0.0
@@ -1961,12 +2032,12 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
                     pooled = max(pooled, rain_puddle(p, n, (look.z & 2u) != 0u) * smoothstep(0.3, 0.9, reached));
                 }
                 let more = max(soaked - wet, 0.0);
-                surf.albedo *= mix(1.0, select(0.5, 0.78, leafy), max(more, max(pooled - pud, 0.0))) * mix(1.0, 0.55, pooled - pud);
+                surf.albedo *= mix(1.0, select(0.42, 0.78, leafy), max(more, max(pooled - pud, 0.0))) * mix(1.0, 0.55, pooled - pud);
                 // A film of water: the flat of the ground shines most.
-                rough = min(rough, mix(rough, select(select(0.42, 0.17, n.y > 0.5), 0.34, leafy), more));
+                rough = min(rough, mix(rough, select(select(0.42, 0.13, n.y > 0.5), 0.34, leafy), more));
                 rough = mix(rough, 0.03, pooled);
                 if (n.y > 0.9 && !leafy && reached > 0.5) {
-                    let up = ringed(vec3<f32>(0.0, 1.0, 0.0), p.xz, hit.t, mix(0.22, 0.9, pooled), seed);
+                    let up = ringed(vec3<f32>(0.0, 1.0, 0.0), p.xz, footprint(hit.t, rd), mix(0.22, 0.9, pooled), seed);
                     // The water lies flat over what a pack's relief has.
                     let film = normalize(mix(ns, vec3<f32>(0.0, 1.0, 0.0), pooled) + vec3<f32>(up.x, 0.0, up.z));
                     if (dot(film, -rd) > 0.02) {
