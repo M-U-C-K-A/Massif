@@ -2827,6 +2827,72 @@ fn game_fragment(in: VertexOut, n: vec3<f32>, d: f32) -> vec4<f32> {
     return vec4<f32>(mix(c, cl.rgb, cl.a), in.color.a);
 }
 
+// A slope at a corner of the waves' grid: a hash, for each corner its own.
+fn wave_corner(c: vec2<i32>, seed: u32) -> vec2<f32> {
+    var h = (u32(c.x) * 0x8da6b343u) ^ (u32(c.y) * 0xd8163841u) ^ seed;
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    h ^= h >> 15u;
+    return vec2<f32>(f32(h & 0xffffu), f32(h >> 16u)) / 32767.5 - 1.0;
+}
+
+// The slope of gradient noise at `p`, about 0.47 on average (root mean
+// square) along each axis.
+fn wave_slope(p: vec2<f32>, seed: u32) -> vec2<f32> {
+    let c = floor(p);
+    let i = vec2<i32>(c);
+    let f = p - c;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    let ga = wave_corner(i, seed);
+    let gb = wave_corner(i + vec2<i32>(1, 0), seed);
+    let gc = wave_corner(i + vec2<i32>(0, 1), seed);
+    let gd = wave_corner(i + vec2<i32>(1, 1), seed);
+    let va = dot(ga, f);
+    let vb = dot(gb, f - vec2<f32>(1.0, 0.0));
+    let vc = dot(gc, f - vec2<f32>(0.0, 1.0));
+    let vd = dot(gd, f - vec2<f32>(1.0, 1.0));
+    return ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+        + du * (u.yx * (va - vb - vc + vd) + vec2<f32>(vb, vc) - va);
+}
+
+// One train of waves: crests `len` blocks apart, longer than they are wide,
+// running along `dir`, of slope `steep`. x, y: its slope, as far as pixels
+// `fw` blocks across show it; z: the variance of the slopes they do not.
+fn wave_train(p: vec2<f32>, dir: vec2<f32>, len: f32, steep: f32, fw: f32, seed: u32) -> vec3<f32> {
+    let k = 7.0 * fw / len;
+    let seen = max(1.1 / (1.0 + k * k + k * k * k * k) - 0.1, 0.0);
+    let hidden = steep * steep * (1.0 - seen * seen);
+    if (seen <= 0.0) {
+        return vec3<f32>(0.0, 0.0, hidden);
+    }
+    let q = vec2<f32>(dot(p, dir), 0.55 * dot(p, vec2<f32>(-dir.y, dir.x))) / len;
+    let s = wave_slope(q, seed) * vec2<f32>(1.0, 0.55) * (seen * steep / 0.47);
+    return vec3<f32>(dir * s.x + vec2<f32>(-dir.y, dir.x) * s.y, hidden);
+}
+
+// The slopes of the sea at `at` (from the frame's origin), under a pixel
+// `fw` blocks across. Hashed, not a sum of sines: those line up again every
+// few blocks, and the sun lit a lattice of dots. Trains of four directions
+// and unrelated lengths, stronger and weaker by patches as gusts leave them.
+fn sea(at: vec2<f32>, fw: f32) -> vec3<f32> {
+    // On the map, not the frame: the waves stay put as the view moves. The
+    // remainder keeps the fractions of a block far from the map's middle.
+    let origin = vec2<i32>(i32(g.eye.w), i32(g.cam_k.w)) & vec2<i32>(0xffff);
+    let p = at + vec2<f32>(origin);
+    var wind = 1.0;
+    // From far above the patches would show as swells under the water.
+    if (fw < 1.5) {
+        let gust = wave_slope(p * vec2<f32>(0.0061, 0.0083), 0x51u);
+        wind += 0.3 * clamp(gust.x + gust.y, -1.0, 1.0) * (1.0 - smoothstep(0.5, 1.5, fw));
+    }
+    let w = wave_train(p, vec2<f32>(0.832, 0.555), 11.3, 0.026, fw, 0x1f3u)
+        + wave_train(p, vec2<f32>(0.391, 0.920), 5.3, 0.038, fw, 0x2a7u)
+        + wave_train(p, vec2<f32>(0.985, -0.174), 2.39, 0.044, fw, 0x3c1u)
+        + wave_train(p, vec2<f32>(-0.342, 0.940), 1.07, 0.040, fw, 0x4e5u);
+    return w * vec3<f32>(wind, wind, wind * wind);
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
@@ -2852,20 +2918,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // Water: its own colour seen from above, the sky mirrored where it
         // is seen at a grazing angle, a glint of the sun.
         let v = normalize(g.eye.xyz - in.world);
-        // Small waves on its surface: the sky and the sun break up in them.
-        // Each wave fades out where a pixel spans more than half of it:
-        // finer than the screen, waves only make moiré (rings far off).
+        // Waves on its surface: the sky and the sun break up in them; those
+        // too fine for the screen roughen it instead (see `sea`).
         var nw = n;
-        var calm = 1.0;
-        let p = in.world.xz;
+        var rough = 0.0;
         if (n.y > 0.5) {
-            let w0 = 1.0 - smoothstep(0.6, 1.6, 0.8 * fw);
-            let w1 = 0.6 * (1.0 - smoothstep(0.6, 1.6, 2.3 * fw));
-            let w2 = 0.35 * (1.0 - smoothstep(0.6, 1.6, 4.6 * fw));
-            let rx = w0 * sin(p.x * 0.73 + p.y * 0.31) + w1 * sin(p.x * 1.91 - p.y * 1.27) + w2 * sin(p.x * 3.7 + p.y * 2.9);
-            let rz = w0 * cos(p.y * 0.67 - p.x * 0.29) + w1 * cos(p.y * 2.03 + p.x * 1.11) + w2 * cos(p.y * 3.3 - p.x * 3.1);
-            nw = normalize(vec3<f32>(rx * 0.045, 1.0, rz * 0.045));
-            calm = w0;
+            let w = sea(in.world.xz, fw);
+            nw = normalize(n + vec3<f32>(-w.x, 0.0, -w.y));
+            rough = w.z;
         }
         var fres = pow(1.0 - max(dot(nw, v), 0.0), 3.0);
         var c = to_linear(in.color.rgb) * (g.fog.z + 0.3 * g.fog.w);
@@ -2873,10 +2933,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         if (g.sun.w > 0.5) {
             let sky = sky_color(reflect(-v, nw));
             let h = normalize(v + g.sun.xyz);
-            // The sun's glint, as sharp as a pixel allows: far off, a
-            // broad sheen rather than sparks that come and go.
-            let sharp = mix(60.0, 900.0, calm);
-            let glint = pow(max(dot(nw, h), 0.0), sharp) * mix(0.25, 1.1, calm) * max(n.y, 0.0);
+            // The sun's glint: the share of the surface under the pixel
+            // that mirrors it. Close by, sparks on the waves; far off, the
+            // same light spread in an even sheen, faint enough for the
+            // water's colour to show through.
+            let a2 = 0.0016 + 1.2 * rough;
+            let nh = max(dot(nw, h), 0.05);
+            let lobe = exp((nh * nh - 1.0) / (nh * nh * a2)) / a2;
+            let glint = 1.15 * (1.0 - exp(-0.0075 * lobe * (1.0 + 2.0 * fres))) * (1.0 - 0.6 * smoothstep(0.4, 0.95, fw)) * max(n.y, 0.0);
             c = mix(c, sky, 0.1 + 0.7 * fres) + vec3<f32>(glint);
         } else {
             fres = 0.0;
@@ -10147,6 +10211,141 @@ mod tests {
         }
     }
 
+    /// A sea of `side` × `side` tiles, 23 blocks deep.
+    fn open_sea(side: i32) -> World {
+        use massif_core::world::{Dimension, DimensionKind, WorldMeta};
+        let mut w = World::new(WorldMeta::default());
+        let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+        for z in 0..side {
+            for x in 0..side {
+                dim.ground_mut().insert(TilePos::new(x, z), massif_core::tile::Tile::ground(40.0, TerrainId::ROCK.0, 63));
+            }
+        }
+        w.dims = vec![dim];
+        w
+    }
+
+    /// The camera that sees the sun mirrored in the water at `target`, a
+    /// pixel of an image `height` pixels high being `block` blocks across.
+    fn in_the_glint(target: [f64; 3], block: f32, height: u32) -> Camera {
+        let s = sun();
+        let c = Camera { target, yaw: (-s.x).atan2(-s.z), pitch: s.y.asin(), distance: 1.0 };
+        Camera { distance: block * height as f32 / (2.0 * (c.fov() * 0.5).tan()), ..c }
+    }
+
+    /// How much the finer light of `image` repeats itself: the highest
+    /// autocorrelation of its middle 7 to 45 pixels away, less what is left
+    /// of it halfway there. A lattice comes near 1, out of step in between
+    /// and in step again; waves with no order stay near 0, a wave being
+    /// like itself only a little way along its crest.
+    fn repeats(image: &image::RgbaImage) -> f32 {
+        const N: i32 = 300;
+        const REACH: i32 = 32;
+        const BLUR: i32 = 20;
+        let (w, h) = (image.width() as i32, image.height() as i32);
+        let (x0, y0) = ((w - N) / 2, (h - N) / 2);
+        let light = |x: i32, y: i32| image.get_pixel((x0 + x) as u32, (y0 + y) as u32).0[..3].iter().map(|&v| v as f32).sum::<f32>();
+        // Less the light around, so that the glint's own shape weighs
+        // nothing.
+        let mut sums = vec![0.0f64; ((N + 1) * (N + 1)) as usize];
+        let at = |x: i32, y: i32| (y * (N + 1) + x) as usize;
+        for y in 0..N {
+            for x in 0..N {
+                sums[at(x + 1, y + 1)] = light(x, y) as f64 + sums[at(x, y + 1)] + sums[at(x + 1, y)] - sums[at(x, y)];
+            }
+        }
+        let m = N - 2 * BLUR;
+        let fine: Vec<f32> = (0..m * m)
+            .map(|i| {
+                let (x, y) = (i % m, i / m);
+                let mean = (sums[at(x + 2 * BLUR, y + 2 * BLUR)] - sums[at(x, y + 2 * BLUR)] - sums[at(x + 2 * BLUR, y)] + sums[at(x, y)]) / (4 * BLUR * BLUR) as f64;
+                light(x + BLUR, y + BLUR) - mean as f32
+            })
+            .collect();
+        let alike = |dx: i32, dy: i32| {
+            let (mut ab, mut aa, mut bb) = (0.0f32, 1.0f32, 1.0f32);
+            for y in (0..m - dy).step_by(2) {
+                for x in (dx.min(0).abs()..m - dx.max(0)).step_by(2) {
+                    let (a, b) = (fine[(y * m + x) as usize], fine[((y + dy) * m + x + dx) as usize]);
+                    (ab, aa, bb) = (ab + a * b, aa + a * a, bb + b * b);
+                }
+            }
+            ab / (aa * bb).sqrt()
+        };
+        let mut best = 0.0f32;
+        for dy in 0..=REACH {
+            for dx in -REACH..=REACH {
+                if dx * dx + dy * dy >= 49 {
+                    best = best.max(alike(dx, dy) - alike(dx / 2, dy / 2).max(0.0));
+                }
+            }
+        }
+        best
+    }
+
+    /// The sun on the sea seen from above was a lattice of white dots: the
+    /// waves were a sum of three sines, in step again every few blocks. No
+    /// order is left in them at any distance, and they stay on the map as
+    /// the frame's origin follows the view.
+    #[test]
+    fn the_suns_glint_on_the_sea_has_no_lattice() {
+        let Some((device, queue)) = card() else { return };
+        let world = open_sea(6);
+        let tiles: Vec<TilePos> = world.dims[0].ground().positions().collect();
+        let mut renderer = laid(&device, &queue, &world, &tiles, STYLE);
+        let size = [480, 360];
+        for block in [0.1, 0.3, 0.7, 1.2, 2.0] {
+            let camera = in_the_glint([400.0, 63.0, 380.0], block, size[1]);
+            let image = seen(&mut renderer, &world, &tiles, camera, size, false);
+            keep_shot(&image, &format!("glint-{block}"));
+            let r = repeats(&image);
+            eprintln!("{block} blocks a pixel: the glint repeats itself at {r:.2}");
+            assert!(r < 0.4, "{block} blocks a pixel: a regular pattern in the glint ({r:.2})");
+        }
+        let camera = in_the_glint([400.0, 63.0, 380.0], 0.3, size[1]);
+        let [a, b] = [(400, 380), (347, 451)].map(|origin| {
+            let globals = camera.globals(origin, size[0] as f32 / size[1] as f32, 512.0, Sky::GAME, size[1]);
+            renderer.render(&globals, origin, &tiles, -64, Substrate { stone: [128; 3], deepslate: [80; 3], whole: false }, size);
+            renderer.wait();
+            renderer.read_image().expect("the image").2
+        });
+        let moved = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 12).count();
+        assert!(moved < a.len() / 200, "the waves moved with the frame's origin: {moved} of {}", a.len());
+    }
+
+    /// The sea around islands with the sun in it, from high above down to
+    /// the surface, in the views' look and the game's; with MASSIF_PERF,
+    /// the times of a frame full of it. Runs with MASSIF_SNAPSHOT_DIR.
+    #[test]
+    fn the_sun_on_the_sea_renders() {
+        if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
+            return;
+        }
+        let Some((device, queue)) = card() else { return };
+        let world = generate(&GenParams { tiles_x: 12, tiles_z: 12, landform: Landform::Islands, seed: 5, ..GenParams::default() });
+        let tiles: Vec<TilePos> = world.dims[0].ground().positions().collect();
+        let (lo, hi) = world.dims[0].bounds().unwrap();
+        let middle = [(lo.x + hi.x + 1) as f64 * 64.0, 63.0, (lo.z + hi.z + 1) as f64 * 64.0];
+        let mut renderer = laid(&device, &queue, &world, &tiles, STYLE);
+        let size = [1600, 900];
+        let high = in_the_glint(middle, 1.0, size[1]);
+        for (name, camera) in [
+            ("whole", in_the_glint(middle, 2.2, size[1])),
+            ("high", high),
+            ("middle", Camera { pitch: 0.55, ..in_the_glint(middle, 0.35, size[1]) }),
+            ("low", Camera { pitch: 0.16, target: [middle[0], 64.0, middle[2]], distance: 60.0, ..high }),
+        ] {
+            keep_shot(&seen(&mut renderer, &world, &tiles, camera, size, false), &format!("sea-{name}"));
+            if name == "high" {
+                keep_shot(&seen(&mut renderer, &world, &tiles, camera, size, true), &format!("sea-{name}-game"));
+            }
+            if std::env::var_os("MASSIF_PERF").is_some() {
+                let (best, mid) = graphics_perf::frames(&mut renderer, &camera, 1536.0, &tiles, -64, [2560, 1440], &|_| {});
+                eprintln!("{name}: best {best:.2} ms, middle {mid:.2} ms");
+            }
+        }
+    }
+
     /// A map of 5 × 4 tiles: the sea in the west, and a river coming down to
     /// it from the east in steps of 3 blocks and one fall of 14, through a
     /// lake that stands higher.
@@ -11651,7 +11850,7 @@ mod graphics_perf {
     use super::*;
     use crate::graphics::{Graphics, Preset};
 
-    fn frames(renderer: &mut Renderer3d, camera: &Camera, extent: f32, tiles: &[TilePos], bottom: i32, region: [u32; 2], tweak: &dyn Fn(&mut Globals)) -> (f32, f32) {
+    pub(super) fn frames(renderer: &mut Renderer3d, camera: &Camera, extent: f32, tiles: &[TilePos], bottom: i32, region: [u32; 2], tweak: &dyn Fn(&mut Globals)) -> (f32, f32) {
         let substrate = Substrate { stone: [128; 3], deepslate: [80; 3], whole: false };
         let mut times = Vec::new();
         let mut camera = *camera;

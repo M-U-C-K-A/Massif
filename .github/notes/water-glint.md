@@ -1,0 +1,1 @@
+**The sun on the water looks like the sun on water.** Seen from above, the glint of the sun in the 3D view was a regular lattice of white dots. The waves now have no order that repeats: sparks on the waves close by, a soft sheen far off, a little rougher where a gust passes, and they stay in place on the map as the view moves.
