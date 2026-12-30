@@ -67,3 +67,24 @@ fn rivers_are_the_same_at_any_detail() {
         }
     }
 }
+
+/// The rivers of the graphs one starts from, laid as Apply lays them: their
+/// beds stay in water, held by their banks in whole blocks.
+#[test]
+fn the_rivers_of_the_starting_graphs_do_not_run_dry() {
+    for name in ["river-valley", "canyon-country"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("examples/graphs/{name}.terrain.json"));
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["terrain"]["size"] = 1024.into();
+        let (c, _) = compile(&Graph::from_json(&v.to_string()).unwrap(), Space::new(1024), 1024);
+        let e = Engine::new(Settings { cache_mb: 1024 });
+        let whole = c.space.whole(0);
+        let read = |port| e.region(&c, c.source("rivers", port).unwrap(), 0, whole, &never).unwrap();
+        let (h, w, m) = (read(None), read(Some("water")), read(Some("rivers")));
+        let (ground, held) = massif_terrain::world::laid_water(&c.space, 0, &h.data, &w.data, whole.w as usize);
+        let bed: Vec<usize> = (0..h.data.len()).filter(|&k| m.data[k] >= 1.0 && h.data[k] > 62.0 && w.data[k] > h.data[k] + 0.01).collect();
+        let laid = bed.iter().filter(|&&k| held[k] > ground[k] + 0.01).count();
+        println!("{name}: {laid} of {} columns of its rivers laid", bed.len());
+        assert!(bed.len() > 5000 && laid * 100 >= bed.len() * 86, "{name}: {laid} of {} columns laid", bed.len());
+    }
+}

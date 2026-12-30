@@ -784,6 +784,37 @@ fn written_ground(h: &[f32], n: usize) -> Vec<f32> {
     g
 }
 
+/// The banks of the water `held` over the ground `under`, as Apply writes
+/// them: in whole blocks, both. A bank a fraction of a block lower than its
+/// water holds it when both are written at the same block; held against the
+/// ground itself, one such bank emptied a whole reach of a river to the
+/// level of its lowest dip, and left its bed dry between thin sheets. And
+/// [`written_ground`] puts each column's ground half a block aside from its
+/// water: the row of bank a block lower for it, no more, is under water too.
+/// The ground to hold the water against: `under`, its dry columns as high as
+/// the water they hold.
+fn banks(held: &mut [f32], under: &[f32], n: usize) -> Vec<f32> {
+    use rayon::prelude::*;
+    let block = |v: f32| (v + 0.5).floor();
+    let wet = |w: &[f32], k: usize| w[k] > under[k] + 0.01;
+    let fill: Vec<(usize, f32)> = (0..n * n)
+        .into_par_iter()
+        .filter(|&k| !wet(held, k))
+        .filter_map(|k| {
+            let (x, z) = (k % n, k / n);
+            let beside = [(x > 0).then(|| k - 1), (x + 1 < n).then(|| k + 1), (z > 0).then(|| k - n), (z + 1 < n).then(|| k + n)];
+            // The lowest of the water beside it: it steps down over it.
+            let level = beside.into_iter().flatten().filter(|&j| wet(held, j)).map(|j| held[j]).fold(f32::MAX, f32::min);
+            (level < f32::MAX && level > under[k] + crate::space::WET && block(level) - block(under[k]) == 1.0).then_some((k, level))
+        })
+        .collect();
+    for (k, level) in fill {
+        held[k] = level;
+    }
+    let held = &*held;
+    under.par_iter().enumerate().map(|(k, &g)| if wet(held, k) { g } else { block(g) + 0.49 }).collect()
+}
+
 /// The ground and the water Apply lays, in the world's heights, of the
 /// graph's `heights` and `water` (`n` samples a side at `lod`): the water as
 /// that ground holds it ([`NO_WATER`] where none stands), its bed as
@@ -808,7 +839,8 @@ pub fn laid_water(space: &Space, lod: i8, heights: &[f32], water: &[f32], n: usi
             *w = g - 64.0;
         }
     }
-    crate::nodes::hold_water(&mut held, &under, n);
+    let rim = if lod == 0 && space.scale == 1.0 && !space.as_before { banks(&mut held, &under, n) } else { under.clone() };
+    crate::nodes::hold_water(&mut held, &rim, n);
     for (w, g) in held.iter_mut().zip(&under) {
         if *w <= g + 0.01 {
             *w = NO_WATER;
