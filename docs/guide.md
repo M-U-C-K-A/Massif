@@ -4083,6 +4083,20 @@ area draws the viewport at a time; a second one says where it is.
   through them with a strong forward glow, the light scattered many times
   inside, the sky's light more on their tops and open sides, the land's
   from below.
+- **Rain**: one **Amount** (0: none), or a **Drizzle**, a **Shower** or a
+  **Storm** ready made. It greys the sky and fades the sun behind it (raise
+  the **Sun** for a sunny shower), lays a mist unless a thicker **Fog** is
+  set, darkens and glosses every floor under the open sky, fills puddles,
+  spreads rings on the sea, the rivers and the puddles, throws up a small
+  crown of water where a drop lands near the camera, and draws the drops
+  themselves, over the image once it is denoised. The **Wind** slants them,
+  from where **Wind from** says. Nothing falls under a roof or a tree or in a
+  cave. The drops stand still in the view and fall as the Timeline plays, the
+  same ones in the animation saved; the diamonds key the amount and the wind.
+  The drawn styles (Comic, Neon…) leave the rain out, and an OpenEXR image
+  keeps the wet ground and the rings but not the falling drops. A rainy image
+  takes longer to trace; without rain nothing changes, in the image or its
+  time.
 - **Camera** ▸ **Lens**: the **Field of view**. **Depth of field**: the
   **Blur** of what is not in focus (0: all sharp) and the distance it is
   **Sharp at**, which **Pick the sharp point** then a click in the view

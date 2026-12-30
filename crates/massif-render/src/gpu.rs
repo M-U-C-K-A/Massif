@@ -1703,7 +1703,8 @@ impl Renderer {
     /// The parameters to draw a sample with, and the sky they need.
     fn params(&self, camera: &Camera, light: &Light, coarse: bool, y0: u32) -> Option<(Params, SkyState)> {
         let [w, h] = self.image.as_ref()?.size;
-        let light = &light.rained(camera.eye[1] as f32);
+        // (The drawn looks have no rain: nor its mist and its grey.)
+        let light = &if self.look == 0 { light.rained(camera.eye[1] as f32) } else { Light { rain: 0.0, ..*light } };
         let slant = light.rain_slant();
         let rain = light.rain.clamp(0.0, 1.0);
         let e = self.extent;

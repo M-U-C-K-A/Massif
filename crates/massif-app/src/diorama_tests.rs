@@ -408,3 +408,84 @@ fn both_dioramas_follow_apply_from_the_panel() {
         }
     }
 }
+
+/// Rain in the Render side: a shower picked in the panel falls in the view,
+/// and stops at 0; the drawn styles and OpenEXR say they leave it out
+/// (MASSIF_SNAPSHOT_DIR: the window and the view's image, dry and in the rain,
+/// and a still).
+#[test]
+fn the_render_side_rains() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from);
+    let (mut h, _) = diorama(1.0);
+    h.state_mut().layout.show_side(crate::layout::Side::Render);
+    h.state_mut().doc.world.meta.render_traced = true;
+    h.run_steps(3);
+    let (vx, vz) = massif_render::diorama::sample::VILLAGE;
+    let ground = |h: &Harness<'_, MassifApp>, x: i32, z: i32| crate::tools::probe(&h.state().doc, x, z).map_or(70.0, |p| p.height as f64);
+    let eye = [vx as f64 - 34.0, ground(&h, vx - 34, vz + 30) + 5.0, vz as f64 + 30.0];
+    let target = [vx as f64, ground(&h, vx, vz) + 2.0, vz as f64];
+    h.state_mut().render_side.set_view(eye, target);
+    h.state_mut().settings.reduce_motion = crate::access::Follow::On;
+    let settle = |h: &mut Harness<'_, MassifApp>, samples: u32| {
+        let started = std::time::Instant::now();
+        h.run_steps(3);
+        while (h.state().render_side.building() || h.state().render_side.samples() < samples) && started.elapsed().as_secs() < 300 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(h.state().render_side.samples() >= samples, "the view was not drawn in time");
+        h.run_steps(3);
+        h.state().render_side.image().unwrap()
+    };
+    let keep = |h: &mut Harness<'_, MassifApp>, name: &str| {
+        if let Some(dir) = &dir {
+            let (w, hh, rgba) = h.state().render_side.image().unwrap();
+            image::save_buffer(dir.join(format!("rain-view-{name}.png")), &rgba, w, hh, image::ColorType::Rgba8).unwrap();
+            h.render().unwrap().save(dir.join(format!("rain-window-{name}.png"))).unwrap();
+        }
+    };
+    // How much of the image is not what it was, by more than its grain.
+    let changed = |a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>)| {
+        assert_eq!((a.0, a.1), (b.0, b.1));
+        a.2.chunks(4).zip(b.2.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 16)).count() as f64 / (a.0 * a.1) as f64
+    };
+    let dry = settle(&mut h, 64);
+    keep(&mut h, "dry");
+    assert!(h.query_by_label("Wind from").is_none(), "no wind to set before it rains");
+    h.get_by_label("Shower").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Shower").click();
+    // (The passes of the rain are made meanwhile, the view dry until then.)
+    let started = std::time::Instant::now();
+    let mut wet = settle(&mut h, 64);
+    while changed(&dry, &wet) < 0.3 && started.elapsed().as_secs() < 120 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        wet = settle(&mut h, 64);
+    }
+    assert!(h.state().render_side.sky().0.rain > 0.0);
+    assert!(changed(&dry, &wet) > 0.3, "the shower shows: {:.2} of the view", changed(&dry, &wet));
+    h.get_by_label("Wind from").scroll_to_me();
+    h.run_steps(4);
+    keep(&mut h, "shower");
+    // A still has it too.
+    let out = dir.clone().unwrap_or_else(std::env::temp_dir).join("rain-still.png");
+    h.state_mut().render_side.save_still(out.clone(), [1600, 900], 48);
+    let started = std::time::Instant::now();
+    while h.state().render_side.saving() && started.elapsed().as_secs() < 300 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(matches!(h.state().render_side.saved(), Some(Ok(_))), "{:?}", h.state().render_side.saved());
+    // A drawn style has none, and says so.
+    let app = h.state_mut();
+    app.render_side.set_style(&mut app.doc, massif_render::style::COMIC);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("leave the rain out").is_some());
+    let app = h.state_mut();
+    app.render_side.set_style(&mut app.doc, massif_render::style::NATURAL);
+    // And at 0 the view is the dry one again.
+    h.state_mut().render_side.light_mut().rain = 0.0;
+    let again = settle(&mut h, 64);
+    assert!(changed(&dry, &again) < 0.03, "dry again: {:.3} of the view differs", changed(&dry, &again));
+}

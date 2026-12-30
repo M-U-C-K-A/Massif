@@ -1909,8 +1909,8 @@ impl RenderSide {
                 crate::widgets::switch(ui, &mut light.sea);
             });
         });
-        // One amount for all the rain does; what it is made of only once some
-        // falls.
+        // One amount for all the rain does; its wind only once some falls.
+        let drawn = massif_render::style::base(self.style) != massif_render::style::NATURAL;
         title(ui, tr!("Rain"));
         well(ui, |ui| {
             row(ui, tr!("Amount"), |ui| {
@@ -1936,11 +1936,11 @@ impl RenderSide {
                         light.rain_from = from.to_radians();
                     }
                 });
-                row(ui, tr!("Drops on the lens"), |ui| {
-                    ui.add(Field::new(&mut light.rain_lens, 0.0..=1.0).max_decimals(2));
-                });
             }
         });
+        if light.rain > 0.0 && drawn {
+            ui.label(RichText::new(tr!("The drawn styles leave the rain out: Natural shows it.")).size(11.5).color(Palette::of(ui).weak));
+        }
         title(ui, tr!("Clouds"));
         well(ui, |ui| {
             row(ui, tr!("Cover"), |ui| {
@@ -2123,6 +2123,9 @@ impl RenderSide {
                     self.still_exr = k == 1;
                 }
             });
+            if self.still_exr && self.light.rain > 0.0 {
+                ui.label(RichText::new(tr!("OpenEXR keeps the wet ground and the rings on the water, not the falling drops.")).size(11.5).color(pal.weak));
+            }
             row(ui, tr!("Save to"), |ui| {
                 let name = self.still_folder.as_ref().and_then(|f| f.file_name()).map_or_else(|| tr!("Ask each time").to_owned(), |n| n.to_string_lossy().into_owned());
                 if self.still_folder.is_some() && ui.add(egui::Button::new(RichText::new(theme::glyph(Icon::X).to_string()).color(pal.weak)).frame_when_inactive(false)).on_hover_text(tr!("Ask each time")).clicked() {
