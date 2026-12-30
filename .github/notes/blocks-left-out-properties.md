@@ -1,0 +1,1 @@
+**Blocks with short names stand in Render.** An object or a map that writes a block without all of its properties, as many tree files do, is drawn as Minecraft reads it: a lone wall shows its post, a log stands upright, a slab lies at the bottom. Trees whose trunk ends in a wall no longer float a block above the ground.

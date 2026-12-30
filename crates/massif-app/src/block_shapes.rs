@@ -165,7 +165,7 @@ pub fn shape_of(state: &str) -> Shape {
     }
     if name.ends_with("_wall") && !name.contains("wall_") {
         let mut b = Vec::new();
-        if on("up") || sides.iter().all(|&s| !on(side_key(s))) {
+        if prop("up") != Some("false") || sides.iter().all(|&s| !on(side_key(s))) {
             b.push(bx([4, 12], [0, 16], [4, 12]));
         }
         for s in sides {
@@ -317,6 +317,25 @@ mod tests {
         match shape_of(state) {
             Shape::Boxes(b) => b,
             Shape::Full => panic!("{state} drawn whole"),
+        }
+    }
+
+    /// A state that leaves properties out is drawn as the game reads it.
+    #[test]
+    fn a_property_left_out_takes_the_games_default() {
+        for (short, long) in [
+            ("oak_stairs[facing=north]", "oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]"),
+            ("stone_slab", "stone_slab[type=bottom,waterlogged=false]"),
+            ("red_sandstone_wall", "red_sandstone_wall[east=none,north=none,south=none,up=true,waterlogged=false,west=none]"),
+            ("red_sandstone_wall[north=low]", "red_sandstone_wall[east=none,north=low,south=none,up=true,waterlogged=false,west=none]"),
+            ("oak_fence", "oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]"),
+            ("glass_pane", "glass_pane[east=false,north=false,south=false,waterlogged=false,west=false]"),
+            ("oak_door", "oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]"),
+            ("oak_trapdoor", "oak_trapdoor[facing=north,half=bottom,open=false,powered=false,waterlogged=false]"),
+            ("lantern", "lantern[hanging=false,waterlogged=false]"),
+            ("snow", "snow[layers=1]"),
+        ] {
+            assert_eq!(boxes(&format!("minecraft:{short}")), boxes(&format!("minecraft:{long}")), "{short}");
         }
     }
 

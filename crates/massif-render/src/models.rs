@@ -171,7 +171,7 @@ impl Library {
     pub fn quads(&self, name: &str, properties: &[(&str, &str)]) -> Vec<Quad> {
         let Some(state) = self.state(name) else { return Vec::new() };
         let mut out = Vec::new();
-        for (model, x, y) in models_of(&state, properties) {
+        for (model, x, y) in models_of(name, &state, properties) {
             self.model_quads(&model, x, y, &mut out);
         }
         out
@@ -190,7 +190,7 @@ impl Library {
     /// may ask (about x, y and z; the game's own turn by quarters).
     pub fn variants(&self, name: &str, properties: &[(&str, &str)], most: usize) -> Vec<Vec<Quad>> {
         let Some(state) = self.state(name) else { return Vec::new() };
-        let picked = variant_of(&state, properties).and_then(Value::as_array).filter(|a| a.len() > 1);
+        let picked = variant_of(name, &state, properties).and_then(Value::as_array).filter(|a| a.len() > 1);
         let Some(models) = picked else { return vec![self.quads(name, properties)] };
         models
             .iter()
@@ -509,19 +509,18 @@ pub fn texture_of<'a>(cat: &'a Catalogue, key: &str) -> Option<&'a Arc<Texture>>
 }
 
 /// The variant a state's file has for `properties`, if it has variants.
-fn variant_of<'a>(state: &'a Value, properties: &[(&str, &str)]) -> Option<&'a Value> {
+fn variant_of<'a>(name: &str, state: &'a Value, properties: &[(&str, &str)]) -> Option<&'a Value> {
     let prop = |k: &str| properties.iter().find(|(p, _)| *p == k).map(|(_, v)| *v);
     let variants = state.get("variants").and_then(Value::as_object)?;
-    // A property the state leaves out takes the game's default where
-    // it has a usual one (stairs straight, not waterlogged…): a
-    // structure that writes `facing=east,half=bottom` has straight
-    // stairs, not the first corner listed. Others match any value.
+    // A property the state leaves out takes the game's default: a structure
+    // that writes `facing=east,half=bottom` has straight stairs, not the
+    // first corner listed. One of a mod's own matches any value.
     let matches = |k: &str, defaults: bool| {
         k.is_empty()
             || k.split(',').all(|pair| match pair.split_once('=') {
                 Some((p, want)) => match prop(p) {
                     Some(have) => have == want,
-                    None => !defaults || default_value(p).is_none_or(|d| d == want),
+                    None => !defaults || default_value(name, p).is_none_or(|d| d == want),
                 },
                 None => true,
             })
@@ -532,7 +531,7 @@ fn variant_of<'a>(state: &'a Value, properties: &[(&str, &str)]) -> Option<&'a V
 /// The models a state's file picks for `properties`: the first variant
 /// that matches, or every part of a multipart that applies, each with its
 /// turns around x and y (degrees).
-fn models_of(state: &Value, properties: &[(&str, &str)]) -> Vec<(String, i32, i32)> {
+fn models_of(name: &str, state: &Value, properties: &[(&str, &str)]) -> Vec<(String, i32, i32)> {
     let prop = |k: &str| properties.iter().find(|(p, _)| *p == k).map(|(_, v)| *v);
     let refs = |v: &Value| -> Vec<(String, i32, i32)> {
         let one = |m: &Value| Some((m.get("model")?.as_str()?.to_owned(), m.get("x").and_then(Value::as_i64).unwrap_or(0) as i32, m.get("y").and_then(Value::as_i64).unwrap_or(0) as i32));
@@ -543,9 +542,10 @@ fn models_of(state: &Value, properties: &[(&str, &str)]) -> Vec<(String, i32, i3
         }
     };
     if state.get("variants").is_some_and(Value::is_object) {
-        return variant_of(state, properties).map(refs).unwrap_or_default();
+        return variant_of(name, state, properties).map(refs).unwrap_or_default();
     }
     let Some(parts) = state.get("multipart").and_then(Value::as_array) else { return Vec::new() };
+    let prop = |k: &str| prop(k).or_else(|| default_value(name, k));
     let mut out = Vec::new();
     for part in parts {
         if part.get("when").is_none_or(|w| when(w, &prop)) && let Some(apply) = part.get("apply") {
@@ -555,13 +555,50 @@ fn models_of(state: &Value, properties: &[(&str, &str)]) -> Vec<(String, i32, i3
     out
 }
 
-/// The value the game gives a property a block state leaves out, for the
-/// properties whose default is the same for every block.
-fn default_value(property: &str) -> Option<&'static str> {
+/// The value the game gives property `property` of block `name` when its state
+/// leaves it out: a wall written without any is its post, a log stands, a
+/// slab lies at the bottom. None for a property of a mod's own.
+fn default_value(name: &str, property: &str) -> Option<&'static str> {
+    let name = name.rsplit(':').next().unwrap_or(name);
+    let is = |ends: &[&str]| ends.iter().any(|e| name.ends_with(e));
+    let wall = is(&["_wall"]);
     Some(match property {
-        "shape" => "straight",
-        "waterlogged" | "powered" | "open" | "lit" | "snowy" | "in_wall" | "hanging" | "occupied" | "triggered" | "enabled" | "attached" | "disarmed" | "persistent" => "false",
+        "north" | "south" | "east" | "west" | "up" | "down" => match () {
+            () if wall => if property == "up" { "true" } else { "none" },
+            () if matches!(name, "redstone_wire" | "pale_moss_carpet") => "none",
+            () if is(&["_mushroom_block", "mushroom_stem"]) => "true",
+            () => "false",
+        },
+        "facing" => match () {
+            () if is(&["end_rod", "lightning_rod", "shulker_box", "amethyst_cluster", "amethyst_bud"]) => "up",
+            () if name == "hopper" => "down",
+            () if name == "observer" => "south",
+            () => "north",
+        },
+        "axis" => if name == "nether_portal" { "x" } else { "y" },
+        "half" => if is(&["_stairs", "_trapdoor"]) { "bottom" } else { "lower" },
+        "type" => match () {
+            () if is(&["_slab"]) => "bottom",
+            () if is(&["chest"]) => "single",
+            () => "normal",
+        },
+        "shape" => if is(&["rail"]) { "north_south" } else { "straight" },
         "hinge" => "left",
+        "part" => "foot",
+        "face" => "wall",
+        "attachment" => "floor",
+        "orientation" => "north_up",
+        "vertical_direction" => "up",
+        "thickness" => "tip",
+        "tilt" | "leaves" => "none",
+        "mode" if name == "comparator" => "compare",
+        "layers" | "flower_amount" | "segment_amount" | "candles" | "eggs" | "pickles" | "delay" => "1",
+        "level" => if name.contains("cauldron") { "1" } else { "0" },
+        "age" | "stage" | "charges" | "bites" | "moisture" | "honey_level" | "power" | "rotation" | "hatch" | "dusted" => "0",
+        "distance" => "7",
+        "lit" => if is(&["campfire", "redstone_torch", "redstone_wall_torch"]) { "true" } else { "false" },
+        "bottom" => if name == "pale_moss_carpet" { "true" } else { "false" },
+        "waterlogged" | "powered" | "open" | "snowy" | "in_wall" | "hanging" | "occupied" | "triggered" | "enabled" | "attached" | "disarmed" | "persistent" | "extended" | "short" | "locked" | "eye" | "berries" | "crafting" | "inverted" | "unstable" | "has_book" | "has_record" | "has_bottle_0" | "has_bottle_1" | "has_bottle_2" | "bloom" | "cracked" | "signal_fire" => "false",
         _ => return None,
     })
 }
@@ -687,18 +724,38 @@ mod tests {
         p
     }
 
+    /// A state that leaves properties out is drawn as the game reads it.
+    #[test]
+    fn a_property_left_out_takes_the_games_default() {
+        let of = |name: &str, state: &str, properties: &[(&str, &str)]| models_of(name, &serde_json::from_str(state).unwrap(), properties).into_iter().map(|m| m.0).collect::<Vec<_>>();
+        let wall = r#"{"multipart":[{"when":{"up":"true"},"apply":{"model":"post"}},{"when":{"north":"low"},"apply":{"model":"side"}},{"when":{"north":"tall"},"apply":{"model":"tall"}}]}"#;
+        assert_eq!(of("minecraft:red_sandstone_wall", wall, &[]), ["post"]);
+        assert_eq!(of("minecraft:red_sandstone_wall", wall, &[("up", "false"), ("north", "tall")]), ["tall"]);
+        assert!(of("minecraft:vine", r#"{"multipart":[{"when":{"up":"true"},"apply":{"model":"vine"}}]}"#, &[]).is_empty());
+        let pane = r#"{"multipart":[{"apply":{"model":"post"}},{"when":{"north":"true"},"apply":{"model":"side"}},{"when":{"north":"false"},"apply":{"model":"noside"}}]}"#;
+        assert_eq!(of("minecraft:glass_pane", pane, &[]), ["post", "noside"]);
+        assert_eq!(of("minecraft:oak_log", r#"{"variants":{"axis=x":{"model":"lying"},"axis=y":{"model":"standing"}}}"#, &[]), ["standing"]);
+        assert_eq!(of("minecraft:oak_slab", r#"{"variants":{"type=double":{"model":"whole"},"type=bottom":{"model":"low"},"type=top":{"model":"high"}}}"#, &[("waterlogged", "false")]), ["low"]);
+        let doors = r#"{"variants":{"facing=east,half=upper,hinge=left,open=false":{"model":"up"},"facing=north,half=lower,hinge=right,open=false":{"model":"right"},"facing=north,half=lower,hinge=left,open=false":{"model":"low"}}}"#;
+        assert_eq!(of("minecraft:oak_door", doors, &[]), ["low"]);
+        assert_eq!(of("minecraft:oak_stairs", r#"{"variants":{"facing=east,half=top,shape=straight":{"model":"top"},"facing=east,half=bottom,shape=inner_left":{"model":"inner"},"facing=east,half=bottom,shape=straight":{"model":"low"}}}"#, &[("facing", "east")]), ["low"]);
+        assert_eq!(of("minecraft:end_rod", r#"{"variants":{"facing=down":{"model":"down"},"facing=up":{"model":"up"}}}"#, &[]), ["up"]);
+        // (A mod's own property: the first there is.)
+        assert_eq!(of("mod:lamp", r#"{"variants":{"colour=red":{"model":"red"}}}"#, &[]), ["red"]);
+    }
+
     #[test]
     fn variants_and_multiparts_pick_their_models() {
         let state: Value = serde_json::from_str(r#"{"variants":{"type=bottom":{"model":"block/oak_slab"},"type=top":{"model":"block/oak_slab_top","x":0}}}"#).unwrap();
-        assert_eq!(models_of(&state, props(&[("type", "top"), ("waterlogged", "false")])), vec![("block/oak_slab_top".to_owned(), 0, 0)]);
+        assert_eq!(models_of("minecraft:oak_slab", &state, props(&[("type", "top"), ("waterlogged", "false")])), vec![("block/oak_slab_top".to_owned(), 0, 0)]);
         let fence: Value = serde_json::from_str(r#"{"multipart":[{"apply":{"model":"block/oak_fence_post"}},{"when":{"north":"true"},"apply":{"model":"block/oak_fence_side","uvlock":true}},{"when":{"east":"true"},"apply":{"model":"block/oak_fence_side","y":90}},{"when":{"OR":[{"north":"false"},{"east":"true|none"}]},"apply":{"model":"x"}}]}"#).unwrap();
-        let picked = models_of(&fence, props(&[("north", "true"), ("east", "true"), ("south", "false"), ("west", "false")]));
+        let picked = models_of("minecraft:oak_fence", &fence, props(&[("north", "true"), ("east", "true"), ("south", "false"), ("west", "false")]));
         assert_eq!(picked, vec![("block/oak_fence_post".to_owned(), 0, 0), ("block/oak_fence_side".to_owned(), 0, 0), ("block/oak_fence_side".to_owned(), 0, 90), ("x".to_owned(), 0, 0)]);
         // Stairs whose state leaves out their shape are straight, as in the
         // game, whatever corner the file lists first.
         let stairs: Value = serde_json::from_str(r#"{"variants":{"facing=east,half=bottom,shape=inner_left":{"model":"block/stairs_inner","y":270},"facing=east,half=bottom,shape=straight":{"model":"block/stairs"},"facing=east,half=top,shape=straight":{"model":"block/stairs","x":180}}}"#).unwrap();
-        assert_eq!(models_of(&stairs, props(&[("facing", "east"), ("half", "bottom")])), vec![("block/stairs".to_owned(), 0, 0)]);
-        assert_eq!(models_of(&stairs, props(&[("facing", "east"), ("half", "bottom"), ("shape", "inner_left")])), vec![("block/stairs_inner".to_owned(), 0, 270)]);
+        assert_eq!(models_of("minecraft:oak_stairs", &stairs, props(&[("facing", "east"), ("half", "bottom")])), vec![("block/stairs".to_owned(), 0, 0)]);
+        assert_eq!(models_of("minecraft:oak_stairs", &stairs, props(&[("facing", "east"), ("half", "bottom"), ("shape", "inner_left")])), vec![("block/stairs_inner".to_owned(), 0, 270)]);
     }
 
     /// The blocks of a wood take each of their state's looks about as often.
