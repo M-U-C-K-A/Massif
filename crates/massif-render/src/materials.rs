@@ -632,12 +632,22 @@ impl Materials {
         if !matches!(m.class, Class::Water | Class::Lava) {
             let short = name.rsplit(':').next().unwrap_or(name);
             (m.roughness, m.metal) = surface(short);
+            if m.roughness < 0.5 && (short.ends_with("_concrete") || short.contains("glazed_terracotta")) && self.grained(name) {
+                m.roughness = 0.88;
+            }
             m.land = lies_as_ground(short);
             m.leaf = short.contains("leaves");
             m.plant = grows_low(short);
             m.glass = short.contains("glass");
         }
         m
+    }
+
+    /// Whether a pack made a rough stuff (asphalt, gravel) of a block that is
+    /// flat and shines in the game: its texture has a grain.
+    fn grained(&self, name: &str) -> bool {
+        let Some(block) = self.cat.as_ref().and_then(|c| c.block(name)) else { return false };
+        block.top.as_deref().or(block.side.as_deref()).and_then(|k| self.texture(k)).is_some_and(|t| t.width as usize > SIDE && grain(&t) > 0.05)
     }
 
     fn resolve_shape(&self, inner: &mut Inner, name: &str, properties: &[(&str, &str)]) -> Material {
@@ -970,6 +980,21 @@ fn surface(short: &str) -> (f32, f32) {
     }
 }
 
+/// How much a texture changes from one pixel to the next, a share of its
+/// brightness: under 0.03 for a flat stone, over 0.06 for asphalt.
+fn grain(t: &Texture) -> f32 {
+    let (w, h) = (t.width as usize, (t.height as usize).min(t.width as usize));
+    let at = |x: usize, y: usize| { let p = &t.rgba[(y * w + x) * 4..]; 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32 };
+    let (mut sum, mut all, mut n) = (0.0, 0.0, 0.0f32);
+    for (x, y) in (1..h).flat_map(|y| (1..w).map(move |x| (x, y))) {
+        let l = at(x, y);
+        all += l;
+        sum += ((l - at(x - 1, y)).abs() + (l - at(x, y - 1)).abs()) / 2.0;
+        n += 1.0;
+    }
+    if all < n { 0.0 } else { sum / all }
+}
+
 /// The textures of a cube's top, sides and bottom, from its model's faces.
 fn cube_textures(quads: &[crate::models::Quad]) -> (Option<String>, Option<String>, Option<String>) {
     let (mut top, mut side, mut bottom) = (None, None, None);
@@ -1180,6 +1205,12 @@ fn guess_color(short: &str) -> [u8; 3] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn asphalt_has_a_grain_and_flat_concrete_none() {
+        let of = |by: u32| Texture { width: 64, height: 64, rgba: (0..64u32 * 64).flat_map(|k| { let v = (130 + (k.wrapping_mul(2_654_435_761) >> 16) % (by + 1)) as u8; [v, v, v, 255] }).collect() };
+        assert!(grain(&of(2)) < 0.03 && grain(&of(40)) > 0.05, "{} {}", grain(&of(2)), grain(&of(40)));
+    }
+
     /// However many blocks models around reach into, each in its own way, the
     /// materials made for them leave room for the map's: past a number, one
     /// that looks at every neighbour does for the others.
