@@ -64,8 +64,28 @@ fn path(own: u32, lean: [f32; 2], tall: f32, h: f32) -> ([f32; 2], f32) {
     ([(lean[0] * c - lean[1] * s) * k, (lean[0] * s + lean[1] * c) * k], 1.4 * r + 0.08 + 0.18 * h)
 }
 
+/// Whether a fire's smoke, its shadow included, may show to a camera at `eye`
+/// (as `fires`) whose view is `half` wide on either side of `yaw`: whatever its
+/// height, for water mirrors what is over the image.
+pub(crate) fn shows<'a>(mut fires: impl Iterator<Item = &'a [u32; 4]>, eye: [f32; 3], yaw: f32, half: f32, sun: [f32; 3], lean: [f32; 2]) -> bool {
+    let (s, c) = yaw.sin_cos();
+    let flat = sun[0].hypot(sun[2]);
+    let steps = if sun[1] > 0.0 { (96.0 * flat / 16.0).ceil() as u32 } else { 0 };
+    fires.any(|&[x, _, z, how]| {
+        let tall = TALL[(how & SIGNAL as u32 != 0) as usize][1] * 1.2;
+        let round = tall * (0.4 + 1.2 * 1.55 * lean[0].hypot(lean[1])) + 2.0;
+        (0..=steps).any(|k| {
+            let back = k as f32 * 16.0 / flat.max(1e-6);
+            let (dx, dz) = (x as f32 + 0.5 - sun[0] * back - eye[0], z as f32 + 0.5 - sun[2] * back - eye[2]);
+            let (far, round) = (dx.hypot(dz), round + if k > 0 { 8.0 } else { 0.0 });
+            // (yaw 0 looks along -z, and turns to +x.)
+            far <= round || (dx * c + dz * s).atan2(dx * s - dz * c).abs() - (round / far).asin() < half
+        })
+    })
+}
+
 /// After `words`, for each of the `width` × `depth` chunks where its list of
-/// plumes starts and how many they are, then the lists: x, y, z in the scene
+/// plumes starts, how many they are and between which heights, then the lists: x, y, z in the scene
 /// and the plume's own numbers. A plume is in the list of each chunk it
 /// comes over as the wind takes it, `lean` ([`crate::Light::smoke_lean`]). `fires`: by chunk, `[x, y, z, kind | free
 /// height << 8]`; `corner`: the scene's first block in the map, so that a
@@ -76,7 +96,7 @@ pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 
         return Hearths::default();
     }
     all.sort_unstable();
-    let mut lists: Vec<Vec<u32>> = vec![Vec::new(); (width * depth) as usize];
+    let mut lists: Vec<(Vec<u32>, f32, f32)> = vec![(Vec::new(), f32::MAX, 0.0); (width * depth) as usize];
     let (mut low, mut high) = (f32::MAX, 0.0f32);
     for [x, y, z, how] in all {
         let place = [x as i32 + corner[0], y as i32 + corner[1], z as i32 + corner[2]];
@@ -88,7 +108,8 @@ pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 
         let own = seed >> 24 | (seed & 255) << 8;
         let own = own | (tall as u32) << 16 | ((how >> 8).min(OPEN)) << 24 | ((how & SOUL as u32 != 0) as u32) << 31;
         let (from, open) = ([x as f32 + 0.5, z as f32 + 0.5], (how >> 8).min(OPEN) as f32);
-        let mut over = std::collections::BTreeSet::new();
+        let mut over: std::collections::BTreeMap<u32, (f32, f32)> = std::collections::BTreeMap::new();
+        let foot = y as f32 + 0.55;
         // (As tall as the least and the most Amount make it.)
         for tall in [0.8, 0.9, 1.0, 1.1, 1.2].map(|k| tall / 4.0 * k) {
             high = high.max(y as f32 + 0.55 + tall);
@@ -104,23 +125,28 @@ pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 
                     cell(now[a].min(last[0][a]))..=cell(end[a].max(last[1][a]))
                 };
                 for cz in cells(1, depth) {
-                    over.extend(cells(0, width).map(|cx| cz * width + cx));
+                    for cx in cells(0, width) {
+                        let o = over.entry(cz * width + cx).or_insert((f32::MAX, 0.0));
+                        *o = (o.0.min(foot + (k - 1) as f32 * 2.0), o.1.max(foot + h));
+                    }
                 }
                 last = [now, end];
             }
         }
         low = low.min(y as f32);
-        for c in over {
-            lists[c as usize].extend_from_slice(&[x, y, z, own]);
+        for (c, (lo, hi)) in over {
+            let list = &mut lists[c as usize];
+            list.0.extend_from_slice(&[x, y, z, own]);
+            (list.1, list.2) = (list.1.min(lo), list.2.max(hi));
         }
     }
     let at = words.len() as u32;
-    let mut next = at + 2 * lists.len() as u32;
-    for list in &lists {
-        words.extend_from_slice(&[next, list.len() as u32 / 4]);
+    let mut next = at + 4 * lists.len() as u32;
+    for (list, lo, hi) in &lists {
+        words.extend_from_slice(&[next, list.len() as u32 / 4, lo.to_bits(), hi.to_bits()]);
         next += list.len() as u32;
     }
-    lists.iter().for_each(|l| words.extend_from_slice(l));
+    lists.iter().for_each(|l| words.extend_from_slice(&l.0));
     Hearths { at, low, high }
 }
 
@@ -148,6 +174,21 @@ mod tests {
         assert_eq!((clock(0.0), clock(LOOP), clock(-2.5)), (0.0, 0.0, 0.75));
     }
 
+    /// No smoke is looked for where none can show: behind the camera, unless
+    /// its shadow comes before it.
+    #[test]
+    fn smoke_out_of_sight_is_left_out() {
+        let fires = [[100, 70, 100, COSY as u32 | OPEN << 8]];
+        let shows = |eye: [f32; 3], yaw: f32, sun: [f32; 3]| super::shows(fires.iter(), eye, yaw, 0.6, sun, [0.2, 0.0]);
+        let (noon, back) = ([0.0, 1.0, 0.0], std::f32::consts::PI);
+        assert!(shows([100.0, 80.0, 300.0], 0.0, noon), "before the camera");
+        assert!(!shows([100.0, 80.0, 300.0], back, noon), "behind it");
+        assert!(!shows([100.0, 80.0, 300.0], back / 2.0, noon), "to its left");
+        assert!(shows([110.0, 80.0, 110.0], back, noon), "about the camera");
+        assert!(!shows([100.0, 80.0, 160.0], back, noon));
+        assert!(shows([100.0, 80.0, 160.0], back, [0.0, 0.5, -0.86]), "its shadow, the sun in the north");
+    }
+
     /// Each plume is in the lists of the chunks it comes over, and in the
     /// same place has the same numbers, in another scene as well.
     #[test]
@@ -158,7 +199,7 @@ mod tests {
         assert_eq!((h.at, &words[..5]), (5, &[7; 5][..]));
         assert!(h.low == 70.0 && h.high > 80.0 && h.high < 150.0, "{h:?}");
         let list = |words: &[u32], cell: usize| {
-            let (from, n) = (words[5 + cell * 2] as usize, words[6 + cell * 2] as usize);
+            let (from, n) = (words[5 + cell * 4] as usize, words[6 + cell * 4] as usize);
             words[from..from + n * 4].chunks(4).map(|c| <[u32; 4]>::try_from(c).unwrap()).collect::<Vec<_>>()
         };
         assert_eq!(list(&words, 0)[0][..3], [8, 70, 20]);

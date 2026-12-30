@@ -43,7 +43,7 @@ fn hamlet(houses: usize) -> String {
     let noise = |x: i32, z: i32| ((x as f64 * 0.041).sin() * (z as f64 * 0.053 + 1.0).cos() + 0.5 * (x as f64 * 0.093 + z as f64 * 0.071).sin()) * 1.6;
     let land = |x: i32, z: i32| {
         let north = ((60 - z) as f64 / 60.0).clamp(0.0, 1.0);
-        (14.0 + noise(x, z) + (d - z) as f64 * 0.03 + north * north * 26.0) as i32
+        (14.0 + noise(x, z) + (d - z) as f64 * 0.03 + north * north * 46.0) as i32
     };
     let lane = |k: i32, x: i32| 76 + k * 34 + ((x as f64 * 0.05 + k as f64).sin() * 3.0) as i32;
     let hash = |a: i32, b: i32| (a.wrapping_mul(73856093) ^ b.wrapping_mul(19349663)).wrapping_mul(0x2c1b3c6d).unsigned_abs() >> 7;

@@ -1443,7 +1443,7 @@ impl Renderer {
         // (Not into a run without the rain's passes, if it is to rain now, nor
         // the other way round.)
         let wet = light.rain > 0.0 && self.look == 0 && self.rain_passes.is_some();
-        let smoky = self.smokes(light) && self.smoke_trace[(light.rain > 0.0) as usize].is_some();
+        let smoky = self.smokes(camera, light) && self.smoke_trace[(light.rain > 0.0) as usize].is_some();
         // What is being drawn goes on, or is let finish its sample.
         enum Now {
             Goes,
@@ -1631,10 +1631,20 @@ impl Renderer {
         Some(encoder.finish())
     }
 
-    /// Whether the smoke of `light` shows in the image: there is some in the
-    /// scene, and it is not drawn in a look of its own.
-    fn smokes(&self, light: &Light) -> bool {
-        light.smoke > 0.0 && self.look == 0 && !self.chunk_fires.is_empty()
+    /// Whether the smoke of `light` may show in the image: there is some in the
+    /// scene before the camera, and it is not drawn in a look of its own.
+    fn smokes(&self, camera: &Camera, light: &Light) -> bool {
+        if light.smoke <= 0.0 || self.look != 0 || self.chunk_fires.is_empty() {
+            return false;
+        }
+        let Some([w, h]) = self.size() else { return false };
+        let (e, tan) = (self.extent, (camera.fov_y * 0.5).tan());
+        let eye = [(camera.eye[0] - e.x0 as f64 * 16.0) as f32, (camera.eye[1] - e.min_y as f64) as f32, (camera.eye[2] - e.z0 as f64 * 16.0) as f32];
+        // Half of the view's width as seen on a map, which is wider the more
+        // the camera looks up or down: all round when it sees its feet.
+        let tilt = camera.pitch.abs();
+        let half = if tilt + camera.fov_y * 0.5 > 1.4 { std::f32::consts::PI } else { (tan * w as f32 / h as f32 / (tilt.cos() - tan * tilt.sin())).atan() + 0.05 };
+        smoke::shows(self.chunk_fires.values().flatten(), eye, camera.yaw, half, light.source().0.to_array(), light.smoke_lean())
     }
 
     /// What traces an image with smoke, in the rain if it rains, made first: at
@@ -1737,7 +1747,7 @@ impl Renderer {
     /// with, from the row `y0` on; what fills the sky's tables, if they
     /// changed, to be done first.
     fn prepare(&mut self, camera: &Camera, light: &Light, coarse: bool, y0: u32) -> Option<(Option<wgpu::CommandEncoder>, Params)> {
-        if self.smokes(light) && self.smoke_lean != light.smoke_lean() {
+        if self.smokes(camera, light) && self.smoke_lean != light.smoke_lean() {
             (self.smoke_lean, self.lights_dirty) = (light.smoke_lean(), true);
         }
         self.flush();
@@ -1785,7 +1795,7 @@ impl Renderer {
         self.tone = light.tone();
         self.coarse = coarse;
         self.raining = light.rain > 0.0 && self.look == 0;
-        self.smoking = self.smokes(light);
+        self.smoking = self.smokes(camera, light);
         Some((filled.then_some(encoder), self.params(camera, light, coarse, y0)?.0))
     }
 
@@ -1843,7 +1853,7 @@ impl Renderer {
             place: [e.x0 * 16, e.min_y, e.z0 * 16, 0],
             rain: [rain, light.rain_lens.clamp(0.0, 1.0), slant[0], slant[1]],
             soaked: [(rain / 0.35).min(1.0), 0.45 * rain.sqrt() + 0.2 * rain, (rain * 1.5).min(1.0) * 0.6 + 0.35 * rain, 0.0],
-            smoke: [if self.smokes(light) { light.smoke.clamp(0.0, 1.0) } else { 0.0 }, smoke::clock(light.time), lean[0], lean[1]],
+            smoke: [if self.smokes(camera, light) { light.smoke.clamp(0.0, 1.0) } else { 0.0 }, smoke::clock(light.time), lean[0], lean[1]],
             hearths: [self.hearths.at, self.hearths.low.to_bits(), self.hearths.high.to_bits(), 0],
         };
         Some((params, state))
