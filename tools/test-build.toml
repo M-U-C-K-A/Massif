@@ -1,0 +1,4 @@
+# Only for the Linux test programs packed by checks.sh. Keep the terrain,
+# rendering and other workspace libraries at their usual development level.
+[profile.test.package."*"]
+opt-level = 1
