@@ -76,7 +76,7 @@ fn a_scene_in_the_rain() {
     let start = Instant::now();
     let mut r = scene(file, &device, &queue);
     eprintln!("scene in {:.1} s", start.elapsed().as_secs_f64());
-    let wait = || drop(device.poll(wgpu::PollType::wait_indefinitely()).unwrap());
+    let wait = || { device.poll(wgpu::PollType::wait_indefinitely()).unwrap(); };
     for line in std::fs::read_to_string(shots).unwrap().lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
         let mut words = line.split_whitespace();
         let name = words.next().unwrap();

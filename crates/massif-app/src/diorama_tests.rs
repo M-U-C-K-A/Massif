@@ -450,6 +450,9 @@ fn the_render_side_rains() {
         assert_eq!((a.0, a.1), (b.0, b.1));
         a.2.chunks(4).zip(b.2.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 16)).count() as f64 / (a.0 * a.1) as f64
     };
+    // The rain greys the sky and wets the ground, not only drawn over a sunny
+    // image: the whole is darker.
+    let light = |a: &(u32, u32, Vec<u8>)| a.2.chunks(4).map(|p| p[..3].iter().map(|c| *c as f64).sum::<f64>()).sum::<f64>() / (a.0 * a.1 * 3) as f64;
     let dry = settle(&mut h, 64);
     keep(&mut h, "dry");
     assert!(h.query_by_label("Wind from").is_none(), "no wind to set before it rains");
@@ -459,12 +462,13 @@ fn the_render_side_rains() {
     // (The passes of the rain are made meanwhile, the view dry until then.)
     let started = std::time::Instant::now();
     let mut wet = settle(&mut h, 64);
-    while changed(&dry, &wet) < 0.3 && started.elapsed().as_secs() < 120 {
+    while light(&wet) > 0.9 * light(&dry) && started.elapsed().as_secs() < 120 {
         std::thread::sleep(std::time::Duration::from_millis(50));
         wet = settle(&mut h, 64);
     }
     assert!(h.state().render_side.sky().0.rain > 0.0);
     assert!(changed(&dry, &wet) > 0.3, "the shower shows: {:.2} of the view", changed(&dry, &wet));
+    assert!(light(&wet) < 0.9 * light(&dry), "the shower's sky and ground: {:.0} against {:.0} dry", light(&wet), light(&dry));
     h.get_by_label("Wind from").scroll_to_me();
     h.run_steps(4);
     keep(&mut h, "shower");

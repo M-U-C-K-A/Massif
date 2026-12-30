@@ -527,6 +527,9 @@ pub struct Renderer {
     raining: bool,
     rain_passes: Option<Arc<Passes>>,
     rain_making: Option<std::sync::mpsc::Receiver<Passes>>,
+    /// The samples added up are of an image it should rain in, drawn dry
+    /// until the passes are made: they start over then.
+    unrained: bool,
     rain: Option<Rain>,
     /// Counts the scene's changes, for the look's map of the ground, and
     /// when that was last begun.
@@ -750,6 +753,7 @@ impl Renderer {
             raining: false,
             rain_passes: None,
             rain_making: None,
+            unrained: false,
             rain: None,
             scene: 1,
             mapped: None,
@@ -1384,8 +1388,10 @@ impl Renderer {
         }
         let mut wants = Wants { until, last, denoise: self.denoise, hold: self.hold };
         let lease = crate::live::lease();
-        // The rain's passes, once made: the image, dry until then, starts over.
-        if light.rain > 0.0 && self.look == 0 && self.rain_passes.is_none() && self.rain_over(false).is_some() {
+        // The rain's passes, once made, whoever asked for them: the image, dry
+        // until then, starts over.
+        if self.unrained && self.rain_over(false).is_some() {
+            self.unrained = false;
             self.halt();
             self.start_over();
             self.asked = None;
@@ -1395,6 +1401,9 @@ impl Renderer {
         // The view moved on while its sample is drawn: the next at once
         // after it, if the graphics card has all it takes.
         let next = if coarse && sent { self.params(camera, light, true, 0).filter(|(_, sky)| self.sky.holds(*sky)).map(|p| p.0) } else { None };
+        // (Not into a run without the rain's passes, if it is to rain now, nor
+        // the other way round.)
+        let wet = light.rain > 0.0 && self.look == 0 && self.rain_passes.is_some();
         // What is being drawn goes on, or is let finish its sample.
         enum Now {
             Goes,
@@ -1405,7 +1414,7 @@ impl Renderer {
             run.lease = lease;
             if coarse || run.coarse {
                 run.wants.denoise = wants.denoise;
-                if run.coarse && run.working() && !same {
+                if run.coarse && run.working() && !same && run.rain.is_some() == wet {
                     run.next = next;
                 }
                 return if run.coarse && run.working() { Now::Goes } else { Now::Stops };
@@ -1450,6 +1459,7 @@ impl Renderer {
         let look = self.drawing().cloned().map(|drawing| LookRun { drawing, scene: self.scene });
         let at = look.as_ref().filter(|_| unmapped).map_or(At::Row(0), |l| At::Ground(l.drawing.next_job(l.scene)));
         let rain = if self.raining { self.rain_over(false).cloned() } else { None };
+        self.unrained = self.raining && rain.is_none();
         let (Some(image), Some(trace)) = (&self.image, &self.bind_group) else { return };
         self.asked = Some((*camera, *light, self.cap));
         let run = Run {
