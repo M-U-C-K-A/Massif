@@ -12,7 +12,7 @@
 // scene with smoke. Without it nothing here is called.)
 
 // The extinction of a block of it as it leaves the fire.
-const SMOKE_THICK: f32 = 2.6;
+const SMOKE_THICK: f32 = 2.4;
 const SMOKE_ALBEDO: vec3<f32> = vec3<f32>(0.89, 0.915, 0.95);
 
 struct Plume {
@@ -54,11 +54,11 @@ fn plume_at(k: u32) -> Plume {
     return q;
 }
 
-
-// Turns of the noise from the fire to h blocks over it: its eddies are longer
-// the higher they are, and rise faster (1 block a second, then 2).
-fn smoke_turns(h: f32) -> f32 {
-    return log(1.0 + 0.035 * h) / 0.35;
+// Turns of the noise from the fire to h blocks over it. An eddy is as tall as
+// it is wide, so longer the higher it is, where it rises faster: half a block
+// a second at the fire, some two and a half at the top.
+fn smoke_turns(q: Plume, h: f32) -> f32 {
+    return 0.13 / q.spread * log(1.0 + q.spread * h / (q.wide + 0.5));
 }
 
 // Where the middle of the plume is at h blocks over the fire, but for its
@@ -76,7 +76,7 @@ fn smoke_density(q: Plume, x: vec3<f32>) -> f32 {
     let u = h / q.tall;
     let clock = 6.2831853 * P.smoke.y;
     // How far along the plume's waves this height is: they go up with it.
-    let turns = smoke_turns(h);
+    let turns = smoke_turns(q, h);
     let up = 6.2831853 * turns - clock;
     let own = q.own * 6.2831853;
     let bend = vec2<f32>(sin(up + own.x) + 0.55 * sin(2.0 * up + own.y), cos(up + own.z) + 0.55 * sin(3.0 * up + own.w));
@@ -88,17 +88,17 @@ fn smoke_density(q: Plume, x: vec3<f32>) -> f32 {
     // Eddies as wide as the plume, small at its foot and large at its top,
     // rising with it. The noise repeats after 1, and so does the clock.
     let rise = turns - P.smoke.y;
-    let a = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.13 + q.own.x, 3.0 * rise + q.own.y, d.y * 0.13 + q.own.z), 0.0);
+    let a = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.13 + q.own.x, rise + q.own.y, d.y * 0.13 + q.own.z), 0.0);
     d += (a.gb - vec2<f32>(0.42, 0.42)) * (0.6 + 1.3 * u);
-    let e = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.3 + q.own.z, 6.0 * rise + q.own.w, d.y * 0.3 + q.own.y), 0.0);
+    let e = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.42 + q.own.z, 4.0 * rise + q.own.w, d.y * 0.42 + q.own.y), 0.0);
     let inside = 1.0 - dot(d, d);
     if (inside <= 0.0) {
         return 0.0;
     }
     // Worn into billows from its sides, and into shreds as it goes.
-    let billow = a.r * 0.55 + (e.g * 0.36 + e.b * 0.36 + e.a * 0.28) * 0.6;
+    let billow = a.r * 0.4 + (e.g * 0.4 + e.b * 0.36 + e.a * 0.24) * 0.78;
     let worn = mix(0.75, 1.6, smoothstep(0.0, 0.9, u));
-    let full = remap01(inside, min((1.0 - billow) * worn, 0.96), 1.0);
+    let full = remap01(inside, min((1.0 - billow) * worn * 1.12, 0.96), 1.0);
     let shape = full * full * (3.0 - 2.0 * full) * 1.15;
     // It comes out in breaths.
     let breath = 1.0 + 0.4 * sin(3.0 * up + own.y) + 0.22 * sin(5.0 * up + own.x);
