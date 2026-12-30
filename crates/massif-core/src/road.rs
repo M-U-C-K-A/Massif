@@ -126,22 +126,22 @@ pub struct RoadReport {
     pub deck: usize,
 }
 
-/// The heights over `desired` that climb at most `rise` a step, halfway
+/// The heights over `desired` that climb at most `rise(k)` a step, halfway
 /// between the highest under it and the lowest over it, kept to the heights
 /// `pins` hold where they hold one (as near as `rise` lets).
-pub(crate) fn grade(desired: &[f32], pins: &[Option<f32>], rise: f32) -> Vec<f32> {
+pub(crate) fn grade(desired: &[f32], pins: &[Option<f32>], rise: &dyn Fn(usize) -> f32) -> Vec<f32> {
     let n = desired.len();
     // The largest function under `v` (min) or the smallest over it (max)
     // that climbs at most `rise` a step.
     let envelope = |v: &[f32], under: bool| -> Vec<f32> {
         let mut e = v.to_vec();
-        let step = if under { rise } else { -rise };
+        let step = |k: usize| if under { rise(k) } else { -rise(k) };
         let pick = |a: f32, b: f32| if under { a.min(b) } else { a.max(b) };
         for k in 1..n {
-            e[k] = pick(e[k], e[k - 1] + step);
+            e[k] = pick(e[k], e[k - 1] + step(k));
         }
         for k in (0..n.saturating_sub(1)).rev() {
-            e[k] = pick(e[k], e[k + 1] + step);
+            e[k] = pick(e[k], e[k + 1] + step(k));
         }
         e
     };
@@ -187,6 +187,12 @@ pub fn plan_road(dim: &Dimension, points: &[(f32, f32)], spec: &RoadSpec) -> Roa
 /// kept to the heights `held` gives some of its points (where it meets
 /// another way), as wide as `widths` says at each (empty: as `spec` does).
 pub fn plan_course(dim: &Dimension, course: Vec<(f32, f32)>, widths: Vec<f32>, spec: &RoadSpec, held: &[Option<f32>]) -> RoadPlan {
+    plan_graded(dim, course, widths, spec, held, &|_| 0.0)
+}
+
+/// [`plan_course`], climbing as steep as `steep` says at some points even
+/// where `spec` has it gentler.
+pub fn plan_graded(dim: &Dimension, course: Vec<(f32, f32)>, widths: Vec<f32>, spec: &RoadSpec, held: &[Option<f32>], steep: &dyn Fn(usize) -> f32) -> RoadPlan {
     let n = course.len();
     if n < 2 {
         return RoadPlan {
@@ -253,8 +259,7 @@ pub fn plan_course(dim: &Dimension, course: Vec<(f32, f32)>, widths: Vec<f32>, s
             pins[k] = Some(across[k]);
         }
     }
-    let rise = spec.grade.max(0.005) * STEP;
-    let profile = grade(&desired, &pins, rise);
+    let profile = grade(&desired, &pins, &|k| spec.grade.max(0.005).max(steep(k)) * STEP);
     let steepest = profile.windows(2).map(|w| (w[1] - w[0]).abs() / STEP).fold(0.0f32, f32::max);
     RoadPlan {
         course,
@@ -505,13 +510,13 @@ mod tests {
     fn the_grade_climbs_no_steeper_than_the_limit() {
         let desired = [0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 0.0, 30.0];
         let pins = [Some(0.0), None, None, None, None, None, None, Some(30.0)];
-        let p = grade(&desired, &pins, 2.0);
+        let p = grade(&desired, &pins, &|_| 2.0);
         assert!(p.windows(2).all(|w| (w[1] - w[0]).abs() <= 2.0 + 1e-4), "{p:?}");
         assert_eq!(p[0], 0.0);
         // As near the far end as the limit lets.
         assert_eq!(p[7], 14.0);
         // Gentle land is followed as it is.
-        let flat = grade(&[5.0; 6], &[Some(5.0), None, None, None, None, Some(5.0)], 1.0);
+        let flat = grade(&[5.0; 6], &[Some(5.0), None, None, None, None, Some(5.0)], &|_| 1.0);
         assert_eq!(flat, vec![5.0; 6]);
     }
 

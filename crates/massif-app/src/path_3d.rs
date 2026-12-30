@@ -62,16 +62,18 @@ pub fn pointer(ui: &Ui, response: &Response, sight: Sight, doc: &mut Document, t
         if pressed && (plain || more) && response.is_pointer_button_down_on() && over(tools, p) {
             let on = at(doc, p);
             crate::path_draft::press(doc, tools, on, p, false, more, &screen, 0.0, id);
-        } else if response.clicked() && plain && !held(tools) && !over(tools, p) {
+            crate::path_draft::stand(tools, p, &screen);
+        } else if response.clicked() && (plain || more && tools.road_draft.is_none()) && !held(tools) && !over(tools, p) {
             if let Some(q) = at(doc, p) {
-                crate::path_draft::press(doc, tools, Some(q), p, false, false, &screen, 0.0, id);
+                crate::path_draft::press(doc, tools, Some(q), p, false, more, &screen, 0.0, id);
             }
         } else if response.secondary_clicked() && over(tools, p) {
             crate::path_draft::press(doc, tools, None, p, true, false, &screen, 0.0, id);
         }
     }
     let moved = response.dragged_by(PointerButton::Primary) && response.drag_delta() != egui::Vec2::ZERO;
-    let to = response.interact_pointer_pos().filter(|_| moved && held(tools)).and_then(|p| at(doc, p));
+    let foot = tools.road_draft.as_ref().filter(|d| d.grab.is_some()).map_or(egui::Vec2::ZERO, |d| d.foot);
+    let to = response.interact_pointer_pos().filter(|_| moved && held(tools)).and_then(|p| at(doc, p + foot));
     let drag = held(tools) && down;
     if let Some(note) = crate::path_draft::follow(doc, tools, to, down, ui, id) {
         *feedback = Some(note);
@@ -84,10 +86,5 @@ pub fn pointer(ui: &Ui, response: &Response, sight: Sight, doc: &mut Document, t
 pub fn draw(ui: &mut Ui, response: &Response, sight: Sight, doc: &mut Document, tools: &mut ToolState, feedback: &mut Option<String>) {
     let painter = ui.painter_at(sight.rect);
     let hover = response.hover_pos().filter(|_| response.hovered());
-    // (Its bar over the flight's, where the view is too narrow for both.)
-    let mut canvas = sight.rect;
-    if canvas.width() < 960.0 {
-        canvas.max.y -= 46.0;
-    }
-    crate::path_draft::draw(ui, &painter, canvas, response.id, &|p, y| sight.screen(p, y), None, hover, doc, tools, feedback);
+    crate::path_draft::draw(ui, &painter, sight.rect, response.id, &|p, y| sight.screen(p, y), None, hover, doc, tools, feedback);
 }

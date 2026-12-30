@@ -210,6 +210,8 @@ pub enum Gesture {
     /// Those selected, placed by hand: carried, turned, spread; or more of
     /// them taken.
     Hand(crate::structure_hand::Drag),
+    /// A path carried along, laid anew where it is let go.
+    Path { id: u32, from: (f64, f64), to: (f64, f64) },
 }
 
 /// What the tool keeps while it works: the game's files read, the click
@@ -531,11 +533,11 @@ pub fn footprint(s: &massif_core::structures::Structure) -> massif_core::BlockRe
 pub fn hit(doc: &Document, selected: Option<u32>, x: i32, z: i32) -> Option<u32> {
     let all = &doc.dimension().structures;
     if let Some(id) = selected
-        && all.iter().any(|s| s.id == id && footprint(s).contains(x, z))
+        && all.iter().any(|s| s.id == id && !s.is_path() && footprint(s).contains(x, z))
     {
         return Some(id);
     }
-    all.iter().rev().find(|s| footprint(s).contains(x, z)).map(|s| s.id)
+    all.iter().rev().find(|s| if s.is_path() { crate::path_pick::holds(s, x, z) } else { footprint(s).contains(x, z) }).map(|s| s.id)
 }
 
 /// A click of the tool at column `(x, z)` (in the 3D view, or on the map
@@ -618,6 +620,9 @@ pub fn paste(tools: &mut ToolState, recipe: Recipe, at: Option<(f64, f64)>) -> F
 /// Take away structure `id`, the land it levelled given back (but where a
 /// path stands on it), as one step to undo.
 pub fn remove(doc: &mut Document, tools: &mut ToolState, id: u32) -> Feedback {
+    if crate::path_pick::is_path(doc, id) {
+        return crate::path_pick::remove(doc, tools, id);
+    }
     let dim = doc.dim;
     let found = doc.world.dims[dim].structures.iter().position(|s| s.id == id)?;
     let shown = crate::i18n::tr_name(&doc.world.dims[dim].structures[found].name).to_owned();
@@ -695,6 +700,9 @@ pub fn grab(doc: &Document, tools: &mut ToolState, id: u32, at: (f64, f64)) -> F
         }
     } else if let Some(recipe) = recipe_of(s) {
         tools.structure.rt.set_gesture(Some(Gesture::Move { id, recipe, from: at, to: at }));
+    } else if crate::path_pick::is_path(doc, id) {
+        tools.structure.rt.set_gesture(Some(Gesture::Path { id, from: at, to: at }));
+        return (!known).then(|| tr!("Path selected: drag it to move it, double-click to change it").to_owned());
     }
     Some(tr!("{name} selected: drag it to move it", name = crate::i18n::tr_name(&s.name).to_owned()))
 }
@@ -703,7 +711,7 @@ pub fn grab(doc: &Document, tools: &mut ToolState, id: u32, at: (f64, f64)) -> F
 pub fn drag(tools: &ToolState, at: (f64, f64)) {
     let mut inner = tools.structure.rt.lock();
     match &mut inner.gesture {
-        Some(Gesture::Place { to, .. } | Gesture::Move { to, .. } | Gesture::Resize { to, .. }) => *to = at,
+        Some(Gesture::Place { to, .. } | Gesture::Move { to, .. } | Gesture::Resize { to, .. } | Gesture::Path { to, .. }) => *to = at,
         Some(Gesture::Hand(d)) => crate::structure_hand::drag(d, at),
         None => {}
     }
@@ -729,9 +737,11 @@ fn over(recipe: &Recipe, r: massif_core::BlockRect) -> Recipe {
 }
 
 /// The pointer let go: what the drag did.
-pub fn release(doc: &Document, tools: &mut ToolState) -> Feedback {
+pub fn release(doc: &mut Document, tools: &mut ToolState) -> Feedback {
     let gesture = tools.structure.rt.lock().gesture.take()?;
     match gesture {
+        Gesture::Path { id, from, to } if (to.0 - from.0).hypot(to.1 - from.1) < 1.0 => crate::path_pick::click(doc, tools, id, from),
+        Gesture::Path { id, from, to } => crate::path_pick::carry(doc, id, (to.0 - from.0, to.1 - from.1)),
         Gesture::Hand(d) => crate::structure_hand::release(doc, tools, d),
         Gesture::Place { from, to } => {
             let (x0, z0, x1, z1) = (from.0.min(to.0).floor() as i32, from.1.min(to.1).floor() as i32, from.0.max(to.0).ceil() as i32, from.1.max(to.1).ceil() as i32);
@@ -1157,6 +1167,10 @@ pub fn selected_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document)
     }
     if let Some(s) = selected {
         section(ui, Icon::MousePointer2, tr!("Selected"));
+        if s.laid.is_some() {
+            crate::path_pick::settings(ui, tools, doc, s.id);
+            return;
+        }
         let (by_hand, several) = (massif_structures::hand::takes(&s), crate::structure_hand::group(doc, tools).len());
         if several > 1 {
             hint(ui, &trn!("{n} building", "{n} buildings", n = several));
@@ -1830,6 +1844,20 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, canvas: Rect, screen: 
             continue;
         }
         let on = Some(s.id) == selected;
+        // A path is no box: its outline alone, and its points once selected.
+        if s.is_path() && s.laid.is_some() {
+            let flat = |p: (f32, f32), _: f32| Some(screen(p));
+            if on {
+                let by = match &gesture {
+                    Some(Gesture::Path { from, to, .. }) => (to.0 - from.0, to.1 - from.1),
+                    _ => (0.0, 0.0),
+                };
+                crate::path_pick::draw_selected(painter, &flat, s, by);
+            } else if zoom >= 0.5 {
+                crate::path_pick::outline(painter, &flat, s, (0.0, 0.0), Stroke::new(1.0, Color32::from_white_alpha(120)));
+            }
+            continue;
+        }
         let color = if on { accent } else { Color32::from_white_alpha(170) };
         for p in &s.pieces {
             let b = BBox { min: p.min, max: p.max };

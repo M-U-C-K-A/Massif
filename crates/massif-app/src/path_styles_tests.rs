@@ -226,7 +226,7 @@ fn a_missing_mod_s_block_is_shown_and_kept() {
     // (Without the game's files, no one can say what a mod has.)
     assert!(h.query_by_label("Old Lane").is_some());
     let app = h.state_mut();
-    app.tools.road.lamps = 14;
+    app.tools.road.lights = 1.0;
     app.tools.road_draft = Some(RoadDraft::of([(-40.0, 0.0), (40.0, 0.0)]));
     build(&mut app.doc, &mut app.tools).expect("built");
     let laid = laid(&app.doc.world).concat();
@@ -302,7 +302,7 @@ fn market(h: &mut Harness<'_, MassifApp>) {
         own::pick(&mut app.tools, &app.doc, "town");
         own::duplicate(&mut app.tools, &mut app.doc);
         own::rename(&mut app.tools, &mut app.doc, "Market street");
-        app.tools.road.lamps = 28;
+        app.tools.road.lights = 0.5;
         app.tools.road.decoration = 1.0;
         app.tools.road.edges = 0.35;
     }

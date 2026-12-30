@@ -2159,23 +2159,29 @@ blocks it will be made of, and nothing is placed until you build it:
   **Cancel** (or Esc) drops it. The bar over the view says how long it is,
   the steepest it climbs and how much of it is on bridges.
 
+Over the bar, a line says what a click or a drag would do where the pointer
+is.
+
 Its settings, in Tool Settings:
 
-- **The style**, a button with its picture; a click opens the others:
+- **Style**, a picker with the picture of the one in hand; a click opens the
+  others, and the first of them are under it, a click away:
   Country, Town, Royal, Boardwalk, Forest, Flower, Desert, Snow, Garden
   stones, Stone and Painted ground (below). Picking one sets its width and
   its edges. A block your version of the game does not have is replaced by a
   near one.
 - **Width** of the way, **Banks** (how far its sides ease back into the
   land), **Steepest slope** (in percent).
-- **Curves**: **Angled** (right angles), **Straight** from point to point, or
-  **Curved**.
+- **Curves**: **Curved**, **Straight** from point to point, or **Angled**
+  (right angles). A new path starts curved.
 - **Edges**: **Clean**, **Worn** or **Natural**, with ground spilt past them.
-- **Decoration** (**None**, **Some**, **A lot**): plants, bushes, rocks,
-  fences and benches of the style, always clear of the way.
-- **Lights** (**None**, **Few**, **Many**): lamps on alternate sides.
-- **Bridges over water**: a bridge in the style, its railings and piles;
-  without them, the path is built up a block over the water.
+- **Decoration**, from 0 to 100 %: plants, bushes, rocks, fences and benches
+  of the style, always clear of the way. At 0 % there are none.
+- **Lights**, from 0 to 100 %: lamps on alternate sides, nearer to one another
+  the higher it is. At 0 % there are none.
+- **Bridges over water and ravines**: see [Bridges](#bridges); without them,
+  the path is built up a block over the water.
+- **Something at every crossing**: see [Crossings](#crossings).
 - **Avoid trees**: the path goes round those in its way. Off, they are
   cleared.
 - **Shuffle** draws its blocks and what stands beside it anew.
@@ -2204,21 +2210,85 @@ library** keeps it for your other maps, and **Export** writes it to a file
 (`.massifpath`) to send, which **Import a style**, at the bottom of the styles,
 reads.
 
-**A path you have built never changes with its style.** It is blocks, like any
-other: only the path you are laying out and the ones built after follow a
-change. To give a built path the new look, undo it and build it again.
+**A path you have built never changes with its style** by itself: only the
+path you are laying out and the ones built after follow a change. To give a
+built path the new look, click it, pick the style again and update it.
 
 A block of a mod that is not there is marked, and kept: it is written as it
 is, for the game that has it.
 
 It follows the land where the land is gentle; where it is steeper than the
-limit, it cuts through the humps and fills the hollows. It climbs each block
+limit, it cuts through the humps and fills the hollows. Where that would leave
+a wall beside it, its bank goes as far as it must, past **Banks**, for the land
+to slope back. It climbs each block
 by a row of slabs, or by stairs where it is steep. A path that crosses
 another joins it. It stops at a building, a village's road, its gardens and
 its fields, and runs through the flowers a village sows on the ground it
 leaves wild. A village built over a path, or built again with one across it,
 keeps it as it lies and joins its lanes to it. A **selection** holds it: only
 what is selected changes.
+
+### Changing a path already built
+
+A path stays an object of the map, saved with it. Point at one with the Path
+tool: it is outlined. **Click it** and its points, its style and its settings
+are back, as when you laid it out; the tool finds its own settings again once
+you are done.
+
+- **Update path** (or Enter) builds it anew, as one step to undo; **Cancel**
+  (or Esc) leaves it as it was.
+- To make it longer, click one of its ends, then the land.
+- **Shift + click** on a path starts another from there instead.
+- **Duplicate** lays another beside it, in hand. **Remove path** (or Delete)
+  takes it away: the land, the water, the trees and the plants under it are
+  as they were before it. What you sculpted or painted over it since stays.
+
+The **Selection** tool picks paths too: drag one to carry it elsewhere, where
+it is laid on the land it comes to; copy, paste and Delete work as for a
+building, and a double-click opens it in the Path tool. A click on one of its
+bridges opens the choices of that bridge at once; Enter updates the path, and
+the Selection tool is in hand again.
+
+When paths lie over one another, changing one lays those built over it again,
+so that they still join. A path of a map made before this version has no
+object: it stays as it is, and the Path tool goes over it.
+
+### Bridges
+
+A path crosses water, and a dry ravine with two steep walls, at least seven
+blocks deep, on a bridge whose piers stand on the bed.
+Elsewhere it follows the ground: a hollow is filled, and along a shore the path
+is built up out of the water. A bridge is as wide all along as the narrower of
+its two ends; a path wider at a point flares on land only. **Bridges**, in Tool Settings, sets their kind,
+each with its picture in the style in hand:
+
+- **Automatic**: as the style and the length ask.
+- **Stone arches**, **Arches and towers** (a gate between two roofed
+  towers at each end of a long one), **Monumental** (higher, with wide arches,
+  a balustrade, pillars with lamps and obelisks at its ends);
+- **Wooden humpback**, **Flat, on piles**, **Under a roof**, **Rope and
+  planks**.
+
+Each bridge of the path in hand has a handle over it: click it to choose the
+kind of that bridge alone.
+
+While you change the path, a bridge stays of the kind it shows, with its
+towers and its arches, wherever you move its points. It changes only when you
+choose another, take another style, or when its kind has no room there any
+more: the bar then says so, and it is back as soon as there is room.
+
+### Crossings
+
+Where a path meets another, their surfaces join. Coming to a path several
+blocks higher or lower, it climbs to it by steps, between two low walls where the path
+is of stone and the climb a long one; where there is room, it
+passes over it on its bridge, or under the other's.
+
+A crossing on dry land has a handle too. Click it for something in its middle:
+a **Fountain**, a **Tree**, a **Lamp**, a **Monument**, a **Garden**, a
+**Well** or a **Signpost**, on a small round place in the stones of the path.
+**Something at every crossing** does it at all those of the path. It is left
+plain where water or a building stands too near.
 
 **Painted ground** is the road of earlier versions: graded the same way and
 painted with a terrain rather than laid in blocks. Its **Surface** is a
@@ -2227,7 +2297,8 @@ trodden path, a gravel mix, a cobblestone mix, stone bricks or a wooden deck
 the map, the noise of the Paint tool, or the ground left as it is. Over
 water, it crosses on a **Deck** one block thick, on a level of its own named
 **Bridges**. The **brush filters** choose where its surface is painted; the
-grading ignores them. Roads of maps made before stay as they are.
+grading ignores them. Roads of maps made before stay as they are. A painted
+road is not kept as an object: undo it to change it.
 
 ## Levels
 

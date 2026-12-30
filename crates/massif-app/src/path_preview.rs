@@ -6,9 +6,10 @@
 use crate::doc::Document;
 use crate::path_draft::{RoadDraft, RoadSettings};
 use crate::tools::{RiverDraft, RiverSettings};
-use massif_core::path::PathPlan;
+use massif_core::path::{Crossing, PathPlan, object};
+use massif_core::structures::Structure;
 use massif_core::{TilePos, World};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
@@ -33,7 +34,8 @@ struct Ghost {
 
 /// What was laid out.
 enum Plan {
-    Path(Box<PathPlan>),
+    /// And where the paths laid again over it cross it.
+    Path(Box<PathPlan>, Vec<Crossing>),
     River(Arc<massif_core::hydro::shape::Net>),
 }
 
@@ -45,11 +47,21 @@ struct Done {
     took: Duration,
 }
 
+/// The map without the path being changed: those over it, to lay again, and
+/// the tiles that are no longer the map's.
+struct Bare {
+    world: World,
+    off: Vec<Arc<Structure>>,
+    tiles: Vec<TilePos>,
+}
+
 /// See the module.
 #[derive(Default)]
 pub struct Preview {
     /// The map the path is laid on, copied once for each state of it.
     base: Option<(State, Arc<World>)>,
+    /// It without the path of the map in hand, by its number.
+    bare: Option<(State, u32, Arc<OnceLock<Bare>>)>,
     ghost: Option<Box<Ghost>>,
     /// What the ghost shows, and what is being worked out.
     shown: Option<u64>,
@@ -124,7 +136,7 @@ impl Preview {
             match rx.try_recv() {
                 Ok(done) => {
                     self.work = None;
-                    let same = matches!((&done.plan, &draft, &river), (Plan::Path(_), Some(_), _) | (Plan::River(_), None, Some(_)));
+                    let same = matches!((&done.plan, &draft, &river), (Plan::Path(..), Some(_), _) | (Plan::River(_), None, Some(_)));
                     if let Some(key) = key
                         && same
                         && done.ghost.of == now
@@ -135,7 +147,7 @@ impl Preview {
                         self.shown = Some(done.key);
                         self.took = done.took;
                         match (done.plan, draft, river) {
-                            (Plan::Path(p), Some(d), _) => d.planned(done.key, &p),
+                            (Plan::Path(p, met), Some(d), _) => d.planned(done.key, &p, &met, &settings.works),
                             (Plan::River(net), _, Some((d, _))) => d.planned(done.key, key, net),
                             _ => {}
                         }
@@ -158,6 +170,7 @@ impl Preview {
             self.shown = None;
         }
         if key.is_none() {
+            self.bare = None;
             self.base = None;
         }
         dirty.sort_unstable();
@@ -173,31 +186,61 @@ impl Preview {
         }
     }
 
-    fn ask(&mut self, doc: &Document, draft: &RoadDraft, settings: &RoadSettings, key: u64, ctx: &egui::Context) {
+    fn ask(&mut self, doc: &Document, draft: &mut RoadDraft, settings: &RoadSettings, key: u64, ctx: &egui::Context) {
         let cat = crate::true_color::catalogue();
-        let Some(spec) = settings.path_spec(cat.as_deref()) else { return };
+        let Some(spec) = draft.asked(settings, cat.as_deref()) else { return };
         let of = state(doc);
         if self.base.as_ref().is_none_or(|b| b.0 != of) {
             self.base = Some((of, Arc::new(doc.world.copy_unfrozen())));
         }
         let Some((_, base)) = &self.base else { return };
         let (base, points, dim, ctx) = (base.clone(), draft.points.clone(), doc.dim, ctx.clone());
+        let editing = draft.editing.as_ref().map(|e| e.id);
+        if self.bare.as_ref().is_none_or(|b| b.0 != of || Some(b.1) != editing) {
+            self.bare = editing.map(|id| (of, id, Arc::default()));
+        }
+        let bare = self.bare.clone();
+        let was = editing.and_then(|id| doc.dimension().structures.iter().find(|s| s.id == id)).and_then(|s| s.laid.as_ref()).map(|l| l.spec.works.clone()).unwrap_or_default();
         let (tx, rx) = channel();
         self.work = Some(rx);
         rayon::spawn(move || {
             let started = std::time::Instant::now();
-            let plan = massif_core::path::plan_path(&base, dim, &points, &spec);
+            // One of the map: laid on the map without it, those over it anew.
+            let bare = bare.as_ref().map(|(_, id, b)| {
+                b.get_or_init(|| {
+                    let mut world = base.copy_unfrozen();
+                    let mut history = massif_core::history::History::new(1);
+                    history.begin("Path", dim);
+                    let off = object::take_off(&mut history.edit(&mut world, 0), *id).unwrap_or_default();
+                    history.commit();
+                    let d = &mut world.dims[dim];
+                    let mut tiles: Vec<TilePos> = d.levels.iter_mut().flat_map(|l| l.take_dirty()).collect();
+                    for s in off.iter().chain(base.dims[dim].structures.iter().filter(|s| s.id == *id)) {
+                        tiles.extend(s.columns().tiles());
+                    }
+                    Bare { world, off, tiles }
+                })
+            });
+            let base = bare.map_or(&*base, |b| &b.world);
+            let plan = massif_core::path::plan_path(base, dim, &points, &spec);
             let mut world = base.copy_unfrozen();
             let before = world.dims[dim].structures.clone();
             let mut history = massif_core::history::History::new(1);
             history.begin("Path", dim);
-            crate::path_draft::lay(&mut history, &mut world, dim, &plan, &spec, cat.as_deref());
+            let met = crate::path_draft::with(cat.as_deref(), |w| {
+                object::lay_plan(&mut history, &mut world, dim, &plan, &spec, editing, w);
+                let Some(b) = bare else { return Vec::new() };
+                let mut off = b.off.clone();
+                object::chosen_since(&mut off, &was, &spec.works);
+                object::lay_again(&mut history, &mut world, dim, &off, w)
+            });
             history.commit();
             let d = &mut world.dims[dim];
             let mut tiles: Vec<TilePos> = d.levels.iter_mut().flat_map(|l| l.take_dirty()).collect();
             for s in d.structures.iter().filter(|s| !before.iter().any(|b| Arc::ptr_eq(b, s))) {
                 tiles.extend(s.columns().tiles());
             }
+            tiles.extend(bare.iter().flat_map(|b| b.tiles.iter().copied()));
             // Those near enough for its banks, or for the crown of a tree
             // it fells: not every neighbour of the tiles it changes, which
             // the 3D views would build again at every move of the hand.
@@ -210,7 +253,7 @@ impl Preview {
             tiles.sort_unstable();
             tiles.dedup();
             tiles.retain(|t| ground.contains(*t));
-            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles }, plan: Plan::Path(Box::new(plan)), took: started.elapsed() });
+            let _ = tx.send(Done { key, ghost: Ghost { of, world, tiles }, plan: Plan::Path(Box::new(plan), met), took: started.elapsed() });
             ctx.request_repaint();
         });
     }

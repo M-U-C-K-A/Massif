@@ -45,7 +45,7 @@ fn fence(posts: &[(i32, i32, i32)]) -> Structure {
         ground: Vec::new(),
         owner: None,
         wild: Vec::new(),
-        way: Vec::new(),
+        way: Vec::new(), wet: Vec::new(), laid: None,
     }
 }
 

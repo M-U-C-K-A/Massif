@@ -465,7 +465,32 @@ fn structure(s: &Structure) -> Checked {
     that(s.pieces.iter().all(|p| block(p.min) && block(p.max) && block(p.origin) && (0..3).all(|k| p.min[k] <= p.max[k])))?;
     that(s.ground.iter().all(|&(x, z, h)| near(x, z) && h.is_finite() && h.abs() <= HIGH as f32))?;
     rows(&s.wild)?;
-    rows(&s.way)
+    rows(&s.way)?;
+    at_most(s.wet.len(), 1 << 22)?;
+    that(s.wet.iter().all(|&(x, z, _)| near(x, z)))?;
+    s.laid.as_deref().map_or(Ok(()), laid)
+}
+
+/// What a path was built with: points on the map, numbers a path can have.
+fn laid(l: &crate::path::Laid) -> Checked {
+    let on = |p: (f32, f32)| p.0.is_finite() && p.1.is_finite() && p.0.abs() <= FAR as f32 && p.1.abs() <= FAR as f32;
+    at_most(l.points.len(), 1 << 14)?;
+    at_most(l.walk.len(), 1 << 22)?;
+    at_most(l.took.left.len(), 1 << 22)?;
+    that(l.points.iter().all(|p| on(p.at) && p.width.is_none_or(|w| (0.0..=crate::path::style::WIDEST).contains(&w)) && p.bend.is_none_or(|b| (0.0..=1.0).contains(&b))))?;
+    // (Its curve is a point every half block.)
+    that(l.points.windows(2).map(|w| ((w[1].at.0 - w[0].at.0) as f64).hypot((w[1].at.1 - w[0].at.1) as f64)).sum::<f64>() <= WIDE as f64)?;
+    let s = &l.spec;
+    that([s.edges, s.decoration].iter().all(|v| (0.0..=1.0).contains(v)) && (0.0..=crate::path::style::WIDEST).contains(&s.width) && (0.0..=256.0).contains(&s.banks) && (0.0..=16.0).contains(&s.grade))?;
+    at_most(s.works.bridges.len() + s.works.centres.len(), 1 << 12)?;
+    that(s.works.bridges.iter().map(|b| b.0).chain(s.works.centres.iter().map(|c| c.0)).all(on))?;
+    that(l.took.left.iter().all(|h| h.is_finite() && h.abs() <= HIGH as f32))?;
+    for lent in &l.took.lent {
+        at_most(lent.blocks.len(), 1 << 20)?;
+        blocks(&lent.blocks.iter().map(|b| b.1.clone()).collect::<Vec<_>>())?;
+        that(lent.blocks.iter().all(|b| block(b.0)) && lent.pieces.iter().all(|p| block(p.min) && block(p.max) && block(p.origin) && (0..3).all(|k| p.min[k] <= p.max[k])))?;
+    }
+    Ok(())
 }
 
 fn village(v: &Village) -> Checked {

@@ -48,7 +48,7 @@ impl InHand {
         self.0.as_ref().filter(|h| h.raw.id == id).map(|h| &h.style)
     }
 
-    fn take(&mut self, style: Option<&Style>) {
+    pub fn take(&mut self, style: Option<&Style>) {
         if self.0.as_ref().map(|h| &h.raw) == style {
             return;
         }
@@ -67,12 +67,14 @@ pub struct Work {
     /// It, while a control is held: one step to undo once it is let go of.
     edit: Option<Style>,
     /// The thing beside the path whose settings are open.
-    open: Option<usize>,
+    pub open: Option<usize>,
     /// The style last taken out of the library, to put back.
     removed: Option<Style>,
     /// What an import or an export did.
     note: Option<String>,
     sample: Option<Arc<Sample>>,
+    /// The path copied: its points, and how it is laid.
+    pub clip: Option<(Vec<massif_core::path::PathPoint>, massif_core::path::PathSpec)>,
 }
 
 /// Find the style in hand among the user's own: in the map, else in the
@@ -87,6 +89,10 @@ pub fn load(tools: &mut ToolState, doc: &Document) {
         let edit = tools.path_work.edit.as_ref().filter(|s| s.id == id);
         edit.or_else(|| own(&doc.world.meta.path_styles).map(|k| &doc.world.meta.path_styles[k])).or_else(|| own(&tools.path_library).map(|k| &tools.path_library[k]))
     };
+    // (A path taken up in a style of which nothing else is left keeps it.)
+    if found.is_none() && tools.road_draft.as_ref().is_some_and(|d| d.editing.is_some()) && tools.road.own.of(id).is_some() {
+        return;
+    }
     tools.road.own.take(found);
 }
 
@@ -981,7 +987,7 @@ fn more(ui: &mut Ui, s: &mut Style, tools: &ToolState, blocks: &mut BlockLibrary
             row(ui, tr!("One every"), |ui| {
                 let was = if l.every == 0 { 28 } else { l.every };
                 let mut now = was;
-                ui.add(Field::new(&mut now, 6..=64).suffix(tr!(" blocks")).width((ui.available_width() * 0.62).min(140.0))).on_hover_text(tr!("Where Lights are Few. Many are twice as close."));
+                ui.add(Field::new(&mut now, 6..=64).suffix(tr!(" blocks")).width((ui.available_width() * 0.62).min(140.0))).on_hover_text(tr!("Where Lights are at 50 %. At 100 % they are twice as close."));
                 if now != was {
                     l.every = now;
                 }
@@ -1003,8 +1009,8 @@ fn more(ui: &mut Ui, s: &mut Style, tools: &ToolState, blocks: &mut BlockLibrary
         });
         title(ui, tr!("Its post, from the ground up"));
         well(ui, |ui| list(ui, blocks, "lamp post", &mut l.post, Allow::Any, 8));
-        if tools.road.lamps == 0 {
-            hint(ui, tr!("Lights are on None, below: this path has none."));
+        if tools.road.lights <= 0.0 {
+            hint(ui, tr!("Lights are at 0 %, below: this path has none."));
         }
     }
 
@@ -1153,10 +1159,12 @@ fn groups<'a>(tools: &'a ToolState, doc: &'a Document) -> Vec<(&'static str, Vec
     let map = &doc.world.meta.path_styles;
     let own = |s: &'a Style| (s.id.as_str(), s.name.as_str(), Some(s));
     let built_in = |s: &&Style| style::style(&s.id).is_none();
+    // (One of the map stays one: painted ground is none.)
+    let painted = tools.road_draft.as_ref().is_none_or(|d| d.editing.is_none());
     let mut out = vec![
         (tr!("In this map"), map.iter().filter(built_in).map(own).collect::<Vec<_>>()),
         (tr!("My library"), tools.path_library.iter().filter(built_in).filter(|s| map.iter().all(|o| o.id != s.id)).map(own).collect()),
-        (tr!("Massif's"), massif_core::path::styles().iter().map(|s| (s.id.as_str(), crate::i18n::tr_name(&s.name), Some(s))).chain([(PAINTED, crate::i18n::tr_name(tn!("Painted ground")), None)]).collect()),
+        (tr!("Massif's"), massif_core::path::styles().iter().map(|s| (s.id.as_str(), crate::i18n::tr_name(&s.name), Some(s))).chain(painted.then(|| (PAINTED, crate::i18n::tr_name(tn!("Painted ground")), None))).collect()),
     ];
     out.retain(|g| !g.1.is_empty());
     out
@@ -1168,9 +1176,12 @@ enum Clicked {
     Import,
 }
 
-/// The style in hand, as a button as wide as the panel: its picture, its
-/// name, a chevron. A click opens the others under it, each with its
-/// picture.
+/// The styles shown under the one in hand, a click away.
+const NEXT: usize = 6;
+
+/// The style in hand, as a picker as wide as the panel under its name: its
+/// picture, its name, how many others there are. A click opens them all,
+/// each with its picture; the first of them are there already.
 fn style_button(ui: &mut Ui, tools: &ToolState, doc: &Document, blocks: &mut BlockLibrary) -> Option<Clicked> {
     let pal = Palette::of(ui);
     const PAD: f32 = 4.0;
@@ -1180,6 +1191,9 @@ fn style_button(ui: &mut Ui, tools: &ToolState, doc: &Document, blocks: &mut Blo
         Some(s) if style::style(&s.id).is_some() => crate::i18n::tr_name(&s.name),
         Some(s) => s.name.as_str(),
     };
+    ui.label(RichText::new(tr!("Style")).size(12.0).color(pal.weak));
+    let groups = groups(tools, doc);
+    let now = style.map_or(PAINTED, |s| s.id.as_str());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("Style: {name}", name)));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
@@ -1192,10 +1206,32 @@ fn style_button(ui: &mut Ui, tools: &ToolState, doc: &Document, blocks: &mut Blo
     paint_picture(ui, pic, theme::inner_radius(theme::TILE_RADIUS, vec2(PAD, PAD), theme::TILE_RADIUS), style, blocks);
     let left = pic.right() + 10.0;
     let g = egui::WidgetText::from(RichText::new(name).size(13.5).color(pal.text)).into_galley(ui, Some(egui::TextWrapMode::Truncate), (rect.right() - 30.0 - left).max(0.0), egui::TextStyle::Body);
-    ui.painter().galley(pos2(left, rect.center().y - g.size().y / 2.0), g, pal.text);
-    ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, theme::glyph(Icon::ChevronDown), FontId::proportional(13.0), pal.weak);
-    let groups = groups(tools, doc);
-    let now = style.map_or(PAINTED, |s| s.id.as_str());
+    ui.painter().galley(pos2(left, rect.center().y - 7.0 - g.size().y / 2.0), g, pal.text);
+    let others = groups.iter().map(|g| g.1.len()).sum::<usize>().saturating_sub(1);
+    ui.painter().text(pos2(left, rect.center().y + 8.5), egui::Align2::LEFT_CENTER, trn!("Change · {n} other", "Change · {n} others", n = others), FontId::proportional(11.0), pal.weak);
+    ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, theme::glyph(Icon::ChevronsUpDown), FontId::proportional(14.0), pal.text);
+    // The first of them, as they look, to pick at once.
+    ui.add_space(2.0);
+    let mut near = None;
+    ui.horizontal(|ui| {
+        const GAP: f32 = 4.0;
+        ui.spacing_mut().item_spacing.x = GAP;
+        let w = ((ui.available_width() - GAP * (NEXT - 1) as f32) / NEXT as f32).floor();
+        for &(id, name, s) in groups.iter().flat_map(|g| &g.1).filter(|c| c.0 != PAINTED).take(NEXT) {
+            let (r, response) = ui.allocate_exact_size(vec2(w, (w * 0.75).round()), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, now == id, name));
+            let checked = s.filter(|s| style::style(&s.id).is_none()).map(|s| s.clone().checked());
+            paint_picture(ui, r, theme::TILE_RADIUS, checked.as_ref().or(s), blocks);
+            let line = if now == id { Stroke::new(2.0, theme::accent()) } else if response.hovered() { Stroke::new(1.5, pal.text) } else { Stroke::new(1.0, pal.border) };
+            ui.painter().rect_stroke(r, theme::TILE_RADIUS, line, StrokeKind::Inside);
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.on_hover_text(name).clicked() {
+                near = Some(Clicked::Style(id.to_owned()));
+            }
+        }
+    });
     egui::Popup::from_toggle_button_response(&response).show(|ui| {
         ui.set_width(312.0);
         let mut clicked = None;
@@ -1215,7 +1251,9 @@ fn style_button(ui: &mut Ui, tools: &ToolState, doc: &Document, blocks: &mut Blo
             clicked = Some(Clicked::Import);
         }
         clicked
-    })?.inner
+    })
+    .and_then(|r| r.inner)
+    .or(near)
 }
 
 /// Styles side by side, each with its picture: the one clicked.

@@ -11670,6 +11670,12 @@ mod path_styles_tests;
 #[cfg(test)]
 #[path = "path_widths_tests.rs"]
 mod path_widths_tests;
+#[cfg(test)]
+#[path = "path_object_tests.rs"]
+mod path_object_tests;
+#[cfg(test)]
+#[path = "path_object_shots.rs"]
+mod path_object_shots;
 
 #[cfg(test)]
 #[path = "view3d_house_shots.rs"]

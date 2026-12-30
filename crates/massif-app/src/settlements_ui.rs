@@ -646,7 +646,8 @@ pub fn double_click(doc: &Document, tools: &mut ToolState) -> Feedback {
         tools.structure.selected = Some(id);
         return Some(tr!("{name} selected as a whole", name));
     }
-    None
+    // A path: its points, with the Path tool.
+    tools.structure.selected.and_then(|id| crate::path_pick::edit(doc, tools, id))
 }
 
 /// The pointer, held, at `at`.
@@ -1507,6 +1508,9 @@ pub fn keys(ctx: &egui::Context, doc: &mut Document, tools: &mut ToolState, hove
             }
             if tools.tool == Tool::VillagePlan {
                 return if del { delete(doc, tools) } else { None };
+            }
+            if let Some(note) = crate::path_pick::keys(doc, tools, hover, copy, cut, paste) {
+                return note;
             }
             // A structure placed with the Structures tool, selected alone:
             // turned, copied, pasted or deleted as a building is.

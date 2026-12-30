@@ -1677,7 +1677,7 @@ fn houses_of_a_village_changed_by_hand_are_kept_when_it_is_built_again() {
 fn a_path(h: &mut Harness<'_, MassifApp>, id: &str, points: [(f32, f32); 2]) -> u32 {
     use massif_core::path::{CurveKind, PathPoint, PathSpec, plan_path, style};
     let doc = &mut h.state_mut().doc;
-    let spec = PathSpec { style: style(id).unwrap().resolved(&|b| crate::path_draft::has_block(None, b)), width: 3.0, curve: CurveKind::Smooth, edges: 0.5, decoration: 1.0, lamps: 16, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.4, seed: 7 };
+    let spec = PathSpec { style: style(id).unwrap().resolved(&|b| crate::path_draft::has_block(None, b)), width: 3.0, curve: CurveKind::Smooth, edges: 0.5, decoration: 1.0, lamps: 16, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.4, seed: 7, works: Default::default() };
     let plan = plan_path(&doc.world, doc.dim, &points.map(PathPoint::new), &spec);
     doc.history.begin("Path", doc.dim);
     let laid = crate::path_draft::lay(&mut doc.history, &mut doc.world, doc.dim, &plan, &spec, None);
@@ -4100,7 +4100,7 @@ fn maps_to_check_in_the_game() {
                 doc.world.registry = r;
             }
             for (k, style) in styles().iter().enumerate().take(11) {
-                let spec = PathSpec { style: style.resolved(&|b| crate::path_draft::has_block(None, b)), width: style.width, curve: CurveKind::Smooth, edges: style.edges, decoration: 1.0, lamps: 12, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.4, seed: 11 + k as u64 };
+                let spec = PathSpec { style: style.resolved(&|b| crate::path_draft::has_block(None, b)), width: style.width, curve: CurveKind::Smooth, edges: style.edges, decoration: 1.0, lamps: 12, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.4, seed: 11 + k as u64, works: Default::default() };
                 let x = lane(k);
                 let mut points = [(x, -360.0), (x + 18.0, -280.0), (x, -198.0), (x + 18.0, -110.0), (x, -30.0)].map(PathPoint::new);
                 points[1].width = Some(style.width + 6.0);

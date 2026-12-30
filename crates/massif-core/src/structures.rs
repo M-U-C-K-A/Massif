@@ -9,7 +9,7 @@
 //! them over the land, the map and the 3D view draw them, and the pieces it
 //! was assembled from are kept to tell the game where it stands.
 
-use crate::coords::BlockRect;
+use crate::coords::{BlockRect, TilePos};
 use serde::{Deserialize, Serialize};
 
 /// The blocks of a structure in one section of 16³ blocks of the world.
@@ -165,6 +165,15 @@ pub struct Structure {
     /// anything else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub way: Vec<[i32; 3]>,
+    /// Of a path, the columns whose water its banks filled and the level it
+    /// stood at, given back with their ground.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wet: Vec<(i32, i32, i16)>,
+    /// Of a path, what it was drawn through and built with, and what it took
+    /// from the land: what lets it be changed or taken away. None for those
+    /// built before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laid: Option<Box<crate::path::Laid>>,
 }
 
 /// What a structure's block is to a wild plant: one the map grows (a
@@ -483,6 +492,23 @@ pub fn restore_ground(edit: &mut crate::history::Edit, ground: &[(i32, i32, f32)
     });
 }
 
+/// Give the columns of `water` back the level it stood at, where none has
+/// come since.
+fn restore_water(edit: &mut crate::history::Edit, water: &[(i32, i32, i16)]) {
+    let mut tiles: std::collections::HashMap<TilePos, Vec<(usize, i16)>> = std::collections::HashMap::new();
+    for &(x, z, w) in water {
+        tiles.entry(TilePos::containing(x, z)).or_default().push((crate::coords::local_index(x, z), w));
+    }
+    let Some(rect) = tiles.keys().map(|t| t.rect()).reduce(|a, b| a.union(&b)) else { return };
+    edit.par_tiles(tiles.keys().copied().collect::<Vec<_>>(), rect, false, |pos, _, tile| {
+        for &(i, w) in &tiles[&pos] {
+            if tile.fluid.get(i) == crate::tile::NO_FLUID {
+                tile.fluid.set(i, w);
+            }
+        }
+    });
+}
+
 /// The land structure `k` of `list` levelled, to give back when it goes or
 /// is made again: each column's height before. Not where a path of the
 /// Path tool was laid since, its banks with it: that one stands on the land
@@ -516,6 +542,10 @@ pub fn take_away(edit: &mut crate::history::Edit, k: usize) {
     for g in &back {
         left.remove(&(g.0, g.1));
     }
+    let gone = list[k].clone();
+    // The heights it left, where it kept them.
+    let lay: HashMap<(i32, i32), f32> = gone.laid.iter().filter(|l| l.took.left.len() == gone.ground.len()).flat_map(|l| gone.ground.iter().zip(&l.took.left).map(|(g, h)| ((g.0, g.1), *h))).collect();
+    let mut wet: HashMap<(i32, i32), i16> = list[k].wet.iter().map(|&(x, z, w)| ((x, z), w)).collect();
     let mut heirs: Vec<(usize, Structure)> = Vec::new();
     for (j, s) in list.iter().enumerate().skip(k + 1) {
         if left.is_empty() {
@@ -541,16 +571,39 @@ pub fn take_away(edit: &mut crate::history::Edit, k: usize) {
                 g.2 = h;
             }
         }
+        let taken = known.keys().copied().chain(more.iter().map(|g| (g.0, g.1)));
+        s.wet.extend(taken.filter_map(|c| wet.remove(&c).map(|w| (c.0, c.1, w))).collect::<Vec<_>>());
+        s.wet.sort_unstable();
+        s.wet.dedup_by_key(|w| (w.0, w.1));
+        let mut lies: HashMap<(i32, i32), f32> = s.laid.iter().filter(|l| l.took.left.len() == s.ground.len()).flat_map(|l| s.ground.iter().zip(&l.took.left).map(|(g, h)| ((g.0, g.1), *h))).collect();
+        lies.extend(more.iter().filter_map(|g| Some(((g.0, g.1), *lay.get(&(g.0, g.1))?))));
         s.ground.extend(more);
         s.ground.sort_by_key(|g| (g.0, g.1));
+        if let Some(l) = &mut s.laid {
+            l.took.left = s.ground.iter().map(|g| lies.get(&(g.0, g.1)).copied().unwrap_or(f32::NAN)).collect();
+            if l.took.left.iter().any(|h| h.is_nan()) {
+                l.took.left.clear();
+            }
+        }
         heirs.push((j, s));
     }
-    restore_ground(edit, &back);
+    // Sculpted since, a column keeps the difference.
+    let sculpted: Vec<(i32, i32, f32)> = back
+        .iter()
+        .map(|&(x, z, h)| {
+            let by = lay.get(&(x, z)).and_then(|l| Some(crate::ops::height_at(edit.dim(), 0, x, z, crate::ops::Surface::Top)? - l)).unwrap_or(0.0);
+            (x, z, if by.abs() > 0.02 { h + by } else { h })
+        })
+        .collect();
+    restore_ground(edit, &sculpted);
+    let water: Vec<(i32, i32, i16)> = back.iter().filter_map(|g| Some((g.0, g.1, *wet.get(&(g.0, g.1))?))).collect();
+    restore_water(edit, &water);
     let list = edit.structures_mut();
     for (j, s) in heirs {
         list[j] = std::sync::Arc::new(s);
     }
     list.remove(k);
+    crate::path::object::give_back(edit, &gone);
 }
 
 /// The number the next structure placed in `structures` takes.
@@ -627,7 +680,7 @@ pub(crate) mod tests {
             ground: Vec::new(),
             owner: None,
             wild: Vec::new(),
-            way: Vec::new(),
+            way: Vec::new(), wet: Vec::new(), laid: None,
         };
         // A floor of planks 3 × 3 at y 64 across a section's edge, air
         // above it, a chest in the middle.

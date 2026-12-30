@@ -103,13 +103,22 @@ pub(super) fn structure(s: &Arc<Structure>) -> Arc<Structure> {
         paths(&mut v);
         (v != before).then(|| v.to_string())
     });
+    // What a path took names layers and trees by this map's own numbers.
+    let took = s.laid.as_ref().is_some_and(|l| !(l.took.plants.is_empty() && l.took.stacked.is_empty() && l.took.trees.is_empty()));
+    let style = s.laid.as_ref().map(|l| l.spec.style.clone().checked()).filter(|c| s.laid.as_ref().is_some_and(|l| l.spec.style != *c));
     let moved = s.entities.iter().any(|e| e.pos.iter().any(|&p| digits_of(p) != p));
-    if recipe.is_none() && !moved {
+    if recipe.is_none() && !moved && !took && style.is_none() {
         return s.clone();
     }
     let mut new = (**s).clone();
     if recipe.is_some() {
         new.recipe = recipe;
+    }
+    if let Some(l) = &mut new.laid {
+        (l.took.plants, l.took.stacked, l.took.trees) = Default::default();
+        if let Some(style) = style {
+            l.spec.style = style;
+        }
     }
     new.entities.iter_mut().flat_map(|e| &mut e.pos).for_each(|p| *p = digits_of(*p));
     Arc::new(new)

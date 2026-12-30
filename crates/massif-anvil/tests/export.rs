@@ -4325,7 +4325,7 @@ fn a_built_path_is_kept_and_exported() {
     let mut history = History::default();
     for (k, id) in ["town", "forest"].into_iter().enumerate() {
         let st = path::style(id).unwrap();
-        let spec = PathSpec { style: st.resolved(&exists), width: st.width, curve: CurveKind::Smooth, edges: st.edges, decoration: 1.0, lamps: 14, bridges: true, avoid_trees: true, banks: 5.0, grade: 0.4, seed: 5 };
+        let spec = PathSpec { style: st.resolved(&exists), width: st.width, curve: CurveKind::Smooth, edges: st.edges, decoration: 1.0, lamps: 14, bridges: true, avoid_trees: true, banks: 5.0, grade: 0.4, seed: 5, works: Default::default() };
         let z = k as f32 * 90.0 - 45.0;
         let points = [(-90.0, z), (0.0, z + 15.0), (90.0, z - 10.0)].map(PathPoint::new);
         let plan = path::plan_path(&w, 0, &points, &spec);

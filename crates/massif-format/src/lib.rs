@@ -1392,6 +1392,7 @@ pub(crate) mod tests {
             owner: None,
             wild: vec![[2, 0, 3]],
             way: vec![[0, 1, 2]],
+            laid: None, wet: vec![(2, 1, 62)],
         };
         hut.finish();
         hist.edit(&mut world, 0).structures_mut().push(std::sync::Arc::new(hut));

@@ -181,7 +181,7 @@ impl<'a> Builder<'a> {
             ground: Vec::new(),
             owner: None,
             wild: Vec::new(),
-            way: Vec::new(),
+            way: Vec::new(), wet: Vec::new(), laid: None,
         };
         s.finish();
         s

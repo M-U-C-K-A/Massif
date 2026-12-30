@@ -2087,8 +2087,15 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
             (i >= 0 && j >= 0 && (i as usize) < gw && (j as usize) < gd).then(|| j as usize * gw + i as usize)
         };
         // The first air over each column's ground (MIN: no map there), and
-        // the top block of its water (MIN: dry).
-        let ground: Vec<i32> = (0..gw * gd).map(|c| grid.spans(grid.x0 + (c % gw) as i32, grid.z0 + (c / gw) as i32).last().map_or(i32::MIN, |s| s.y1)).collect();
+        // the top block of its water (MIN: dry). What stands clear over the
+        // water (the deck of a bridge) is not the ground under it.
+        let ground: Vec<i32> = (0..gw * gd)
+            .map(|c| {
+                let spans = grid.spans(grid.x0 + (c % gw) as i32, grid.z0 + (c / gw) as i32);
+                let under = spans.iter().rev().find(|s| grid.water[c] == i32::MIN || s.y0 < grid.water[c]);
+                under.or(spans.first()).map_or(i32::MIN, |s| s.y1)
+            })
+            .collect();
         let top: Vec<i32> = grid.water.iter().map(|&w| if w == i32::MIN { i32::MIN } else { w - 1 }).collect();
         let kind: Vec<u8> = (0..gw * gd).map(|c| if top[c] == i32::MIN { 0 } else { frozen(c) }).collect();
         // Each column's fluid: from its ground up to `hi` (MIN: none),
@@ -9326,6 +9333,7 @@ impl View3d {
         }
         // The speed of flight and Spectator, in the bottom right corner.
         let pill = (self.walk.is_none() && input).then(|| self.fly_controls(ui, rect, doc));
+        let mut foot: Vec<Rect> = pill.into_iter().collect();
         // The camera kept with the project (not a change to save by itself).
         if drive.is_none() {
             // (Walking, as it is given back on leaving.)
@@ -9351,10 +9359,12 @@ impl View3d {
             let bg = Rect::from_min_size(at - vec2(4.0, galley.size().y + 4.0), galley.size() + vec2(8.0, 6.0));
             painter.rect_filled(bg, 4, Color32::from_black_alpha(110));
             painter.galley(at - vec2(0.0, galley.size().y + 1.0), galley, Color32::WHITE);
+            foot.push(bg);
             if self.density {
                 density_legend(&painter, bg.left_top() - vec2(0.0, 8.0));
             }
         }
+        crate::path_draft::at_foot(ui.ctx(), rect, foot);
         let back = crate::tools::unpaint_to(doc, tools).map(|t| crate::i18n::tr_name(&doc.world.registry.terrain(t).name).to_owned());
         self.player_bar(ui, rect, tools, back.as_deref(), inside, sculpt);
         if captured {

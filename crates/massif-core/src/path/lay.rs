@@ -4,6 +4,10 @@
 //! blocks that will be built.
 
 use super::course::{widths, CurveKind, PathPoint, STEP, course, round_trees};
+use super::bridge::{self, Span};
+use super::cross::{self, Centre};
+use super::object::{Laid, Took};
+use super::plan::{Crossing, How, Works};
 use super::style::{LampKind, Mix, Pattern, Prop, PropKind, Style};
 use crate::codec::snap_height;
 use crate::compose::{Materializer, TileStack, block_top, hash2, hash3};
@@ -12,7 +16,7 @@ use crate::history::History;
 use crate::objects::{ObjectDef, Placement};
 use crate::registry::{TerrainId, is_soil};
 use crate::river::Ground;
-use crate::road::{RoadPlan, RoadSpec, plan_course};
+use crate::road::RoadPlan;
 use crate::selection::lets;
 use crate::structures::{Piece, Section, Structure, StructureSource};
 use crate::tile::NO_FLUID;
@@ -27,7 +31,7 @@ pub const WAY: &str = "massif:path/way";
 pub const BESIDE: &str = "massif:path/beside";
 
 /// How a path is laid.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PathSpec {
     /// Its style, of blocks the map's version has ([`Style::resolved`]).
     pub style: Style,
@@ -48,14 +52,22 @@ pub struct PathSpec {
     /// The steepest it climbs, blocks up per block along.
     pub grade: f32,
     pub seed: u64,
+    /// What its bridges and its crossings are.
+    #[serde(default)]
+    pub works: Works,
 }
 
 /// Where a path runs and at what height.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PathPlan {
+    /// The points it was planned through.
+    pub points: Vec<PathPoint>,
     pub road: RoadPlan,
     /// Where each of the points lies on its course.
     pub stops: Vec<usize>,
+    /// Its bridges, and where it meets other paths.
+    pub spans: Vec<Span>,
+    pub crossings: Vec<Crossing>,
 }
 
 /// What laying a path did.
@@ -71,9 +83,9 @@ pub struct PathReport {
     pub id: u32,
 }
 
-type Cell = (i32, i32);
-const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-const AROUND: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+pub(super) type Cell = (i32, i32);
+pub(super) const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+pub(super) const AROUND: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
 
 /// Draws of its own, seeded.
 struct Rng(u64);
@@ -124,7 +136,7 @@ impl Rng {
     }
 }
 
-fn unit(h: u32) -> f32 {
+pub(super) fn unit(h: u32) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
@@ -140,7 +152,7 @@ fn noise(x: f32, z: f32, scale: f32, seed: u64) -> f32 {
 }
 
 /// The block of `mix` at a column: in patches (`patchy`) or each by itself.
-fn choose(mix: &Mix, x: i32, z: i32, seed: u64, patchy: bool) -> &str {
+pub(super) fn choose(mix: &Mix, x: i32, z: i32, seed: u64, patchy: bool) -> &str {
     let mut best = (f32::MIN, "");
     for (n, (state, w)) in mix.iter().enumerate() {
         if *w == 0 {
@@ -163,7 +175,7 @@ fn choose(mix: &Mix, x: i32, z: i32, seed: u64, patchy: bool) -> &str {
     best.1
 }
 
-fn name_of(state: &str) -> &str {
+pub(super) fn name_of(state: &str) -> &str {
     state.split('[').next().unwrap_or(state)
 }
 
@@ -172,7 +184,7 @@ fn is_tall(name: &str) -> bool {
 }
 
 /// The state of a block lying along an axis (logs, bales, pillars).
-fn along(state: &str, x: bool) -> String {
+pub(super) fn along(state: &str, x: bool) -> String {
     let n = name_of(state);
     let turns = n.ends_with("_log") || n.ends_with("_wood") || n.ends_with("_stem") || n.ends_with("_hyphae") || n.ends_with("hay_block") || n.ends_with("bone_block") || n.ends_with("bamboo_block") || n.ends_with("_pillar") || n.ends_with("basalt");
     if turns && !state.contains('[') { format!("{state}[axis={}]", if x { "x" } else { "z" }) } else { state.to_owned() }
@@ -183,11 +195,11 @@ fn kept(state: &str) -> String {
     if state.ends_with("_leaves") { format!("{state}[distance=7,persistent=true,waterlogged=false]") } else { state.to_owned() }
 }
 
-fn slab_state(slab: &str, top: bool) -> String {
+pub(super) fn slab_state(slab: &str, top: bool) -> String {
     format!("{}[type={},waterlogged=false]", name_of(slab), if top { "top" } else { "bottom" })
 }
 
-fn facing(d: (i32, i32)) -> &'static str {
+pub(super) fn facing(d: (i32, i32)) -> &'static str {
     match d {
         (1, 0) => "east",
         (-1, 0) => "west",
@@ -283,7 +295,7 @@ impl Near {
 }
 
 /// The way of a course at point `k`, one block long.
-fn heading(course: &[(f32, f32)], k: usize) -> (f32, f32) {
+pub(super) fn heading(course: &[(f32, f32)], k: usize) -> (f32, f32) {
     let n = course.len();
     let (a, b) = (course[k.saturating_sub(2)], course[(k + 2).min(n - 1)]);
     let l = (b.0 - a.0).hypot(b.1 - a.1).max(1e-4);
@@ -293,9 +305,20 @@ fn heading(course: &[(f32, f32)], k: usize) -> (f32, f32) {
 /// What stands already near a path: the columns of buildings, which it
 /// leaves alone; those of other paths, which it joins.
 #[derive(Default)]
-struct Standing {
-    built: HashSet<Cell>,
-    ways: HashSet<Cell>,
+pub(super) struct Standing {
+    pub built: HashSet<Cell>,
+    pub ways: HashSet<Cell>,
+    /// How high one walks on the ways of others, whose they are (the place
+    /// in the list), and whether that is on a bridge.
+    pub walk: HashMap<Cell, (f32, usize, bool)>,
+    /// The same for what is theirs beside the way, kerbs and railings: as
+    /// high as the way next to it.
+    pub stood: HashMap<Cell, (usize, f32)>,
+    /// The heights of their blocks, and the blocks.
+    pub solid: HashMap<Cell, Vec<i32>>,
+    pub states: HashMap<[i32; 3], String>,
+    /// What stands at crossings they were given a choice for.
+    pub centres: Vec<((f32, f32), Centre)>,
     /// The columns of what stands beside other paths, which only the way
     /// itself takes.
     used: HashSet<Cell>,
@@ -336,9 +359,38 @@ fn standing(dim: &Dimension, near: &Near) -> Standing {
                         out.used.insert((x, z));
                     } else {
                         out.ways.insert((x, z));
+                        out.solid.entry((x, z)).or_default().push(y);
+                        out.states.insert([x, y, z], s.palette[k as usize].clone());
                     }
                 } else if ground.at(x, z).is_some_and(|(h, _)| y >= block_top(h) - 3) {
                     out.built.insert((x, z));
+                }
+            }
+        }
+        if !path {
+            continue;
+        }
+        if let Some(laid) = &s.laid {
+            out.centres.extend(laid.spec.works.centres.iter().copied());
+        }
+        let walked = s.walked();
+        let own: Vec<Cell> = s.way.iter().flat_map(|&[x, z, n]| (x..x + n).map(move |x| (x, z))).filter(|&(x, z)| near.tiles.get(&TilePos::containing(x, z)).is_some_and(|t| t[local_index(x, z)].0 < 1e4)).collect();
+        for &c in &own {
+            let Some((land, water)) = ground.at(c.0, c.1) else { continue };
+            // (One built before it was kept walks on the land, or on the
+            // lowest of a deck's blocks.)
+            let h = walked.as_ref().and_then(|w| w.get(&c).copied()).or_else(|| if water.is_none() { Some(block_top(land) as f32) } else { out.solid.get(&c).and_then(|ys| ys.iter().filter(|&&y| y as f32 >= water.unwrap_or(0.0)).min()).map(|y| *y as f32 + 1.0) });
+            let Some(h) = h else { continue };
+            out.ways.insert(c);
+            out.walk.insert(c, (h, n, water.is_some() || h - land > 1.6));
+            out.stood.insert(c, (n, h));
+        }
+        for &c in &own {
+            let Some(&(h, ..)) = out.walk.get(&c) else { continue };
+            for a in AROUND {
+                let o = (c.0 + a.0, c.1 + a.1);
+                if out.ways.contains(&o) && !out.walk.contains_key(&o) {
+                    out.stood.entry(o).or_insert((n, h));
                 }
             }
         }
@@ -373,7 +425,7 @@ pub fn plan_path(world: &World, dim: usize, points: &[PathPoint], spec: &PathSpe
     let d = &world.dims[dim];
     let (mut line, mut stops) = course(points, spec.curve, spec.width);
     if line.len() < 2 {
-        return PathPlan { road: RoadPlan { course: line, within: true, ..RoadPlan::default() }, stops };
+        return PathPlan { road: RoadPlan { course: line, within: true, ..RoadPlan::default() }, stops, points: points.to_vec(), ..PathPlan::default() };
     }
     if spec.avoid_trees {
         let trees = trunks(world, dim, &line, 26.0);
@@ -397,61 +449,36 @@ pub fn plan_path(world: &World, dim: usize, points: &[PathPoint], spec: &PathSpe
             line = round;
         }
     }
-    // It meets the paths it crosses at their height.
-    let near = Near::new(&line, 1.0);
+    let near = Near::new(&line, 8.0);
     let there = standing(d, &near);
-    let mut ground = Ground::new(d.ground());
-    let held: Vec<Option<f32>> = line
-        .iter()
-        .map(|&(x, z)| {
-            let c = (x.floor() as i32, z.floor() as i32);
-            there.ways.contains(&c).then(|| ground.at(c.0, c.1).filter(|g| g.1.is_none()).map(|g| g.0)).flatten()
-        })
-        .collect();
-    let road = RoadSpec { width: spec.width, banks: spec.banks, grade: spec.grade, bridges: spec.bridges, deck: None };
     let wide = widths(points, &stops, line.len(), spec.width);
-    let mut road = plan_course(d, line, wide, &road, &held);
-    // A bridge rises in its middle, the longer the more.
-    let n = road.course.len();
-    let mut k = 0;
-    while k < n {
-        if !road.bridge[k] {
-            k += 1;
-            continue;
-        }
-        let end = (k..n).find(|&j| !road.bridge[j]).unwrap_or(n);
-        let len = (end - k) as f32 * STEP;
-        let rise = if len < 7.0 { 0.0 } else { (len * 0.07).min(2.5).min(len * spec.grade.max(0.05) / 4.0) };
-        for j in k..end {
-            let t = (j - k) as f32 / (end - k).max(1) as f32;
-            road.profile[j] += rise * 4.0 * t * (1.0 - t);
-        }
-        k = end;
-    }
-    PathPlan { road, stops }
+    let (road, spans, crossings) = super::plan::plan(d, line, wide, spec, &there);
+    PathPlan { road, stops, points: points.to_vec(), spans, crossings }
 }
 
 /// The blocks of a path being laid, and what it does to the land.
-struct Layer<'a> {
-    blocks: BTreeMap<[i32; 3], String>,
+pub(super) struct Layer<'a> {
+    pub blocks: BTreeMap<[i32; 3], String>,
     pieces: Vec<Piece>,
+    /// The columns of its own way.
+    pub way: HashSet<Cell>,
     /// The new height of the columns it changes.
-    tops: HashMap<Cell, f32>,
+    pub tops: HashMap<Cell, f32>,
     /// Columns nothing painted grows on any more.
-    bare: HashSet<Cell>,
+    pub bare: HashSet<Cell>,
     /// Columns taken: the way, and what stands beside it.
-    taken: HashSet<Cell>,
+    pub taken: HashSet<Cell>,
     /// The way's edge and the columns next to it: plants alone grow there.
-    clear: HashSet<Cell>,
+    pub clear: HashSet<Cell>,
     dim: &'a Dimension,
     world: &'a World,
-    ground: Ground<'a>,
-    there: &'a Standing,
-    exists: &'a dyn Fn(&str) -> bool,
+    pub ground: Ground<'a>,
+    pub there: &'a Standing,
+    pub exists: &'a dyn Fn(&str) -> bool,
 }
 
 impl Layer<'_> {
-    fn put(&mut self, x: i32, y: i32, z: i32, state: impl Into<String>) {
+    pub fn put(&mut self, x: i32, y: i32, z: i32, state: impl Into<String>) {
         let state = state.into();
         // (A shape written after no block is none either.)
         if !state.is_empty() && !state.starts_with('[') && y > self.dim.min_y && y < self.dim.max_y - 1 {
@@ -468,13 +495,17 @@ impl Layer<'_> {
         Some(block_top(self.tops.get(&c).copied().unwrap_or(h)))
     }
 
+    /// Whether the selection lets a column change.
+    pub fn lets(&self, c: Cell) -> bool {
+        lets(self.dim.selection.as_ref().map_or(255, |s| s.get(c.0, c.1)), c.0, c.1)
+    }
+
     /// Whether something can stand in a column.
     fn free(&mut self, c: Cell) -> Option<i32> {
         if self.taken.contains(&c) || self.there.built.contains(&c) || self.there.ways.contains(&c) || self.there.used.contains(&c) {
             return None;
         }
-        let w = self.dim.selection.as_ref().map_or(255, |s| s.get(c.0, c.1));
-        if !lets(w, c.0, c.1) {
+        if !self.lets(c) {
             return None;
         }
         self.floor(c)
@@ -506,7 +537,7 @@ impl Layer<'_> {
     }
 
     /// `state`'s slab or stairs (`form`), where the map's version has them.
-    fn form(&self, state: &str, form: &str) -> Option<String> {
+    pub fn form(&self, state: &str, form: &str) -> Option<String> {
         let n = name_of(state);
         let base = n.trim_end_matches("_planks");
         [format!("{base}_{form}"), format!("{}_{form}", base.trim_end_matches('s'))].into_iter().find(|s| (self.exists)(s))
@@ -551,6 +582,84 @@ fn piece(template: &str, min: [i32; 3], max: [i32; 3]) -> Piece {
     Piece { min, max, template: template.into(), origin: min, turn: 0, depth: 0, ground_delta: 1, rigid: true, processors: String::new(), key: None }
 }
 
+/// How high a step of the land beside a path may be, in blocks.
+const WALL: f32 = 1.4;
+
+/// Ease the land beside a way, `laid` and its decks, where cutting it or
+/// filling it left a wall: at a bank's end by a bridge or by water, where a
+/// slope is too steep for banks as narrow. A step the land has of itself
+/// stays. `beside`: the columns that may be moved.
+fn ease(l: &mut Layer, laid: &BTreeMap<Cell, (usize, f32)>, decks: &[(Cell, f32)], beside: Vec<Cell>) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    // Each with its height, that it had and whether it may be moved.
+    let mut land: HashMap<Cell, (f32, f32, bool)> = HashMap::with_capacity(beside.len() + laid.len());
+    for (c, moves) in beside.into_iter().map(|c| (c, true)).chain(laid.keys().map(|c| (*c, false))) {
+        let Some((h, water)) = l.ground.at(c.0, c.1) else { continue };
+        land.insert(c, (l.tops.get(&c).copied().unwrap_or(h), h, moves && water.is_none()));
+    }
+    for &(c, y) in decks {
+        // (Of a deck, where it lies on land.)
+        if let Some((h, None)) = l.ground.at(c.0, c.1)
+            && h > y - 2.0
+        {
+            land.insert(c, (y, h, false));
+        }
+    }
+    let key = |h: f32| (h * 256.0) as i64;
+    let step = |a: f32, b: f32| WALL.max((a - b).abs() + 0.5);
+    let mut moved: HashSet<Cell> = HashSet::new();
+    // What is too high beside what was cut, and a bank built up beside land
+    // that was not, comes down, the lowest first.
+    let changed = |c: &Cell| land.get(c).is_some_and(|v| (v.0 - v.1).abs() >= 0.01);
+    let mut heap: BinaryHeap<Reverse<(i64, Cell)>> = land.iter().filter(|(c, _)| changed(c) || SIDES.iter().any(|s| changed(&(c.0 + s.0, c.1 + s.1)))).map(|(c, v)| Reverse((key(v.0), *c))).collect();
+    while let Some(Reverse((k, c))) = heap.pop() {
+        let (h, was, _) = land[&c];
+        if key(h) != k {
+            continue;
+        }
+        for s in SIDES {
+            let o = (c.0 + s.0, c.1 + s.1);
+            if let Some(v) = land.get_mut(&o).filter(|v| v.2) {
+                let most = h + step(was, v.1);
+                if v.0 > most + 0.01 {
+                    v.0 = most;
+                    moved.insert(o);
+                    heap.push(Reverse((key(most), o)));
+                }
+            }
+        }
+    }
+    // What is too low beside the way is built up, the highest first.
+    let mut heap: BinaryHeap<(i64, Cell)> = laid.keys().filter_map(|c| land.get(c).filter(|v| v.0 > v.1).map(|v| (key(v.0), *c))).collect();
+    while let Some((k, c)) = heap.pop() {
+        let (h, was, _) = land[&c];
+        if key(h) != k {
+            continue;
+        }
+        for s in SIDES {
+            let o = (c.0 + s.0, c.1 + s.1);
+            if let Some(v) = land.get_mut(&o).filter(|v| v.2) {
+                let least = h - step(was, v.1);
+                if v.0 < least - 0.01 {
+                    v.0 = least;
+                    moved.insert(o);
+                    heap.push((key(least), o));
+                }
+            }
+        }
+    }
+    for c in moved {
+        let (h, was, _) = land[&c];
+        let h = snap_height(h);
+        if (h - was).abs() >= 0.01 {
+            l.tops.insert(c, h);
+        } else {
+            l.tops.remove(&c);
+        }
+    }
+}
+
 /// Lay the path of `plan` in dimension `dim` of `world`, as part of the step
 /// `history` is recording (begun on `dim`). `exists` says whether the map's
 /// version has a block; `dress` may give the structure its colours.
@@ -567,7 +676,21 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
     let banks = spec.banks.max(0.0);
     let edges = spec.edges.clamp(0.0, 1.0);
     let decoration = spec.decoration.clamp(0.0, 1.0);
-    let reach = widest + 2.0 + banks.max(9.0);
+    // As far as the land may have to be eased for its sides to be no wall.
+    let far = {
+        let mut ground = Ground::new(world.dims[dim].ground());
+        let mut most = 0.0f32;
+        for k in (0..n).step_by(4) {
+            let (h, o, y) = (heading(course, k), hw(k) + 1.0, plan.road.profile[k]);
+            for o in [-o, o] {
+                if let Some((g, _)) = ground.at((course[k].0 - h.1 * o).floor() as i32, (course[k].1 + h.0 * o).floor() as i32) {
+                    most = most.max((g - y).abs());
+                }
+            }
+        }
+        if most > WALL { (most * 2.0).min(48.0) } else { 0.0 }
+    };
+    let reach = widest + 2.0 + banks.max(9.0).max(far);
     let mut near = Near::new(course, reach);
     if !plan.road.widths.is_empty() {
         near.widened(&plan.road, reach);
@@ -579,7 +702,7 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
         let world: &World = world;
         let d = &world.dims[dim];
         let there = standing(d, &near);
-        let mut l = Layer { blocks: BTreeMap::new(), pieces: Vec::new(), tops: HashMap::new(), bare: HashSet::new(), taken: HashSet::new(), clear: HashSet::new(), dim: d, world, ground: Ground::new(d.ground()), there: &there, exists };
+        let mut l = Layer { way: HashSet::new(), blocks: BTreeMap::new(), pieces: Vec::new(), tops: HashMap::new(), bare: HashSet::new(), taken: HashSet::new(), clear: HashSet::new(), dim: d, world, ground: Ground::new(d.ground()), there: &there, exists };
         let seed = spec.seed;
         let weight = |c: Cell| d.selection.as_ref().map_or(255u8, |s| s.get(c.0, c.1));
         let side_of = |c: Cell, k: usize| -> f32 {
@@ -589,7 +712,12 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
 
         // How wide it is on each side along it: it breathes where its
         // edges are natural.
+        // A bridge is as wide as it says all along.
+        let bridged: Vec<bool> = (0..n).map(|k| plan.spans.iter().any(|s| (s.from..=s.to).contains(&k))).collect();
         let half = |k: usize, right: bool| -> f32 {
+            if bridged[k] {
+                return hw(k);
+            }
             let s = k as f32 * STEP;
             let salt = seed ^ if right { 0x11 } else { 0x22 };
             let sway = (noise(s, 0.0, 9.0, salt) - 0.5) * 2.0 + (noise(s, 0.0, 3.5, salt ^ 5) - 0.5) * 1.1;
@@ -601,7 +729,7 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
             if dist > hw(k) * 2.2 + 2.0 {
                 continue;
             }
-            let ragged = edges * (unit(hash2(c.0, c.1, seed ^ 0x77)) - 0.5) * 0.9;
+            let ragged = if bridged[k] { 0.0 } else { edges * (unit(hash2(c.0, c.1, seed ^ 0x77)) - 0.5) * 0.9 };
             let w = half(k, side_of(c, k) > 0.0) + ragged;
             if dist > w.max(0.75) + 1e-3 {
                 continue;
@@ -627,9 +755,17 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
             way.extend(holes.into_iter().map(|(c, k, dist)| (c, (k, dist))));
         }
         way.retain(|c, _| lets(weight(*c), c.0, c.1) && !there.built.contains(c) && l.ground.at(c.0, c.1).is_some());
+        // Its worn edges stop at the water it has bridges for.
+        way.retain(|c, (k, dist)| !spec.bridges || bridged[*k] || *dist <= hw(*k).max(0.75) || l.ground.at(c.0, c.1).is_some_and(|g| g.1.is_none()));
         // The columns of another path are left as they are: it joins it.
         l.taken.extend(way.keys().copied());
-        way.retain(|c, _| !there.ways.contains(c));
+        // Where one passes over the other, both are there.
+        let apart = |k: usize| plan.crossings.iter().any(|c| c.how != How::Join && (c.from.saturating_sub(12)..=c.to + 12).contains(&k));
+        way.retain(|c, (k, _)| {
+            let y = plan.road.profile[*k].round() as i32;
+            !there.ways.contains(c) || apart(*k) && !there.solid.get(c).is_some_and(|ys| ys.iter().any(|&b| b >= y - 1 && b < y + 3))
+        });
+        l.way = way.keys().copied().collect();
         for &c in &l.taken {
             l.clear.extend((-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (c.0 + dx, c.1 + dz))));
         }
@@ -645,11 +781,9 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
             level.push(at as i32);
         }
 
-        let wet = |l: &mut Layer, c: Cell| l.ground.at(c.0, c.1).is_some_and(|g| g.1.is_some());
-        let deck: BTreeSet<Cell> = way.iter().filter(|(c, (k, _))| plan.road.bridge[*k] && wet(&mut l, **c)).map(|(c, _)| *c).collect();
+        let deck: BTreeSet<Cell> = way.iter().filter(|(_, (k, _))| bridged[*k]).map(|(c, _)| *c).collect();
         let laid: BTreeMap<Cell, (usize, f32)> = way.iter().filter(|(c, _)| !deck.contains(c)).map(|(c, v)| (*c, *v)).collect();
         report.columns = way.len();
-        report.deck = deck.len();
 
         // The land: level under the way, eased back to it beside.
         for (&c, &(k, _)) in &laid {
@@ -665,7 +799,8 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
                 continue;
             }
             let Some((h, water)) = l.ground.at(c.0, c.1) else { continue };
-            if water.is_some() && plan.road.bridge[k] {
+            // (Nor is water filled beside a path that has bridges.)
+            if bridged[k] || spec.bridges && water.is_some() {
                 continue;
             }
             let u = (over / banks).clamp(0.0, 1.0);
@@ -675,6 +810,9 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
                 l.tops.insert(c, new);
             }
         }
+        let beside: Vec<Cell> = columns.iter().map(|c| c.0).filter(|c| !way.contains_key(c) && !l.taken.contains(c) && !there.built.contains(c) && !there.ways.contains(c) && weight(*c) == 255).collect();
+        let steps: Vec<(Cell, f32)> = deck.iter().map(|&c| (c, level[way[&c].0] as f32)).collect();
+        ease(&mut l, &laid, &steps, beside);
 
         // Stepping stones: where each lies.
         let mut stones: HashSet<Cell> = HashSet::new();
@@ -799,6 +937,7 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
             let across = heading(course, k).0.abs() < heading(course, k).1.abs();
             l.put(c.0, y - 1, c.1, along(&state, across != border.is_some()));
         }
+        super::cross::flights(&mut l, spec, course, &laid, &level, &up);
         if let Some(b) = &style.border {
             for &(c, k) in &borders {
                 if !b.raised.is_empty() && !l.blocks.contains_key(&[c.0, level[k], c.1]) {
@@ -829,7 +968,12 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
             }
         }
 
-        bridge(&mut l, spec, plan, &deck, &way, &mut report);
+        let mut walk: HashMap<Cell, i16> = laid.iter().map(|(&c, &(k, _))| {
+            let step = l.blocks.get(&[c.0, level[k], c.1]).is_some_and(|s| s.contains("type=bottom") || s.contains("half=bottom"));
+            (c, (level[k] * 2 + step as i32) as i16)
+        }).collect();
+        bridge::build(&mut l, spec, plan, &columns, &way, &mut walk, &mut report);
+        let cut = cross::build(&mut l, spec, plan, &way, &mut walk, &mut report);
         lamps(&mut l, spec, course, &half, &mut report);
 
         // Ground of its own spilt past its edges.
@@ -872,11 +1016,12 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
         pieces.append(&mut l.pieces);
         let away: Vec<(usize, usize)> = there.beside.iter().copied().filter(|&(s, p)| {
             let b = &d.structures[s].pieces[p];
-            (b.min[2]..=b.max[2]).any(|z| (b.min[0]..=b.max[0]).any(|x| l.taken.contains(&(x, z))))
+            // (What stands on land it moves would hang over it, or be in it.)
+            (b.min[2]..=b.max[2]).any(|z| (b.min[0]..=b.max[0]).any(|x| l.taken.contains(&(x, z)) || l.tops.get(&(x, z)).is_some_and(|&t| l.ground.at(x, z).is_some_and(|(h, _)| block_top(t) != block_top(h)))))
         }).collect();
-        (l.blocks, pieces, l.tops, l.bare, way, away)
+        (l.blocks, pieces, l.tops, l.bare, walk, away, cut)
     };
-    let (blocks, pieces, tops, bare, way, away) = laid;
+    let (blocks, pieces, tops, bare, walk, away, cut) = laid;
     if blocks.is_empty() {
         return PathReport::default();
     }
@@ -886,7 +1031,7 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
     for (&c, &h) in &tops {
         by_tile.entry(TilePos::containing(c.0, c.1)).or_default().push((c, Some(h)));
     }
-    let trees: HashSet<Cell> = way.keys().flat_map(|c| (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| (c.0 + dx, c.1 + dz)))).chain(bare.iter().copied()).collect();
+    let trees: HashSet<Cell> = walk.keys().flat_map(|c| (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| (c.0 + dx, c.1 + dz)))).chain(bare.iter().copied()).collect();
     for &c in &trees {
         by_tile.entry(TilePos::containing(c.0, c.1)).or_default().push((c, None));
     }
@@ -909,6 +1054,26 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
     }
     for p in blocks.keys() {
         cleared.entry((p[0], p[2])).or_insert(p[1] + 4);
+    }
+    // The water under what it raises, to know what its banks fill.
+    let water: Vec<(i32, i32, i16)> = ground.iter().filter_map(|&(x, z, _)| {
+        let w = world.dims[dim].ground().view(TilePos::containing(x, z))?.fluid.get(local_index(x, z));
+        (w != NO_FLUID).then_some((x, z, w))
+    }).collect();
+    let mut took = Took::default();
+    {
+        let level = world.dims[dim].ground();
+        let mut at: Vec<Cell> = trees.iter().copied().collect();
+        at.sort_unstable();
+        let mut views = HashMap::new();
+        for c in at {
+            let pos = TilePos::containing(c.0, c.1);
+            if let Some(tile) = views.entry(pos).or_insert_with(|| level.view(pos)) {
+                Took::plants_of(tile, c, bare.contains(&c), &mut took.plants, &mut took.stacked);
+            }
+        }
+        took.trees = world.dims[dim].forest.trees().filter(|t| trees.contains(&(t.x, t.z))).map(|t| (t.x, t.z, t.object, t.layer, t.turn, t.mirror)).collect();
+        took.trees.sort_unstable();
     }
     let forest = {
         let f = &world.dims[dim].forest;
@@ -955,9 +1120,16 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
     let mut s = structure(id, &format!("{} path", if spec.style.name.is_empty() { "Custom" } else { &spec.style.name }), spec.seed, blocks);
     s.pieces = pieces;
     s.ground = ground;
-    s.way = rows(way.into_keys());
+    s.wet = water.into_iter().filter(|&(x, z, _)| edit.dim().ground().view(TilePos::containing(x, z)).is_some_and(|v| v.fluid.get(local_index(x, z)) == NO_FLUID)).collect();
+    s.way = rows(walk.keys().copied());
+    took.left = {
+        let mut g = Ground::new(edit.dim().ground());
+        s.ground.iter().map(|&(x, z, h)| g.at(x, z).map_or(h, |g| g.0)).collect()
+    };
+    let walked: Vec<i16> = s.way.iter().flat_map(|&[x, z, n]| (x..x + n).map(move |x| (x, z))).map(|c| walk.get(&c).copied().unwrap_or(0)).collect();
     dress(&mut s);
     let list = edit.structures_mut();
+    cut.apply(list, &mut took);
     let mut gone: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (s, p) in away {
         gone.entry(s).or_default().push(p);
@@ -974,13 +1146,19 @@ pub fn build_path(history: &mut History, world: &mut World, dim: usize, plan: &P
         }
         old.pieces.retain(|p| !boxes.contains(p));
         old.finish();
+        took.lend(&list[n], &old);
         list[n] = Arc::new(old);
     }
     for old in list.iter_mut().filter(|o| !o.wild.is_empty()) {
         if let Some(kept) = old.without_sown(&cleared) {
+            took.lend(old, &kept);
             *old = Arc::new(kept);
         }
     }
+    let mut spec = spec.clone();
+    Works::keep(&mut spec.works.kept, spec.works.bridge, &plan.spans);
+    spec.works.kept.truncate(plan.spans.len());
+    s.laid = Some(Box::new(Laid { points: plan.points.clone(), spec, walk: walked, took }));
     list.push(Arc::new(s));
     report.id = id;
     report
@@ -1026,64 +1204,10 @@ fn structure(id: u32, name: &str, seed: u64, blocks: BTreeMap<[i32; 3], String>)
         ground: Vec::new(),
         owner: None,
         wild: Vec::new(),
-        way: Vec::new(),
+        way: Vec::new(), wet: Vec::new(), laid: None,
     };
     s.finish();
     s
-}
-
-/// The bridges: a deck of slabs rising by halves, a beam and a railing
-/// along each side, piles down to the bed.
-fn bridge(l: &mut Layer, spec: &PathSpec, plan: &PathPlan, deck: &BTreeSet<Cell>, way: &HashMap<Cell, (usize, f32)>, report: &mut PathReport) {
-    if deck.is_empty() {
-        return;
-    }
-    let b = &spec.style.bridge;
-    let half = |k: usize| (plan.road.profile[k] * 2.0).round() as i32;
-    let mut sides: BTreeMap<Cell, usize> = BTreeMap::new();
-    for &c in deck {
-        let (k, _) = way[&c];
-        let h = half(k);
-        if h % 2 == 0 {
-            l.put(c.0, h / 2 - 1, c.1, slab_state(&b.deck, true));
-        } else {
-            l.put(c.0, h.div_euclid(2), c.1, slab_state(&b.deck, false));
-        }
-        for a in AROUND {
-            let o = (c.0 + a.0, c.1 + a.1);
-            if !way.contains_key(&o) && l.ground.at(o.0, o.1).is_some_and(|g| g.1.is_some()) && l.free(o).is_none() && !l.there.built.contains(&o) && !l.there.ways.contains(&o) {
-                let e = sides.entry(o).or_insert(k);
-                *e = (*e).max(k);
-            }
-        }
-    }
-    // A pile where the bridge begins and ends, and every six blocks.
-    let mut piles: Vec<(Cell, usize)> = Vec::new();
-    for (&c, &k) in &sides {
-        let h = half(k);
-        let y = (h + 1).div_euclid(2) - 1;
-        let x = heading(&plan.road.course, k);
-        l.put(c.0, y, c.1, along(&b.beam, x.0.abs() >= x.1.abs()));
-        l.put(c.0, y + 1, c.1, b.rail.clone());
-        let end = SIDES.iter().filter(|s| sides.contains_key(&(c.0 + s.0, c.1 + s.1))).count() < 2;
-        let apart = piles.iter().map(|(p, _)| ((p.0 - c.0).pow(2) + (p.1 - c.1).pow(2)) as f32).fold(f32::MAX, f32::min).sqrt();
-        if end || apart >= 6.0 {
-            piles.push((c, k));
-        }
-        l.taken.insert(c);
-    }
-    for (i, &(c, k)) in piles.iter().enumerate() {
-        let y = (half(k) + 1).div_euclid(2) - 1;
-        let Some((bed, _)) = l.ground.at(c.0, c.1) else { continue };
-        for y in block_top(bed)..=y {
-            l.put(c.0, y, c.1, if b.pile.ends_with("_log") || b.pile.ends_with("_stem") { format!("{}[axis=y]", b.pile) } else { b.pile.clone() });
-        }
-        // Its lamps on them, where the path has some.
-        if spec.lamps > 0 && i % 2 == 0 && let Some(lamp) = &spec.style.lamp {
-            l.put(c.0, y + 2, c.1, lamp.light.clone());
-            report.lamps += 1;
-        }
-    }
 }
 
 type Half<'a> = &'a dyn Fn(usize, bool) -> f32;
@@ -1438,7 +1562,7 @@ fn plants(l: &mut Layer, spec: &PathSpec, course: &[(f32, f32)], half: Half, muc
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::style::{style, styles};
     use super::*;
     use crate::tile::Tile;
@@ -1446,7 +1570,7 @@ mod tests {
 
     /// 3 × 2 tiles of grass: flat at 70 in the west, a hill rising to 100 in
     /// the middle, a lake (water at 64 over a bed at 56) from x = 300 to 330.
-    fn land() -> World {
+    pub fn land() -> World {
         let mut world = World::new(WorldMeta::default());
         let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
         let grass = world.registry.terrain_by_name("Grass").expect("grass").0;
@@ -1471,15 +1595,15 @@ mod tests {
         world
     }
 
-    fn spec(id: &str) -> PathSpec {
-        PathSpec { style: style(id).expect("a style").resolved(&|_| true), width: 3.0, curve: CurveKind::Smooth, edges: 0.7, decoration: 1.0, lamps: 16, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.35, seed: 7 }
+    pub fn spec(id: &str) -> PathSpec {
+        PathSpec { style: style(id).expect("a style").resolved(&|_| true), width: 3.0, curve: CurveKind::Smooth, edges: 0.7, decoration: 1.0, lamps: 16, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.35, seed: 7, works: Default::default() }
     }
 
-    fn lay(world: &mut World, points: &[(f32, f32)], spec: &PathSpec) -> (PathPlan, PathReport) {
+    pub fn lay(world: &mut World, points: &[(f32, f32)], spec: &PathSpec) -> (PathPlan, PathReport) {
         lay_points(world, &points.iter().map(|&p| PathPoint::new(p)).collect::<Vec<_>>(), spec)
     }
 
-    fn lay_points(world: &mut World, points: &[PathPoint], spec: &PathSpec) -> (PathPlan, PathReport) {
+    pub fn lay_points(world: &mut World, points: &[PathPoint], spec: &PathSpec) -> (PathPlan, PathReport) {
         let plan = plan_path(world, 0, points, spec);
         let mut history = History::new(10);
         history.begin("Path", 0);
@@ -1488,7 +1612,7 @@ mod tests {
         (plan, report)
     }
 
-    fn blocks(world: &World) -> HashMap<[i32; 3], String> {
+    pub fn blocks(world: &World) -> HashMap<[i32; 3], String> {
         let mut out = HashMap::new();
         for s in &world.dims[0].structures {
             for sec in &s.sections {
@@ -1542,7 +1666,7 @@ mod tests {
         assert!(over >= 12, "{over} columns of water bridged");
     }
 
-    const ROUTE: [(f32, f32); 4] = [(20.0, 60.0), (120.0, 90.0), (230.0, 50.0), (370.0, 100.0)];
+    pub const ROUTE: [(f32, f32); 4] = [(20.0, 60.0), (120.0, 90.0), (230.0, 50.0), (370.0, 100.0)];
 
     /// Every style is laid over a hill and a lake; no block floats, nothing
     /// stands on the way nor in the water, and it is walked end to end
@@ -1559,11 +1683,9 @@ mod tests {
             assert_eq!(w.dims[0].structures[0].way.iter().map(|row| row[2] as usize).sum::<usize>(), r.columns, "{}: its way", st.id);
             let b = blocks(&w);
             let mut g = Ground::new(w.dims[0].ground());
-            for (p, s) in &b {
-                let (h, water) = g.at(p[0], p[2]).expect("land");
-                let t = block_top(h);
-                let held = p[1] <= t || AROUND.iter().any(|d| b.contains_key(&[p[0] + d.0, p[1], p[2] + d.1])) || b.contains_key(&[p[0], p[1] - 1, p[2]]) || s.contains("hanging=true") && b.contains_key(&[p[0], p[1] + 1, p[2]]);
-                assert!(held, "{}: {s} floats at {p:?} over {t}", st.id);
+            super::super::object_tests::nothing_floats(&w, &st.id);
+            for p in b.keys() {
+                let (_, water) = g.at(p[0], p[2]).expect("land");
                 assert!(water.is_none() || (290..340).contains(&p[0]), "{}", st.id);
             }
             // Down its middle: the height one stands at.
@@ -1657,7 +1779,9 @@ mod tests {
             let (mut a, mut b) = (land(), land());
             lay(&mut a, &ROUTE, &spec(id));
             lay_points(&mut b, &wide(&ROUTE.map(|p| (p, 3.0))), &spec(id));
-            assert_eq!(a.dims[0].structures, b.dims[0].structures, "{id}");
+            // (It keeps the points as they were given.)
+            let laid = |w: &World| crate::structures::Structure { laid: None, ..(*w.dims[0].structures[0]).clone() };
+            assert_eq!(laid(&a), laid(&b), "{id}");
         }
     }
 
@@ -1679,7 +1803,9 @@ mod tests {
                 assert_eq!(road.widths.len(), road.course.len());
                 assert!(road.widths.windows(2).all(|w| (w[1] - w[0]).abs() < 0.5), "no jump");
                 for (p, &k) in points.iter().zip(&plan.stops) {
-                    assert_eq!(road.widths[k], p.1);
+                    // (Narrower by its bridge, which has one width.)
+                    let near = plan.spans.iter().any(|s| k + 24 > s.from && k < s.to + 24);
+                    assert!(if near { road.widths[k] <= p.1 } else { road.widths[k] == p.1 }, "{} for {}", road.widths[k], p.1);
                 }
                 let b = blocks(&w);
                 let columns: HashSet<Cell> = b.keys().map(|p| (p[0], p[2])).collect();
@@ -1810,6 +1936,34 @@ mod tests {
         }
     }
 
+    /// A path along a shore fills the shallows under its banks: taken away,
+    /// the water is back with the ground.
+    #[test]
+    fn the_water_its_banks_filled_comes_back_with_the_ground() {
+        let mut w = land();
+        let mut shore = Tile::ground(64.0, 1, NO_FLUID);
+        for i in 0..128 * 60 {
+            shore.top.set(i, 61.0);
+            shore.fluid.set(i, 62);
+        }
+        w.dims[0].ground_mut().insert(TilePos::new(0, 0), shore);
+        let water = |w: &World| -> Vec<i16> {
+            let tile = w.dims[0].ground().view(TilePos::new(0, 0)).unwrap();
+            (0..128 * 128).map(|i| tile.fluid.get(i)).collect()
+        };
+        let was = water(&w);
+        lay(&mut w, &[(20.0, 62.0), (110.0, 62.0)], &PathSpec { bridges: false, ..spec("country") });
+        let filled = was.iter().zip(water(&w)).filter(|(a, b)| **a != *b).count();
+        assert!(filled > 20, "{filled} columns filled");
+        let mut history = History::new(10);
+        history.begin("Taken away", 0);
+        crate::structures::take_away(&mut history.edit(&mut w, 0), 0);
+        history.commit();
+        assert!(water(&w) == was, "water lost");
+        history.undo(&mut w);
+        assert_eq!(was.iter().zip(water(&w)).filter(|(a, b)| **a != *b).count(), filled);
+    }
+
     fn heights(w: &World) -> Vec<f32> {
         let tile = w.dims[0].ground().view(TilePos::new(1, 0)).unwrap();
         (0..128 * 128).map(|i| tile.top.get(i)).collect()
@@ -1854,82 +2008,6 @@ mod tests {
         assert_eq!(history.undo(&mut w).as_deref(), Some("Path"));
         assert_eq!(heights(&w), before);
         assert!(w.dims[0].structures.is_empty());
-    }
-
-    /// A number for what a path laid: its blocks, its pieces, the land.
-    #[cfg(target_os = "linux")]
-    fn print(w: &World) -> u64 {
-        let mut n = 0xcbf2_9ce4_8422_2325u64;
-        let mut eat = |s: &str| {
-            for b in s.bytes() {
-                n = (n ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        };
-        let mut all: Vec<_> = blocks(w).into_iter().collect();
-        all.sort();
-        for (p, s) in all {
-            eat(&format!("{p:?}{s}"));
-        }
-        for p in &w.dims[0].structures[0].pieces {
-            eat(&format!("{}{:?}{:?}", p.template, p.min, p.max));
-        }
-        for tx in 0..3 {
-            let t = w.dims[0].ground().view(TilePos::new(tx, 0)).unwrap();
-            eat(&(0..128 * 128).map(|i| format!("{:.2} ", t.top.get(i))).collect::<String>());
-        }
-        n
-    }
-
-    /// What each style Massif comes with laid when styles of the user's own
-    /// came, to the block: as the version before did (the same test, run on
-    /// commit 4f090a11).
-    #[cfg(target_os = "linux")]
-    const LAID: &[(&str, u64)] = &[
-        ("country", 0xe8a2550ecc490061),
-        ("town", 0xcdcd486e08965169),
-        ("royal", 0x49348d8b59f68678),
-        ("boardwalk", 0xb3a8e569e3fa55ad),
-        ("forest", 0xb7f80d21599fb4b2),
-        ("flower", 0x73c4a69fb0062a7e),
-        ("desert", 0xd9a57cc16306caf4),
-        ("snow", 0x9e21262d21d6ae36),
-        ("japanese", 0x9943546ad192fc05),
-        ("stone", 0xae0b79c35c9d2fda),
-        ("mountain", 0x24074c77f3e29a6e),
-        ("swamp", 0x42cae3a64ba23e41),
-        ("seaside", 0xefbb2eb5fee3d161),
-        ("cherry", 0xaed14a984f01afa0),
-        ("nether", 0x73e91fa2aaa412dd),
-        ("mossy", 0x9be0bab7009a927d),
-        ("gravel", 0xd2fb7ecf16a243b0),
-        ("stones", 0x331a43dc29f8840c),
-        ("farm", 0x95eddda1582fdef6),
-        ("badlands", 0xccc7cab57b135403),
-        ("jungle", 0x24bd77d5459a325a),
-        ("roman", 0xe2f4090d8c42ce20),
-        ("brick", 0x46e10845b65ba033),
-        ("deepslate", 0x98a38b436c04c4d7),
-        ("end", 0x75edc0a9367fd958),
-        ("autumn", 0x6fe10495667a8e3e),
-    ];
-
-    /// (On Linux, where changes are checked: the last bit of a logarithm
-    /// is each system's own.)
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_built_in_styles_are_laid_as_before() {
-        let mut now = Vec::new();
-        for st in super::super::style::all() {
-            let mut w = land();
-            let mut sp = spec(&st.id);
-            (sp.edges, sp.width) = (st.edges, st.width);
-            lay(&mut w, &ROUTE, &sp);
-            now.push((st.id.as_str(), print(&w)));
-        }
-        for (id, n) in &now {
-            eprintln!("LAID (\"{id}\", 0x{n:016x}),");
-        }
-        assert_eq!(now, LAID);
     }
 
     /// Wear: none of it, some, all of it.

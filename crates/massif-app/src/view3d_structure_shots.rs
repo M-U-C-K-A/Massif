@@ -209,7 +209,7 @@ fn structure_of(blocks: &std::collections::BTreeMap<(i32, i32, i32), &str>) -> m
         ground: Vec::new(),
         owner: None,
         wild: Vec::new(),
-        way: Vec::new(),
+        way: Vec::new(), wet: Vec::new(), laid: None,
     };
     st.finish();
     st

@@ -379,7 +379,7 @@ pub(crate) mod tests {
         }
         world.dims = vec![dim];
         for &(id, points) in paths {
-            let spec = PathSpec { style: style(id).expect("a style").resolved(&|_| true), width: 3.0, curve: CurveKind::Smooth, edges: 0.5, decoration: 1.0, lamps: 16, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.35, seed: 7 };
+            let spec = PathSpec { style: style(id).expect("a style").resolved(&|_| true), width: 3.0, curve: CurveKind::Smooth, edges: 0.5, decoration: 1.0, lamps: 16, bridges: true, avoid_trees: false, banks: 5.0, grade: 0.35, seed: 7, works: Default::default() };
             let plan = plan_path(&world, 0, &points.map(PathPoint::new), &spec);
             let mut history = History::new(1);
             history.begin("Path", 0);

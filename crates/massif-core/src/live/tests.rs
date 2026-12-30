@@ -149,6 +149,7 @@ fn what_is_out_of_bounds_is_refused() {
         ("a chest whose data is nested without end", structure(&|s| s.block_entities.push(BlockEntity { pos: [1, 65, 1], nbt: nested.clone() }))),
         ("land levelled to nowhere", structure(&|s| s.ground.push((0, 0, 1.0e30)))),
         ("a path without end", structure(&|s| s.way.push([0, 0, i32::MAX]))),
+        ("water given back far away", structure(&|s| s.wet.push((i32::MAX, 0, 62)))),
         ("a village as wide as the world", village(json!({"outline": [[-20_000_000, 0], [20_000_000, 0], [0, 9]]}))),
         ("a zone of cells beyond measure", village(json!({"marks": [{"step": "a", "shape": {"cells": {"size": 2_000_000_000, "cells": [[9, 9]]}}}]}))),
         ("a building of cells beyond measure", building(&|b| b.cell = [1 << 30; 3])),

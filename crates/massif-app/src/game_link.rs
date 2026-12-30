@@ -1048,7 +1048,7 @@ mod tests {
         // A path across the land.
         let exists = |b: &str| Target::release("26.3").unwrap().has_block(b.trim_start_matches("minecraft:"));
         let st = path::style("town").unwrap();
-        let spec = PathSpec { style: st.resolved(&exists), width: st.width, curve: CurveKind::Smooth, edges: st.edges, decoration: 1.0, lamps: 14, bridges: true, avoid_trees: true, banks: 5.0, grade: 0.4, seed: 5 };
+        let spec = PathSpec { style: st.resolved(&exists), width: st.width, curve: CurveKind::Smooth, edges: st.edges, decoration: 1.0, lamps: 14, bridges: true, avoid_trees: true, banks: 5.0, grade: 0.4, seed: 5, works: Default::default() };
         let points = [(-90.0, 45.0), (0.0, 60.0), (90.0, 35.0)].map(PathPoint::new);
         let plan = path::plan_path(&map, 0, &points, &spec);
         history.begin("Path", 0);

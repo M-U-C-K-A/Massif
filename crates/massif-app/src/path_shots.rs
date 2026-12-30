@@ -112,7 +112,7 @@ fn every_style_of_path_up_close() {
         }
         let target = massif_anvil::version::Target::release("1.21.5").expect("a release");
         let exists = |b: &str| target.has_block(b.trim_start_matches("minecraft:"));
-        let spec = PathSpec { style: style.resolved(&exists), width: style.width, curve: CurveKind::Smooth, edges: style.edges, decoration: 0.75, lamps: 18, bridges: true, avoid_trees: true, banks: 5.0, grade: 0.4, seed: 11 };
+        let spec = PathSpec { style: style.resolved(&exists), width: style.width, curve: CurveKind::Smooth, edges: style.edges, decoration: 0.75, lamps: 18, bridges: true, avoid_trees: true, banks: 5.0, grade: 0.4, seed: 11, works: Default::default() };
         let points: Vec<PathPoint> = ROUTE.iter().map(|p| PathPoint::new((p.0 + ox, p.1 + oz))).collect();
         let started = std::time::Instant::now();
         let plan = path::plan_path(&world, 0, &points, &spec);
@@ -308,7 +308,10 @@ fn a_path_is_drawn_and_pulled_on_the_map_and_in_3d() {
             h.get_by_label("Style: Country").click();
             h.run_steps(6);
             save(&mut h, "picker");
-            h.get_by_label("Royal").click();
+            // (It is also among the first of them, under the picker.)
+            let wide = |n: &egui_kittest::Node| n.rect().width();
+            let of = h.get_all_by_label("Royal").max_by(|a, b| wide(a).total_cmp(&wide(b)));
+            of.expect("in the picker").click();
             h.run_steps(6);
             assert_eq!(h.state().tools.road.style, "royal");
             assert_eq!(h.state().tools.road.width, 7.0);
@@ -324,7 +327,7 @@ fn a_path_is_drawn_and_pulled_on_the_map_and_in_3d() {
         assert_eq!(points(&h), 4, "{kind:?}");
         // Another style, lamps and the shuffle show at once.
         h.state_mut().tools.road.pick("town");
-        h.state_mut().tools.road.lamps = 14;
+        h.state_mut().tools.road.lights = 1.0;
         settle(&mut h);
         h.event(egui::Event::PointerMoved(at + egui::vec2(0.0, -160.0)));
         settle(&mut h);
@@ -392,7 +395,7 @@ fn every_setting_of_a_path() {
     let base = land();
     let (ox, oz) = site(&base, &ROUTE);
     let of = |id: &str| {
-        let mut r = RoadSettings { lamps: 0, ..RoadSettings::default() };
+        let mut r = RoadSettings { lights: 0.0, ..RoadSettings::default() };
         r.pick(id);
         r
     };
@@ -408,8 +411,8 @@ fn every_setting_of_a_path() {
         ("edges-natural", RoadSettings { edges: 0.75, ..country.clone() }, Over::Hills),
         ("decoration-none", RoadSettings { decoration: 0.0, ..country.clone() }, Over::Hills),
         ("decoration-a-lot", RoadSettings { decoration: 1.0, ..country.clone() }, Over::Hills),
-        ("lights-few", RoadSettings { lamps: 28, ..town.clone() }, Over::Hills),
-        ("lights-many", RoadSettings { lamps: 14, ..town.clone() }, Over::Hills),
+        ("lights-few", RoadSettings { lights: 0.5, ..town.clone() }, Over::Hills),
+        ("lights-many", RoadSettings { lights: 1.0, ..town.clone() }, Over::Hills),
         ("slope", town.clone(), Over::Slope),
         ("bridge", country.clone(), Over::River),
         ("bridge-royal", of("royal"), Over::River),
