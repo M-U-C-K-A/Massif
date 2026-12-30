@@ -22,6 +22,7 @@ pub mod materials;
 pub mod models;
 pub mod oidn;
 mod rain;
+pub mod smoke;
 pub mod scene;
 pub mod shaders;
 pub mod sky;

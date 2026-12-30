@@ -8,6 +8,7 @@
 //! mods and the resource packs `massif_assets` read, as the 3D view's do.
 
 use crate::models::{Quad, texture_of};
+use crate::smoke;
 use massif_assets::{Catalogue, Texture, Tint};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -252,6 +253,8 @@ struct Material {
     /// [`reach_bit`]), and those around one whose models reach into it.
     reach: u32,
     ghosts: u32,
+    /// How it smokes, or stops smoke (`smoke::COSY`…).
+    smoke: u8,
 }
 
 /// Whether the block is a low plant: grass, a flower, a crop.
@@ -275,12 +278,17 @@ impl Material {
         [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32 | (if self.looks > 1 { self.looks as u32 } else { 0 }) << 16, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.land as u32) << 2 | (self.leaf as u32) << 3 | (self.plant as u32) << 4 | (self.glass as u32) << 5 | (self.turns as u32) << 16, self.ghosts]
     }
 
-    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, looks: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, land: false, leaf: false, plant: false, glass: false, reach: 0, ghosts: 0 };
+    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, looks: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, land: false, leaf: false, plant: false, glass: false, reach: 0, ghosts: 0, smoke: 0 };
 
     /// A light without a block to draw yet (a torch, a lantern: their
     /// models come with milestone 3).
     fn glow_only(light: u8, glow: [u8; 3]) -> Material {
         Material { light, glow, ..Material::AIR }
+    }
+
+    /// What the builders of the scene are told of it (see [`Materials::lights`]).
+    fn gives(&self) -> u8 {
+        self.light | self.smoke << 4
     }
 }
 
@@ -380,7 +388,10 @@ impl Materials {
         if let Some(&id) = inner.by_state.get(key) {
             return id;
         }
-        let material = self.resolve(&mut inner, name, properties);
+        let mut material = self.resolve(&mut inner, name, properties);
+        if material.class != Class::Air || material.light > 0 {
+            material.smoke = smoke::of(name.rsplit(':').next().unwrap_or(name), material.light, &|p: &str| properties.iter().find(|(k, _)| *k == p).map(|(_, v)| *v));
+        }
         let id = if material.class == Class::Air && material.light == 0 {
             AIR
         } else if let Some(k) = inner.list.iter().position(|m| *m == material) {
@@ -389,7 +400,7 @@ impl Materials {
             inner.list.push(material);
             inner.revision += 1;
             self.classes.write().unwrap().push(material.class);
-            self.lights.write().unwrap().push(material.light);
+            self.lights.write().unwrap().push(material.gives());
             (inner.list.len() - 1) as u16
         } else {
             AIR
@@ -430,7 +441,7 @@ impl Materials {
                         inner.list.push(under);
                         inner.revision += 1;
                         self.classes.write().unwrap().push(under.class);
-                        self.lights.write().unwrap().push(under.light);
+                        self.lights.write().unwrap().push(under.gives());
                         (inner.list.len() - 1) as u16
                     }
                 };
@@ -528,7 +539,8 @@ impl Materials {
         self.classes.read().unwrap().clone()
     }
 
-    /// The light every material gives so far (the game's levels), by number.
+    /// The light every material gives so far (the game's levels), by number;
+    /// in the bits above it, how it smokes (`smoke::COSY`…).
     pub fn lights(&self) -> Vec<u8> {
         self.lights.read().unwrap().clone()
     }
@@ -570,7 +582,7 @@ impl Materials {
         inner.list.push(material);
         inner.revision += 1;
         self.classes.write().unwrap().push(material.class);
-        self.lights.write().unwrap().push(material.light);
+        self.lights.write().unwrap().push(material.gives());
         inner.ghosted.insert(key, k);
         inner.ghosted_of.insert(k, own);
         k

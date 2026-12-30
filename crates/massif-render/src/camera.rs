@@ -95,7 +95,10 @@ pub struct Light {
     pub rain_wind: f32,
     pub rain_from: f32,
     pub rain_lens: f32,
-    /// Seconds, for what moves: the waves, the rain.
+    /// The smoke of the lit campfires: how much of it (0: none), leaning
+    /// with the rain's wind ([`Self::rain_wind`], [`Self::rain_from`]).
+    pub smoke: f32,
+    /// Seconds, for what moves: the waves, the rain, the smoke.
     pub time: f32,
     /// Light of the blocks that glow, times.
     pub emission: f32,
@@ -160,6 +163,7 @@ impl Default for Light {
             rain_wind: 0.3,
             rain_from: 5.2,
             rain_lens: 0.0,
+            smoke: 0.0,
             time: 0.0,
             emission: 1.0,
             moon: 1.0 / 300.0,
@@ -213,6 +217,13 @@ impl Light {
         let (s, c) = self.rain_from.sin_cos();
         let k = 0.85 * self.rain_wind.clamp(0.0, 1.0);
         // (From the north: toward +z.)
+        [-s * k, c * k]
+    }
+
+    /// How far the wind takes the smoke for each block it rises (x, z).
+    pub fn smoke_lean(&self) -> [f32; 2] {
+        let (s, c) = self.rain_from.sin_cos();
+        let k = 0.08 + 1.1 * self.rain_wind.clamp(0.0, 1.0);
         [-s * k, c * k]
     }
 

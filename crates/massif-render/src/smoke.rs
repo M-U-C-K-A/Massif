@@ -1,0 +1,126 @@
+//! The smoke of the lit campfires: where the fires are, for `smoke.wgsl`,
+//! which draws a plume over each. The path tracer is compiled apart for a
+//! scene with smoke: without any, it is what it would be without this file.
+
+use std::collections::HashMap;
+
+/// How a block smokes, as [`crate::Materials`] knows it: a campfire's smoke,
+/// one that rises twice as high (a signal fire, hay under it), blue flames;
+/// and a slab or stairs, which stop smoke as a whole block does.
+pub(crate) const COSY: u8 = 1;
+pub(crate) const SIGNAL: u8 = 2;
+pub(crate) const SOUL: u8 = 4;
+pub(crate) const LID: u8 = 8;
+
+/// Seconds the smoke takes to be what it was: a film this long loops.
+pub const LOOP: f32 = 10.0;
+
+/// How high each kind's smoke rises (blocks), at an Amount of one half.
+const TALL: [f32; 2] = [10.0, 21.0];
+/// The free height above a fire that counts as open sky.
+pub(crate) const OPEN: u32 = 63;
+
+/// How the block `short` with `prop`, giving `light`, smokes.
+pub(crate) fn of<'a>(short: &str, light: u8, prop: &impl Fn(&str) -> Option<&'a str>) -> u8 {
+    match short {
+        "campfire" | "soul_campfire" if light > 0 => (if prop("signal_fire") == Some("true") { SIGNAL } else { COSY }) | if short == "soul_campfire" { SOUL } else { 0 },
+        _ if short.ends_with("_slab") || short.ends_with("_stairs") => LID,
+        _ => 0,
+    }
+}
+
+/// The lists the shader reads, put after the lights': where they start, and
+/// between which heights the smoke is.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Hearths {
+    pub at: u32,
+    pub low: f32,
+    pub high: f32,
+}
+
+/// After `words`, for each of the `width` × `depth` chunks where its list of
+/// plumes starts and how many they are, then the lists: x, y, z in the scene
+/// and the plume's own numbers. A plume is in the list of each chunk it may
+/// come over, whatever the wind. `fires`: by chunk, `[x, y, z, kind | free
+/// height << 8]`; `corner`: the scene's first block in the map, so that a
+/// plume is the same whatever part of the map the scene holds.
+pub(crate) fn index(words: &mut Vec<u32>, fires: &HashMap<(i32, i32), Vec<[u32; 4]>>, [width, depth]: [u32; 2], corner: [i32; 3]) -> Hearths {
+    let mut all: Vec<[u32; 4]> = fires.values().flatten().copied().collect();
+    if all.is_empty() {
+        return Hearths::default();
+    }
+    all.sort_unstable();
+    let mut lists: Vec<Vec<u32>> = vec![Vec::new(); (width * depth) as usize];
+    let (mut low, mut high) = (f32::MAX, 0.0f32);
+    for [x, y, z, how] in all {
+        let place = [x as i32 + corner[0], y as i32 + corner[1], z as i32 + corner[2]];
+        let seed = place.iter().fold(0x9e37_79b9u32, |h, &c| (h ^ c as u32).wrapping_mul(0x0100_0193).rotate_left(13));
+        let seed = (seed ^ seed >> 15).wrapping_mul(0x2c1b_3c6d);
+        let tall = TALL[(how & SIGNAL as u32 != 0) as usize] * (0.75 + 0.5 * ((seed >> 16) & 255) as f32 / 255.0);
+        let tall = (tall * 4.0).round();
+        let own = seed >> 24 | (seed & 255) << 8;
+        let own = own | (tall as u32) << 16 | ((how >> 8).min(OPEN)) << 24 | ((how & SOUL as u32 != 0) as u32) << 31;
+        // (As tall, leaning and wide as smoke.wgsl ever makes it.)
+        let most = tall / 4.0 * 1.2;
+        let reach = most * (1.4 + 0.35) + 1.5;
+        (low, high) = (low.min(y as f32), high.max(y as f32 + 0.55 + most));
+        let cells = |c: u32, n: u32| {
+            let to = |v: f32| (v / 16.0).floor().clamp(0.0, (n - 1) as f32) as u32;
+            to(c as f32 + 0.5 - reach)..=to(c as f32 + 0.5 + reach)
+        };
+        for cz in cells(z, depth) {
+            for cx in cells(x, width) {
+                lists[(cz * width + cx) as usize].extend_from_slice(&[x, y, z, own]);
+            }
+        }
+    }
+    let at = words.len() as u32;
+    let mut next = at + 2 * lists.len() as u32;
+    for list in &lists {
+        words.extend_from_slice(&[next, list.len() as u32 / 4]);
+        next += list.len() as u32;
+    }
+    lists.iter().for_each(|l| words.extend_from_slice(l));
+    Hearths { at, low, high }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lit_campfires_smoke() {
+        let how = |name: &str, light: u8, signal: &'static str| of(name, light, &|p: &str| (p == "signal_fire").then_some(signal));
+        assert_eq!(how("campfire", 15, "false"), COSY);
+        assert_eq!(how("campfire", 15, "true"), SIGNAL);
+        assert_eq!(how("soul_campfire", 10, "false"), COSY | SOUL);
+        assert_eq!(how("campfire", 0, "true"), 0, "put out");
+        assert_eq!(how("torch", 14, "true"), 0);
+    }
+
+    /// Each plume is in the lists of the chunks around its fire, and in the
+    /// same place has the same numbers, in another scene as well.
+    #[test]
+    fn plumes_are_listed_where_they_may_come() {
+        let fires = |x: u32| HashMap::from([((0, 0), vec![[x, 70, 20, COSY as u32 | OPEN << 8]]), ((3, 1), vec![[56, 70, 20, SIGNAL as u32 | 4 << 8]])]);
+        let mut words = vec![7; 5];
+        let h = index(&mut words, &fires(8), [8, 4], [160, -64, 0]);
+        assert_eq!((h.at, &words[..5]), (5, &[7; 5][..]));
+        assert!(h.low == 70.0 && h.high > 80.0 && h.high < 110.0, "{h:?}");
+        let list = |words: &[u32], cell: usize| {
+            let (from, n) = (words[5 + cell * 2] as usize, words[6 + cell * 2] as usize);
+            words[from..from + n * 4].chunks(4).map(|c| <[u32; 4]>::try_from(c).unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(list(&words, 0)[0][..3], [8, 70, 20]);
+        assert_eq!(list(&words, 11).iter().filter(|p| p[0] == 56).count(), 1);
+        assert!(list(&words, 7).iter().all(|p| p[0] != 8), "far from the first");
+        // Taller, a signal's; 4 blocks free above it.
+        let (cosy, signal) = (list(&words, 0)[0][3], list(&words, 11).iter().find(|p| p[0] == 56).unwrap()[3]);
+        assert!((signal >> 16 & 255) > (cosy >> 16 & 255) && signal >> 24 == 4 && cosy >> 24 == OPEN);
+        let mut other = vec![7; 5];
+        index(&mut other, &fires(24), [8, 4], [144, -64, 0]);
+        assert_eq!(list(&other, 1).iter().find(|p| p[0] == 24).unwrap()[3], cosy, "the same smoke");
+        let mut none = vec![1, 2];
+        assert_eq!((index(&mut none, &HashMap::new(), [8, 4], [0; 3]), none.len()), (Hearths::default(), 2));
+    }
+}

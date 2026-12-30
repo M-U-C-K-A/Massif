@@ -88,6 +88,8 @@ pub(crate) struct Run {
     pub look: Option<LookRun>,
     /// What draws the rain's drops over the image, if it rains.
     pub rain: Option<Rain>,
+    /// What traces the samples of a scene with smoke.
+    pub tracer: Option<wgpu::ComputePipeline>,
 }
 
 /// The look an image is drawn in, and the scene's state its map of the
@@ -389,7 +391,7 @@ impl Shared {
                     look.drawing.encode_look(&mut encoder, &run.trace, band * unit);
                 } else {
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render trace"), timestamp_writes: None });
-                    pass.set_pipeline(run.rain.as_ref().map_or(&self.trace, Rain::trace));
+                    pass.set_pipeline(run.tracer.as_ref().or(run.rain.as_ref().map(Rain::trace)).unwrap_or(&self.trace));
                     pass.set_bind_group(0, &run.trace, &[]);
                     pass.dispatch_workgroups(w.div_ceil(unit), band, 1);
                 }

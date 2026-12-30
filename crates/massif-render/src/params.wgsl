@@ -27,6 +27,8 @@ struct Params {
     place: vec4<i32>,    // where the scene's first block stands in the map (x, y, z)
     rain: vec4<f32>,     // how much of it (0: none), drops on the lens, how far the wind takes a drop each block it falls (x, z)
     soaked: vec4<f32>,   // what the rain wets where it falls, the share of flat ground it leaves puddles on, how grey it makes the sky
+    smoke: vec4<f32>,    // how much the campfires smoke (0: not at all), where its ten seconds are (0 to 1), how far the wind takes it a block of height (x, z)
+    hearths: vec4<u32>,  // where the plumes' lists start among the lights, the lowest and the highest smoke (f32 bits, scene)
 }
 
 // Light to the display's values, as Blender's Color Management does it:

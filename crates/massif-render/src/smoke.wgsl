@@ -1,0 +1,286 @@
+// The smoke of the lit campfires (smoke.rs lists them): a plume over each, a
+// real volume. A ray steps through the plumes it meets, which gives how much
+// of what lies behind gets through, smooth from the first sample, and picks
+// one point of its way in proportion to the light sent back there: the sun is
+// looked for from that one alone.
+//
+// Everything in it moves with one clock, P.smoke.y, which goes from 0 to 1
+// each ten seconds and starts again: every wave and every step through the
+// noise is a whole number of turns of it, so ten seconds of smoke loop.
+//
+// (SMOKE, a constant put before these texts: whether they are compiled for a
+// scene with smoke. Without it nothing here is called.)
+
+// Blocks the smoke rises each turn of the clock, the noise's length up it.
+const SMOKE_RISE: f32 = 12.0;
+// The extinction of a block of it as it leaves the fire.
+const SMOKE_THICK: f32 = 5.0;
+const SMOKE_ALBEDO: vec3<f32> = vec3<f32>(0.89, 0.915, 0.95);
+
+struct Plume {
+    at: vec3<f32>,
+    tall: f32,
+    // Its half width at the fire, and how much it grows a block of height.
+    wide: f32,
+    spread: f32,
+    // How far the wind takes it a block of height.
+    lean: vec2<f32>,
+    // Four numbers of its own, 0 to 1.
+    own: vec4<f32>,
+    // Blocks free over the fire before a roof (63: none).
+    open: f32,
+    soul: bool,
+}
+
+fn plume_at(k: u32) -> Plume {
+    var q: Plume;
+    let w = lights[k + 3u];
+    let seed = pcg(w & 0xffffu);
+    let more = pcg(seed);
+    q.own = vec4<f32>(unit(seed), unit(seed >> 16u), unit(more), unit(more >> 16u));
+    q.at = vec3<f32>(f32(lights[k]) + 0.5, f32(lights[k + 1u]) + 0.55, f32(lights[k + 2u]) + 0.5);
+    q.tall = f32((w >> 16u) & 255u) * 0.25 * (0.8 + 0.4 * P.smoke.x);
+    q.open = f32((w >> 24u) & 63u);
+    q.soul = (w >> 31u) == 1u;
+    q.wide = 0.26 + 0.08 * q.own.x;
+    q.spread = 0.11 + 0.05 * q.own.y;
+    // The one wind, a little its own way.
+    let turn = (q.own.z - 0.5) * 0.3;
+    let lean = P.smoke.zw * (0.85 + 0.3 * q.own.w);
+    q.lean = vec2<f32>(lean.x * cos(turn) - lean.y * sin(turn), lean.x * sin(turn) + lean.y * cos(turn));
+    return q;
+}
+
+
+// The smoke's extinction at x.
+fn smoke_density(q: Plume, x: vec3<f32>) -> f32 {
+    let h = x.y - q.at.y;
+    if (h <= 0.0 || h >= q.tall || h > q.open) {
+        return 0.0;
+    }
+    let u = h / q.tall;
+    let clock = 6.2831853 * P.smoke.y;
+    // How far along the plume's waves this height is: they go up with it.
+    let up = 6.2831853 * h / SMOKE_RISE - clock;
+    let own = q.own * 6.2831853;
+    let bend = vec2<f32>(sin(up + own.x) + 0.55 * sin(2.0 * up + own.y), cos(up + own.z) + 0.55 * sin(3.0 * up + own.w));
+    let r = q.wide + q.spread * h;
+    var d = (x.xz - q.at.xz - q.lean * h - bend * (0.02 + 0.055 * h)) / r;
+    if (dot(d, d) > 1.96) {
+        return 0.0;
+    }
+    // Eddies as wide as the plume, small at its foot and large at its top,
+    // rising with it. The noise repeats after 1, and so does the clock.
+    let shift = P.smoke.y;
+    let rise = h / SMOKE_RISE - shift;
+    let a = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.13 + q.own.x, 3.0 * rise + q.own.y, d.y * 0.13 + q.own.z), 0.0);
+    d += (a.gb - vec2<f32>(0.42, 0.42)) * (0.5 + 1.1 * u);
+    let e = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.21 + q.own.z, 5.0 * rise + q.own.w, d.y * 0.21 + q.own.y), 0.0);
+    let inside = 1.0 - dot(d, d);
+    if (inside <= 0.0) {
+        return 0.0;
+    }
+    // Worn into billows from its sides, and into shreds as it goes.
+    let billow = a.r * 0.55 + (e.g * 0.6 + e.b * 0.25 + e.a * 0.15) * 0.6;
+    let worn = mix(0.42, 0.86, smoothstep(0.0, 0.8, u));
+    let shape = remap01(inside, (1.0 - billow) * worn, 1.0);
+    // It comes out in breaths.
+    let breath = 1.0 + 0.4 * sin(3.0 * up + own.y) + 0.22 * sin(5.0 * up + own.x);
+    let fade = smoothstep(0.0, 0.5, h) * pow(1.0 - u, 1.3) * (1.0 - smoothstep(q.open - 1.4, q.open - 0.2, h) * select(1.0, 0.0, q.open > 62.0));
+    let thin = pow(q.wide / r, 1.25);
+    return SMOKE_THICK * 2.0 * P.smoke.x * (0.65 + 0.7 * q.own.w) * shape * breath * fade * thin;
+}
+
+// Where along a ray (from `from_` to `to`) it is in the leaning cone the
+// plume stays in; the end before the start: nowhere.
+fn plume_span(q: Plume, ro: vec3<f32>, rd: vec3<f32>, from_: f32, to: f32) -> vec2<f32> {
+    let none = vec2<f32>(1.0, 0.0);
+    let h = ro.y - q.at.y;
+    var t0 = from_;
+    var t1 = to;
+    if (abs(rd.y) > 1e-5) {
+        let a = -h / rd.y;
+        let b = (q.tall - h) / rd.y;
+        t0 = max(t0, min(a, b));
+        t1 = min(t1, max(a, b));
+    } else if (h <= 0.0 || h >= q.tall) {
+        return none;
+    }
+    if (t1 <= t0) {
+        return none;
+    }
+    let o = ro.xz - q.at.xz - q.lean * h;
+    let d = rd.xz - q.lean * rd.y;
+    let grow = 1.4 * q.spread + 0.12;
+    let r0 = 1.4 * q.wide + 0.04 + grow * h;
+    let r1 = grow * rd.y;
+    var a = dot(d, d) - r1 * r1;
+    if (abs(a) < 1e-6) {
+        a = 1e-6;
+    }
+    let b = dot(o, d) - r0 * r1;
+    let c = dot(o, o) - r0 * r0;
+    let disc = b * b - a * c;
+    if (disc <= 0.0) {
+        if (a > 0.0) {
+            return none;
+        }
+        return vec2<f32>(t0, t1);
+    }
+    let s = sqrt(disc);
+    let lo = min((-b - s) / a, (-b + s) / a);
+    let hi = max((-b - s) / a, (-b + s) / a);
+    if (a > 0.0) {
+        return vec2<f32>(max(t0, lo), min(t1, hi));
+    }
+    // Steeper than the cone's side: in it past one of the two.
+    if (r1 > 0.0) {
+        return vec2<f32>(max(t0, hi), t1);
+    }
+    return vec2<f32>(t0, min(t1, lo));
+}
+
+struct Smoke {
+    // How much of what is behind gets through.
+    left: f32,
+    // How far the point picked is, and the fire under it.
+    t: f32,
+    fire: vec3<f32>,
+    soul: bool,
+}
+
+// How far smoke is drawn: to where a plume is a pixel or two wide.
+fn smoke_far() -> f32 {
+    return min(0.9 / P.up.w, 3000.0);
+}
+
+// The smoke along a ray up to `end`, a plume in `steps` steps at most. From
+// chunk to chunk: each has the list of the plumes that may come into it, and
+// one is taken where the ray enters it, so once.
+fn smoke_along(ro: vec3<f32>, rd: vec3<f32>, end: f32, steps: i32, seed: ptr<function, u32>) -> Smoke {
+    var out: Smoke;
+    out.left = 1.0;
+    out.t = 0.0;
+    out.fire = vec3<f32>(0.0);
+    out.soul = false;
+    let safe = select(rd, select(vec3<f32>(-1e-9), vec3<f32>(1e-9), rd >= vec3<f32>(0.0)), abs(rd) < vec3<f32>(1e-9));
+    let inv = 1.0 / safe;
+    let lo = vec3<f32>(0.0, bitcast<f32>(P.hearths.y), 0.0);
+    let hi = vec3<f32>(f32(P.grid.x) * 16.0, bitcast<f32>(P.hearths.z), f32(P.grid.y) * 16.0);
+    let ta = (lo - ro) * inv;
+    let tb = (hi - ro) * inv;
+    let near = min(ta, tb);
+    let away = max(ta, tb);
+    let start = max(max(near.x, near.y), max(near.z, 0.0));
+    let far = smoke_far();
+    let stop = min(min(min(away.x, away.y), away.z), min(end, far));
+    if (stop <= start) {
+        return out;
+    }
+    let first = ro.xz + rd.xz * start;
+    var cell = clamp(vec2<i32>(floor(first / 16.0)), vec2<i32>(0), vec2<i32>(P.grid.x - 1, P.grid.y - 1));
+    let go = select(vec2<i32>(-1), vec2<i32>(1), rd.xz >= vec2<f32>(0.0));
+    let across = 16.0 * abs(inv.xz);
+    var next = ((vec2<f32>(cell) + select(vec2<f32>(0.0), vec2<f32>(1.0), go > vec2<i32>(0))) * 16.0 - ro.xz) * inv.xz;
+    var t = start;
+    var total = 0.0;
+    for (var i = 0; i < 400; i++) {
+        let leave = min(min(next.x, next.y), stop);
+        let at = P.hearths.x + u32(cell.y * P.grid.x + cell.x) * 2u;
+        let count = min(lights[at + 1u], 512u);
+        let list = lights[at];
+        for (var j = 0u; j < count; j++) {
+            let q = plume_at(list + j * 4u);
+            let span = plume_span(q, ro, rd, start, stop);
+            // (Entered in this chunk: the others have it in their lists too.)
+            if (span.y <= span.x || span.x < t || span.x >= leave) {
+                continue;
+            }
+            let long = span.y - span.x;
+            let r = q.wide + q.spread * clamp(ro.y + rd.y * 0.5 * (span.x + span.y) - q.at.y, 0.0, q.tall);
+            let n = clamp(i32(ceil(long / max(0.3 * r, 2.0 * P.up.w * span.x))), 3, steps);
+            let dt = long / f32(n);
+            let j0 = rand(seed);
+            let shown = 1.0 - smoothstep(0.7 * far, far, span.x);
+            for (var k = 0; k < n; k++) {
+                let tk = span.x + (f32(k) + j0) * dt;
+                let much = smoke_density(q, ro + rd * tk) * shown;
+                if (much <= 0.0) {
+                    continue;
+                }
+                let through = exp(-much * dt);
+                let w = out.left * (1.0 - through);
+                out.left *= through;
+                total += w;
+                if (rand(seed) * total < w) {
+                    out.t = tk;
+                    out.fire = q.at;
+                    out.soul = q.soul;
+                }
+            }
+        }
+        if (leave >= stop || out.left < 0.004) {
+            break;
+        }
+        t = leave;
+        if (next.x < next.y) {
+            cell.x += go.x;
+            next.x += across.x;
+        } else {
+            cell.y += go.y;
+            next.y += across.y;
+        }
+        if (any(cell < vec2<i32>(0)) || cell.x >= P.grid.x || cell.y >= P.grid.y) {
+            break;
+        }
+    }
+    return out;
+}
+
+// How much of the sun gets through the smoke to p.
+fn smoke_shadow(p: vec3<f32>, seed: ptr<function, u32>) -> f32 {
+    if (P.sun.y <= 0.0) {
+        return 1.0;
+    }
+    return smoke_along(p, P.sun.xyz, 96.0, 5, seed).left;
+}
+
+// The light the smoke sends back along rd from the point picked: the sun's,
+// straight and scattered on within it, the sky's, the land's, and the fire's
+// under it.
+fn smoke_light(s: Smoke, ro: vec3<f32>, rd: vec3<f32>, seed: ptr<function, u32>) -> vec3<f32> {
+    let x = ro + rd * s.t;
+    var light = vec3<f32>(0.0);
+    var open = 1.0;
+    if (P.sun.y > -0.05) {
+        let through = smoke_shadow(x, seed);
+        open = 0.55 + 0.45 * sqrt(through);
+        if (!trace(x, sun_sample(seed), 1e30, SHADOW).found) {
+            let mu = dot(rd, P.sun.xyz);
+            let phase = 0.42 * hg_phase(mu, 0.72) + 0.38 * hg_phase(mu, 0.25) + 0.2 * hg_phase(mu, -0.3);
+            // Scattered on, light goes deeper and forgets where it came from.
+            let on = (0.55 * pow(through, 0.4) + 0.3 * pow(through, 0.12)) / (4.0 * PI);
+            light += SUN_LIGHT * sun_through_media(x.y) * cloud_shadow(x, seed) * (phase * through + on);
+        }
+    }
+    let above = sky(vec3<f32>(0.0, 1.0, 0.0));
+    let round = 0.5 * (sky(normalize(vec3<f32>(rd.x, 0.25, rd.z) + vec3<f32>(1e-4, 0.0, 0.0))) + sky(normalize(vec3<f32>(-rd.x, 0.25, -rd.z) + vec3<f32>(1e-4, 0.0, 0.0))));
+    let land = 0.2 * (SUN_LIGHT * max(P.sun.y, 0.0) / PI + above);
+    light += (0.35 * above + 0.35 * round + 0.3 * land) * open;
+    let d = x - s.fire;
+    let flame = select(vec3<f32>(1.0, 0.5, 0.18), vec3<f32>(0.14, 0.42, 0.45), s.soul);
+    light += flame * (24.0 * GLOW * P.media.z / (4.0 * PI) / (dot(d, d) + 0.35));
+    return light * SMOKE_ALBEDO;
+}
+
+// How much of a ray's light gets through the air, the haze and the fog over
+// its first t blocks (`all`: the air and the haze too).
+fn air_through(ro: vec3<f32>, rd: vec3<f32>, t: f32, all: bool) -> vec3<f32> {
+    var depth = vec3<f32>(0.0);
+    for (var k = select(2, 0, all); k < 3; k++) {
+        if (medium_on(k)) {
+            depth += medium_extinction(k) * depth_along(k, ro.y, rd.y, t);
+        }
+    }
+    return exp(-depth);
+}

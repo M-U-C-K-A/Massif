@@ -1,6 +1,7 @@
 //! A scene written as text, path-traced in the rain with the game's textures
 //! (nothing runs without the first three):
-//! MASSIF_RAIN_SCENE=<file>, one block a line, `x y z state`;
+//! MASSIF_RAIN_SCENE=<file>, one block a line, `x y z state`, or `hamlet:<n>`:
+//! some n of Massif's own houses with their chimneys, along lanes on a slope;
 //! MASSIF_RAIN_SHOTS=<file>, one picture a line, `name key=value…`: `eye`, `to`
 //! (three numbers, commas between), `fov`, `hour`, `north`, `samples`, `size`
 //! (its height; 16:9), any setting of the light by its name (below), and for a
@@ -29,12 +30,116 @@ fn look(eye: [f64; 3], to: [f64; 3], fov: f32) -> Camera {
     Camera { eye, yaw: d[0].atan2(-d[2]) as f32, pitch: d[1].atan2(d[0].hypot(d[2])) as f32, fov_y: fov.to_radians() }
 }
 
+/// A hamlet of Massif's own: `houses` of its timber-framed houses, their
+/// chimneys lit, on both sides of lanes 30 blocks apart, on a slope that rises
+/// to a wood in the north.
+fn hamlet(houses: usize) -> String {
+    use massif_core::settlements::{Building, BuildingSource, Cell, CellKind};
+    use massif_core::treegen::{TreePreset, TreeScale, grow};
+    use std::fmt::Write;
+    let row = (houses as f64).sqrt().ceil().max(4.0) as i32 + 1;
+    let lanes = (houses as i32).div_ceil(row * 2);
+    let (w, d) = (row * 15 + 100, lanes * 34 + 120);
+    let noise = |x: i32, z: i32| ((x as f64 * 0.041).sin() * (z as f64 * 0.053 + 1.0).cos() + 0.5 * (x as f64 * 0.093 + z as f64 * 0.071).sin()) * 1.6;
+    let land = |x: i32, z: i32| {
+        let north = ((60 - z) as f64 / 60.0).clamp(0.0, 1.0);
+        (14.0 + noise(x, z) + (d - z) as f64 * 0.03 + north * north * 26.0) as i32
+    };
+    let lane = |k: i32, x: i32| 76 + k * 34 + ((x as f64 * 0.05 + k as f64).sin() * 3.0) as i32;
+    let hash = |a: i32, b: i32| (a.wrapping_mul(73856093) ^ b.wrapping_mul(19349663)).wrapping_mul(0x2c1b3c6d).unsigned_abs() >> 7;
+    let mut top: BTreeMap<(i32, i32), (i32, &str)> = BTreeMap::new();
+    for z in 0..d {
+        for x in 0..w {
+            let on = (0..lanes).any(|k| (z - lane(k, x)).abs() <= 1 + (hash(x, z) % 5 == 0) as i32);
+            top.insert((x, z), (land(x, z), if on { ["minecraft:dirt_path", "minecraft:coarse_dirt", "minecraft:gravel", "minecraft:dirt_path"][hash(x, z) as usize % 4] } else { "minecraft:grass_block[snowy=false]" }));
+        }
+    }
+    let mut blocks: BTreeMap<[i32; 3], String> = BTreeMap::new();
+    let mut taken = std::collections::HashSet::new();
+    // Cells of 4 blocks: across, up, deep.
+    let shapes: [&[[i32; 3]]; 5] = [
+        &[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
+        &[[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1], [0, 1, 0], [1, 1, 0], [0, 1, 1], [1, 1, 1]],
+        &[[0, 0, 0], [1, 0, 0]],
+        &[[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 1, 0], [1, 1, 0], [1, 1, 1]],
+        &[[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1]],
+    ];
+    for n in 0..houses as i32 {
+        let (k, side, at) = (n / (row * 2), n % 2, n % (row * 2) / 2);
+        let r = hash(n, 11) as i32;
+        let mut b = Building::new(n as _, [0; 3], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
+        b.cells = shapes[r as usize % 5].iter().map(|&at| Cell { at, kind: CellKind::Room }).collect();
+        b.seed = r as u64;
+        b.params.insert("wealth".into(), 1.0 + (r / 7 % 5) as f32 * 0.5);
+        b.params.insert("foundation".into(), 5.0);
+        b.turns = if side == 0 { 2 } else { 0 };
+        let size = b.size();
+        let x = 50 + at * 15 + r / 3 % 4;
+        let mid = lane(k, x + size[0] / 2);
+        let z = if side == 0 { mid - 4 - r / 11 % 3 - size[2] } else { mid + 4 + r / 11 % 3 };
+        let y = (0..size[0]).flat_map(|i| (0..size[2]).map(move |j| (i, j))).map(|(i, j)| land(x + i, z + j)).max().unwrap();
+        b.origin = [x, y, z];
+        for (p, state) in b.world_blocks() {
+            taken.insert((p[0], p[2]));
+            blocks.insert(p, state);
+        }
+    }
+    // Trees about the houses, and the wood.
+    let mut kinds: Vec<_> = Vec::new();
+    for (k, preset) in [TreePreset::Oak, TreePreset::Birch, TreePreset::Spruce, TreePreset::Fir, TreePreset::Beech].into_iter().enumerate() {
+        for seed in 0..3 {
+            let mut p = preset.params_at(TreeScale::default());
+            p.seed = k as u64 * 10 + seed;
+            kinds.push(grow(&p, "tree"));
+        }
+    }
+    for cz in 0..d / 9 {
+        for cx in 0..w / 9 {
+            let r = hash(cx + 5, cz + 9);
+            let (x, z) = (cx * 9 + (r % 7) as i32, cz * 9 + (r / 7 % 7) as i32);
+            let wood = z < 46;
+            if r / 49 % 100 >= if wood { 85 } else { 22 } || (-4..=4).any(|i| (-4..=4).any(|j| taken.contains(&(x + i, z + j)))) || (0..lanes).any(|k| (z - lane(k, x)).abs() < 5) {
+                continue;
+            }
+            let t = &kinds[(r / 4900) as usize % if wood { 15 } else { 6 }];
+            let base = [x - t.anchor[0] as i32, land(x, z) + 1 - t.anchor[1] as i32, z - t.anchor[2] as i32];
+            for (i, &b) in t.blocks.iter().enumerate().filter(|(_, b)| **b != 0) {
+                let (sx, sz) = (t.size[0] as usize, t.size[2] as usize);
+                let p = [base[0] + (i % sx) as i32, base[1] + (i / sx / sz) as i32, base[2] + (i / sx % sz) as i32];
+                blocks.entry(p).or_insert_with(|| t.palette[b as usize].clone());
+            }
+        }
+    }
+    let mut out = String::new();
+    for (&(x, z), &(y, state)) in &top {
+        let built = taken.contains(&(x, z));
+        for h in y - 6..y {
+            let _ = writeln!(out, "{x} {h} {z} {}", if h > y - 4 { "minecraft:dirt" } else { "minecraft:stone" });
+        }
+        let _ = writeln!(out, "{x} {y} {z} {}", if built { "minecraft:dirt" } else { state });
+        let r = hash(x + 3, z + 17) % 100;
+        if !built && state.contains("grass_block") && r < 34 && !blocks.contains_key(&[x, y + 1, z]) {
+            let _ = writeln!(out, "{x} {} {z} {}", y + 1, match r { 0 => "minecraft:poppy", 1 => "minecraft:oxeye_daisy", 2..5 => "minecraft:fern", _ => "minecraft:short_grass" });
+        }
+    }
+    for ([x, y, z], state) in &blocks {
+        if [*x, *y, *z].iter().all(|&v| v >= 0) && *x < w && *z < d {
+            let _ = writeln!(out, "{x} {y} {z} {state}");
+        }
+    }
+    out
+}
+
 fn scene(file: PathBuf, device: &wgpu::Device, queue: &wgpu::Queue) -> Renderer {
     let cat = Arc::new(massif_assets::load_newest().and_then(Result::ok).expect("the game's textures"));
     let materials = Materials::new(Some(cat.clone()), device.limits().max_texture_array_layers as usize);
     let mut ids: BTreeMap<String, u16> = BTreeMap::new();
     let mut blocks: Vec<([usize; 3], u16)> = Vec::new();
-    for line in std::fs::read_to_string(file).unwrap().lines().filter(|l| !l.starts_with(['@', '#'])) {
+    let text = match file.to_str().and_then(|f| f.strip_prefix("hamlet:")) {
+        Some(n) => hamlet(n.parse().expect("how many houses")),
+        None => std::fs::read_to_string(file).unwrap(),
+    };
+    for line in text.lines().filter(|l| !l.starts_with(['@', '#'])) {
         let w: Vec<&str> = line.splitn(4, ' ').collect();
         let [x, y, z, state] = w[..] else { continue };
         let id = *ids.entry(state.to_owned()).or_insert_with(|| {
@@ -62,6 +167,7 @@ fn scene(file: PathBuf, device: &wgpu::Device, queue: &wgpu::Queue) -> Renderer 
     r.sync_materials(&materials);
     assert!(r.put(built));
     r.flush();
+    eprintln!("{} fires", r.fires());
     r
 }
 
@@ -91,6 +197,7 @@ fn a_scene_in_the_rain() {
             ("wind", &mut l.rain_wind),
             ("from", &mut l.rain_from),
             ("lens", &mut l.rain_lens),
+            ("smoke", &mut l.smoke),
             ("wet", &mut l.wetness),
             ("puddles", &mut l.puddles),
             ("t", &mut l.time),

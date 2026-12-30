@@ -8,6 +8,7 @@ use crate::look::{self, Drawing, Looks};
 use crate::sky::{Sky, SkyState};
 use crate::map_source::Extent;
 use crate::rain::{Passes, Rain, RainLayer};
+use crate::smoke::{self, Hearths};
 use crate::materials::{FINE, LAYER_BYTES, Layer, Materials, SIDE};
 use crate::scene::GpuChunk;
 use bytemuck::{Pod, Zeroable};
@@ -54,6 +55,8 @@ pub(crate) struct Params {
     pub(crate) place: [i32; 4],
     pub(crate) rain: [f32; 4],
     pub(crate) soaked: [f32; 4],
+    pub(crate) smoke: [f32; 4],
+    pub(crate) hearths: [u32; 4],
 }
 
 /// For every chunk, one above its highest block a ray can reach; then for
@@ -441,6 +444,10 @@ pub struct Renderer {
     /// The lights of each chunk, in the scene's blocks.
     chunk_lights: HashMap<(i32, i32), Vec<[u32; 4]>>,
     lights_dirty: bool,
+    /// The fires that smoke in each chunk, in the scene's blocks, and where
+    /// their lists are, after the lights' (see [`crate::smoke`]).
+    chunk_fires: HashMap<(i32, i32), Vec<[u32; 4]>>,
+    hearths: Hearths,
     pyramid_buf: wgpu::Buffer,
     materials_buf: wgpu::Buffer,
     atlas: wgpu::Texture,
@@ -527,10 +534,16 @@ pub struct Renderer {
     raining: bool,
     rain_passes: Option<Arc<Passes>>,
     rain_making: Option<std::sync::mpsc::Receiver<Passes>>,
-    /// The samples added up are of an image it should rain in, drawn dry
-    /// until the passes are made: they start over then.
+    /// The samples added up are of an image it should rain in or with smoke,
+    /// drawn without until what traces it is made: they start over then.
     unrained: bool,
     rain: Option<Rain>,
+    /// Whether there is smoke in the image, and what traces it: the path
+    /// tracer compiled for it, in the dry and in the rain, made as the rain's
+    /// passes are.
+    smoking: bool,
+    smoke_trace: [Option<wgpu::ComputePipeline>; 2],
+    smoke_making: [Option<std::sync::mpsc::Receiver<wgpu::ComputePipeline>>; 2],
     /// Counts the scene's changes, for the look's map of the ground, and
     /// when that was last begun.
     scene: u64,
@@ -550,17 +563,22 @@ fn storage(device: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
 /// MASSIF_SHADERS a folder whose files stand for those of their names, to try
 /// changes to them without building again.
 fn trace_source(look: Option<usize>) -> String {
-    source_with(false, look.map(look::sources).unwrap_or_default())
+    source_with(false, false, look.map(look::sources).unwrap_or_default())
 }
 
 /// The path tracer's shaders for an image it rains in, with those of the
 /// drops.
 fn rain_source() -> String {
-    source_with(true, vec![("rain.wgsl", include_str!("rain.wgsl"))])
+    source_with(true, false, vec![("rain.wgsl", include_str!("rain.wgsl"))])
 }
 
-fn source_with(rain: bool, after: Vec<(&'static str, &'static str)>) -> String {
-    let mut parts = vec![("rain", if rain { "const RAIN: bool = true;\n" } else { "const RAIN: bool = false;\n" }), ("atmosphere.wgsl", crate::sky::ATMOSPHERE), ("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("ground.wgsl", crate::GROUND_WGSL), ("trace.wgsl", include_str!("trace.wgsl"))];
+/// The path tracer's shaders for a scene with smoke, in the rain or not.
+fn smoke_source(rain: bool) -> String {
+    source_with(rain, true, Vec::new())
+}
+
+fn source_with(rain: bool, smoke: bool, after: Vec<(&'static str, &'static str)>) -> String {
+    let mut parts = vec![("rain", if rain { "const RAIN: bool = true;\n" } else { "const RAIN: bool = false;\n" }), ("smoke", if smoke { "const SMOKE: bool = true;\n" } else { "const SMOKE: bool = false;\n" }), ("atmosphere.wgsl", crate::sky::ATMOSPHERE), ("params.wgsl", include_str!("params.wgsl")), ("tone.wgsl", crate::color::TONE_WGSL), ("ground.wgsl", crate::GROUND_WGSL), ("trace.wgsl", include_str!("trace.wgsl")), ("smoke.wgsl", include_str!("smoke.wgsl"))];
     parts.extend(after);
     let tried = |file: &str| {
         let named = std::env::var_os("MASSIF_TRACE_WGSL").filter(|_| file == "trace.wgsl").map(std::path::PathBuf::from);
@@ -579,6 +597,9 @@ fn source_with(rain: bool, after: Vec<(&'static str, &'static str)>) -> String {
 pub fn keep_looks_for_the_check() {
     for family in 0..4 {
         massif_core::shader_texts::made("massif render look", trace_source(Some(family)));
+    }
+    for rain in [false, true] {
+        massif_core::shader_texts::made("massif render trace smoke", smoke_source(rain));
     }
 }
 
@@ -707,6 +728,8 @@ impl Renderer {
             lights: Mirror::new(device, "massif render lights", cells as usize * 2),
             chunk_lights: HashMap::new(),
             lights_dirty: false,
+            chunk_fires: HashMap::new(),
+            hearths: Hearths::default(),
             pyramid_buf: storage(device, "massif render pyramid", pyramid.data.len() as u64 * 4),
             materials_buf: storage(device, "massif render materials", 16 * 256),
             atlas,
@@ -755,6 +778,9 @@ impl Renderer {
             rain_making: None,
             unrained: false,
             rain: None,
+            smoking: false,
+            smoke_trace: [None, None],
+            smoke_making: [None, None],
             scene: 1,
             mapped: None,
         };
@@ -1016,6 +1042,15 @@ impl Renderer {
                 self.chunk_lights.insert((chunk.x, chunk.z), lights);
             }
         }
+        let fires: Vec<[u32; 4]> = chunk.fires.iter().map(|&[p, how]| [(cx as u32) * 16 + (p & 15), p >> 8, (cz as u32) * 16 + ((p >> 4) & 15), how]).collect();
+        if !fires.is_empty() || self.chunk_fires.contains_key(&(chunk.x, chunk.z)) {
+            self.lights_dirty = true;
+            if fires.is_empty() {
+                self.chunk_fires.remove(&(chunk.x, chunk.z));
+            } else {
+                self.chunk_fires.insert((chunk.x, chunk.z), fires);
+            }
+        }
         let slot = match self.residents.remove(&(chunk.x, chunk.z)) {
             Some(old) => {
                 self.garbage += old.tree_len as u64 + old.voxel_len as u64;
@@ -1132,6 +1167,7 @@ impl Renderer {
             words[c * 2 + 1] = fill[c];
         }
         words.extend_from_slice(&entries);
+        self.hearths = smoke::index(&mut words, &self.chunk_fires, [e.width, e.depth], [e.x0 * 16, e.min_y, e.z0 * 16]);
         self.lights.replace(words);
         self.lights_dirty = false;
     }
@@ -1390,7 +1426,7 @@ impl Renderer {
         let lease = crate::live::lease();
         // The rain's passes, once made, whoever asked for them: the image, dry
         // until then, starts over.
-        if self.unrained && self.rain_over(false).is_some() {
+        if self.unrained && (!self.raining || self.rain_over(false).is_some()) && (!self.smoking || self.smoke_tracer(false).is_some()) {
             self.unrained = false;
             self.halt();
             self.start_over();
@@ -1404,6 +1440,7 @@ impl Renderer {
         // (Not into a run without the rain's passes, if it is to rain now, nor
         // the other way round.)
         let wet = light.rain > 0.0 && self.look == 0 && self.rain_passes.is_some();
+        let smoky = self.smokes(light) && self.smoke_trace[(light.rain > 0.0) as usize].is_some();
         // What is being drawn goes on, or is let finish its sample.
         enum Now {
             Goes,
@@ -1414,7 +1451,7 @@ impl Renderer {
             run.lease = lease;
             if coarse || run.coarse {
                 run.wants.denoise = wants.denoise;
-                if run.coarse && run.working() && !same && run.rain.is_some() == wet {
+                if run.coarse && run.working() && !same && run.rain.is_some() == wet && run.tracer.is_some() == smoky {
                     run.next = next;
                 }
                 return if run.coarse && run.working() { Now::Goes } else { Now::Stops };
@@ -1459,7 +1496,8 @@ impl Renderer {
         let look = self.drawing().cloned().map(|drawing| LookRun { drawing, scene: self.scene });
         let at = look.as_ref().filter(|_| unmapped).map_or(At::Row(0), |l| At::Ground(l.drawing.next_job(l.scene)));
         let rain = if self.raining { self.rain_over(false).cloned() } else { None };
-        self.unrained = self.raining && rain.is_none();
+        let tracer = if self.smoking { self.smoke_tracer(false).cloned() } else { None };
+        self.unrained = self.raining && rain.is_none() || self.smoking && tracer.is_none();
         let (Some(image), Some(trace)) = (&self.image, &self.bind_group) else { return };
         self.asked = Some((*camera, *light, self.cap));
         let run = Run {
@@ -1478,6 +1516,7 @@ impl Renderer {
             at,
             look,
             rain,
+            tracer,
         };
         self.live.start(run);
     }
@@ -1573,9 +1612,10 @@ impl Renderer {
             self.drawn += 1;
         }
         let rain = if self.raining { self.rain_over(true).cloned() } else { None };
+        let tracer = if self.smoking { self.smoke_tracer(true).cloned() } else { None };
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("massif render trace"), timestamp_writes: None });
-            pass.set_pipeline(rain.as_ref().map_or(&self.pipeline, Rain::trace));
+            pass.set_pipeline(tracer.as_ref().or(rain.as_ref().map(Rain::trace)).unwrap_or(&self.pipeline));
             pass.set_bind_group(0, self.bind_group.as_ref(), &[]);
             let shift = coarse as u32;
             let rows = y1.min(h).saturating_sub(y0);
@@ -1587,6 +1627,39 @@ impl Renderer {
             self.encode_rain(&mut encoder, fresh);
         }
         Some(encoder.finish())
+    }
+
+    /// Whether the smoke of `light` shows in the image: there is some in the
+    /// scene, and it is not drawn in a look of its own.
+    fn smokes(&self, light: &Light) -> bool {
+        light.smoke > 0.0 && self.look == 0 && !self.chunk_fires.is_empty()
+    }
+
+    /// What traces an image with smoke, in the rain if it rains, made first: at
+    /// once (`wait`), or on a thread of its own, none until then.
+    fn smoke_tracer(&mut self, wait: bool) -> Option<&wgpu::ComputePipeline> {
+        let k = self.raining as usize;
+        if self.smoke_trace[k].is_none() {
+            if self.smoke_making[k].is_none() {
+                let (device, scene) = (self.device.clone(), self.layout.clone());
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let module = crate::shaders::module(&device, "massif render trace smoke", smoke_source(k == 1));
+                    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("massif render smoke"), bind_group_layouts: &[Some(&scene)], immediate_size: 0 });
+                    let _ = tx.send(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("massif render smoke"), layout: Some(&layout), module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None }));
+                });
+                self.smoke_making[k] = Some(rx);
+            }
+            let rx = self.smoke_making[k].as_ref()?;
+            let made = if wait { rx.recv().ok() } else { rx.try_recv().ok() }?;
+            (self.smoke_trace[k], self.smoke_making[k]) = (Some(made), None);
+        }
+        self.smoke_trace[k].as_ref()
+    }
+
+    /// Fires in the scene that smoke.
+    pub fn fires(&self) -> usize {
+        self.chunk_fires.values().map(Vec::len).sum()
     }
 
     /// What draws the rain's drops over the image, its passes made first: at
@@ -1707,6 +1780,7 @@ impl Renderer {
         self.tone = light.tone();
         self.coarse = coarse;
         self.raining = light.rain > 0.0 && self.look == 0;
+        self.smoking = self.smokes(light);
         Some((filled.then_some(encoder), self.params(camera, light, coarse, y0)?.0))
     }
 
@@ -1717,6 +1791,7 @@ impl Renderer {
         let light = &if self.look == 0 { light.rained(camera.eye[1] as f32) } else { Light { rain: 0.0, ..*light } };
         let slant = light.rain_slant();
         let rain = light.rain.clamp(0.0, 1.0);
+        let lean = light.smoke_lean();
         let e = self.extent;
         let origin = [e.x0 as f64 * 16.0, e.min_y as f64, e.z0 as f64 * 16.0];
         let basis = camera.basis();
@@ -1763,6 +1838,8 @@ impl Renderer {
             place: [e.x0 * 16, e.min_y, e.z0 * 16, 0],
             rain: [rain, light.rain_lens.clamp(0.0, 1.0), slant[0], slant[1]],
             soaked: [(rain / 0.35).min(1.0), 0.45 * rain.sqrt() + 0.2 * rain, (rain * 1.5).min(1.0) * 0.6 + 0.35 * rain, 0.0],
+            smoke: [if self.smokes(light) { light.smoke.clamp(0.0, 1.0) } else { 0.0 }, (light.time / smoke::LOOP).rem_euclid(1.0), lean[0], lean[1]],
+            hearths: [self.hearths.at, self.hearths.low.to_bits(), self.hearths.high.to_bits(), 0],
         };
         Some((params, state))
     }

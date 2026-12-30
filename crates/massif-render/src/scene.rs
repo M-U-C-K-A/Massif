@@ -25,6 +25,7 @@
 
 use crate::chunk::{Chunk, Section, VOLUME};
 use crate::materials::{AIR, Class, Materials, reach_bit};
+use crate::smoke;
 use std::collections::HashMap;
 
 /// The flag of an entry or a brick holding one material throughout.
@@ -45,6 +46,10 @@ pub struct GpuChunk {
     /// `x | z << 4 | y << 8` in the chunk (y from the bottom of the scene),
     /// and their material.
     pub lights: Vec<[u32; 2]>,
+    /// The fires that smoke: where, as the lights, then how (`smoke::COSY`…)
+    /// and, from the ninth bit, the blocks free over them (at most
+    /// `smoke::OPEN`).
+    pub fires: Vec<[u32; 2]>,
 }
 
 impl GpuChunk {
@@ -183,7 +188,8 @@ impl Patch {
     }
 
     /// Build every chunk of the patch; `lights`: the light each material
-    /// gives (the game's levels).
+    /// gives (the game's levels) and how it smokes, as [`crate::Materials::lights`]
+    /// has them.
     pub fn build(&self, classes: &[Class], lights: &[u8]) -> Vec<GpuChunk> {
         // Whether each section is opaque throughout, to leave the buried
         // ones out without looking at their blocks.
@@ -202,7 +208,7 @@ impl Patch {
         for cz in 0..self.depth as i32 {
             for cx in 0..self.width as i32 {
                 let Some(chunk) = &self.chunks[cz as usize * self.width + cx as usize] else { continue };
-                let mut gpu = GpuChunk { x: chunk.x, z: chunk.z, top: 0, entries: vec![0; self.sections], tree: Vec::new(), voxels: Vec::new(), lights: Vec::new() };
+                let mut gpu = GpuChunk { x: chunk.x, z: chunk.z, top: 0, entries: vec![0; self.sections], tree: Vec::new(), voxels: Vec::new(), lights: Vec::new(), fires: Vec::new() };
                 for s in 0..self.sections as i32 {
                     let section = &chunk.sections[s as usize];
                     if *section == Section::EMPTY {
@@ -220,6 +226,16 @@ impl Patch {
             }
         }
         out
+    }
+
+    /// The blocks free over the one at `[x, y, z]`, up to a whole block, a
+    /// slab or stairs: how high its smoke may go.
+    fn free_over(&self, classes: &[Class], lights: &[u8], [x, y, z]: [i32; 3]) -> u32 {
+        let lid = |y: i32| {
+            let chunk = self.chunks.get((z >> 4) as usize * self.width + (x >> 4) as usize).and_then(Option::as_ref);
+            chunk.and_then(|c| c.sections.get((y >> 4) as usize)).is_some_and(|s| lights.get(s.get((x & 15) as usize, (y & 15) as usize, (z & 15) as usize) as usize).is_some_and(|l| l >> 4 & smoke::LID != 0))
+        };
+        (1..=smoke::OPEN as i32).find(|&k| self.class_at(classes, x, y + k, z) == Class::Opaque || lid(y + k)).map_or(smoke::OPEN, |k| k as u32 - 1)
     }
 
     /// The tree of one section into its chunk; the highest block kept in
@@ -268,8 +284,13 @@ impl Patch {
                     }
                     // A light seen, or one not drawn (a torch).
                     let m = mats[(y * 16 + z) * 16 + x];
-                    if lights.get(m as usize).is_some_and(|&l| l > 0) && (show || c == Class::Air) {
-                        gpu.lights.push([x as u32 | (z as u32) << 4 | ((s as u32) * 16 + y as u32) << 8, m as u32]);
+                    if lights.get(m as usize).is_some_and(|&l| l & 15 > 0) && (show || c == Class::Air) {
+                        let at = x as u32 | (z as u32) << 4 | ((s as u32) * 16 + y as u32) << 8;
+                        gpu.lights.push([at, m as u32]);
+                        let how = lights[m as usize] >> 4;
+                        if how & (smoke::COSY | smoke::SIGNAL) != 0 {
+                            gpu.fires.push([at, how as u32 | self.free_over(classes, lights, [bx + x as i32, by + y as i32, bz + z as i32]) << 8]);
+                        }
                     }
                 }
             }

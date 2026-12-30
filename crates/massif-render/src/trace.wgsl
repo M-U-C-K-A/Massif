@@ -68,6 +68,9 @@ var<private> G_DEPTH: f32;
 // The sky under the rain's clouds: its light, and how much of it shows over
 // the clear sky's (0: no rain); set once a pixel, by `rain_sky`.
 var<private> GREY: vec4<f32>;
+// (SMOKE: the same for a scene with smoke, see smoke.wgsl.) How much of what
+// the eyes' ray met first is seen through the smoke before it.
+var<private> G_LEFT: f32;
 
 fn guide(albedo: vec3<f32>, n: vec3<f32>, t: f32) {
     if (!G_SET) {
@@ -1758,6 +1761,21 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
                 sea_t = ts;
             }
         }
+        // The smoke before it, for the eyes and in a mirror.
+        var veil: Smoke;
+        veil.left = 1.0;
+        if (SMOKE && P.smoke.x > 0.0 && mirror && !in_water) {
+            veil = smoke_along(ro, rd, select(select(FAR, sea_t, sea_t > 0.0), hit.t, hit.found), 10, seed);
+            if (veil.left < 1.0) {
+                var light = smoke_light(veil, ro, rd, seed) * (1.0 - veil.left);
+                if (first) {
+                    light *= air_through(ro, rd, veil.t, hit.found || sea_t > 0.0);
+                    G_LEFT = veil.left;
+                }
+                sum += capped(throughput * light, bounce);
+                throughput *= veil.left;
+            }
+        }
         if (first) {
             first = false;
             var t_end = hit.t;
@@ -1771,11 +1789,21 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             if (cloud.t >= 0.0) {
                 guide(vec3<f32>(1.0), vec3<f32>(0.0), FAR);
                 let m = through_media(ro, rd, cloud.t, true, seed);
+                if (SMOKE) {
+                    return sum + throughput * (m.light + m.transmittance * cloud.light);
+                }
                 return m.light + m.transmittance * cloud.light;
             }
             // The air, the haze and the fog between the eyes and what they see.
             let m = through_media(ro, rd, t_end, hit.found || sea_t > 0.0, seed);
-            sum += m.light;
+            if (SMOKE && veil.left < 1.0) {
+                // What of the air's light is behind the smoke, by its depth.
+                let near = 1.0 - air_through(ro, rd, veil.t, hit.found || sea_t > 0.0);
+                let share = clamp(near / max(vec3<f32>(1.0) - m.transmittance, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0));
+                sum += m.light * mix(vec3<f32>(veil.left), vec3<f32>(1.0), share);
+            } else {
+                sum += m.light;
+            }
             throughput *= m.transmittance;
         }
         if (in_water) {
@@ -2083,6 +2111,9 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
                 var light = SUN_LIGHT * sun_through_media(pos.y);
                 if (bounce == 0u) {
                     light *= cloud_shadow(pos, seed);
+                    if (SMOKE && P.smoke.x > 0.0) {
+                        light *= smoke_shadow(pos, seed);
+                    }
                 }
                 if (in_water && shadow.water >= 0.0) {
                     light *= water_through(shadow.water) * (1.0 - fresnel(max(P.sun.y, 0.05), 1.0 / 1.33));
@@ -2189,6 +2220,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     LOD_U = rand(&seed);
     SHARP = true;
     G_SET = false;
+    G_LEFT = 1.0;
     var l = radiance(eye, dir, &seed);
     if (!finite(l)) {
         l = vec3<f32>(0.0);
@@ -2200,7 +2232,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         G_SET = false;
         guide(vec3<f32>(1.0), vec3<f32>(0.0), FAR);
     }
-    let albedo = clamp(G_ALBEDO, vec3<f32>(0.0), vec3<f32>(1.0));
+    var albedo = clamp(G_ALBEDO, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (SMOKE) {
+        // As white as there is smoke over it: the denoisers would else draw
+        // the pixels of what is behind in the smoke's own light.
+        albedo = mix(vec3<f32>(1.0), albedo, G_LEFT);
+    }
     let lum = luminance(l / max(albedo, vec3<f32>(0.02)));
     let gn = oct_encode(select(G_NORMAL, vec3<f32>(0.0, 0.0, 1.0), dot(G_NORMAL, G_NORMAL) < 0.5));
     let n = 1u << shift;
