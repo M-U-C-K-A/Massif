@@ -1,0 +1,36 @@
+{
+  "name": "Volcanic cave",
+  "lava": true,
+  "jointed": true,
+  "bed": "minecraft:magma_block",
+  "fill": "minecraft:blackstone",
+  "columns": "minecraft:basalt[axis=y]",
+  "crust": [["minecraft:magma_block", 1], ["minecraft:blackstone", 3], ["minecraft:basalt[axis=x]", 1]],
+  "coats": [
+    {"place": "Rim", "blocks": [["minecraft:magma_block", 1]], "share": 0.05, "patch": 3.0},
+    {"place": "Rim", "blocks": [["minecraft:smooth_basalt", 1]], "share": 0.45, "patch": 6.0},
+    {"place": "Rim", "blocks": [["minecraft:blackstone", 1]], "share": 1.0, "patch": 4.0},
+    {"place": "RimFace", "blocks": [["minecraft:magma_block", 1]], "share": 0.03, "patch": 2.5},
+    {"place": "RimFace", "blocks": [["minecraft:basalt[axis=y]", 1]], "share": 0.55, "patch": 6.0},
+    {"place": "RimFace", "blocks": [["minecraft:blackstone", 1]], "share": 1.0, "patch": 4.0},
+    {"place": "Basin", "blocks": [["minecraft:magma_block", 1]], "share": 1.0, "patch": 4.0},
+    {"place": "Shore", "blocks": [["minecraft:magma_block", 1]], "share": 0.06, "patch": 3.0},
+    {"place": "Shore", "blocks": [["minecraft:blackstone", 1]], "share": 0.8, "patch": 7.0},
+    {"place": "Floor", "blocks": [["minecraft:blackstone", 1]], "share": 0.42, "patch": 11.0},
+    {"place": "Floor", "blocks": [["minecraft:smooth_basalt", 1]], "share": 0.45, "patch": 9.0},
+    {"place": "Floor", "blocks": [["minecraft:tuff", 1]], "share": 0.45, "patch": 8.0},
+    {"place": "Floor", "blocks": [["minecraft:deepslate[axis=y]", 1]], "share": 1.0, "patch": 8.0},
+    {"place": "Wall", "blocks": [["minecraft:basalt[axis=y]", 1]], "share": 0.4, "patch": 13.0},
+    {"place": "Wall", "blocks": [["minecraft:blackstone", 1]], "share": 0.36, "patch": 10.0},
+    {"place": "Wall", "blocks": [["minecraft:tuff", 1]], "share": 0.24, "patch": 8.0},
+    {"place": "Wall", "blocks": [["minecraft:deepslate[axis=y]", 1]], "share": 1.0, "patch": 8.0},
+    {"place": "Ceiling", "blocks": [["minecraft:smooth_basalt", 1]], "share": 0.4, "patch": 13.0},
+    {"place": "Ceiling", "blocks": [["minecraft:blackstone", 1]], "share": 0.45, "patch": 9.0},
+    {"place": "Ceiling", "blocks": [["minecraft:deepslate[axis=y]", 1]], "share": 1.0, "patch": 8.0}
+  ],
+  "growths": [
+    {"place": "Ceiling", "form": {"Pillar": {"block": "minecraft:basalt[axis=y]", "wide": [1.4, 3.0]}}, "share": 0.003, "patch": [16.0, 0.5], "room": 10},
+    {"place": "Ceiling", "form": {"Column": {"body": "minecraft:basalt[axis=y]", "tip": "minecraft:basalt[axis=y]", "long": [1, 7]}}, "share": 0.13, "patch": [8.0, 0.4], "room": 9},
+    {"place": "Floor", "form": {"Column": {"body": "minecraft:basalt[axis=y]", "tip": "minecraft:basalt[axis=y]", "long": [1, 4]}}, "share": 0.1, "patch": [7.0, 0.3], "room": 8}
+  ]
+}

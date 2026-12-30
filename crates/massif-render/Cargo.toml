@@ -27,3 +27,4 @@ massif-format.workspace = true
 massif-legacy.workspace = true
 libc = "0.2"
 pollster = "1"
+fastanvil = { version = "0.32", default-features = false }

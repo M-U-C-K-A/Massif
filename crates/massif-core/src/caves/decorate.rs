@@ -395,8 +395,15 @@ pub fn decorate_tile(dim: &Dimension, reg: &Registry, pos: TilePos, hidden: bool
     let mut out: Vec<(u16, i16, Deco)> = Vec::new();
     // Nothing in the structures, which bring their own.
     let structures = super::kept_dry(dim, pos);
+    // Nor in a cave dressed, by chunk: from sixteen blocks under what dresses
+    // it there to sixteen over.
+    let mut dressed: HashMap<(i32, i32), (i32, i32)> = HashMap::new();
+    for c in dim.structures.iter().filter(|s| s.dresses() && !s.columns().intersect(&pos.rect()).is_empty()).flat_map(|s| &s.sections) {
+        let (lo, hi) = (c.pos[1] * 16 - 16, c.pos[1] * 16 + 32);
+        dressed.entry((c.pos[0], c.pos[2])).and_modify(|e| *e = (e.0.min(lo), e.1.max(hi))).or_insert((lo, hi));
+    }
     let put = |i: i32, y: i32, j: i32, d: Deco, out: &mut Vec<(u16, i16, Deco)>| {
-        if (0..n).contains(&i) && (0..n).contains(&j) && !super::in_boxes(&structures, ox + i, y, oz + j, 0) {
+        if (0..n).contains(&i) && (0..n).contains(&j) && !super::in_boxes(&structures, ox + i, y, oz + j, 0) && dressed.get(&((ox + i) >> 4, (oz + j) >> 4)).is_none_or(|d| y < d.0 || y >= d.1) {
             out.push((local_index(ox + i, oz + j) as u16, y as i16, d));
         }
     };

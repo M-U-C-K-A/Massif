@@ -104,6 +104,9 @@ pub enum Tool {
     /// water or lava, paint a cave biome on that layer (and the layers
     /// around it).
     Layer,
+    /// A cave picked and dressed: what covers its rock, grows in it, its
+    /// water (see `cave_dress`).
+    DressCave,
     /// A combined layer: several layers painted at once.
     Combined,
     /// One of the game's structures — a village, an Ancient City — placed
@@ -186,14 +189,14 @@ impl Tool {
         (tn!("Buildings"), Icon::House, &[Tool::Structure, Tool::Villages, Tool::Selection]),
         (tn!("Decor"), Icon::Shrub, &[Tool::Cover, Tool::Objects, Tool::TreeSize, Tool::Pockets, Tool::Slabs, Tool::Combined]),
         (WATER_GROUP, Icon::Droplet, &[Tool::Water, Tool::Flood, Tool::River, Tool::Stream]),
-        (tn!("Underground"), Icon::Pickaxe, &[Tool::Layer, Tool::Caves, Tool::CaveBiome]),
+        (tn!("Underground"), Icon::Pickaxe, &[Tool::Layer, Tool::Caves, Tool::DressCave, Tool::CaveBiome]),
         (tn!("Levels"), Icon::Layers, &[Tool::StampSlab, Tool::EraseSlab]),
         (tn!("Navigate"), Icon::Compass, &[Tool::Pan, Tool::Eyedropper, Tool::Measure, Tool::TravelRange, Tool::Spawn]),
     ];
 
     /// Tools new in this version: the Tools panel marks them until they
     /// are first tried.
-    pub const NEW: [Tool; 8] = [Tool::Gradient, Tool::Slabs, Tool::Caves, Tool::CaveBiome, Tool::Layer, Tool::Structure, Tool::Villages, Tool::Spawn];
+    pub const NEW: [Tool; 9] = [Tool::DressCave, Tool::Gradient, Tool::Slabs, Tool::Caves, Tool::CaveBiome, Tool::Layer, Tool::Structure, Tool::Villages, Tool::Spawn];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -215,6 +218,7 @@ impl Tool {
             Tool::Caves => tr!("Caves"),
             Tool::CaveBiome => tr!("Biome by height"),
             Tool::Layer => tr!("Layer"),
+            Tool::DressCave => tr!("Dress a cave"),
             Tool::Combined => tr!("Combined layer"),
             Tool::Structure => tr!("Structures"),
             Tool::Villages => tr!("Villages"),
@@ -266,6 +270,7 @@ impl Tool {
             Tool::Caves => Icon::Shovel,
             Tool::CaveBiome => Icon::Leaf,
             Tool::Layer => Icon::SquareSplitVertical,
+            Tool::DressCave => Icon::Sprout,
             Tool::Combined => Icon::Combine,
             Tool::Structure => Icon::Castle,
             Tool::Villages => Icon::House,
@@ -346,6 +351,7 @@ impl Tool {
             Tool::Caves => tr!("Paint where a cave layer carves its caves: chambers, tunnels, ravines and lakes of water and lava, as the game's. Right button: no caves there."),
             Tool::CaveBiome => tr!("Paint a biome at some heights only: between two heights, or above the ground, following it (a forest in the tree tops over a desert). Right button: rub it out."),
             Tool::Layer => tr!("Edit the map layer by layer: the map shows the blocks cut at a height (PageUp, PageDown), and the brush digs, fills with a block, pours water or lava, or paints a cave biome on that layer, or on the layers around it. Right button: fill back with the column's rock."),
+            Tool::DressCave => tr!("Click a cave, which the map shows through the ground, or in 3D Sculpt: it is dressed in the look chosen, with its plants and its water, shown before it is done. A click in a cave dressed changes it."),
             Tool::Combined => tr!("Paint several layers at once: a terrain, a biome, a ground cover, trees, pockets, each over its share. Right button: rub out what it paints."),
             Tool::Structure => tr!("The game's structures, its villages among them, and your schematics: pick one and click on the map or in a 3D view to place it, in the blocks shown. R turns it. Right button: take it away."),
             Tool::Villages => tr!("Click on the map: a village of the pack chosen is built there. Then draw its roads and its area, and set how large, dense or rich it is; it is built again as you go."),
@@ -392,7 +398,7 @@ impl Tool {
     }
 
     pub const fn uses_brush(self) -> bool {
-        !matches!(self, Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::Flood | Tool::Pan | Tool::River | Tool::Road | Tool::SelectRect | Tool::SelectEllipse | Tool::SelectLasso | Tool::Structure | Tool::Building | Tool::Village | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Villages)
+        !matches!(self, Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::DressCave | Tool::Flood | Tool::Pan | Tool::River | Tool::Road | Tool::SelectRect | Tool::SelectEllipse | Tool::SelectLasso | Tool::Structure | Tool::Building | Tool::Village | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Villages)
     }
 
     /// The tools whose settings take Brush Settings' room, which has nothing
@@ -408,7 +414,7 @@ impl Tool {
 
     /// Tools that apply once per click rather than continuously.
     pub const fn is_click(self) -> bool {
-        matches!(self, Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::Flood | Tool::Structure | Tool::Building | Tool::Village)
+        matches!(self, Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::DressCave | Tool::Flood | Tool::Structure | Tool::Building | Tool::Village)
     }
 
     pub const fn needs_slab_level(self) -> bool {
@@ -440,7 +446,7 @@ impl Tool {
             // passes): Smooth3d, from its shortcut, melts sculpted matter.
             Tool::Smooth3d => Use3d::Smooth,
             Tool::PaintTerrain => Use3d::Paint,
-            Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::Flood | Tool::Structure | Tool::Village => Use3d::Click,
+            Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::DressCave | Tool::Flood | Tool::Structure | Tool::Village => Use3d::Click,
             Tool::Building | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Villages => Use3d::MapOnly,
             Tool::Pan | Tool::Road | Tool::River | Tool::Annotate | Tool::SelectRect | Tool::SelectEllipse | Tool::SelectLasso | Tool::SelectBrush => Use3d::MapOnly,
             Tool::Smooth
@@ -524,15 +530,17 @@ impl ToolState {
     /// The map as the views show it, with the path or the building in hand
     /// in it; none when it is the map itself.
     pub fn shown_world(&self, doc: &Document) -> Option<&massif_core::World> {
-        self.path_preview.world(doc).or_else(|| self.structure_ghost.world(doc))
+        self.path_preview.world(doc).or_else(|| self.structure_ghost.world(doc)).or_else(|| self.cave_dress.world(doc))
     }
 
     /// Put it in the place of the map while a view reads it, or back.
     pub fn swap_shown(&mut self, doc: &mut Document) {
         if self.path_preview.world(doc).is_some() {
             self.path_preview.swap(doc);
-        } else {
+        } else if self.structure_ghost.world(doc).is_some() {
             self.structure_ghost.swap(doc);
+        } else {
+            self.cave_dress.swap(doc);
         }
     }
 
@@ -787,6 +795,8 @@ pub struct ToolState {
     /// What the Structures tool is about to do, as it will be.
     #[serde(skip)]
     pub structure_ghost: crate::structure_ghost::StructureGhost,
+    /// The Dress a cave tool.
+    pub cave_dress: crate::cave_dress::CaveDress,
     /// The user's own styles of path, those kept from map to map, and what
     /// is being done to the one in hand.
     pub path_library: Vec<massif_core::path::Style>,
@@ -2105,6 +2115,7 @@ impl Default for ToolState {
             path_preview: Default::default(),
             path_ask: None,
             structure_ghost: Default::default(),
+            cave_dress: Default::default(),
             path_library: Vec::new(),
             path_work: Default::default(),
             objects_note: None,
@@ -3020,7 +3031,7 @@ fn apply_stroke(doc: &mut Document, tools: &ToolState, stroke: &mut Stroke) {
                     massif_core::voxel::sculpt(&mut edit, brush, [x, y, z], strength, mode);
                 }
             }
-            Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::Flood | Tool::Pan | Tool::River | Tool::Road | Tool::SelectRect | Tool::SelectEllipse | Tool::SelectLasso | Tool::SelectBrush | Tool::Structure | Tool::Building | Tool::Village | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Villages => {}
+            Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::DressCave | Tool::Flood | Tool::Pan | Tool::River | Tool::Road | Tool::SelectRect | Tool::SelectEllipse | Tool::SelectLasso | Tool::SelectBrush | Tool::Structure | Tool::Building | Tool::Village | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Villages => {}
         }
     }
     if let Some(rect) = dabbed {
@@ -3170,6 +3181,11 @@ pub fn begin_sculpt(doc: &mut Document, tools: &mut ToolState, inverse: bool, at
             return (Some(SculptStroke { what, salt, step: 0, label: String::new() }), note);
         }
         Use3d::Click => {
+            if tool == Tool::DressCave {
+                // (The cave there, not that at the height of the map's cut.)
+                tools.layer_y = at.center[1].floor() as i32;
+                tools.cave_dress.level = Some(tools.layer_y);
+            }
             let note = click(doc, tools, x.floor() as i32, z.floor() as i32, inverse);
             return (Some(SculptStroke { what: Stroke3d::Clicked, salt, step: 0, label: String::new() }), note);
         }
@@ -3959,6 +3975,7 @@ pub fn click(doc: &mut Document, tools: &mut ToolState, x: i32, z: i32, inverse:
             set_spawn(doc, x, z)
         }
         Tool::Structure => crate::structure_tool::click(doc, tools, x, z, inverse),
+        Tool::DressCave => crate::cave_dress::click(doc, tools, x, z, inverse),
         Tool::Building | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Villages => None,
         Tool::Village => crate::structure_tool::village_click(doc, tools, x, z),
         // Flood's own button, the right one: a block lower (Shift: drained

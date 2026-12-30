@@ -254,6 +254,9 @@ pub fn is_wild_plant(state: &str) -> bool {
     !water && !matches!(name, "minecraft:snow" | "minecraft:leaf_litter") && (crate::registry::plant_color(state).is_some() || crate::registry::sits_on_layers(state))
 }
 
+/// The kind of a structure that dresses a cave.
+pub const DRESSING: &str = "massif:dressing";
+
 /// Who placed a structure.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StructureSource {
@@ -371,6 +374,13 @@ impl Structure {
         }
         out.finish();
         Some(out)
+    }
+
+    /// Whether it dresses a cave (see [`crate::rock::dress`]): blocks in the
+    /// cave and in its rock, where it takes no room from what is around nor
+    /// from what stands on the land over it.
+    pub fn dresses(&self) -> bool {
+        self.kind == DRESSING
     }
 
     /// Whether it is a path the Path tool laid (see [`crate::path`]).

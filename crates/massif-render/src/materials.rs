@@ -271,12 +271,17 @@ struct Material {
     turns: u16,
     /// Natural ground, its top shaded in wide patches (`ground.wgsl`).
     natural: bool,
+    /// Water that falls, which froths.
+    falling: bool,
     /// For the drawn looks (`look.wgsl`), with or without the game's
     /// textures: ground whose contours they draw, and leaves.
     land: bool,
     leaf: bool,
     plant: bool,
     glass: bool,
+    /// A film on the faces of the blocks around it that gives a soft light
+    /// of its own, all over (glow lichen).
+    film: bool,
     /// The blocks around a shaped block its model reaches into (see
     /// [`reach_bit`]), and those around one whose models reach into it.
     reach: u32,
@@ -301,10 +306,10 @@ impl Material {
     fn gpu(&self) -> GpuMaterial {
         let flags = self.class as u32 | (self.axis as u32) << 3 | ((self.light > 0) as u32) << 5;
         let rgb = |c: [u8; 3]| c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16;
-        [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32 | (if self.looks > 1 { self.looks as u32 } else { 0 }) << 16, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.land as u32) << 2 | (self.leaf as u32) << 3 | (self.plant as u32) << 4 | (self.glass as u32) << 5 | (self.turns as u32) << 16, self.ghosts]
+        [self.top as u32 | (self.side as u32) << 16, self.bottom as u32 | flags << 16, rgb(self.top_tint), rgb(self.side_tint), rgb(self.glow) | (self.light as u32) << 24, self.first_quad, self.quads as u32 | (if self.looks > 1 { self.looks as u32 } else { 0 }) << 16, self.bounds, self.roughness.to_bits(), self.metal.to_bits(), self.under as u32 | (self.natural as u32) << 1 | (self.land as u32) << 2 | (self.leaf as u32) << 3 | (self.plant as u32) << 4 | (self.glass as u32) << 5 | (self.falling as u32) << 6 | (self.film as u32) << 7 | (self.turns as u32) << 16, self.ghosts]
     }
 
-    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, looks: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, land: false, leaf: false, plant: false, glass: false, reach: 0, ghosts: 0 };
+    const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, looks: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, falling: false, land: false, leaf: false, plant: false, glass: false, film: false, reach: 0, ghosts: 0 };
 
     /// A light without a block to draw yet (a torch, a lantern: their
     /// models come with milestone 3).
@@ -671,6 +676,7 @@ impl Materials {
             m.leaf = short.contains("leaves");
             m.plant = grows_low(short);
             m.glass = short.contains("glass");
+            m.film = short == "glow_lichen";
         }
         m
     }
@@ -691,7 +697,8 @@ impl Materials {
         }
         const WATER: [&str; 6] = ["water", "bubble_column", "seagrass", "tall_seagrass", "kelp", "kelp_plant"];
         if WATER.contains(&short) {
-            return self.fluid(inner, Class::Water, "block/water_still", Tint::Water.color());
+            let falling = short == "water" && prop("level").and_then(|l| l.parse::<u8>().ok()).is_some_and(|l| l >= 8);
+            return Material { falling, ..self.fluid(inner, Class::Water, "block/water_still", Tint::Water.color()) };
         }
         if short == "lava" {
             return self.fluid(inner, Class::Lava, "block/lava_still", [255; 3]);
@@ -1220,7 +1227,7 @@ fn glow_color(short: &str) -> [u8; 3] {
     } else if short == "sea_pickle" {
         [190, 255, 160]
     } else if short == "glow_lichen" {
-        [200, 245, 215]
+        [215, 240, 210]
     } else if short.contains("amethyst") {
         [205, 150, 255]
     } else {
@@ -1431,6 +1438,35 @@ mod tests {
         assert_ne!(w & 2, 0, "grass is natural ground: {w:#x}");
         assert_ne!((w >> 16) & 4, 0, "grass turns by position: {w:#x}");
         assert_eq!(list[stone as usize][10] & 2, 0, "planks are not");
+    }
+
+    /// Glow lichen and sculk veins lie on each face they cling to, thin, with
+    /// the game's texture: they are not a light with nothing to be seen.
+    #[test]
+    fn what_clings_to_faces_is_drawn_on_each_of_them() {
+        let Some(jar) = massif_assets::find_jars().into_iter().next() else { return };
+        let cat = Arc::new(massif_assets::load(&jar.path, &jar.version).unwrap());
+        let m = Materials::new(Some(cat), 64);
+        const FACES: [(&str, usize, f32); 6] = [("down", 1, 0.0), ("up", 1, 1.0), ("north", 2, 0.0), ("south", 2, 1.0), ("west", 0, 0.0), ("east", 0, 1.0)];
+        for block in ["minecraft:glow_lichen", "minecraft:sculk_vein"] {
+            for set in 1u32..64 {
+                let props: Vec<(&str, &str)> = FACES.iter().enumerate().map(|(k, f)| (f.0, if set >> k & 1 == 1 { "true" } else { "false" })).chain([("waterlogged", "false")]).collect();
+                let quads = m.library.as_ref().unwrap().quads(block, &props);
+                for (k, (face, axis, at)) in FACES.into_iter().enumerate() {
+                    let on = quads.iter().filter(|q| q.corners().iter().all(|c| (c[axis] - at).abs() < 0.02)).count();
+                    assert_eq!(on, if set >> k & 1 == 1 { 2 } else { 0 }, "{block} on {face} of {set:06b}: {quads:?}");
+                }
+                let id = m.id(block, &props) as usize;
+                assert_eq!(m.classes()[id], Class::Shaped, "{block} {set:06b}");
+                assert_eq!(m.snapshot().1[id][10] >> 7 & 1, u32::from(block.ends_with("lichen")), "only the lichen shines");
+                let (_, list, faces, layers) = m.snapshot();
+                for f in &faces[list[id][5] as usize..][..quads.len()] {
+                    let layer = &layers[FaceWord::unpack(f[3]).layer as usize];
+                    let shown = layer.chunks(4).filter(|p| p[3] >= 128).count();
+                    assert!(shown * 5 > layer.len() / 4 && shown < layer.len() / 4, "{block}: {shown} pixels of {}", layer.len() / 4);
+                }
+            }
+        }
     }
 
     /// Whole blocks named like thin ones (azalea leaves, a bookshelf, the

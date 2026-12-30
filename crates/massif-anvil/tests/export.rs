@@ -4726,3 +4726,72 @@ fn rocks_leave_no_gap_on_layers_and_plants() {
     assert!(checked.iter().all(|&n| n > 100), "{checked:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A map of game-like caves, some of them in the game's cave biomes.
+fn caved_world() -> World {
+    let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Hills, seed: 7, ..GenParams::default() });
+    let mut h = History::default();
+    h.begin("caves", 0);
+    {
+        let (lo, hi) = (w.dims[0].min_y, w.dims[0].max_y);
+        let lush = w.registry.biome_by_id("minecraft:lush_caves").unwrap().0;
+        let mut e = h.edit(&mut w, 0);
+        e.set_caves(massif_core::caves::CaveLayers::new(vec![massif_core::caves::CaveDef::vanilla("Caves", 3, lo, hi, 30)]));
+        ops::fill_caves(&mut e, 1);
+        ops::paint_cave_biome_box(&mut e, [-128, -40, -128], [0, 60, 128], lush);
+    }
+    h.commit();
+    w
+}
+
+/// A cave dressed is written block for block as it is dressed; bare again,
+/// the export is byte for byte as it was.
+#[test]
+fn a_cave_dressed_is_exported_as_it_is_and_leaves_nothing_behind() {
+    use massif_core::rock::dress::here::{Spot, dress_here, tallest};
+    use massif_core::rock::dress::{Dressing, LOOKS, Look};
+    let mut w = caved_world();
+    let plain = temp_dir("cave-bare");
+    export(&w.snapshot(), &plain, &ExportOptions::default(), &Progress::default()).unwrap();
+    let go = std::sync::atomic::AtomicBool::new(false);
+    for (n, (id, stepped)) in LOOKS.iter().map(|l| (l.0, false)).chain([("lush", true), ("volcanic", true)]).enumerate() {
+        // (The largest cave of a few: a pocket proves little.)
+        let (at, mut s) = [-70, -20, 20, 70]
+            .into_iter()
+            .filter_map(|z| tallest(&w.dims[0], 20 - 40 * (n % 3) as i32, z, 16))
+            .filter_map(|at| Some((at, dress_here(&w.dims[0], Spot { at, reach: 40 }, |_, _| true, &Dressing { stepped, ..Dressing::new(5, Look::named(id).unwrap()) }, None, &go).ok()?.structure)))
+            .max_by_key(|(_, s)| s.block_count())
+            .expect("a cave");
+        assert!(!stepped || s.palette.iter().any(|b| b.ends_with("[level=8]")), "{id}: no terraces that run over");
+        s.id = w.dims[0].next_structure_id();
+        let mut h = History::default();
+        h.begin("Dress a cave", 0);
+        h.edit(&mut w, 0).structures_mut().push(std::sync::Arc::new(s.clone()));
+        h.commit();
+        let dir = temp_dir("cave-dressed");
+        export(&w.snapshot(), &dir, &ExportOptions::default(), &Progress::default()).unwrap();
+        let mut read = Reader::new(&dir);
+        let (mut right, mut wrong) = (0, Vec::new());
+        for sec in &s.sections {
+            for &(i, k) in &sec.blocks {
+                let [x, y, z] = sec.block(i);
+                let (want, got) = (&s.palette[k as usize], read.state(x, y, z));
+                // (The grass's one name before 1.20.3.)
+                if same_state(want, &got) || want == "minecraft:short_grass" && got.starts_with("minecraft:grass") { right += 1 } else { wrong.push(([x, y, z], want.clone(), got)) }
+            }
+        }
+        eprintln!("{id} at {at:?}, terraces {stepped}: {right} blocks as they were set, {} not", wrong.len());
+        assert!(right > 500 && wrong.is_empty(), "{:?}", &wrong[..wrong.len().min(8)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Undone.
+        assert!(h.undo(&mut w).is_some());
+        let dir = temp_dir("cave-undressed");
+        export(&w.snapshot(), &dir, &ExportOptions::default(), &Progress::default()).unwrap();
+        for entry in std::fs::read_dir(region_dir(&plain)).unwrap() {
+            let name = entry.unwrap().file_name();
+            assert!(region_bytes(&region_dir(&plain).join(&name)) == region_bytes(&region_dir(&dir).join(&name)), "{name:?} differs");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::remove_dir_all(&plain).unwrap();
+}

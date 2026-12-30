@@ -872,7 +872,7 @@ impl<'a> Chooser<'a> {
             soily: reg.terrains.iter().map(|t| t.strata.first().is_some_and(|s| s.blocks.iter().any(|b| crate::registry::is_soil(&reg.blocks[b.0.0 as usize].state)))).collect(),
             vegetation: vegetation_of(reg),
             kit,
-            taken: dim.structures.iter().map(|s| Taken::of(s, 2)).collect(),
+            taken: dim.structures.iter().filter(|s| !s.dresses()).map(|s| Taken::of(s, 2)).collect(),
             reg,
             seed: world_seed,
             picky: all.covers.iter().enumerate().filter(|(_, c)| c.plants.iter().any(|p| Picky::of(&p.0).is_some())).map(|(k, c)| (k as u16 + 1, c.clone())).collect(),
@@ -1503,7 +1503,7 @@ pub fn village_sites(dim: &Dimension, reg: &Registry, rules: &crate::auto::AutoR
     let free = spacing - VILLAGE_SIDE;
     let base = crate::auto::base_terrain(dim, reg);
     let reader = Reader::new(rules, reg, sea).with_base(base);
-    let taken: Vec<BlockRect> = dim.structures.iter().map(|s| BlockRect::new(s.min[0] - 16, s.min[2] - 16, s.max[0] + 17, s.max[2] + 17)).collect();
+    let taken: Vec<BlockRect> = dim.structures.iter().filter(|s| !s.dresses()).map(|s| BlockRect::new(s.min[0] - 16, s.min[2] - 16, s.max[0] + 17, s.max[2] + 17)).collect();
     let cells: Vec<(i32, i32)> = (bounds.z0.div_euclid(spacing)..=(bounds.z1 - 1).div_euclid(spacing)).flat_map(|cz| (bounds.x0.div_euclid(spacing)..=(bounds.x1 - 1).div_euclid(spacing)).map(move |cx| (cx, cz))).collect();
     let mut sites: Vec<Site> = cells
         .par_iter()

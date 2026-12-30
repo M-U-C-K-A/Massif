@@ -1,0 +1,36 @@
+{
+  "name": "Dripstone cave",
+  "biome": "minecraft:dripstone_caves",
+  "bed": "minecraft:clay",
+  "fill": "minecraft:dripstone_block",
+  "columns": "minecraft:dripstone_block",
+  "coats": [
+    {"place": "Rim", "blocks": [["minecraft:calcite", 1]], "share": 0.15, "patch": 5.0},
+    {"place": "Rim", "blocks": [["minecraft:dripstone_block", 1]], "share": 1.0, "patch": 4.0},
+    {"place": "RimFace", "blocks": [["minecraft:dripstone_block", 1]], "share": 1.0, "patch": 4.0},
+    {"place": "Basin", "blocks": [["minecraft:clay", 1]], "share": 0.5, "patch": 7.0},
+    {"place": "Basin", "blocks": [["minecraft:dripstone_block", 1]], "share": 1.0, "patch": 4.0},
+    {"place": "Shore", "blocks": [["minecraft:clay", 1]], "share": 0.25, "patch": 9.0},
+    {"place": "Shore", "blocks": [["minecraft:dripstone_block", 1]], "share": 0.6, "patch": 10.0},
+    {"place": "Floor", "blocks": [["minecraft:dripstone_block", 1]], "share": 0.55, "patch": 16.0},
+    {"place": "Floor", "blocks": [["minecraft:tuff", 1]], "share": 0.3, "patch": 12.0},
+    {"place": "Floor", "blocks": [["minecraft:gravel", 1]], "share": 0.12, "patch": 7.0},
+    {"place": "Wall", "blocks": [["minecraft:dripstone_block", 1]], "share": 0.45, "patch": 24.0},
+    {"place": "Wall", "blocks": [["minecraft:granite", 1]], "share": 0.12, "patch": 14.0},
+    {"place": "Wall", "blocks": [["minecraft:tuff", 1]], "share": 0.3, "patch": 16.0},
+    {"place": "Ceiling", "blocks": [["minecraft:dripstone_block", 1]], "share": 0.65, "patch": 20.0},
+    {"place": "Ceiling", "blocks": [["minecraft:tuff", 1]], "share": 0.35, "patch": 12.0}
+  ],
+  "growths": [
+    {"place": "Ceiling", "form": {"Pillar": {"block": "minecraft:dripstone_block", "wide": [1.6, 3.4]}}, "share": 0.004, "patch": [16.0, 0.6], "room": 8},
+    {"place": "Ceiling", "form": {"Spike": {"tip": "minecraft:pointed_dripstone[thickness=tip,vertical_direction=down,waterlogged=false]", "frustum": "minecraft:pointed_dripstone[thickness=frustum,vertical_direction=down,waterlogged=false]", "middle": "minecraft:pointed_dripstone[thickness=middle,vertical_direction=down,waterlogged=false]", "base": "minecraft:pointed_dripstone[thickness=base,vertical_direction=down,waterlogged=false]", "long": [4, 11]}}, "soil": "minecraft:dripstone_block", "share": 0.16, "patch": [11.0, 0.35], "room": 12},
+    {"place": "Floor", "form": {"Spike": {"tip": "minecraft:pointed_dripstone[thickness=tip,vertical_direction=up,waterlogged=false]", "frustum": "minecraft:pointed_dripstone[thickness=frustum,vertical_direction=up,waterlogged=false]", "middle": "minecraft:pointed_dripstone[thickness=middle,vertical_direction=up,waterlogged=false]", "base": "minecraft:pointed_dripstone[thickness=base,vertical_direction=up,waterlogged=false]", "long": [3, 7]}}, "soil": "minecraft:dripstone_block", "share": 0.12, "patch": [11.0, 0.35], "room": 12},
+    {"place": "Ceiling", "form": {"Spike": {"tip": "minecraft:pointed_dripstone[thickness=tip,vertical_direction=down,waterlogged=false]", "frustum": "minecraft:pointed_dripstone[thickness=frustum,vertical_direction=down,waterlogged=false]", "middle": "minecraft:pointed_dripstone[thickness=middle,vertical_direction=down,waterlogged=false]", "base": "minecraft:pointed_dripstone[thickness=base,vertical_direction=down,waterlogged=false]", "long": [1, 5]}}, "soil": "minecraft:dripstone_block", "share": 0.24, "patch": [8.0, 0.6], "room": 4},
+    {"place": "Floor", "form": {"Spike": {"tip": "minecraft:pointed_dripstone[thickness=tip,vertical_direction=up,waterlogged=false]", "frustum": "minecraft:pointed_dripstone[thickness=frustum,vertical_direction=up,waterlogged=false]", "middle": "minecraft:pointed_dripstone[thickness=middle,vertical_direction=up,waterlogged=false]", "base": "minecraft:pointed_dripstone[thickness=base,vertical_direction=up,waterlogged=false]", "long": [1, 4]}}, "soil": "minecraft:dripstone_block", "share": 0.18, "patch": [8.0, 0.5], "room": 4},
+    {"place": "Shore", "form": {"Spike": {"tip": "minecraft:pointed_dripstone[thickness=tip,vertical_direction=up,waterlogged=false]", "frustum": "minecraft:pointed_dripstone[thickness=frustum,vertical_direction=up,waterlogged=false]", "middle": "minecraft:pointed_dripstone[thickness=middle,vertical_direction=up,waterlogged=false]", "base": "minecraft:pointed_dripstone[thickness=base,vertical_direction=up,waterlogged=false]", "long": [1, 3]}}, "soil": "minecraft:dripstone_block", "share": 0.1, "patch": [6.0, 0.4], "room": 4},
+    {"place": "Wall", "form": {"Cling": "minecraft:glow_lichen[down=false,east={east},north={north},south={south},up={up},waterlogged=false,west={west}]"}, "share": 0.13, "patch": [6.0, 0.3]},
+    {"place": "Floor", "form": {"Cling": "minecraft:glow_lichen[down={down},east={east},north={north},south={south},up={up},waterlogged=false,west={west}]"}, "share": 0.07, "patch": [6.0, 0.3]},
+    {"place": "Ceiling", "form": {"Cling": "minecraft:glow_lichen[down={down},east={east},north={north},south={south},up={up},waterlogged=false,west={west}]"}, "share": 0.13, "patch": [6.0, 0.25]},
+    {"place": "Basin", "form": {"Single": [["minecraft:sea_pickle[pickles=4,waterlogged=true]", 3], ["minecraft:sea_pickle[pickles=3,waterlogged=true]", 2], ["minecraft:sea_pickle[pickles=2,waterlogged=true]", 1]]}, "share": 0.12, "patch": [6.0, 0.4]}
+  ]
+}

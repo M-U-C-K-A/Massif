@@ -302,6 +302,59 @@ fn the_sky_presets() {
     }
 }
 
+/// A lake alone in the open with a fall of water over it: the fall has
+/// white threads and froth about its foot, the lake none anywhere else
+/// (MASSIF_SNAPSHOT_DIR: the image).
+#[test]
+fn a_fall_froths_and_still_water_does_not() {
+    use crate::chunk::{Chunk, Section, VOLUME};
+    use crate::scene::Patch;
+    let Some((device, queue)) = device() else { return };
+    let cat = massif_assets::load_newest().and_then(Result::ok).map(Arc::new);
+    let materials = Materials::new(cat, device.limits().max_texture_array_layers as usize);
+    let water = |l: &str| materials.id("minecraft:water", &[("level", l)]);
+    let (rock, still, fall) = (materials.id("minecraft:deepslate", &[]), water("0"), water("8"));
+    assert_ne!(still, fall);
+    // Scene y: rock up to 16, water to 32; a fall two blocks wide in the
+    // middle of the chunk at 1, 1.
+    let mut column = Box::new([0u16; VOLUME]);
+    for y in 0..14 {
+        (column[(y * 16 + 8) * 16 + 7], column[(y * 16 + 8) * 16 + 8]) = (fall, fall);
+    }
+    let mut patch = Patch::new(0, 0, 4, 4, 4);
+    for (cx, cz) in (0..16).map(|i| (i % 4, i / 4)) {
+        let over = if (cx, cz) == (1, 1) { Section::Mixed(column.clone()) } else { Section::EMPTY };
+        patch.put(Chunk { x: cx, z: cz, sections: vec![Section::Uniform(rock), Section::Uniform(still), over, Section::EMPTY] });
+    }
+    let built = patch.build(&materials.classes(), &materials.lights());
+    let mut r = Renderer::new(&device, &queue, Extent { x0: 0, z0: 0, width: 4, depth: 4, min_y: 0, sections: 4 });
+    r.sea_level = -10.0;
+    r.sync_materials(&materials);
+    assert!(r.put(built));
+    r.flush();
+    let mut noon = Light { exposure: 1.0, haze: 0.0, cloud_cover: 0.0, sea: false, ..Light::default() };
+    noon.set_time(12.0, 172.0, 45.0, 0.0);
+    // From above, at a slant: the fall in the middle.
+    let camera = Camera::orbit([24.0, 34.0, 24.5], 0.4, -0.9, 34.0, 50f32.to_radians());
+    r.resize(200, 120);
+    while r.samples < 96 {
+        let cmd = r.render(&camera, &noon, false).unwrap();
+        queue.submit([cmd]);
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let (w, h, rgba) = r.read_image().unwrap();
+    if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(PathBuf::from) {
+        image::save_buffer(dir.join("render-fall.png"), &rgba, w, h, image::ColorType::Rgba8).unwrap();
+    }
+    let light = |x: u32, y: u32| { let i = ((y * w + x) * 4) as usize; (rgba[i] as u32 + rgba[i + 1] as u32 + rgba[i + 2] as u32) / 3 };
+    let of = |xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| -> Vec<u32> { ys.flat_map(|y| xs.clone().map(move |x| (x, y))).map(|(x, y)| light(x, y)).collect() };
+    // (Water alone: the lake ends short of the picture's left edge.)
+    let (lake, middle) = (of(40..80, 70..115), of(88..112, 25..65));
+    let (calm, white) = (*lake.iter().max().unwrap(), *middle.iter().max().unwrap());
+    eprintln!("lake at most {calm}, about the fall {white}");
+    assert!(calm < 150 && white > calm + 30, "lake at most {calm}, about the fall {white}");
+}
+
 /// A sea 16 blocks deep over sand, seen at a slant with realistic water:
 /// the sand is never seen bare through it (no pixel redder than blue). A ray
 /// under the surface stopped at the next block of the surface layer (kept,

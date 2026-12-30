@@ -507,11 +507,12 @@ impl Dimension {
     /// tile `tile`: each piece's box (the whole structure's, for one built
     /// without pieces), as `(min, max)` in blocks, `max` exclusive. The
     /// caves keep their water and lava away from them, so that none runs
-    /// into an Ancient City's halls.
+    /// into an Ancient City's halls. (Not from what dresses a cave, which is
+    /// made for it as it is.)
     pub fn structure_boxes(&self, tile: TilePos) -> Vec<([i32; 3], [i32; 3])> {
         let rect = tile.rect();
         let mut out = Vec::new();
-        for s in &self.structures {
+        for s in self.structures.iter().filter(|s| !s.dresses()) {
             if s.columns().intersect(&rect).is_empty() {
                 continue;
             }

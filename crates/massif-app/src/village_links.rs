@@ -244,7 +244,7 @@ fn standing(doc: &Document) -> Standing {
                     }
                 }
             }
-        } else if s.owner.is_none() && s.min[1] < s.max[1] || matches!(s.owner, Some(Item::Wall(_))) {
+        } else if s.owner.is_none() && !s.dresses() && s.min[1] < s.max[1] || matches!(s.owner, Some(Item::Wall(_))) {
             out.taken.extend(s.tops().into_keys());
         }
     }

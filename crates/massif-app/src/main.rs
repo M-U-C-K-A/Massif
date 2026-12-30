@@ -36,6 +36,7 @@ mod block_shapes;
 mod blocks;
 mod brushes;
 mod cards;
+mod cave_dress;
 mod caves;
 mod collab;
 mod devtools;

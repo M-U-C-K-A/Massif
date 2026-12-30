@@ -1746,7 +1746,7 @@ impl Renderer {
             sun_light: [tint[0], tint[1], tint[2], light.sky_strength],
             air: [light.air, light.haze, light.haze_g, altitude],
             fog: [light.fog, light.fog_height - origin[1] as f32, light.fog_falloff.max(0.5), light.fog_g],
-            media: [light.shafts as u8 as f32, sea, light.emission, light.aperture],
+            media: [if light.shafts && light.cave_air { 2.0 } else { light.shafts as u8 as f32 }, sea, light.emission, light.aperture],
             lens: [light.focus.max(0.1), light.sea as u8 as f32, self.quad_base as f32, y0 as f32],
             clouds: [light.cloud_cover, light.cloud_height - origin[1] as f32, light.cloud_thickness.max(1.0), if light.cloud_cover > 0.0 { light.cloud_density } else { 0.0 }],
             wind: [light.wind[0], light.wind[1], 1.0 / light.cloud_size.max(1.0), light.clamp.max(0.0)],

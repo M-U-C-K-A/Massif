@@ -538,7 +538,7 @@ pub fn of_village(s: &massif_core::structures::Structure) -> bool {
 /// The structure placed whose rectangle holds `(x, z)`: the selected one
 /// first, else the last placed. (Not a village's own.)
 pub fn hit(doc: &Document, selected: Option<u32>, x: i32, z: i32) -> Option<u32> {
-    let all = &doc.dimension().structures;
+    let all: Vec<_> = doc.dimension().structures.iter().filter(|s| !s.dresses()).collect();
     if let Some(id) = selected
         && all.iter().any(|s| s.id == id && !s.is_path() && !of_village(s) && footprint(s).contains(x, z))
     {
@@ -1388,7 +1388,7 @@ pub fn settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, catalogu
     }
 
     // All those placed.
-    let placed: Vec<(u32, String, [i32; 3], [i32; 3])> = doc.dimension().structures.iter().map(|s| (s.id, s.name.clone(), s.min, s.max)).collect();
+    let placed: Vec<(u32, String, [i32; 3], [i32; 3])> = doc.dimension().structures.iter().filter(|s| !s.dresses()).map(|s| (s.id, s.name.clone(), s.min, s.max)).collect();
     if !placed.is_empty() {
         section(ui, Icon::Castle, tr!("Placed"));
         let several = crate::structure_hand::group(doc, tools);
@@ -1840,7 +1840,7 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, canvas: Rect, screen: 
     let ours = crate::structure_hand::group(doc, tools);
     let carried = matches!(gesture, Some(Gesture::Hand(d)) if !matches!(d, crate::structure_hand::Drag::Lasso { .. }));
     // Those placed: their pieces' boxes, faint, their outline, named.
-    for s in &doc.dimension().structures {
+    for s in doc.dimension().structures.iter().filter(|s| !s.dresses()) {
         if ours.contains(&s.id) && (carried || ours.len() > 1) {
             continue;
         }

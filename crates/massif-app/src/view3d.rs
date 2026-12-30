@@ -437,6 +437,9 @@ struct Stood {
     taken: HashMap<(i32, i32, i32), (massif_core::structures::Ground, bool)>,
     /// Their highest roof over a column.
     roofs: HashMap<(i32, i32), i32>,
+    /// The columns a cave is dressed in: its blocks take the place of the
+    /// rock they are in.
+    dressed: std::collections::HashSet<(i32, i32)>,
     /// The models of the blocks that have one of their own, by [`MODEL`]
     /// number, and those blocks.
     looks: Vec<crate::view3d_models::Model>,
@@ -615,6 +618,9 @@ fn runs_with(dim: &Dimension, s: Standing, models: Option<&crate::view3d_models:
                 }
                 let c = j as usize * w + i as usize;
                 let ground = grounds.get(k as usize).copied().unwrap_or_default();
+                if st.dresses() {
+                    out.dressed.insert((x, z));
+                }
                 out.taken.insert((x, y, z), (ground, wild.get(c) == Some(&true)));
                 if ground.roof {
                     let roof = out.roofs.entry((x, z)).or_insert(y);
@@ -1012,6 +1018,23 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
                             }
                             if kind == STRUCTURE {
                                 row.spans.push(CellSpan { y0: t - 1, y1: t, terrain: 0, top: t as f32, color: Some(color), mat });
+                            }
+                        }
+                        // What dresses a cave takes the place of its rock.
+                        if stood.as_ref().is_some_and(|s| s.dressed.contains(&(x, z))) {
+                            for r in here.iter().filter(|r| r.4 != OBJECT) {
+                                for s in row.spans.split_off(start) {
+                                    if s.color.is_some() || r.1 <= s.y0 || r.0 >= s.y1 {
+                                        row.spans.push(s);
+                                        continue;
+                                    }
+                                    if r.0 > s.y0 {
+                                        row.spans.push(CellSpan { y1: r.0, top: r.0 as f32, ..s });
+                                    }
+                                    if r.1 < s.y1 {
+                                        row.spans.push(CellSpan { y0: r.1, ..s });
+                                    }
+                                }
                             }
                         }
                         let ground: Vec<(i32, i32)> = row.spans[start..].iter().map(|s| (s.y0, s.y1)).collect();
@@ -7583,6 +7606,20 @@ impl View3d {
             pass: 0,
             frame: u64::MAX,
         });
+    }
+
+    /// Stand at `eye` looking along `ahead`, as a ghost, in a cave say; the
+    /// mouse is left free until a click.
+    pub fn stand_at(&mut self, ctx: &egui::Context, eye: [f64; 3], ahead: [f32; 3]) {
+        if self.captured() {
+            hold_mouse(ctx, false);
+        }
+        let mut player = crate::player::Player::new([eye[0], eye[1] - crate::player::EYE, eye[2]]);
+        player.set_motion(crate::player::Motion::Ghost);
+        (self.camera.yaw, self.camera.pitch) = ((-ahead[0]).atan2(-ahead[2]), -ahead[1].clamp(-1.0, 1.0).asin());
+        self.play = true;
+        self.walk = Some(Walk { player, captured: false, swallow: false, anchor: None, pinned: None, raw: None, raw_delta: egui::Vec2::ZERO, pivot: None, pass: 0, frame: u64::MAX });
+        ctx.request_repaint();
     }
 
     /// Back to the orbit camera: from the player's eyes, around what they

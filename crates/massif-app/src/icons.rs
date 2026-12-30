@@ -137,6 +137,7 @@ fn art(tool: Tool) -> Art {
         Tool::Caves => Art::Glyph(Icon::Shovel),
         Tool::CaveBiome => Art::Glyph(Icon::Leaf),
         Tool::Layer => Art::Glyph(Icon::SquareSplitVertical),
+        Tool::DressCave => Art::Glyph(Icon::Sprout),
         Tool::Combined => Art::Glyph(Icon::Combine),
         Tool::Structure => Art::Glyph(Icon::Castle),
         Tool::Villages => Art::Paths(VILLAGES),
@@ -483,7 +484,7 @@ mod tests {
     use super::*;
 
     /// Every tool, in the order of the Tools panel.
-    pub(super) const ALL: [Tool; 46] = [
+    pub(super) const ALL: [Tool; 47] = [
         Tool::Raise,
         Tool::Smooth,
         Tool::Flatten,
@@ -505,6 +506,7 @@ mod tests {
         Tool::Caves,
         Tool::CaveBiome,
         Tool::Layer,
+        Tool::DressCave,
         Tool::Combined,
         Tool::Structure,
         Tool::Villages,

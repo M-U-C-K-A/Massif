@@ -3107,7 +3107,7 @@ pub fn outline_tree(ui: &mut Ui, tools: &mut ToolState, doc: &Document) -> Feedb
     let s = doc.dimension().settlements.clone();
     section(ui, Icon::ListTree, tr!("On this map"));
     // (What a village built is listed as its buildings.)
-    let placed: Vec<&std::sync::Arc<massif_core::structures::Structure>> = doc.dimension().structures.iter().filter(|st| st.owner.is_none()).collect();
+    let placed: Vec<&std::sync::Arc<massif_core::structures::Structure>> = doc.dimension().structures.iter().filter(|st| st.owner.is_none() && !st.dresses()).collect();
     if s.is_empty() && placed.is_empty() {
         hint(ui, tr!("Nothing built on this map yet."));
         return None;

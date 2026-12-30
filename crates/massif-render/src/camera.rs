@@ -73,6 +73,9 @@ pub struct Light {
     pub fog_g: f32,
     /// Shadows in the air: shafts of light through the fog and the haze.
     pub shafts: bool,
+    /// The sky's light in the air stops at the rock too, as the sun's does:
+    /// for views from within a cave, whose air would glow in the dark.
+    pub cave_air: bool,
     /// A sea at sea level all around the map, out to the horizon.
     pub sea: bool,
     /// Water as water (a surface that mirrors and lets see through, its
@@ -148,6 +151,7 @@ impl Default for Light {
             fog_falloff: 24.0,
             fog_g: 0.6,
             shafts: true,
+            cave_air: false,
             sea: true,
             real_water: true,
             waves: 0.12,

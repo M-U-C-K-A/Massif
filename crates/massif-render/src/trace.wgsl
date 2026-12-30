@@ -1204,7 +1204,17 @@ fn through_media(ro: vec3<f32>, rd: vec3<f32>, t_end: f32, all: bool, seed: ptr<
             sun *= cloud_shadow(x, seed);
         }
     }
-    let inscatter = phased * sun + scattering * multi_scattering();
+    var around = multi_scattering();
+    // Under the land, the sky's light too comes by what is open above.
+    if (P.media.x > 1.5) {
+        let up = rand(seed);
+        let a = 6.2831853 * rand(seed);
+        let flat = sqrt(1.0 - up * up);
+        if (trace(x, vec3<f32>(flat * cos(a), max(up, 0.02), flat * sin(a)), 1e30, SHADOW).found) {
+            around = vec3<f32>(0.0);
+        }
+    }
+    let inscatter = phased * sun + scattering * around;
     out.light = exp(-depth_s) * inscatter / pdf;
     return out;
 }
@@ -1504,6 +1514,51 @@ fn water_glow(d: f32) -> vec3<f32> {
     return (vec3<f32>(1.0) - water_through(d)) * vec3<f32>(0.035, 0.13, 0.15) * lit;
 }
 
+// Whether the day comes to the water at x: always in the open; in a cave
+// (Light::cave_air), as much as there is no rock over it, or its water
+// would glow in the dark.
+fn day_over(x: vec3<f32>, seed: ptr<function, u32>) -> f32 {
+    if (P.media.x < 1.5) {
+        return 1.0;
+    }
+    let up = sqrt(rand(seed));
+    let a = 6.2831853 * rand(seed);
+    let flat = sqrt(1.0 - up * up);
+    return select(1.0, 0.0, trace(x, vec3<f32>(flat * cos(a), max(up, 0.02), flat * sin(a)), 1e30, SHADOW).found);
+}
+
+// The threads of falling water at p of its side, 0 to 1: long downwards.
+fn threads(p: vec3<f32>) -> f32 {
+    let a = p.x + p.z;
+    let y = p.y + P.water.z * 6.0;
+    return value_noise(vec3<f32>(a * 2.3, y * 0.22, 3.0)) * 0.55 + value_noise(vec3<f32>(a * 6.1, y * 0.6, 9.0)) * 0.45;
+}
+
+// Whether the block at v is water that falls.
+fn falling(v: vec3<i32>) -> bool {
+    let k = material_at(v);
+    return k != 0u && (materials[k * 3u + 2u].z & 64u) != 0u;
+}
+
+// How much of the water seen at p is froth: white threads down a fall, and
+// round its foot. Still water has none.
+fn froth(p: vec3<f32>, n: vec3<f32>, axis: i32, seed: ptr<function, u32>) -> f32 {
+    if (axis != 1) {
+        return 0.1 + 0.75 * smoothstep(0.42, 0.72, threads(p));
+    }
+    if (n.y < 0.0) {
+        return 0.0;
+    }
+    for (var k = 0; k < 5; k++) {
+        let a = 6.2831853 * rand(seed);
+        let r = 2.2 * rand(seed);
+        if (falling(vec3<i32>(floor(p + vec3<f32>(cos(a) * r, 0.5, sin(a) * r))))) {
+            return 0.9 * smoothstep(0.3, 0.6, value_noise(p * vec3<f32>(3.1, 1.0, 3.1)));
+        }
+    }
+    return 0.0;
+}
+
 // Fresnel's reflectance of a smooth surface between two media, eta the
 // ratio of their indices (the first over the second).
 fn fresnel(cos_i: f32, eta: f32) -> f32 {
@@ -1754,7 +1809,11 @@ fn block_light(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, s: Surface, seed: ptr<f
     let to = q - p;
     let distance2 = dot(to, to);
     if (distance2 < 1e-8) { return vec3<f32>(0.0); }
-    let d2 = max(distance2, 0.25); // limit irradiance, never shorten a direction
+    // Limit irradiance, never shorten a direction. A film of lichen shines
+    // from all over the wall it lies on, not from a point before it: no
+    // bright spot there, but the soft light of the game's.
+    let film = (materials[lights[at + 3u] * 3u + 2u].z & 128u) != 0u;
+    let d2 = select(max(distance2, 0.25), (distance2 + 1.0) * 0.75, film);
     let d = sqrt(distance2);
     let l = to / d;
     if (dot(n, l) <= 0.0) {
@@ -1823,7 +1882,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             if (!hit.found) {
                 d = 64.0;
             }
-            sum += capped(throughput * water_glow(d), bounce);
+            sum += capped(throughput * water_glow(d) * day_over(ro + rd * min(d, 6.0) * 0.5, seed), bounce);
             throughput *= water_through(d);
         }
         if (sea_t > 0.0) {
@@ -1947,7 +2006,9 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             tangent = normalize(q.u);
             bitangent = normalize(q.v);
         }
-        if (realistic && class_of(m) == CLASS_WATER) {
+        let falls = (look.z & 64u) != 0u;
+        let white = realistic && !in_water && class_of(m) == CLASS_WATER && (hit.axis == 1 || (hit.axis >= 0 && falls)) && rand(seed) < froth(p, n, hit.axis, seed);
+        if (realistic && class_of(m) == CLASS_WATER && !white) {
             // Water's surface: a mirror or a window, as Fresnel says; its
             // waves on top.
             let geometric = n;
@@ -1960,6 +2021,14 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
                 let perturbed = select(-w, w, n.y > 0.0);
                 if (dot(rd,perturbed) < 0.0 && dot(geometric,reflect(rd,perturbed)) > 0.0
                         && dot(geometric,refract(rd,perturbed,eta)) <= 0.0) {
+                    n = perturbed;
+                }
+            } else if (falls) {
+                // A fall's side is uneven, or it would be a pane of glass.
+                let e = vec3<f32>(0.12, 0.0, 0.12);
+                let turn = (threads(p + e) - threads(p - e)) * 1.1;
+                let perturbed = normalize(n + vec3<f32>(n.z, 0.0, n.x) * turn);
+                if (dot(rd, perturbed) < 0.0 && dot(geometric, reflect(rd, perturbed)) > 0.0 && dot(geometric, refract(rd, perturbed, eta)) <= 0.0) {
                     n = perturbed;
                 }
             }
@@ -2005,6 +2074,9 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
         }
         var surf: Surface;
         surf.albedo = min(tex.rgb * tint * blade, vec3<f32>(1.0));
+        if (white) {
+            surf.albedo = vec3<f32>(0.78, 0.86, 0.88);
+        }
         var metal = bitcast<f32>(look.y);
         var rough = bitcast<f32>(look.x);
         // A pack's LabPBR maps: the normal (and its occlusion), the
@@ -2102,7 +2174,8 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             if (bounce == 0u || any(abs(c - last_chunk) > vec2<i32>(1))) {
                 // Its bright pixels glow (a torch's flame, not its stick).
                 let level = f32(glow >> 24u) / 15.0;
-                let bright = smoothstep(0.35, 0.7, max(tex.r, max(tex.g, tex.b)));
+                // All of a lichen does, so that it is seen in its own light.
+                let bright = select(smoothstep(0.35, 0.7, max(tex.r, max(tex.g, tex.b))), 0.53, (look.z & 128u) != 0u);
                 sum += capped(throughput * surf.albedo * (8.0 * level * bright * GLOW * P.media.z), bounce);
             }
         }

@@ -278,6 +278,12 @@ pub fn tool_card(tool: Tool) -> Card<'static> {
             Some(tr!("Caves made by a terrain graph show on the layer too: what you change here stays when the graph is applied again.")),
             Some(Demo::CaveBiome),
         ),
+        Tool::DressCave => card(
+            tr!("Dresses a cave of the map, whatever made it: moss, plants and vines with their light in a lush cave, stalactites and pillars in one of dripstone, pools or a lake. What it does shows before it is in the map."),
+            vec![(tr!("Click"), tr!("Pick a cave, or one dressed to change it")), (tr!("PageUp, PageDown"), tr!("Once picked, see it a layer up or down"))],
+            Some(tr!("Caves join into one another: it is dressed as far as Reach from the click, or inside the selection.")),
+            Some(Demo::Caves),
+        ),
         Tool::Village => card(
             tr!("Fills the selection with a village: a square in each district, roads that follow the land, buildings along them with their doors to the road, walls if you want them."),
             vec![(tr!("Click"), tr!("Fill the selection"))],

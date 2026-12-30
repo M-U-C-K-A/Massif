@@ -2444,6 +2444,41 @@ entrance, wall off a lake or dig a mine.
   when the graph is applied again: the blocks the graph carved before
   follow its new settings, the blocks edited by hand stay as they are.
 
+### Dressing a cave
+
+The **Dress a cave** tool (Underground group) turns a bare cave into a place:
+its rock is covered, plants grow in it or stalactites hang from its roof and
+its columns grow thicker at their foot and head, water gathers on its floor. It takes any cave of the map: a cave layer's, a
+terrain graph's, one dug by hand.
+
+- **Pick it.** With the tool in hand the 2D map shows the caves through the
+  ground, the taller the brighter. Click one: the tallest under the click is
+  taken, or that beside it, and the map is cut at its height to show it. In
+  3D Sculpt, click where the cave is, from inside it or over it. To take a
+  precise one of several over each other, cut the map first with the
+  **Underground** button of its header.
+- **Choose how.** The look, **Lush**, **Dripstone** or **Volcanic**; how many
+  **Plants**, **Stalactites** or **Basalt spikes**; its **Water** (**Lava** in
+  a volcanic cave), dry, pools, a lake or terraces; the **Glow** of its
+  berries and lichen. **New variation** draws it again. Each change
+  shows in the views at once, but nothing is in the map yet.
+- **See it in 3D** stands the 3D view in the cave, dressed, where one sees
+  the most of it, free to fly around; **Leave the cave** brings it back.
+- **Dress it** puts it in the map, in one step to undo. A click in a cave
+  dressed takes its settings back: **Dress it again** puts the new look in
+  place of the old one, **Undress it** leaves the cave bare as it was.
+
+The caves of a map join into one another for thousands of blocks, so the cave
+is dressed as far as **Reach** from the click, and thins out there; a click
+farther on dresses the next part. With a selection, it is dressed inside it
+only. A **Lake** fills the cave's floor up to one level, kept by a low sill of
+rock where the cave runs on; where it runs on too widely there is none, and
+the panel says so and offers pools. The caves' own water and lava are kept.
+**Terraces** go down the hall instead: basins a step of two blocks apart, held
+by rims a block thick, that run over from one into the next in narrow falls.
+Lava is laid by its own rules: held on every side but where it falls, crusted
+at the edges, and never beside water.
+
 ### Biomes by height and cave biomes
 
 The **Biome by height** tool (Underground group) paints a biome at some

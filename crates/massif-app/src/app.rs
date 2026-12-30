@@ -4006,6 +4006,28 @@ impl MassifApp {
         self.dialog = Some(Dialog::Caves(Box::new(form)));
     }
 
+    /// See it in 3D, of the Dress a cave tool: a 3D view stands in the cave
+    /// picked, that on screen or that of the first workspace with one; and
+    /// comes back out of it.
+    fn see_cave(&mut self, ctx: &egui::Context) {
+        let see = self.tools.cave_dress.see.take();
+        if see == Some(true) && let Some((eye, ahead)) = self.tools.cave_dress.sight {
+            let shows = |app: &Self, kind| app.layout.current().root.shows(kind);
+            if !shows(self, EditorKind::View3d) && !shows(self, EditorKind::Sculpt3d)
+                && let Some(k) = self.layout.workspaces.iter().position(|w| w.root.shows(EditorKind::View3d))
+            {
+                self.layout.active = k;
+            }
+            let view = if shows(self, EditorKind::View3d) { &mut self.view3d } else { &mut self.sculpt3d };
+            view.stand_at(ctx, eye.map(f64::from), ahead);
+        }
+        if see == Some(false) {
+            (self.view3d.play, self.sculpt3d.play) = (false, false);
+            ctx.request_repaint();
+        }
+        self.tools.cave_dress.inside = self.view3d.walking() || self.sculpt3d.walking();
+    }
+
     /// Paint cave layer `layer` (`None`: `def` as a new layer) with the
     /// settings `def` over the whole map or its selection, as one step.
     fn paint_caves(&mut self, ctx: &egui::Context, layer: Option<u16>, def: massif_core::caves::CaveDef) {
@@ -10261,7 +10283,12 @@ impl MassifApp {
         let want = crate::structure_hand::wanted(&self.doc, &self.tools);
         let lib = self.tools.structure.rt.library();
         let laid = self.tools.structure_ghost.tick(&self.doc, want, lib, &ctx);
-        let drafted: Vec<TilePos> = drafted.into_iter().chain(laid).collect();
+        let dressed = self.tools.cave_dress.tick(&self.doc, self.tools.tool == Tool::DressCave, &ctx);
+        if let Some(said) = self.tools.cave_dress.said.take() {
+            self.say(&ctx, said, false, None);
+        }
+        self.see_cave(&ctx);
+        let drafted: Vec<TilePos> = drafted.into_iter().chain(laid).chain(dressed).collect();
         if !drafted.is_empty() {
             self.map_cache.invalidate(&drafted);
             for v in std::iter::once(&mut self.view3d).chain(&mut self.extra3d).chain([&mut self.sculpt3d]) {
@@ -11682,6 +11709,10 @@ mod player_tests;
 #[cfg(test)]
 #[path = "render_times_tests.rs"]
 mod render_times_tests;
+
+#[cfg(test)]
+#[path = "cave_dress_tests.rs"]
+mod cave_dress_tests;
 
 #[cfg(test)]
 #[path = "structure_hand_tests.rs"]
@@ -14181,7 +14212,7 @@ mod tests {
         crate::i18n::Language::ALL.into_iter().filter(|l| named.as_ref().is_none_or(|n| n.split(',').any(|c| c == l.code()))).collect()
     }
 
-    fn harness(theme: ThemeChoice) -> egui_kittest::Harness<'static, MassifApp> {
+    pub(super) fn harness(theme: ThemeChoice) -> egui_kittest::Harness<'static, MassifApp> {
         // MASSIF_SNAPSHOT_PPP=2: as on a Retina screen.
         harness_with(theme, std::env::var("MASSIF_SNAPSHOT_PPP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
     }

@@ -583,6 +583,7 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
         Tool::Caves => crate::caves::cave_settings(ui, tools, doc),
         Tool::CaveBiome => crate::caves::cave_biome_settings(ui, tools, doc),
         Tool::Layer => crate::caves::layer_settings(ui, tools, doc),
+        Tool::DressCave => crate::cave_dress::settings(ui, tools, doc),
         Tool::Combined => combined_settings(ui, tools, doc),
         Tool::Structure => crate::structure_tool::settings(ui, tools, doc, blocks.catalogue.clone()),
         Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Building | Tool::Villages => {
@@ -800,7 +801,7 @@ fn tool_options(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, blocks: 
     }
 
     // Which level the tool edits.
-    if !matches!(tool, Tool::Pan | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::Flood | Tool::Eyedropper | Tool::Structure | Tool::Building | Tool::Village | Tool::Villages | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection) && !tool.is_sculpt() && !tool.is_select() {
+    if !matches!(tool, Tool::Pan | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::DressCave | Tool::Flood | Tool::Eyedropper | Tool::Structure | Tool::Building | Tool::Village | Tool::Villages | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection) && !tool.is_sculpt() && !tool.is_select() {
         section(ui, Icon::Layers, tr!("Level"));
         let levels: Vec<(String, LevelKind)> = doc.dimension().levels.iter().map(|l| (crate::i18n::tr_name(&l.name).to_owned(), l.kind)).collect();
         let pick = |ui: &mut Ui, doc: &mut Document| {
