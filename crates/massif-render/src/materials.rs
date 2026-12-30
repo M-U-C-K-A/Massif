@@ -61,6 +61,10 @@ pub enum Class {
     /// Blades of grass made up by the shader over a grass block (the
     /// Render side's detailed grass): light goes around them.
     Blades = 6,
+    /// Water or lava that runs, its block not full: what is beside it is seen
+    /// over it. Only what the scene is built with ([`Materials::classes`])
+    /// says so; to the shader it is water or lava.
+    Running = 7,
 }
 
 impl Class {
@@ -69,7 +73,7 @@ impl Class {
     /// and anything but itself and opaque blocks.
     pub fn shows_to(self, next: Class) -> bool {
         match next {
-            Class::Air | Class::Cutout | Class::Shaped | Class::Blades => true,
+            Class::Air | Class::Cutout | Class::Shaped | Class::Blades | Class::Running => true,
             Class::Opaque => false,
             Class::Water | Class::Lava => next != self,
         }
@@ -313,6 +317,11 @@ impl Material {
 
     const AIR: Material = Material { top: 0, side: 0, bottom: 0, class: Class::Air, axis: 0, light: 0, glow: [0; 3], top_tint: [255; 3], side_tint: [255; 3], first_quad: 0, quads: 0, looks: 0, bounds: 0, roughness: 0.9, metal: 0.0, under: false, turns: 0, natural: false, falling: false, land: false, leaf: false, plant: false, glass: false, film: false, packed: false, reach: 0, ghosts: 0 };
 
+    /// Its class to what builds the scene: a fluid that runs is not full.
+    fn built_as(&self) -> Class {
+        if matches!(self.class, Class::Water | Class::Lava) && self.quads > 0 { Class::Running } else { self.class }
+    }
+
     /// A light without a block to draw yet (a torch, a lantern: their
     /// models come with milestone 3).
     fn glow_only(light: u8, glow: [u8; 3]) -> Material {
@@ -427,7 +436,7 @@ impl Materials {
         } else if inner.list.len() < u16::MAX as usize {
             inner.list.push(material);
             inner.revision += 1;
-            self.classes.write().unwrap().push(material.class);
+            self.classes.write().unwrap().push(material.built_as());
             self.lights.write().unwrap().push(material.light);
             (inner.list.len() - 1) as u16
         } else {
@@ -608,7 +617,7 @@ impl Materials {
         let k = inner.list.len() as u16;
         inner.list.push(material);
         inner.revision += 1;
-        self.classes.write().unwrap().push(material.class);
+        self.classes.write().unwrap().push(material.built_as());
         self.lights.write().unwrap().push(material.light);
         inner.ghosted.insert(key, k);
         inner.ghosted_of.insert(k, own);
@@ -697,14 +706,17 @@ impl Materials {
         if NOTHING.contains(&short) {
             return Material::AIR;
         }
+        // A running fluid: how full its block is, in eighths, in place of the
+        // count of faces it has none of (0: still, or falling).
+        let eighths = prop("level").and_then(|l| l.parse::<u16>().ok()).filter(|l| (1..8).contains(l)).map_or(0, |l| 8 - l);
         const WATER: [&str; 6] = ["water", "bubble_column", "seagrass", "tall_seagrass", "kelp", "kelp_plant"];
         if WATER.contains(&short) {
             let falling = short == "water" && prop("level").and_then(|l| l.parse::<u8>().ok()).is_some_and(|l| l >= 8);
-            return Material { falling, ..self.fluid(inner, Class::Water, "block/water_still", Tint::Water.color()) };
+            return Material { falling, quads: if short == "water" { eighths } else { 0 }, ..self.fluid(inner, Class::Water, "block/water_still", Tint::Water.color()) };
         }
         if short == "lava" {
             let packed = self.cat.as_ref().is_some_and(|c| c.colors.lava);
-            return Material { packed, ..self.fluid(inner, Class::Lava, "block/lava_still", [255; 3]) };
+            return Material { packed, quads: eighths, ..self.fluid(inner, Class::Lava, "block/lava_still", [255; 3]) };
         }
         let axis = match prop("axis") {
             Some("x") => 1,
@@ -1595,6 +1607,7 @@ mod tests {
         assert!(Opaque.shows_to(Air) && Opaque.shows_to(Water) && Opaque.shows_to(Cutout));
         assert!(!Opaque.shows_to(Opaque));
         assert!(!Water.shows_to(Water) && Water.shows_to(Air) && !Water.shows_to(Opaque));
+        assert!(Water.shows_to(Running) && Running.shows_to(Water) && Opaque.shows_to(Running));
         assert!(Cutout.shows_to(Cutout));
     }
 
@@ -1679,7 +1692,7 @@ fn top_view(m: &Material, quads: &[GpuQuad], layers: &[Layer], fine_small: &[u16
     let whole = [0.0, 0.0, 1.0, 1.0];
     let kind = match m.class {
         Class::Air => return TopView::AIR,
-        Class::Water => TopKind::Water,
+        Class::Water | Class::Running => TopKind::Water,
         Class::Lava => TopKind::Lava,
         Class::Opaque | Class::Cutout => TopKind::Block,
         Class::Shaped | Class::Blades => TopKind::Overlay,

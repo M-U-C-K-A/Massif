@@ -293,6 +293,11 @@ fn edges(d: &massif_core::world::Dimension, pos: TilePos, min_y: i32, sections: 
                         *v = fluid;
                     }
                 }
+                // (Its top block may run, and not be full: what is behind it
+                // is kept.)
+                if y1 > y0 && edge[along * h + y1 - 1] == fluid {
+                    edge[along * h + y1 - 1] = crate::materials::Class::Running as u8;
+                }
             }
         }
         out[side] = Some(edge);

@@ -355,6 +355,7 @@ fn from_u8(c: u8) -> Class {
         4 => Class::Lava,
         5 => Class::Shaped,
         6 => Class::Blades,
+        7 => Class::Running,
         _ => Class::Air,
     }
 }
@@ -504,6 +505,39 @@ mod tests {
         };
         let (blind, known) = (build(false), build(true));
         assert!(known * 4 < blind, "{known} blocks kept with the sides known, {blind} without");
+    }
+
+    /// Along a step of water a block high, water runs that does not fill its
+    /// block: the still water under it is seen past its slope, and kept.
+    /// Left out, as if what runs hid it, it was a hole in the river, through
+    /// which its bed showed in bare triangles.
+    #[test]
+    fn what_stands_beside_running_water_is_kept() {
+        let materials = crate::materials::Materials::new(None, 64);
+        let (still, runs) = (materials.id("minecraft:water", &[("level", "0")]), materials.id("minecraft:water", &[("level", "1")]));
+        assert_eq!([still, runs].map(|m| materials.classes()[m as usize]), [Water, Running]);
+        // Stone, three blocks of still water; one more upstream of x 8, and
+        // what runs from it at x 8.
+        let kept = |film: Class| {
+            let mut patch = Patch::new(0, 0, 3, 3, 1);
+            for (cx, cz) in (0..3).flat_map(|z| (0..3).map(move |x| (x, z))) {
+                let mut b = Box::new([AIR; VOLUME]);
+                for i in 0..256 {
+                    let x = cx * 16 + i % 16;
+                    b[i as usize] = 1;
+                    (1..4).for_each(|y| b[y * 256 + i as usize] = 3);
+                    b[4 * 256 + i as usize] = if x < 24 { 3 } else if x == 24 { 4 } else { AIR };
+                }
+                patch.put(Chunk { x: cx, z: cz, sections: vec![Section::Mixed(b)] });
+            }
+            let mut classes = CLASSES;
+            classes[4] = film;
+            let built = patch.build(&classes, &[0; 8]);
+            let c = built.iter().find(|c| (c.x, c.z) == (1, 1)).unwrap();
+            c.tree.chunks(3).skip(1).map(|b| b[0].count_ones() + b[1].count_ones()).sum::<u32>()
+        };
+        // A block under each of the 16 that run.
+        assert_eq!(kept(Running), kept(Water) + 16);
     }
 
     #[test]

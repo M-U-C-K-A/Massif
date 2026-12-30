@@ -116,7 +116,8 @@ struct Hit {
     cell: vec3<i32>,
     // A shadow ray: how far it went before meeting water (-1: none).
     water: f32,
-    // A blade of grass (axis -2): its normal, how far up it (0 to 1).
+    // A blade of grass (axis -2): its normal, how far up it (0 to 1). The
+    // top of running water (axis 1): its normal too, and 2.
     normal: vec3<f32>,
     up: f32,
 }
@@ -762,6 +763,87 @@ fn turn_uv(uv0: vec2<f32>, quarters: u32, mirrored: bool, top: bool) -> vec2<f32
     return uv;
 }
 
+// How full of a fluid (water or lava) the block at v is for one of the same
+// running beside it: 1 to the brim, 0 air, -1 where none can be.
+fn fluid_in(v: vec3<i32>, fluid: u32) -> f32 {
+    let mat = material_at(v);
+    if (mat == 0u) {
+        return 0.0;
+    }
+    let class_ = class_of(materials[mat * 3u]);
+    if (class_ != fluid) {
+        return select(-1.0, 0.0, class_ == CLASS_SHAPED || class_ == CLASS_BLADES);
+    }
+    let eighths = materials[mat * 3u + 1u].z & 0xffffu;
+    if (eighths == 0u) {
+        return 1.0;
+    }
+    let above = material_at(v + vec3<i32>(0, 1, 0));
+    if (above != 0u && class_of(materials[above * 3u]) == fluid) {
+        return 1.0;
+    }
+    return f32(eighths) / 8.0;
+}
+
+// The height of a running fluid where four blocks meet: to the brim beside
+// a still one, or else what they hold on average, as the game draws it.
+fn fluid_corner(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    let all_ = vec4<f32>(a, b, c, d);
+    if (any(all_ >= vec4<f32>(1.0))) {
+        return 1.0;
+    }
+    let some = select(vec4<f32>(0.0), vec4<f32>(1.0), all_ >= vec4<f32>(0.0));
+    return dot(max(all_, vec4<f32>(0.0)), some) / max(dot(some, some), 1.0);
+}
+
+fn fluid_top(h: vec4<f32>, q: vec2<f32>) -> f32 {
+    let u = clamp(q, vec2<f32>(0.0), vec2<f32>(1.0));
+    return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
+}
+
+// Where a ray meets the running fluid of the block v between t0 and t1: how
+// far, and the surface's normal; none of it where it meets its side; less
+// than 0 where it passes over it.
+fn running_hit(v: vec3<i32>, fluid: u32, ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32) -> vec4<f32> {
+    var near: array<f32, 9>;
+    for (var k = 0; k < 9; k++) {
+        near[k] = fluid_in(v + vec3<i32>(k % 3 - 1, 0, k / 3 - 1), fluid);
+    }
+    let h = vec4<f32>(fluid_corner(near[0], near[1], near[3], near[4]), fluid_corner(near[1], near[2], near[4], near[5]), fluid_corner(near[3], near[4], near[6], near[7]), fluid_corner(near[4], near[5], near[7], near[8]));
+    let o = ro - vec3<f32>(v);
+    let a = o + rd * t0;
+    let b = o + rd * t1;
+    var fa = a.y - fluid_top(h, a.xz);
+    var fb = b.y - fluid_top(h, b.xz);
+    if (fa < -0.02) {
+        return vec4<f32>(0.0, 0.0, 0.0, t0);
+    }
+    if (fa > 0.0 && fb >= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    var t = t0;
+    if (fa > 0.0) {
+        var ta = t0;
+        var tb = t1;
+        for (var k = 0; k < 3; k++) {
+            t = ta + (tb - ta) * fa / max(fa - fb, 1e-9);
+            let p = o + rd * t;
+            let f = p.y - fluid_top(h, p.xz);
+            if (f > 0.0) {
+                ta = t;
+                fa = f;
+            } else {
+                tb = t;
+                fb = min(f, -1e-9);
+            }
+        }
+    }
+    let p = clamp((o + rd * t).xz, vec2<f32>(0.0), vec2<f32>(1.0));
+    let dx = mix(h.y - h.x, h.w - h.z, p.y);
+    let dz = mix(h.z - h.x, h.w - h.y, p.x);
+    return vec4<f32>(normalize(vec3<f32>(-dx, 1.0, -dz)), t);
+}
+
 // The first block along a ray from ro (inside the scene or not) that stops
 // it, up to tmax.
 // Modes of trace: what the eyes and the bounces see (water stops them, at
@@ -913,6 +995,25 @@ fn trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, mode: u32) -> Hit {
             }
             if (class_of(m) == CLASS_WATER && mode == UNDER_WATER && !(axis == 1 && rd.y > 0.0)) {
                 stops = false;
+            }
+            let fluid = class_of(m);
+            if (stops && (fluid == CLASS_LAVA || fluid == CLASS_WATER && mode == SEE) && (materials[mat * 3u + 1u].z & 0xffffu) != 0u) {
+                let exit = (select(vec3<f32>(v), vec3<f32>(v + 1), rd > vec3<f32>(0.0)) - ro) * inv;
+                let above = material_at(v + vec3<i32>(0, 1, 0));
+                if (above == 0u || class_of(materials[above * 3u]) != fluid) {
+                    let top = running_hit(v, fluid, ro, rd, t, min(min(exit.x, exit.y), exit.z));
+                    if (top.w < 0.0) {
+                        stops = false;
+                    } else if (top.y > 0.0) {
+                        h.found = true;
+                        h.t = top.w;
+                        h.mat = mat;
+                        h.axis = 1;
+                        h.normal = top.xyz;
+                        h.up = 2.0;
+                        return h;
+                    }
+                }
             }
             if (class_of(m) == CLASS_CUTOUT) {
                 // Through the holes of leaves and glass.
@@ -1351,7 +1452,8 @@ fn lava_fall(p: vec3<f32>, n: vec3<f32>, grain: f32) -> f32 {
 
 // The heat a fall gives the pool at `p` of its top, where it comes down.
 fn lava_foot(p: vec3<f32>, grain: f32) -> f32 {
-    let over = vec3<i32>(floor(p + vec3<f32>(0.0, 0.5, 0.0)));
+    // (The block over it: one that runs has its top inside its own.)
+    let over = vec3<i32>(floor(vec3<f32>(p.x, ceil(p.y - 0.01) + 0.5, p.z)));
     var near = 9.0;
     for (var k = 0; k < 9; k++) {
         let o = vec3<i32>(k % 3 - 1, 0, k / 3 - 1);
@@ -2135,6 +2237,11 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             let eta = select(1.0 / 1.33, 1.33, in_water);
             if (hit.axis == 1) {
                 var w = wave_normal(p.xz);
+                if (hit.up > 1.5) {
+                    // Running water: down its slope, in ripples of its own.
+                    let ripple = wave_normal(p.xz * 3.1 + 17.0);
+                    w = normalize(vec3<f32>(hit.normal.x + 0.6 * w.x + 0.9 * ripple.x, hit.normal.y, hit.normal.z + 0.6 * w.z + 0.9 * ripple.z));
+                }
                 if (RAIN && P.rain.x > 0.0 && n.y > 0.0 && under_rain(p + n * 0.01, n, seed) > 0.0) {
                     w = ringed(w, p.xz, footprint(hit.t, rd), 1.0, seed);
                 }
@@ -2163,6 +2270,13 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
             } else {
                 rd = normalize(t);
                 ro = p - off;
+                if (hit.up > 1.5 && !in_water) {
+                    // Running water is full of air: it hides its bed as
+                    // a block of still water seen aslant would.
+                    let murk = 1.5 + 1.2 * value_noise(vec3<f32>(p.x * 0.9, P.water.z * 0.4, p.z * 0.9));
+                    sum += capped(throughput * water_glow(murk), bounce);
+                    throughput *= water_through(murk);
+                }
                 in_water = !in_water;
             }
             mirror = true;

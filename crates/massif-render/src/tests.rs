@@ -469,6 +469,60 @@ fn deep_water_is_seen_through_its_whole_depth() {
     assert!(share < 0.01, "the sand shows through the water bare in {:.1} % of the image", share * 100.0);
 }
 
+/// Water, then lava, running down a block over flat sand, seen from right
+/// above: its top goes down from the still one's to nothing without a wall,
+/// where every running block was drawn full.
+#[test]
+fn a_running_fluid_goes_down_by_its_levels() {
+    use crate::chunk::{Chunk, Section, VOLUME};
+    use crate::scene::Patch;
+    let Some((device, queue)) = device() else { return };
+    let cat = massif_assets::load_newest().and_then(Result::ok).map(Arc::new);
+    for fluid in ["minecraft:water", "minecraft:lava"] {
+        let materials = Materials::new(cat.clone(), device.limits().max_texture_array_layers as usize);
+        let sand = materials.id("minecraft:sand", &[]);
+        let levels: Vec<u16> = (0..8).map(|l| materials.id(fluid, &[("level", &l.to_string())])).collect();
+        // Still up to x 12, then a level less at each block; sand under.
+        let mut upper = Box::new([crate::materials::AIR; VOLUME]);
+        for z in 0..16 {
+            for x in 0..16 {
+                upper[z * 16 + x] = levels.get((x + 1usize).saturating_sub(5)).copied().unwrap_or(crate::materials::AIR);
+            }
+        }
+        let mut patch = Patch::new(0, 0, 1, 1, 4);
+        patch.put(Chunk { x: 0, z: 0, sections: vec![Section::Uniform(sand), Section::Mixed(upper), Section::EMPTY, Section::EMPTY] });
+        let built = patch.build(&materials.classes(), &materials.lights());
+        let mut r = Renderer::new(&device, &queue, Extent { x0: 0, z0: 0, width: 1, depth: 1, min_y: 0, sections: 4 });
+        r.sea_level = 0.0;
+        r.sync_materials(&materials);
+        assert!(r.put(built));
+        r.flush();
+        let mut noon = Light { haze: 0.0, cloud_cover: 0.0, ..Light::default() };
+        noon.set_time(12.0, 172.0, 45.0, 0.0);
+        let fov = 14f32.to_radians();
+        let camera = Camera::orbit([8.0, 16.0, 8.0], 0.0, 0.001 - std::f32::consts::FRAC_PI_2, 60.0, fov);
+        r.resize(200, 200);
+        while r.samples < 8 {
+            queue.submit([r.render(&camera, &noon, false).unwrap()]);
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let got = r.read_samples().unwrap();
+        // How high it is over the sand along the middle of the image, both
+        // ways: one goes down the slope.
+        let high = |x: usize, y: usize| {
+            let off = ((x as f32 - 99.5).hypot(y as f32 - 99.5)) / 100.0 * (fov / 2.0).tan();
+            60.0 - got.depth[y * 200 + x] / (1.0 + off * off).sqrt()
+        };
+        let lines: [Vec<f32>; 2] = [(20..180).map(|k| high(k, 100)).collect(), (20..180).map(|k| high(100, k)).collect()];
+        let span = |l: &[f32]| l.iter().copied().fold(f32::MIN, f32::max) - l.iter().copied().fold(f32::MAX, f32::min);
+        let down = if span(&lines[0]) > span(&lines[1]) { &lines[0] } else { &lines[1] };
+        let wall = down.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        eprintln!("{fluid}: down {:.2} blocks, {wall:.2} at most between two pixels", span(down));
+        assert!((0.85..1.1).contains(&span(down)), "{fluid} goes down {:.2} blocks", span(down));
+        assert!(wall < 0.2, "{fluid} goes down {wall:.2} of a block at once");
+    }
+}
+
 /// A night lit by its own blocks: a courtyard of 4 × 4 chunks, glowstone
 /// and a sea lantern on the ground, torches on the walls (not drawn yet,
 /// their light only), a redstone torch (MASSIF_SNAPSHOT_DIR: the image).
