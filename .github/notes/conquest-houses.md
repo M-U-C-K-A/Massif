@@ -5,4 +5,3 @@ A village **Built of** Conquest Reforged's blocks is no longer the game's with i
 Every house of the three opens in the **Building Designer**: add or stack a cell, take one away, and it is drawn again in its village's style. Where the mod's blocks are read, any house of cells can be drawn that way too: **Blocks** says Minecraft or Conquest, and **Style** Medieval, Japanese or Desert. The mod's lamps (paper lanterns, bronze lanterns, braziers) light the Render as bright as they are set, and the 3D View no longer stops on graphics cards of 256 texture layers when a map holds more of a mod's models than that.
 
 **Wealth** is seen from afar there: a poor village is of low cottages under thatch, or of bare mud in the desert; a rich one of houses of two and three storeys, with more arcades, garden walls and paved lanes, or more wind towers.
-

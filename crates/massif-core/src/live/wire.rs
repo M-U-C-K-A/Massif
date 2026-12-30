@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 /// The version of the changes' format: two Massifs work together when it is
 /// the same, whatever their own versions.
-pub const FORMAT: u16 = 1;
+pub const FORMAT: u16 = 2;
 
 const MAGIC: &[u8; 4] = b"MLIV";
 

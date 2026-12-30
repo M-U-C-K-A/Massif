@@ -43,7 +43,7 @@ pub const PORT: u16 = 47150;
 
 /// The version of what two Massifs say to each other, apart from Massif's
 /// own: raised when a message changes, or what a change to a map means.
-pub const PROTOCOL: u16 = 1;
+pub const PROTOCOL: u16 = 2;
 
 /// The most people on a map besides its host.
 pub const MOST_GUESTS: usize = 16;
