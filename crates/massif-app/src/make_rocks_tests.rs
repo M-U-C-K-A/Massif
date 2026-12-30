@@ -5,8 +5,10 @@
 
 use super::tests::harness_with;
 use super::*;
+use crate::make_rocks::own_blocks;
 use egui_kittest::kittest::Queryable;
 use massif_core::rock::boulder::{Kind, Material, RockRecipe};
+use massif_core::rock::masonry::Family;
 
 type Bench = egui_kittest::Harness<'static, crate::app::MassifApp>;
 
@@ -120,6 +122,32 @@ fn the_ice_field_is_a_layer_of_all_sizes() {
     assert!(wide[0] > 2 * wide[1] - 20 && layer.objects[0].1 < layer.objects[9].1, "{wide:?}: the great one the rarest");
 }
 
+/// Spikes of any material: one ready-made brings the shape that suits it, the
+/// shape can then be another, and the rocks made keep both.
+#[test]
+fn spikes_of_any_material_and_shape() {
+    use massif_core::rock::boulder::Shape;
+    let mut h = open(ThemeChoice::Dark, 1.0);
+    h.get_by_label("Spikes").click();
+    h.run_steps(3);
+    for (name, material, shape) in [("Basalt columns", Material::Basalt, Shape::Columns), ("Sandstone needles", Material::Sandstone, Shape::Needles), ("Granite fangs", Material::PinkGranite, Shape::Blunt)] {
+        h.get_by_label(name).click();
+        h.run_steps(4);
+        let r = form(&mut h).set().recipe.clone();
+        assert_eq!((r.kind, r.material, r.shape.unwrap_or(r.material.shape())), (Kind::Needle, material, shape), "{name}");
+    }
+    form(&mut h).set().recipe.shape = Some(Shape::Columns);
+    let objects = h.state().doc.world.registry.objects.len();
+    h.get_by_label_contains("to a new layer").click();
+    wait(&mut h);
+    let reg = &h.state().doc.world.registry;
+    assert!(reg.objects.len() > objects);
+    for o in &reg.objects[objects..] {
+        let r = RockRecipe::of(o).expect("its recipe is kept");
+        assert_eq!((r.material, r.shape), (Material::PinkGranite, Some(Shape::Columns)));
+    }
+}
+
 /// The dialog light, dark and narrow, both kinds (MASSIF_SNAPSHOT_DIR; with
 /// the game's textures where they are).
 #[test]
@@ -136,11 +164,27 @@ fn renders_of_make_rocks() {
         h.state_mut().tools.object_layer = 0;
         h.state_mut().tools.make_rocks = true;
         h.run_steps(20);
-        for name in ["Ice spikes", "Boulder"] {
+        for name in ["Spikes", "Boulder"] {
             h.get_by_label(name).click();
             h.run_steps(6);
             h.render().expect("rendered").save(dir.join(format!("make-rocks-{look}-{}.png", name.to_lowercase().replace(' ', "-")))).unwrap();
         }
+        for name in ["Basalt columns", "Sandstone needles", "Granite fangs"].into_iter().filter(|_| look == "dark") {
+            h.get_by_label("Spikes").click();
+            h.run_steps(3);
+            h.get_by_label(name).click();
+            h.run_steps(6);
+            h.render().expect("rendered").save(dir.join(format!("make-rocks-{}.png", name.to_lowercase().replace(' ', "-")))).unwrap();
+        }
+        // (Of blocks picked: what the list and the pickers do.)
+        if look == "dark" {
+            let of = |b: &str| Family { block: format!("minecraft:{b}"), slab: Some(format!("minecraft:{b}_slab")), stairs: Some(format!("minecraft:{b}_stairs")), parts: None };
+            form(&mut h).set().recipe.blocks = Some(own_blocks(of("prismarine"), of("dark_prismarine")));
+            h.run_steps(6);
+            h.render().expect("rendered").save(dir.join("make-rocks-any-block.png")).unwrap();
+        }
+        h.get_by_label("Boulder").click();
+        h.run_steps(3);
         // (A small one and a great one: how large the person is beside each.)
         for width in [5.0f32, 24.0].into_iter().filter(|_| look == "dark") {
             let r = &mut form(&mut h).set().recipe;
@@ -160,7 +204,7 @@ fn rocks_timed() {
     }
     use crate::tree_view::stage::{Order, What, set_down};
     let ctx = egui::Context::default();
-    let all = [(Kind::Ice, Material::Ice, vec![10.0, 24.0, 40.0, 76.0, 96.0]), (Kind::Boulder, Material::Granite, vec![6.0, 15.0, 24.0])];
+    let all = [(Kind::Ice, Material::Ice, vec![10.0, 24.0, 40.0, 76.0, 96.0]), (Kind::Needle, Material::Basalt, vec![14.0, 30.0, 56.0]), (Kind::Boulder, Material::Granite, vec![6.0, 15.0, 24.0])];
     for (kind, material, widths) in all {
         for w in widths {
             let r = RockRecipe { fallen: 0.8, snow: 0.35, ..RockRecipe::new(kind, material, w, 3) };

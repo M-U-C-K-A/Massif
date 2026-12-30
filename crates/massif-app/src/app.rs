@@ -8373,9 +8373,8 @@ impl MassifApp {
                 let mut choice = Choice::Keep;
                 let n = self.tools.object_layer;
                 let layer = n.checked_sub(1).and_then(|k| self.doc.world.registry.object_layers.get(k as usize)).filter(|l| !l.removed).map(|l| (n, l.name.clone()));
-                let catalogue = self.blocks.catalogue.clone();
                 let response = modal(ctx, "make rocks").show(ctx, |ui| {
-                    choice = form.ui(ui, layer.as_ref().map(|l| (l.0, l.1.as_str())), catalogue.as_ref());
+                    choice = form.ui(ui, layer.as_ref().map(|l| (l.0, l.1.as_str())), &mut self.blocks);
                 });
                 if response.should_close() {
                     keep = false;

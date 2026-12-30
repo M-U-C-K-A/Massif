@@ -318,7 +318,7 @@ fn export_file(tools: &mut ToolState) {
 
 /// Which blocks a place takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Allow {
+pub(crate) enum Allow {
     /// Whole blocks, and the ground's not quite whole (a path).
     Ground,
     Plants,
@@ -382,7 +382,7 @@ fn paint_block(ui: &Ui, rect: Rect, blocks: &mut BlockLibrary, state: &str) {
 /// A block to click to change: its icon and its name, `width` wide, marked
 /// when it is of a mod that is not there. `nothing`: what it says when there
 /// is none.
-fn block_button(ui: &mut Ui, blocks: &mut BlockLibrary, text: &str, nothing: &str, width: f32) -> Response {
+pub(crate) fn block_button(ui: &mut Ui, blocks: &mut BlockLibrary, text: &str, nothing: &str, width: f32) -> Response {
     let pal = Palette::of(ui);
     let n = named(blocks, text);
     let label = if n.state.is_empty() { nothing } else { n.name.as_str() };
@@ -419,7 +419,7 @@ fn block_button(ui: &mut Ui, blocks: &mut BlockLibrary, text: &str, nothing: &st
 
 /// The blocks to pick from in a popup under `chip`: found by a search, or an
 /// id typed whole. `nothing`: a first choice that is no block, by its name.
-fn block_popup(chip: &Response, blocks: &mut BlockLibrary, allow: Allow, nothing: Option<&str>) -> Option<String> {
+pub(crate) fn block_popup(chip: &Response, blocks: &mut BlockLibrary, allow: Allow, nothing: Option<&str>) -> Option<String> {
     const CELL: f32 = 34.0;
     const COLUMNS: usize = 8;
     let id = chip.id.with("path block");

@@ -1863,12 +1863,14 @@ of its **Presets**, then change what makes it:
 
 | Setting | What it does |
 |---|---|
-| Kind | **Ice spikes**: great shafts of ice that burst out of the ground from one root, leaning apart, with small ones round them. **Boulder**: one block of rock with a few flat faces and a steep side; by the seed a wedge, a ridge, a block with a shelf, steps, leaning sheets, or split in two |
-| Presets | Ice: **Ice field**, **Great burst**, **Single spikes**. Boulder: **Mossy boulders**, **Bare boulders**, **Boulder field** |
-| Width, Height | In blocks: ice 8 to 96 wide, a boulder 4 to 24. The height follows the width when it changes, and can then be set alone |
+| Kind | **Spikes**: great shafts on one root, with small ones round them, of ice, of stone or of any block. **Boulder**: one block of rock with a few flat faces and a steep side; by the seed a wedge, a ridge, a block with a shelf, steps, leaning sheets, or split in two |
+| Presets | Spikes: **Ice field**, **Great burst**, **Single spikes**, **Basalt columns**, **Sandstone needles**, **Granite fangs**. Boulder: **Mossy boulders**, **Bare boulders**, **Boulder field** |
+| Width, Height | In blocks: ice 8 to 96 wide, spikes of stone 6 to 56 and up to 64 tall, a boulder 4 to 24. The height follows the width when it changes, and can then be set alone |
 | Sizes | **One size**, each rock of its own seed; or **Mixed**, a field: a great rock here and there, clusters a third to a half as wide round it, small ones between them |
-| Spikes | Ice: how many great spikes burst from one root |
-| Stone, Wear, Moss | Boulder: what it is made of (andesite, granite, calcite, sandstone, red sandstone, basalt, deepslate: the block most of it is laid in), how long the weather has rounded it, how much moss lies on it |
+| Material | Andesite, granite, calcite, sandstone, red sandstone, basalt or deepslate (the block most of it is laid in), ice for spikes, or **Any block**: a **Block** of the game or of a mod that is read, with its slabs and stairs when it has some, and another for its **Beds and nooks** and its foot |
+| Shape | Spikes, whatever they are made of: **Sharp**, bursting from one root, leaning apart, as ice; **Columns**, packed side by side, as basalt; **Needles**, a few blocks thick for tens of height, some leaning, joined at the foot or under a cap, on a broken slope, as sandstone; **Blunt**, as granite. Picking a material picks the shape that suits it |
+| Great spikes | How many great spikes stand on one root |
+| Wear, Moss | Boulder, spikes of stone: how long the weather has rounded it, how much moss lies on it |
 | Snow | How much snow lies on it |
 | Root depth | How much deeper its root goes, for steep slopes where the foot would show |
 | Fallen shards, Fallen stones | Pieces of it lying against its foot |

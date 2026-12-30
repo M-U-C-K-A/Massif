@@ -811,13 +811,20 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, inner: bool) -
                 };
                 return Look::Box { lo, hi, tiles: [tiles[1]; 3], tint, cut: true, whole: false, axis: 1 };
             }
-            let full = leafy || block.map_or(id.ends_with("_log") || id.ends_with("_wood"), |b| b.full_cube);
+            // (Without the game's files, by what the name says.)
+            let shape = block.is_none().then(|| crate::block_shapes::shape_of(state));
+            let full = leafy || block.map_or(shape == Some(crate::block_shapes::Shape::Full), |b| b.full_cube);
             // (A log lying along x or z shows its rings at its ends.)
             let axis = if state.contains("axis=x") { 0 } else if state.contains("axis=z") { 2 } else { 1 };
-            // Without its model, a fence or a wall as its post and the arms
-            // it joins its neighbours by, as the game shapes it.
+            // Without its model, a slab or stairs as their boxes, a fence or a
+            // wall as its post and the arms it joins its neighbours by, as the
+            // game shapes them.
             let (fence, wall) = (id.ends_with("_fence"), id.ends_with("_wall"));
-            if !full && (fence || wall) {
+            let boxes = match &shape {
+                Some(crate::block_shapes::Shape::Boxes(b)) if !fence && !wall && !b.is_empty() => Some(b),
+                _ => None,
+            };
+            if !full && (fence || wall || boxes.is_some()) {
                 let joined = |side: &str| state.split(['[', ',', ']']).any(|kv| kv.split_once('=').is_some_and(|(k, v)| k == side && v != "false" && v != "none"));
                 let (post, arm, high) = if fence { (0.125, 0.0625, 0.9375) } else { (0.25, 0.1875, 0.875) };
                 let mut parts = vec![([0.5 - post, 0.0, 0.5 - post], [0.5 + post, 1.0, 0.5 + post])];
@@ -825,6 +832,10 @@ fn build(def: &ObjectDef, cat: Option<&massif_assets::Catalogue>, inner: bool) -
                     if joined(side) {
                         parts.push((if fence { [lo[0], 0.375, lo[2]] } else { lo }, hi));
                     }
+                }
+                if let Some(b) = boxes {
+                    let at = |v: u8| v as f32 / 16.0;
+                    parts = b.iter().map(|b| ([at(b[0]), at(b[1]), at(b[2])], [at(b[3]), at(b[4]), at(b[5])])).collect();
                 }
                 let color = |k: f32| shade(tint, k);
                 let faces = parts
@@ -1406,6 +1417,20 @@ mod tests {
         // Seen from the south, level: the two south faces.
         let mesh = m.mesh(&|p| p, &|p| pos2(p[0], -p[1]), f32::MAX, 20.0);
         assert_eq!(mesh.indices.len(), 2 * 6, "the faces turned away are left out");
+    }
+
+    /// Without the game's files, a stone is a whole block, and its slab and
+    /// stairs what the game shapes them as: a rock has no gap in it.
+    #[test]
+    fn blocks_keep_their_shape_without_the_games_files() {
+        let of = |state: &str| blocks(&egui::Context::default(), &ObjectDef::new("t", [1, 1, 1], vec!["minecraft:air".into(), state.into()], vec![1]), None);
+        let reach = |m: &Model| [0, 1, 2].map(|k| m.pos.iter().map(|p| p[k]).fold(f32::MIN, f32::max) - m.pos.iter().map(|p| p[k]).fold(f32::MAX, f32::min));
+        assert_eq!(reach(&of("minecraft:basalt[axis=y]")), [1.0; 3]);
+        assert_eq!(reach(&of("minecraft:sandstone_slab[type=bottom]")), [1.0, 0.5, 1.0]);
+        let stairs = of("minecraft:granite_stairs[facing=east,half=bottom,shape=straight]");
+        assert_eq!((reach(&stairs), stairs.quads.len()), ([1.0; 3], 12));
+        let two = ObjectDef::new("t", [1, 2, 1], vec!["minecraft:air".into(), "minecraft:packed_ice".into()], vec![1, 1]);
+        assert_eq!(blocks(&egui::Context::default(), &two, None).quads.len(), 10, "nothing between two whole blocks");
     }
 
     /// How long a frame of a grand tree takes (MASSIF_PERF=1, release).

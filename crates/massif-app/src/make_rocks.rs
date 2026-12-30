@@ -1,35 +1,103 @@
-//! Objects ▸ Make rocks: the dialog of the rock maker. Ice spikes or a
-//! boulder, a few settings, a picture of the rock they make on the stage of
+//! Objects ▸ Make rocks: the dialog of the rock maker. Spikes, of ice or of
+//! a stone, or a boulder, a few settings, a picture of the rock they make on the stage of
 //! Grow trees, then as many as asked, made in the background, added to the
 //! object layer picked or to a new one.
 
+use crate::blocks::BlockLibrary;
 use crate::doc::Document;
 use crate::grow_trees::{COLUMN, FIELD, NEXT, blocks_of, head, info, percent, slide};
+use crate::path_styles::{Allow, block_button, block_popup};
 use crate::theme::{self, Icon, Palette, RichTextExt};
 use crate::tools::ToolState;
 use crate::tree_view::stage;
 use crate::widgets::{Field, row, well};
 use egui::{RichText, Ui};
 use massif_core::objects::ObjectDef;
-use massif_core::rock::boulder::{Kind, MOST_SPIKES, Material, RockRecipe};
+use massif_core::rock::boulder::{Kind, MOST_SPIKES, Material, RockRecipe, Shape};
+use massif_core::rock::masonry::{self, Family};
 use massif_core::rock::strew;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// The kinds offered: those whose look is good enough at every size they
-/// come in.
+/// come in. Spikes of a stone ([`Kind::Needle`]) are chosen under the first.
 const KINDS: [Kind; 2] = [Kind::Ice, Kind::Boulder];
-/// The stones a boulder can be of.
+/// The stones a boulder or spikes can be of.
 const STONES: [Material; 7] = [Material::Granite, Material::PinkGranite, Material::Limestone, Material::Sandstone, Material::RedSandstone, Material::Basalt, Material::Slate];
 /// How wide each kind goes, in blocks: narrower, it does not hold; wider, a
 /// boulder is too plain for its size.
 fn widths(kind: Kind) -> std::ops::RangeInclusive<f32> {
-    if kind == Kind::Ice { 8.0..=MOST_SPIKES } else { 4.0..=24.0 }
+    match kind {
+        Kind::Ice => 8.0..=MOST_SPIKES,
+        Kind::Needle => 6.0..=56.0,
+        _ => 4.0..=24.0,
+    }
+}
+
+/// How tall each goes.
+fn tallest(kind: Kind) -> f32 {
+    if kind == Kind::Needle { 64.0 } else { *widths(kind).end() }
 }
 
 fn kind_name(kind: Kind) -> &'static str {
-    if kind == Kind::Ice { tr!("Ice spikes") } else { tr!("Boulder") }
+    match kind {
+        Kind::Boulder => tr!("Boulder"),
+        Kind::Ice => tr!("Ice spikes"),
+        _ => tr!("Spikes"),
+    }
+}
+
+/// Gives `r` spikes of a shape: `None`, sharp ones that burst from one root.
+fn shaped(r: &mut RockRecipe, shape: Option<Shape>) {
+    let kind = if shape.is_none() { Kind::Ice } else { Kind::Needle };
+    if kind != r.kind {
+        r.wear = if kind == Kind::Ice { 0.5 } else { 0.35 };
+        r.width = r.width.min(*widths(kind).end());
+        r.height = r.height.min(tallest(kind));
+    }
+    (r.kind, r.shape) = (kind, shape);
+}
+
+/// Makes `r` of `m`, spikes in the shape that suits it.
+fn made_of(r: &mut RockRecipe, m: Material) {
+    if r.kind != Kind::Boulder {
+        if (m == Material::Ice) != (r.material == Material::Ice) {
+            r.snow = if m == Material::Ice { 0.35 } else { 0.0 };
+        }
+        shaped(r, (m != Material::Ice).then(|| m.shape()));
+    }
+    (r.material, r.blocks) = (m, None);
+}
+
+fn shape_name(s: Option<Shape>) -> &'static str {
+    match s {
+        None => tr!("Sharp"),
+        Some(Shape::Columns) => tr!("Columns"),
+        Some(Shape::Needles) => tr!("Needles"),
+        Some(Shape::Blunt) => tr!("Blunt"),
+    }
+}
+
+/// Block `state` as a rock is laid in it, with the slab, the stairs and the
+/// smaller parts of its name among the blocks read.
+fn family(state: &str, blocks: &BlockLibrary) -> Family {
+    let id = state.split('[').next().unwrap_or(state);
+    let cut = |shape: &str| {
+        let cat = blocks.catalogue.as_ref()?;
+        let bare = ["_block", "s", "_planks"].iter().filter_map(|e| id.strip_suffix(e));
+        std::iter::once(id).chain(bare).map(|n| format!("{n}_{shape}")).find(|n| cat.block(n).is_some())
+    };
+    let parts = ["vertical_slab", "vertical_quarter", "vertical_corner", "eighth_slab", "quarter_slab", "corner_slab"];
+    let fine = blocks.catalogue.as_ref().is_some_and(|c| parts.iter().all(|p| c.block(&format!("{id}_{p}")).is_some()));
+    Family { block: state.to_owned(), slab: cut("slab"), stairs: cut("stairs"), parts: fine.then(|| id.to_owned()) }
+}
+
+/// The blocks chosen for a rock in place of its stone's own: most of it, and
+/// its soft beds, nooks and foot.
+pub(crate) fn own_blocks(most: Family, rest: Family) -> masonry::Palette {
+    let one = |f: &Family| vec![(f.clone(), 1)];
+    masonry::Palette { face: one(&most), soft: one(&rest), top: one(&most), crack: one(&rest), foot: one(&rest), mossy: None }
 }
 
 /// A stone by the block most of it is laid in.
@@ -58,16 +126,20 @@ pub struct Set {
 }
 
 /// The settings a kind starts from, the first one the kind's own.
-fn presets(kind: Kind) -> [(&'static str, Set); 3] {
+fn presets(kind: Kind) -> Vec<(&'static str, Set)> {
     let ice = |width: f32, height: f32, seed: u64, spikes: u16| RockRecipe { height, spikes, snow: 0.35, fallen: 0.8, ..RockRecipe::new(Kind::Ice, Material::Ice, width, seed) };
+    let spikes = |m: Material, width: f32, height: f32, seed: u64| RockRecipe { height, wear: 0.35, fallen: 0.6, shape: Some(m.shape()), ..RockRecipe::new(Kind::Needle, m, width, seed) };
     let stone = |width: f32, moss: f32, fallen: f32| RockRecipe { height: (width * 0.5).round(), moss, fallen, ..RockRecipe::new(Kind::Boulder, Material::Granite, width, 14) };
     match kind {
-        Kind::Ice => [
+        Kind::Ice => vec![
             (tr!("Ice field"), Set { recipe: ice(76.0, 74.0, 3, 11), mixed: true, count: strew::PIECES }),
             (tr!("Great burst"), Set { recipe: ice(72.0, 62.0, 6, 11), mixed: false, count: 4 }),
             (tr!("Single spikes"), Set { recipe: ice(10.0, 16.0, 20, 1), mixed: false, count: 6 }),
+            (tr!("Basalt columns"), Set { recipe: spikes(Material::Basalt, 34.0, 38.0, 3), mixed: false, count: 5 }),
+            (tr!("Sandstone needles"), Set { recipe: spikes(Material::Sandstone, 34.0, 40.0, 3), mixed: false, count: 5 }),
+            (tr!("Granite fangs"), Set { recipe: spikes(Material::PinkGranite, 32.0, 32.0, 5), mixed: false, count: 5 }),
         ],
-        _ => [
+        _ => vec![
             (tr!("Mossy boulders"), Set { recipe: stone(15.0, 0.32, 0.35), mixed: false, count: 6 }),
             (tr!("Bare boulders"), Set { recipe: stone(15.0, 0.0, 0.35), mixed: false, count: 6 }),
             (tr!("Boulder field"), Set { recipe: stone(20.0, 0.32, 0.35), mixed: true, count: strew::PIECES }),
@@ -119,8 +191,7 @@ pub enum Choice {
 impl Default for RockForm {
     fn default() -> Self {
         let first = |kind| {
-            let [(_, set), ..] = presets(kind);
-            set
+            presets(kind).swap_remove(0).1
         };
         Self { kind: 0, sets: KINDS.map(first), seat: Default::default(), nursery: Default::default(), making: None }
     }
@@ -132,7 +203,7 @@ impl RockForm {
     }
 
     /// The dialog; `layer`, the one picked: its number and its name.
-    pub fn ui(&mut self, ui: &mut Ui, layer: Option<(u16, &str)>, catalogue: Option<&Arc<massif_assets::Catalogue>>) -> Choice {
+    pub fn ui(&mut self, ui: &mut Ui, layer: Option<(u16, &str)>, blocks: &mut BlockLibrary) -> Choice {
         let pal = Palette::of(ui);
         let mut choice = Choice::Keep;
         let width = (ui.ctx().content_rect().width() - 96.0).clamp(660.0, 1840.0);
@@ -152,14 +223,14 @@ impl RockForm {
                     ui.vertical(|ui| {
                         ui.set_width(COLUMN);
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        self.settings(ui);
+                        self.settings(ui, blocks);
                     });
                 });
             });
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                self.preview(ui, room, catalogue);
+                self.preview(ui, room, blocks.catalogue.as_ref());
             });
         });
         ui.add_space(12.0);
@@ -231,34 +302,35 @@ impl RockForm {
             .expect("a thread");
     }
 
-    fn settings(&mut self, ui: &mut Ui) {
+    fn settings(&mut self, ui: &mut Ui, blocks: &mut BlockLibrary) {
         head(ui, tr!("Kind"), None);
-        let names = KINDS.map(kind_name);
+        let names = [tr!("Spikes"), tr!("Boulder")];
         let on: Vec<bool> = (0..KINDS.len()).map(|k| k == self.kind).collect();
         if let Some(k) = crate::widgets::button_group(ui, "rock kind", &names, &on) {
             self.kind = k;
         }
-        let kind = KINDS[self.kind];
         let set = &mut self.sets[self.kind];
         head(ui, tr!("Presets"), None);
-        let ready = presets(kind);
+        let ready = presets(KINDS[self.kind]);
         // (Of any seed.)
         let is = |p: &Set| Set { recipe: RockRecipe { seed: set.recipe.seed, ..p.recipe.clone() }, ..p.clone() } == *set;
-        if let Some(k) = crate::widgets::button_rows(ui, "rock presets", &ready.each_ref().map(|p| p.0), &ready.each_ref().map(|p| is(&p.1))) {
+        if let Some(k) = crate::widgets::button_rows(ui, "rock presets", &ready.iter().map(|p| p.0).collect::<Vec<_>>(), &ready.iter().map(|p| is(&p.1)).collect::<Vec<_>>()) {
             *set = ready[k].1.clone();
         }
         head(ui, tr!("Size"), None);
         let r = &mut set.recipe;
+        let kind = r.kind;
+        let spikes = kind != Kind::Boulder;
         well(ui, |ui| {
             row(ui, tr!("Width"), |ui| {
                 let (unit, was) = (blocks_of(r.width), r.width);
                 if slide(ui, Field::new(&mut r.width, widths(kind)).max_decimals(0).suffix(unit)).on_hover_text(tr!("The height follows")).changed() {
-                    r.height = (r.height * r.width / was).round().clamp(2.0, *widths(kind).end());
+                    r.height = (r.height * r.width / was).round().clamp(2.0, tallest(kind));
                 }
             });
             row(ui, tr!("Height"), |ui| {
                 let unit = blocks_of(r.height);
-                slide(ui, Field::new(&mut r.height, 2.0..=*widths(kind).end()).max_decimals(0).suffix(unit));
+                slide(ui, Field::new(&mut r.height, 2.0..=tallest(kind)).max_decimals(0).suffix(unit));
             });
             row(ui, tr!("Sizes"), |ui| {
                 if let Some(k) = crate::widgets::button_group(ui, "rock sizes", &[tr!("One size"), tr!("Mixed")], &[!set.mixed, set.mixed]) {
@@ -269,19 +341,54 @@ impl RockForm {
         });
         ui.add_space(8.0);
         well(ui, |ui| {
-            if kind == Kind::Ice {
-                row(ui, tr!("Spikes"), |ui| {
-                    let field = Field::new(&mut r.spikes, 0..=14).custom_formatter(|v, _| if v < 0.5 { tr!("By its width").to_string() } else { format!("{v:.0}") });
-                    slide(ui, field).on_hover_text(tr!("How many great spikes burst from one root; small ones stand round them"));
+            // Of one of the stones, or of any block.
+            let own = r.blocks.as_ref().map(|p| [&p.face, &p.crack].map(|m| m[0].0.clone()));
+            row(ui, tr!("Material"), |ui| {
+                let name = if own.is_some() { tr!("Any block") } else { stone_name(r.material) };
+                crate::widgets::combo("rock stone").selected_text(name).width(FIELD).show_ui(ui, |ui| {
+                    for m in spikes.then_some(Material::Ice).into_iter().chain(STONES) {
+                        if ui.selectable_label(own.is_none() && r.material == m, stone_name(m)).clicked() {
+                            made_of(r, m);
+                        }
+                    }
+                    if ui.selectable_label(own.is_some(), tr!("Any block")).clicked() && own.is_none() {
+                        let p = r.material.palette();
+                        r.blocks = Some(own_blocks(p.face[0].0.clone(), p.crack[0].0.clone()));
+                    }
                 });
-            } else {
-                row(ui, tr!("Stone"), |ui| {
-                    crate::widgets::combo("rock stone").selected_text(stone_name(r.material)).width(FIELD).show_ui(ui, |ui| {
-                        for m in STONES {
-                            ui.selectable_value(&mut r.material, m, stone_name(m));
+            });
+            if let Some([most, rest]) = own {
+                row(ui, tr!("Block"), |ui| {
+                    let chip = block_button(ui, blocks, &most.block, "", FIELD);
+                    if let Some(state) = block_popup(&chip, blocks, Allow::Ground, None) {
+                        r.blocks = Some(own_blocks(family(&state, blocks), rest.clone()));
+                    }
+                });
+                row(ui, tr!("Beds and nooks"), |ui| {
+                    let chip = block_button(ui, blocks, &rest.block, "", FIELD);
+                    if let Some(state) = block_popup(&chip, blocks, Allow::Ground, None) {
+                        r.blocks = Some(own_blocks(most.clone(), family(&state, blocks)));
+                    }
+                });
+            }
+            if spikes {
+                row(ui, tr!("Shape"), |ui| {
+                    crate::widgets::combo("spike shape").selected_text(shape_name(r.shape)).width(FIELD).show_ui(ui, |ui| {
+                        for s in [None, Some(Shape::Columns), Some(Shape::Needles), Some(Shape::Blunt)] {
+                            if ui.selectable_label(r.shape == s, shape_name(s)).clicked() {
+                                shaped(r, s);
+                            }
                         }
                     });
                 });
+            }
+            if spikes {
+                row(ui, tr!("Great spikes"), |ui| {
+                    let field = Field::new(&mut r.spikes, 0..=14).custom_formatter(|v, _| if v < 0.5 { tr!("By its width").to_string() } else { format!("{v:.0}") });
+                    slide(ui, field).on_hover_text(tr!("How many great spikes burst from one root; small ones stand round them"));
+                });
+            }
+            if kind != Kind::Ice {
                 row(ui, tr!("Wear"), |ui| {
                     slide(ui, percent(&mut r.wear)).on_hover_text(tr!("From just broken, with sharp edges, to long rounded by the weather"));
                 });

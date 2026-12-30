@@ -17,17 +17,23 @@ pub struct Family {
     pub slab: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stairs: Option<String>,
+    /// The block whose name its smaller parts go by, where a mod cuts it in
+    /// them: `<name>_vertical_slab`, `_vertical_quarter`, `_vertical_corner`,
+    /// `_eighth_slab`, `_quarter_slab` and `_corner_slab`, as Conquest
+    /// Reforged does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<String>,
 }
 
 impl Family {
     /// `block` of the game, cut as `shapes` is.
     pub fn new(block: &str, shapes: &str) -> Self {
-        Family { block: format!("minecraft:{block}"), slab: Some(format!("minecraft:{shapes}_slab")), stairs: Some(format!("minecraft:{shapes}_stairs")) }
+        Family { block: format!("minecraft:{block}"), slab: Some(format!("minecraft:{shapes}_slab")), stairs: Some(format!("minecraft:{shapes}_stairs")), parts: None }
     }
 
     /// One that comes whole only.
     pub fn whole(block: &str) -> Self {
-        Family { block: format!("minecraft:{block}"), slab: None, stairs: None }
+        Family { block: format!("minecraft:{block}"), slab: None, stairs: None, parts: None }
     }
 }
 
@@ -78,6 +84,61 @@ const SLAB_TOP: u8 = 3;
 /// for those upside down.
 const STAIRS: u8 = 4;
 
+/// A part of a block: this plus its place in [`PARTS`].
+const PART: u8 = 12;
+
+/// The parts a mod cuts its blocks in: the eighths each fills, the end of its
+/// name, its state.
+const PARTS: [(u8, &str, &str); 36] = {
+    // The four corners seen from above, by the way that turns the part there.
+    const NW: u8 = 1;
+    const NE: u8 = 2;
+    const SW: u8 = 4;
+    const SE: u8 = 8;
+    const ALL: u8 = 15;
+    const fn tall(b: u8) -> u8 {
+        b | b << 4
+    }
+    [
+        (tall(SW | SE), "vertical_slab", "facing=north,layer=4"),
+        (tall(NW | SW), "vertical_slab", "facing=east,layer=4"),
+        (tall(NW | NE), "vertical_slab", "facing=south,layer=4"),
+        (tall(NE | SE), "vertical_slab", "facing=west,layer=4"),
+        (tall(NW), "vertical_quarter", "facing=south,layer=4"),
+        (tall(NE), "vertical_quarter", "facing=west,layer=4"),
+        (tall(SE), "vertical_quarter", "facing=north,layer=4"),
+        (tall(SW), "vertical_quarter", "facing=east,layer=4"),
+        (tall(ALL ^ NW), "vertical_corner", "facing=north,layer=4"),
+        (tall(ALL ^ NE), "vertical_corner", "facing=east,layer=4"),
+        (tall(ALL ^ SE), "vertical_corner", "facing=south,layer=4"),
+        (tall(ALL ^ SW), "vertical_corner", "facing=west,layer=4"),
+        (NW, "eighth_slab", "facing=south,type=bottom"),
+        (NE, "eighth_slab", "facing=west,type=bottom"),
+        (SE, "eighth_slab", "facing=north,type=bottom"),
+        (SW, "eighth_slab", "facing=east,type=bottom"),
+        (NW << 4, "eighth_slab", "facing=south,type=top"),
+        (NE << 4, "eighth_slab", "facing=west,type=top"),
+        (SE << 4, "eighth_slab", "facing=north,type=top"),
+        (SW << 4, "eighth_slab", "facing=east,type=top"),
+        (NW | NE, "quarter_slab", "facing=south,layer=2,type=bottom"),
+        (NE | SE, "quarter_slab", "facing=west,layer=2,type=bottom"),
+        (SE | SW, "quarter_slab", "facing=north,layer=2,type=bottom"),
+        (SW | NW, "quarter_slab", "facing=east,layer=2,type=bottom"),
+        ((NW | NE) << 4, "quarter_slab", "facing=south,layer=2,type=top"),
+        ((NE | SE) << 4, "quarter_slab", "facing=west,layer=2,type=top"),
+        ((SE | SW) << 4, "quarter_slab", "facing=north,layer=2,type=top"),
+        ((SW | NW) << 4, "quarter_slab", "facing=east,layer=2,type=top"),
+        (ALL ^ SE, "corner_slab", "facing=south,type=bottom"),
+        (ALL ^ SW, "corner_slab", "facing=west,type=bottom"),
+        (ALL ^ NW, "corner_slab", "facing=north,type=bottom"),
+        (ALL ^ NE, "corner_slab", "facing=east,type=bottom"),
+        ((ALL ^ SE) << 4, "corner_slab", "facing=south,type=top"),
+        ((ALL ^ SW) << 4, "corner_slab", "facing=west,type=top"),
+        ((ALL ^ NW) << 4, "corner_slab", "facing=north,type=top"),
+        ((ALL ^ NE) << 4, "corner_slab", "facing=east,type=top"),
+    ]
+};
+
 const WAYS: [(i32, i32, &str); 4] = [(0, -1, "north"), (1, 0, "east"), (0, 1, "south"), (-1, 0, "west")];
 const TURNS: [&str; 5] = ["straight", "inner_left", "inner_right", "outer_left", "outer_right"];
 
@@ -112,6 +173,7 @@ fn eighths(shape: u8, turn: usize) -> u8 {
         FULL => 0xFF,
         SLAB => 0x0F,
         SLAB_TOP => 0xF0,
+        s if s >= PART => PARTS[(s - PART) as usize].0,
         s => stairs(((s - STAIRS) & 3) as usize, s - STAIRS >= 4, turn),
     }
 }
@@ -136,14 +198,14 @@ impl Blocks {
     /// How stairs of `shape` turn there, as the game turns them by those
     /// before and behind them: what it would make of them is what is laid.
     fn turn(&self, [x, y, z]: [i32; 3], shape: u8) -> usize {
-        if shape < STAIRS {
+        if !(STAIRS..PART).contains(&shape) {
             return 0;
         }
         let (way, half) = ((shape - STAIRS) & 3, (shape - STAIRS) & 4);
         let next = |w: u8| {
             let (dx, dz, _) = WAYS[(w & 3) as usize];
             let s = self.get(x + dx, y, z + dz);
-            (s >= STAIRS && (s - STAIRS) & 4 == half).then(|| (s - STAIRS) & 3)
+            ((STAIRS..PART).contains(&s) && (s - STAIRS) & 4 == half).then(|| (s - STAIRS) & 3)
         };
         let free = |w: u8| next(w) != Some(way);
         if let Some(f) = next(way)
@@ -180,6 +242,16 @@ impl Blocks {
         best.1
     }
 
+    /// The shape or the part nearest to what is left of a block.
+    fn cut(&self, p: [i32; 3], of: &[f32; 8]) -> u8 {
+        let miss = |bits: u8| -> f32 { (0..8).map(|k| (of[k] - (bits >> k & 1) as f32).abs()).sum() };
+        // (The plainer first: another must be nearer by something.)
+        let plain = [EMPTY, FULL, SLAB, SLAB_TOP].into_iter().map(|s| (miss(eighths(s, 0)), s));
+        let parts = (0..PARTS.len() as u8).map(|k| (miss(PARTS[k as usize].0) + 0.1, PART + k));
+        let turned = (STAIRS..PART).map(|s| (miss(eighths(s, self.turn(p, s))) + 0.2, s));
+        plain.chain(parts).chain(turned).min_by(|a, b| a.0.total_cmp(&b.0)).map_or(EMPTY, |b| b.1)
+    }
+
     /// Closes the notches one block wide and takes off the ribs one block
     /// wide: a plane a few degrees off the blocks is full of both, and rock
     /// has neither. Spikes keep their points.
@@ -214,7 +286,12 @@ impl Blocks {
 
     fn state(&self, f: &Family, p: [i32; 3], shape: u8) -> String {
         match shape {
+            SLAB | SLAB_TOP if f.parts.is_some() => format!("{}[layers=4,type={}]", f.slab.as_deref().unwrap_or(&f.block), if shape == SLAB { "bottom" } else { "top" }),
             SLAB | SLAB_TOP => format!("{}[type={}]", f.slab.as_deref().unwrap_or(&f.block), if shape == SLAB { "bottom" } else { "top" }),
+            s if s >= PART => {
+                let (_, end, state) = PARTS[(s - PART) as usize];
+                f.parts.as_ref().map_or_else(|| f.block.clone(), |n| format!("{n}_{end}[{state}]"))
+            }
             s if s >= STAIRS => format!("{}[facing={},half={},shape={}]", f.stairs.as_deref().unwrap_or(&f.block), WAYS[((s - STAIRS) & 3) as usize].2, if s - STAIRS >= 4 { "top" } else { "bottom" }, TURNS[self.turn(p, s)]),
             _ => f.block.clone(),
         }
@@ -240,6 +317,8 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
     let n = [m.n[0] / 2, m.n[1] / 2, m.n[2] / 2].map(|v| v as i32);
     let mut b = Blocks { n, shape: vec![EMPTY; (n[0] * n[1] * n[2]) as usize] };
     let shaped = pal.face.iter().chain(&pal.soft).chain(&pal.top).chain(&pal.crack).chain(&pal.foot).all(|(f, _)| f.slab.is_some() && f.stairs.is_some());
+    // In parts of half a block every way, where all its blocks have them.
+    let fine = shaped && pal.face.iter().chain(&pal.soft).chain(&pal.top).chain(&pal.crack).chain(&pal.foot).map(|(f, _)| f).chain(&pal.mossy).all(|f| f.parts.is_some());
     let part = |x: i32, y: i32, z: i32| -> [f32; 8] { std::array::from_fn(|k| m.rock[m.at(x as usize * 2 + (k & 1), y as usize * 2 + (k >> 2), z as usize * 2 + (k >> 1 & 1))]) };
     let every = || (0..n[1]).flat_map(move |y| (0..n[2]).flat_map(move |z| (0..n[0]).map(move |x| [x, y, z])));
     let crowd = m.crowd(3);
@@ -269,7 +348,22 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
             cut.push((p, of));
         }
     }
-    b.smooth(how.points);
+    if fine {
+        for &(p, of) in &cut {
+            let i = b.at(p[0], p[1], p[2]).unwrap();
+            // (Stairs turn by those beside them, laid before.)
+            b.shape[i] = b.cut(p, &of);
+        }
+        for &(p, of) in &cut {
+            let i = b.at(p[0], p[1], p[2]).unwrap();
+            if (STAIRS..PART).contains(&b.shape[i]) {
+                b.shape[i] = b.cut(p, &of);
+            }
+        }
+        cut.clear();
+    } else {
+        b.smooth(how.points);
+    }
     // A step of the form is finished by a slab or stairs, on the rock and
     // open to the sky (or the other way up under an overhang); one in the
     // middle of a face would only be a hole.
@@ -447,7 +541,7 @@ impl Laid {
                 let by = near(x, z, 1);
                 // (Earth lies flush with the ground: over it, it would stand in
                 // pillars where the ground falls away.)
-                let soil = by && v > 0.30 - 0.4 * how.fallen && luck >= how.fallen * 0.2;
+                let soil = !how.soil.is_empty() && by && v > 0.30 - 0.4 * how.fallen && luck >= how.fallen * 0.2;
                 let top = if soil { ground - 1 } else { ground };
                 let name: String = if soil {
                     how.soil[(which * how.soil.len() as f32) as usize % how.soil.len()].into()

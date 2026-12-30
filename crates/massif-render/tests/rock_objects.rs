@@ -4,17 +4,28 @@
 //! (tests/data/rock_objects.json); MASSIF_ROCKS_DIR: where the pictures go;
 //! MASSIF_ROCKS_ONLY: some scenes (commas between); MASSIF_ROCKS_WIDTH and
 //! MASSIF_ROCKS_SAMPLES in place of the file's. Nothing runs without the
-//! first two.
+//! first two. MASSIF_CONQUEST_INSTANCE: an instance whose mods' blocks are
+//! read with the game's.
+//!
+//! MASSIF_ROCK_SCENE instead of the first: one scene laid block by block, a
+//! JSON file: `blocks`, a file of one block a line, `x y z state`; `rocks`,
+//! each at `x`, `y` (its foot), `z`; `views`, each with `eye` and `to`; the
+//! light as in the scenes.
 
+use massif_core::compose::TileStack;
 use massif_core::forest::{Forest, Tree};
 use massif_core::generate::{GenParams, generate};
 use massif_core::objects::ObjectLayerDef;
 use massif_core::rock::boulder::RockRecipe;
+use massif_core::rock::strew;
 use massif_core::{TILE_AREA, TilePos, World, species};
+use massif_render::chunk::{Chunk, VOLUME};
+use massif_render::scene::Patch;
 use massif_render::{Camera, Extent, Light, MapBuilder, Materials, Renderer, map_source, oidn};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -141,6 +152,35 @@ fn land(v: &Value) -> World {
             }
         }
     }
+    // A layer of rocks as the panel makes it, painted over all the land.
+    if let Some(f) = v.get("field") {
+        let r = recipe(f);
+        let mixed = f["mixed"].as_bool().unwrap_or(true);
+        let made = strew::recipes(&r, num(f, "count", strew::PIECES as f64) as usize, mixed).into_iter().map(|(r, often)| (r.make("rock"), often)).collect();
+        let n = strew::put(&mut w.registry, made, &r, mixed, "Field", None);
+        let ground = w.dims[0].ground_mut();
+        for p in ground.positions().collect::<Vec<TilePos>>() {
+            let (x0, z0) = p.origin();
+            let tile = ground.tile_mut(p).unwrap();
+            for i in 0..TILE_AREA {
+                if ((x0 + (i % 128) as i32) as f32).hypot((z0 + (i / 128) as i32) as f32) < num(f, "over", 1e4) as f32 {
+                    tile.objects.set(i, n);
+                }
+            }
+        }
+        let mat = massif_core::compose::Materializer::new(&w.registry, w.meta.seed, w.dims[0].min_y);
+        let (mut stand, mut covered) = (BTreeMap::new(), 0usize);
+        for p in w.dims[0].ground().positions().collect::<Vec<TilePos>>() {
+            let stack = TileStack::new(&w.dims[0], p, true).unwrap();
+            for at in massif_core::objects::tile_placements(&w.registry, &mat, w.meta.seed as u64, false, &stack, p).iter().filter(|at| at.layer == n) {
+                let d = &w.registry.objects[at.object as usize];
+                *stand.entry(d.size[0]).or_insert(0) += 1;
+                // (What it covers of the ground, a block over it.)
+                covered += (0..d.size[2] as usize).flat_map(|z| (0..d.size[0] as usize).map(move |x| (x, z))).filter(|&(x, z)| d.at(x, d.anchor[1] as usize + 1, z) != 0).count();
+            }
+        }
+        eprintln!("  a field of {} rocks by width {stand:?}, {:.0} % of the ground", stand.values().sum::<i32>(), covered as f64 * 100.0 / (512.0 * 512.0));
+    }
     // (What is written is what its layer lists.)
     let first = w.registry.objects.iter().enumerate().filter(|(_, d)| RockRecipe::of(d).is_some()).map(|(k, _)| (k as u32, 1)).collect();
     w.registry.object_layers[rocks as usize - 1].objects = first;
@@ -156,7 +196,7 @@ fn rocks_on_the_land() {
     let env = |k: &str| std::env::var(k).ok();
     let only = env("MASSIF_ROCKS_ONLY");
     std::fs::create_dir_all(&dir).unwrap();
-    let cat = Arc::new(massif_assets::load_newest().unwrap().expect("the game's textures"));
+    let cat = catalogue();
     let release = map_source::target_for(Some(cat.version.as_str()));
     let (device, queue) = device().expect("a graphics card");
     let materials = Arc::new(Materials::new(Some(cat), device.limits().max_texture_array_layers as usize));
@@ -189,6 +229,7 @@ fn rocks_on_the_land() {
         if let [r, g, b] = *list(v, "tint").iter().map(|n| n.as_f64().unwrap() as f32).collect::<Vec<_>>() {
             light.sun_tint = [r, g, b];
         }
+        weather(v, &mut light);
         for e in list(v, "views") {
             let (x, z) = (num(e, "x", 0.0), num(e, "z", 0.0));
             let foot = top(&w, x as i32, z as i32);
@@ -202,10 +243,131 @@ fn rocks_on_the_land() {
             }
             let mut s = r.read_samples().unwrap();
             oidn::denoise(&mut s.color, Some(&s.albedo), Some(&s.normal), s.width as usize, s.height as usize).unwrap();
-            let rgb: Vec<u8> = s.tone.map(&s.color).chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            // (With the rain that falls before it.)
+            let rgb: Vec<u8> = s.image().chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
             let file = format!("{name}{}.png", e["name"].as_str().map_or(String::new(), |n| format!("-{n}")));
             image::save_buffer(dir.join(file), &rgb, s.width, s.height, image::ColorType::Rgb8).unwrap();
         }
         eprintln!("  {:.0} s", t.elapsed().as_secs_f32());
+    }
+}
+
+/// The game's textures, with an instance's mods, blocks and textures when one
+/// is named.
+fn catalogue() -> Arc<massif_assets::Catalogue> {
+    Arc::new(match std::env::var_os("MASSIF_CONQUEST_INSTANCE").map(PathBuf::from) {
+        Some(at) => {
+            let instance = massif_assets::instance::Instance::read(&at).expect("an instance");
+            let jar = massif_assets::find_jars().into_iter().find(|j| Some(&j.version) == instance.minecraft.as_ref()).expect("its game's jar");
+            massif_assets::load_with_mods(&jar.path, &jar.version, &instance.files()).unwrap()
+        }
+        None => massif_assets::load_newest().unwrap().expect("the game's textures"),
+    })
+}
+
+/// The rain, the mist and the lens a scene asks for.
+fn weather(v: &Value, light: &mut Light) {
+    for (k, field) in [
+        ("rain", &mut light.rain),
+        ("wind", &mut light.rain_wind),
+        ("from", &mut light.rain_from),
+        ("wet", &mut light.wetness),
+        ("puddles", &mut light.puddles),
+        ("t", &mut light.time),
+        ("fog", &mut light.fog),
+        ("fog_height", &mut light.fog_height),
+        ("fog_falloff", &mut light.fog_falloff),
+        ("sky", &mut light.sky_strength),
+        ("sun_strength", &mut light.sun_strength),
+        ("waves", &mut light.waves),
+        ("aperture", &mut light.aperture),
+        ("focus", &mut light.focus),
+    ] {
+        *field = num(v, k, *field as f64) as f32;
+    }
+}
+
+#[test]
+fn rocks_in_a_laid_scene() {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let (Some(file), Some(dir)) = (var("MASSIF_ROCK_SCENE"), var("MASSIF_ROCKS_DIR")) else { return };
+    let v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let (device, queue) = device().expect("a graphics card");
+    let cat = catalogue();
+    let materials = Materials::new(Some(cat.clone()), device.limits().max_texture_array_layers as usize);
+    let mut ids: BTreeMap<String, u16> = BTreeMap::new();
+    let mut id = |state: &str| {
+        *ids.entry(state.to_owned()).or_insert_with(|| {
+            let (name, rest) = state.split_once('[').unwrap_or((state, ""));
+            assert!(cat.block(name).is_some(), "{state}: not a block");
+            materials.id(name, &rest.trim_end_matches(']').split(',').filter_map(|kv| kv.split_once('=')).collect::<Vec<_>>())
+        })
+    };
+    let mut blocks: BTreeMap<[i32; 3], u16> = BTreeMap::new();
+    let laid = std::fs::read_to_string(file.with_file_name(v["blocks"].as_str().unwrap())).unwrap();
+    for line in laid.lines() {
+        let w: Vec<&str> = line.splitn(4, ' ').collect();
+        blocks.insert([0, 1, 2].map(|k| w[k].parse().unwrap()), id(w[3]));
+    }
+    for r in list(&v, "rocks") {
+        let def = with(RockRecipe::default(), &r["recipe"]).make("rock");
+        let at = ["x", "y", "z"].map(|k| num(r, k, 0.0) as i32);
+        let states: Vec<u16> = def.palette.iter().enumerate().map(|(k, s)| if k == 0 { 0 } else { id(s) }).collect();
+        eprintln!("  {:?} {at:?}, {} blocks", def.size, def.count());
+        for (y, z, x) in (0..def.size[1] as usize).flat_map(|y| (0..def.size[2] as usize).flat_map(move |z| (0..def.size[0] as usize).map(move |x| (y, z, x)))) {
+            let k = def.at(x, y, z);
+            if k != 0 {
+                blocks.insert([at[0] + x as i32 - def.anchor[0] as i32, at[1] + y as i32 - def.anchor[1] as i32, at[2] + z as i32 - def.anchor[2] as i32], states[k as usize]);
+            }
+        }
+    }
+    let hi = blocks.keys().fold([0; 3], |h, b| [0, 1, 2].map(|k| h[k].max(b[k])));
+    let [cw, sections, cd] = hi.map(|v| v as usize / 16 + 1);
+    let mut chunks: Vec<Vec<Box<[u16; VOLUME]>>> = (0..cw * cd).map(|_| (0..sections).map(|_| Box::new([massif_render::materials::AIR; VOLUME])).collect()).collect();
+    for (p, id) in blocks.iter().filter(|(p, _)| p.iter().all(|&v| v >= 0)) {
+        let [x, y, z] = p.map(|v| v as usize);
+        chunks[z / 16 * cw + x / 16][y / 16][((y % 16) * 16 + z % 16) * 16 + x % 16] = *id;
+    }
+    let mut patch = Patch::new(0, 0, cw, cd, sections);
+    for (k, secs) in chunks.into_iter().enumerate() {
+        patch.put(Chunk { x: (k % cw) as i32, z: (k / cw) as i32, sections: secs.into_iter().map(massif_render::chunk::Section::Mixed).collect() });
+    }
+    patch.spread_models(&materials);
+    let built = patch.build(&materials.classes(), &materials.lights());
+    let mut r = Renderer::new(&device, &queue, Extent { x0: 0, z0: 0, width: cw as u32, depth: cd as u32, min_y: 0, sections: sections as u32 });
+    r.sea_level = -20.0;
+    r.sync_materials(&materials);
+    assert!(r.put(built));
+    r.flush();
+    let get = |k: &str, e: &str, or: f64| std::env::var(e).ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| num(&v, k, or)) as u32;
+    let (width, samples) = (get("width", "MASSIF_ROCKS_WIDTH", 800.0), get("samples", "MASSIF_ROCKS_SAMPLES", 48.0));
+    r.resize(width, width * 9 / 16);
+    let mut light = Light { sea: false, haze: num(&v, "haze", 1.0) as f32, exposure: num(&v, "exposure", 1.5) as f32, cloud_cover: num(&v, "clouds", 0.25) as f32, cloud_height: 1100.0, ..Light::default() };
+    weather(&v, &mut light);
+    let three = |v: &Value| [0, 1, 2].map(|k| v[k].as_f64().unwrap());
+    (light.sun_azimuth, light.sun_elevation) = ((num(&v, "azimuth", 200.0) as f32).to_radians(), (num(&v, "elevation", 20.0) as f32).to_radians());
+    if v.get("tint").is_some() {
+        light.sun_tint = three(&v["tint"]).map(|v| v as f32);
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let only = std::env::var("MASSIF_ROCKS_ONLY").ok();
+    for e in list(&v, "views") {
+        let name = e["name"].as_str().unwrap();
+        if only.as_ref().is_some_and(|o| !o.split(',').any(|o| o == name)) {
+            continue;
+        }
+        let (eye, to) = (three(&e["eye"]), three(&e["to"]));
+        let d = [0, 1, 2].map(|k| to[k] - eye[k]);
+        let camera = Camera { eye, yaw: d[0].atan2(-d[2]) as f32, pitch: d[1].atan2(d[0].hypot(d[2])) as f32, fov_y: (num(e, "fov", 50.0) as f32).to_radians() };
+        r.restart();
+        while r.samples < samples {
+            queue.submit([r.render(&camera, &light, false).unwrap()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        }
+        let mut s = r.read_samples().unwrap();
+        oidn::denoise(&mut s.color, Some(&s.albedo), Some(&s.normal), s.width as usize, s.height as usize).unwrap();
+        let rgb: Vec<u8> = s.image().chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        image::save_buffer(dir.join(format!("{name}.png")), &rgb, s.width, s.height, image::ColorType::Rgb8).unwrap();
+        eprintln!("{name}");
     }
 }

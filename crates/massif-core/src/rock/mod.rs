@@ -4,6 +4,7 @@
 pub mod boulder;
 mod burst;
 pub mod masonry;
+mod spires;
 mod split;
 pub mod strew;
 mod weather;

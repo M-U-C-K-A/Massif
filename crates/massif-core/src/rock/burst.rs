@@ -139,7 +139,6 @@ pub(super) fn make(r: &RockRecipe, pal: &Palette, name: &str) -> ObjectDef {
     let (h, half) = (r.height, r.width * 0.5);
     let point = match r.kind {
         Kind::Crystals => 0.26,
-        Kind::Needle => 0.9,
         _ => 1.0,
     };
     let thick = if r.kind == Kind::Crystals { 0.085 } else { 0.108 };

@@ -14,7 +14,7 @@
 //! The same [`RockRecipe`] gives the same blocks, whatever the machine.
 
 use super::masonry::{Dress, Family, Mix, Palette, lay};
-use super::split::{Cuts, Draw, Fracture, Hull, Part, Pose, Shape};
+use super::split::{Cuts, Draw, Fracture, Hull, Part, Pose, Shape as Solid};
 use super::weather::{Lattice, Mass, Wear};
 use super::{V3, dot, unit};
 use crate::objects::{Mirroring, ObjectDef, ObjectLayerDef, ObjectRules, Turning, Underground};
@@ -54,9 +54,9 @@ pub enum Kind {
     Tor,
     /// A fin of rock with its middle fallen out.
     Arch,
-    /// Spikes of rock that burst out of the ground, all from one root.
+    /// Spikes that the weather left standing, near upright (see [`Shape`]).
     Needle,
-    /// The same of ice.
+    /// Spikes that burst out of the ground, all from one root, as ice does.
     Ice,
     /// Crystals: straight shafts and a short point.
     Crystals,
@@ -64,6 +64,17 @@ pub enum Kind {
 
 impl Kind {
     pub const ALL: [Kind; 9] = [Kind::Boulder, Kind::Split, Kind::Slabs, Kind::Stack, Kind::Tor, Kind::Arch, Kind::Needle, Kind::Ice, Kind::Crystals];
+}
+
+/// The shape of the spikes of a [`Kind::Needle`], whatever they are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Shape {
+    /// Packed side by side, each cut flat, as basalt.
+    Columns,
+    /// Slender, of uneven heights, some under a cap, as sandstone.
+    Needles,
+    /// Thick at the foot, fluted, with a blunt end, as granite.
+    Blunt,
 }
 
 /// What it is made of.
@@ -95,6 +106,15 @@ struct Nature {
 }
 
 impl Material {
+    /// The shape spikes of it take.
+    pub fn shape(self) -> Shape {
+        match self {
+            Material::Basalt => Shape::Columns,
+            Material::Sandstone | Material::RedSandstone | Material::Limestone => Shape::Needles,
+            _ => Shape::Blunt,
+        }
+    }
+
     fn nature(self) -> Nature {
         let n = |beds, soft, askew, rounds, damp, streaks| Nature { beds, soft, askew, rounds, damp, streaks };
         match self {
@@ -232,6 +252,10 @@ pub struct RockRecipe {
     pub fallen: f32,
     /// How many spikes burst from one root (0: as its width has it).
     pub spikes: u16,
+    /// The shape of the spikes of a [`Kind::Needle`] (none: as its material
+    /// has it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
     pub seed: u64,
     /// Other blocks than the material's own.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,7 +264,7 @@ pub struct RockRecipe {
 
 impl Default for RockRecipe {
     fn default() -> Self {
-        RockRecipe { version: VERSION, kind: Kind::Boulder, material: Material::Granite, width: 12.0, height: 0.0, wear: 0.5, moss: 0.0, snow: 0.0, sink: 0.0, fallen: 0.4, spikes: 0, seed: 1, blocks: None }
+        RockRecipe { version: VERSION, kind: Kind::Boulder, material: Material::Granite, width: 12.0, height: 0.0, wear: 0.5, moss: 0.0, snow: 0.0, sink: 0.0, fallen: 0.4, spikes: 0, shape: None, seed: 1, blocks: None }
     }
 }
 
@@ -296,10 +320,13 @@ impl RockRecipe {
     pub fn make(&self, name: &str) -> ObjectDef {
         let r = self.sane();
         let nature = r.material.nature();
-        if matches!(r.kind, Kind::Needle | Kind::Ice | Kind::Crystals) {
+        if matches!(r.kind, Kind::Ice | Kind::Crystals) {
             return self.told(super::burst::make(&r, &r.blocks.clone().unwrap_or_else(|| r.material.palette()), name));
         }
         let d = Draw::new(r.seed, r.kind as u64 + 1);
+        if r.kind == Kind::Needle {
+            return self.needles(&r, &nature, &d, name);
+        }
         let plan = match r.kind {
             Kind::Boulder => boulder(&r, &nature, &d),
             // (A small one has no room for a crack.)
@@ -337,7 +364,35 @@ impl RockRecipe {
             m.stand();
         }
         let palette = r.blocks.clone().unwrap_or_else(|| r.material.palette());
-        self.told(lay(&m, &palette, &Dress { moss: r.moss, snow: r.snow, streaks: nature.streaks, beds: nature.soft > 0.0, points: false, fallen: r.fallen, soil: r.material.soil(r.moss) }, r.seed, name))
+        self.told(lay(&m, &palette, &Dress { moss: r.moss, snow: r.snow, streaks: nature.streaks, beds: nature.soft > 0.0, points: false, fallen: r.fallen, soil: r.soil() }, r.seed, name))
+    }
+
+    /// Spikes of stone (see [`super::spires`]), hardly worn: rounded over,
+    /// their thin ends would go.
+    fn needles(&self, r: &RockRecipe, nature: &Nature, d: &Draw, name: &str) -> ObjectDef {
+        let shape = r.shape.unwrap_or(r.material.shape());
+        // (Needles are banded finely.)
+        let thick = nature.beds * (r.height / 20.0).clamp(1.0, if shape == Shape::Needles { 1.0 } else { 2.0 });
+        let mut m = super::spires::make(r, thick.min(6.0), nature.soft, d);
+        if r.fallen > 0.0 {
+            pieces(r, nature, &mut m, d);
+        }
+        if r.wear > 0.0 && shape == Shape::Blunt {
+            m.wear(&Wear { seed: r.seed, steps: (r.wear * 3.0).round() as usize, reach: 2, rate: 0.35 + 0.4 * r.wear, beds: 0.6, joints: 0.5, damp: 0.0 });
+        }
+        // (The ledges of a needle are its beds: without them one that leans
+        // would be cut through.)
+        if shape != Shape::Needles {
+            super::spires::tidy(&mut m);
+        }
+        let palette = r.blocks.clone().unwrap_or_else(|| r.material.palette());
+        self.told(lay(&m, &palette, &Dress { moss: r.moss, snow: r.snow, streaks: nature.streaks, beds: nature.soft > 0.0, points: true, fallen: r.fallen, soil: r.soil() }, r.seed, name))
+    }
+
+    /// The earth against its foot. Of blocks chosen by hand, none: only they
+    /// are laid.
+    fn soil(&self) -> &'static [&'static str] {
+        if self.blocks.is_some() { &[] } else { self.material.soil(self.moss) }
     }
 
     /// `def` with what it was made by, and how it stands.
@@ -574,7 +629,7 @@ fn boulder(r: &RockRecipe, n: &Nature, d: &Draw) -> Plan {
         if n.soft > 0.0 {
             grain(&mut hull, n, &bed, [a, h * 0.6, b]);
         }
-        Part { pose: Pose::new([0.0; 3], f.yaw, 0.0, 0.0), shape: Shape::Hull(hull), reach, rough: 0.0 }
+        Part { pose: Pose::new([0.0; 3], f.yaw, 0.0, 0.0), shape: Solid::Hull(hull), reach, rough: 0.0 }
     }).collect();
     Plan { parts, root: deep + 1.0, wear: 0.24, open: 1.0 }
 }
@@ -648,13 +703,13 @@ fn rounded(r: &RockRecipe, n: &Nature, d: &Draw) -> Plan {
     hull.wave = (w * 0.022).clamp(0.12, 0.7);
     grain(&mut hull, n, d, [a, h * 0.6, b]);
     let reach = (w * 0.62).hypot(h.max(deep) + 1.0);
-    Plan { parts: vec![Part { pose: Pose::new([0.0; 3], 0.0, 0.0, 0.0), shape: Shape::Hull(hull), reach, rough: 0.0 }], root: deep + 1.0, wear: 0.45, open: 1.0 }
+    Plan { parts: vec![Part { pose: Pose::new([0.0; 3], 0.0, 0.0, 0.0), shape: Solid::Hull(hull), reach, rough: 0.0 }], root: deep + 1.0, wear: 0.45, open: 1.0 }
 }
 
 fn split(r: &RockRecipe, n: &Nature, d: &Draw) -> Plan {
     let mut plan = rounded(&RockRecipe { sink: r.sink + 0.08, ..r.clone() }, n, d);
     let whole = plan.parts.pop().unwrap();
-    let Shape::Hull(h) = whole.shape else { unreachable!() };
+    let Solid::Hull(h) = whole.shape else { unreachable!() };
     // A joint near the middle, near upright, across its length.
     let way = unit([1.0, d.off(0.22), d.off(0.5)]);
     let mid = d.off(0.10) * r.width;
@@ -671,7 +726,7 @@ fn split(r: &RockRecipe, n: &Nature, d: &Draw) -> Plan {
         // (Turned further by `lean`, about its own middle.)
         let tip = Pose::new([0.0; 3], 0.0, lean, to);
         let axes = whole.pose.axes.map(|a| [0, 1, 2].map(|k| a[0] * tip.axes[0][k] + a[1] * tip.axes[1][k] + a[2] * tip.axes[2][k]));
-        plan.parts.push(Part { pose: Pose { at: [out[0], out[1] - if side > 0.0 { 0.0 } else { r.height * 0.05 }, out[2]], axes }, shape: Shape::Hull(half), reach: whole.reach, rough: whole.rough });
+        plan.parts.push(Part { pose: Pose { at: [out[0], out[1] - if side > 0.0 { 0.0 } else { r.height * 0.05 }, out[2]], axes }, shape: Solid::Hull(half), reach: whole.reach, rough: whole.rough });
     }
     plan.wear = 0.75;
     plan
@@ -698,7 +753,7 @@ fn slabs(r: &RockRecipe, _: &Nature, d: &Draw) -> Plan {
         if p[1] < 0.0 { out < 1.08 } else { p[1] < h * tall[id[0] as usize] * jag * (1.0 - out.powi(3)).max(0.0) }
     });
     let pose = Pose::new([0.0; 3], d.f() * TURN, 0.0, 0.0);
-    Plan { parts: vec![Part { pose, shape: Shape::Split(split), reach: (w * 0.75).max(h * 1.2), rough: 0.5 }], root, wear: 0.45, open: 1.0 }
+    Plan { parts: vec![Part { pose, shape: Solid::Split(split), reach: (w * 0.75).max(h * 1.2), rough: 0.5 }], root, wear: 0.45, open: 1.0 }
 }
 
 fn stack(r: &RockRecipe, n: &Nature, d: &Draw) -> Plan {
@@ -721,7 +776,7 @@ fn stack(r: &RockRecipe, n: &Nature, d: &Draw) -> Plan {
         round(p[0], p[2], w * 0.5, w * 0.5 * oval) < form * wide[id[0] as usize] && p[1] < h
     });
     let pose = Pose::new([0.0; 3], d.f() * TURN, 0.0, 0.0);
-    Plan { parts: vec![Part { pose, shape: Shape::Split(split), reach: (w * 0.5).hypot(h) + 1.0, rough: 0.8 }], root, wear: 0.8, open: 1.0 }
+    Plan { parts: vec![Part { pose, shape: Solid::Split(split), reach: (w * 0.5).hypot(h) + 1.0, rough: 0.8 }], root, wear: 0.8, open: 1.0 }
 }
 
 fn tor(r: &RockRecipe, _: &Nature, d: &Draw) -> Plan {
@@ -749,7 +804,7 @@ fn tor(r: &RockRecipe, _: &Nature, d: &Draw) -> Plan {
         !gone.contains(&(id[1], id[2])) && (stands || !gone.insert((id[1], id[2])))
     });
     let pose = Pose::new([0.0; 3], 0.0, 0.0, 0.0);
-    Plan { parts: vec![Part { pose, shape: Shape::Split(split), reach: (w * 0.55).hypot(h) + 1.0, rough: 0.5 }], root, wear: 0.95, open: 1.35 }
+    Plan { parts: vec![Part { pose, shape: Solid::Split(split), reach: (w * 0.55).hypot(h) + 1.0, rough: 0.5 }], root, wear: 0.95, open: 1.35 }
 }
 
 fn arch(r: &RockRecipe, n: &Nature, d: &Draw) -> Plan {
@@ -771,18 +826,20 @@ fn arch(r: &RockRecipe, n: &Nature, d: &Draw) -> Plan {
         along.abs() < 1.0 && p[1] < top && p[2].abs() < thick * (0.52 + 0.12 * (1.0 - p[1] / h)) && (hole > 1.0 || p[1] < -root * 0.35)
     });
     let pose = Pose::new([0.0; 3], d.off(0.4), 0.0, 0.0);
-    Plan { parts: vec![Part { pose, shape: Shape::Split(split), reach: (w * 0.55).hypot(h) + 1.0, rough: 0.8 }], root, wear: 0.7, open: 1.0 }
+    Plan { parts: vec![Part { pose, shape: Solid::Split(split), reach: (w * 0.55).hypot(h) + 1.0, rough: 0.8 }], root, wear: 0.7, open: 1.0 }
 }
 
 /// The pieces that came off it, against its foot: many small ones, one or
 /// two large.
 fn pieces(r: &RockRecipe, n: &Nature, m: &mut Mass, d: &Draw) {
     let count = (r.fallen * (3.0 + r.width * 0.35)).round() as usize;
+    // (What falls off needles is small.)
+    let great = if r.kind == Kind::Needle && r.shape.unwrap_or(r.material.shape()) == Shape::Needles { 0.06 } else { 0.15 };
     // Most on one side, that the rock lost them from.
     let side = d.f() * TURN;
     let shaken = Lattice::new(r.seed ^ 0x6661, 3.0);
     for k in 0..count {
-        let size = (r.width * 0.15 / (1.0 + k as f32 * 0.35)).clamp(0.9, 4.5) * d.between(0.8, 1.25);
+        let size = (r.width * great / (1.0 + k as f32 * 0.35)).clamp(0.9, 4.5) * d.between(0.8, 1.25);
         let a = side + d.off(1.0) * d.f() * 3.1;
         let (dx, dz) = (a.cos(), a.sin());
         // From outside in, to the rock's foot.
@@ -804,6 +861,6 @@ fn pieces(r: &RockRecipe, n: &Nature, m: &mut Mass, d: &Draw) {
         h.chip(d, half, 5, 0.5);
         h.round = size * 0.16;
         let pose = Pose::new(at, d.f() * TURN, d.off(0.45) + 0.2 * shaken.get(at), d.f() * TURN);
-        Part { pose, shape: Shape::Hull(h), reach: dot(half, half).sqrt(), rough: 0.0 }.lay(m, r.seed);
+        Part { pose, shape: Solid::Hull(h), reach: dot(half, half).sqrt(), rough: 0.0 }.lay(m, r.seed);
     }
 }

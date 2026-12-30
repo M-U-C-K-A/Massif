@@ -14,6 +14,8 @@ fn kinds() -> Vec<RockRecipe> {
             };
             RockRecipe { moss: 0.4, ..RockRecipe::new(k, of, 14.0, 5) }
         })
+        // (Granite's spikes are blunt: the other two shapes.)
+        .chain([Material::Basalt, Material::Sandstone].map(|of| RockRecipe::new(Kind::Needle, of, 14.0, 5)))
         .collect()
 }
 
@@ -183,4 +185,33 @@ fn a_rock_by_kind() {
             eprintln!("{:?} {width}: {best:.1} ms, {:?}, {} blocks", r.kind, def.size, def.count());
         }
     }
+}
+
+/// Spikes are of any block, in any shape: their shape does not depend on what
+/// they are made of, and only the blocks chosen are laid. Those a mod cuts in
+/// smaller parts are laid in them.
+#[test]
+fn spikes_are_of_any_block_in_any_shape() {
+    use super::masonry::{Family, Palette};
+    let of = |parts: bool| {
+        let f = Family { block: "mod:slate".into(), slab: Some("mod:slate_slab".into()), stairs: Some("mod:slate_stairs".into()), parts: parts.then(|| "mod:slate".into()) };
+        Palette { face: vec![(f.clone(), 1)], soft: vec![(f.clone(), 1)], top: vec![(f.clone(), 1)], crack: vec![(f.clone(), 1)], foot: vec![(f, 1)], mossy: None }
+    };
+    let mut seen = Vec::new();
+    for shape in [Shape::Columns, Shape::Needles, Shape::Blunt] {
+        let r = RockRecipe { shape: Some(shape), height: 20.0, ..RockRecipe::new(Kind::Needle, Material::Granite, 16.0, 7) };
+        let whole = r.make("a").count();
+        for parts in [false, true] {
+            let def = RockRecipe { blocks: Some(of(parts)), ..r.clone() }.make("a");
+            assert!(def.palette.iter().skip(1).all(|s| s.starts_with("mod:slate")), "{shape:?}: {:?}", def.palette);
+            let small = def.palette.iter().filter(|s| s.contains("slate_vertical_") || s.contains("slate_eighth_")).count();
+            assert_eq!(small > 0, parts, "{shape:?}: {:?}", def.palette);
+            assert!(def.count().abs_diff(whole) < whole / 3, "{shape:?}: {} blocks, {whole} of granite", def.count());
+        }
+        seen.push(r.make("a").blocks);
+    }
+    assert!(seen[0] != seen[1] && seen[1] != seen[2], "each shape is its own");
+    // What was made of a block is read again with it.
+    let r = RockRecipe { blocks: Some(of(true)), shape: Some(Shape::Needles), ..RockRecipe::new(Kind::Needle, Material::Basalt, 12.0, 2) };
+    assert_eq!(RockRecipe::of(&r.make("a")), Some(r));
 }
