@@ -1581,8 +1581,7 @@ impl Renderer {
     }
 
     /// The next sample drawn as the `frame`th, for the same image twice.
-    #[cfg(test)]
-    pub(crate) fn reseed(&mut self, frame: u32) {
+    pub fn reseed(&mut self, frame: u32) {
         self.restart();
         self.frame = frame;
     }

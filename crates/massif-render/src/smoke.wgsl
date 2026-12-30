@@ -44,7 +44,7 @@ fn plume_at(k: u32) -> Plume {
     q.open = f32((w >> 24u) & 63u);
     q.soul = (w >> 31u) == 1u;
     // Some fires are nearly out.
-    q.strong = select(0.55 + 0.75 * q.own.y, 0.22, q.own.w < 0.16);
+    q.strong = select(0.4 + 1.0 * q.own.y * q.own.y, 0.18, q.own.w < 0.2);
     q.wide = 0.26 + 0.08 * q.own.x;
     q.spread = 0.09 + 0.06 * q.own.y;
     // The one wind, a little its own way.
@@ -89,16 +89,17 @@ fn smoke_density(q: Plume, x: vec3<f32>) -> f32 {
     // rising with it. The noise repeats after 1, and so does the clock.
     let rise = turns - P.smoke.y;
     let a = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.13 + q.own.x, 3.0 * rise + q.own.y, d.y * 0.13 + q.own.z), 0.0);
-    d += (a.gb - vec2<f32>(0.42, 0.42)) * (0.5 + 1.1 * u);
-    let e = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.21 + q.own.z, 5.0 * rise + q.own.w, d.y * 0.21 + q.own.y), 0.0);
+    d += (a.gb - vec2<f32>(0.42, 0.42)) * (0.6 + 1.3 * u);
+    let e = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(d.x * 0.3 + q.own.z, 6.0 * rise + q.own.w, d.y * 0.3 + q.own.y), 0.0);
     let inside = 1.0 - dot(d, d);
     if (inside <= 0.0) {
         return 0.0;
     }
     // Worn into billows from its sides, and into shreds as it goes.
     let billow = a.r * 0.55 + (e.g * 0.36 + e.b * 0.36 + e.a * 0.28) * 0.6;
-    let worn = mix(0.55, 1.45, smoothstep(0.0, 1.0, u));
-    let shape = remap01(inside, min((1.0 - billow) * worn, 0.96), 1.0);
+    let worn = mix(0.75, 1.6, smoothstep(0.0, 0.9, u));
+    let full = remap01(inside, min((1.0 - billow) * worn, 0.96), 1.0);
+    let shape = full * full * (3.0 - 2.0 * full) * 1.15;
     // It comes out in breaths.
     let breath = 1.0 + 0.4 * sin(3.0 * up + own.y) + 0.22 * sin(5.0 * up + own.x);
     let fade = smoothstep(0.0, 0.5, h) * (1.0 - smoothstep(0.3, 1.0, u)) * (1.0 - smoothstep(q.open - 1.4, q.open - 0.2, h) * select(1.0, 0.0, q.open > 62.0));

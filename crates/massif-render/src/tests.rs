@@ -1475,7 +1475,7 @@ fn campfires_smoke() {
         light.set_time(9.0, 172.0, 45.0, 0.0);
         light.time = time;
         let camera = Camera::orbit([16.5, 27.0, 16.5], 0.0, -0.05, 60.0, 30f32.to_radians());
-        r.restart();
+        r.reseed(7);
         while r.samples < 24 {
             let cmd = r.render(&camera, &light, false).unwrap();
             queue.submit([cmd]);

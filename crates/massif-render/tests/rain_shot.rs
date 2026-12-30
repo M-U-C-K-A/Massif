@@ -227,7 +227,7 @@ fn a_scene_in_the_rain() {
         let (frames, samples) = (num("frames", 1.0) as u32, num("samples", 96.0) as u32);
         if of.contains_key("time") {
             let camera = look(eye, to, num("fov", 70.0));
-            r.restart();
+            r.reseed(0);
             let mut took = Vec::new();
             for _ in 0..num("time", 20.0) as u32 {
                 let cmd = r.render(&camera, &light, false).unwrap();
@@ -255,7 +255,8 @@ fn a_scene_in_the_rain() {
             if frames > 1 && path.exists() {
                 continue;
             }
-            r.restart();
+            // (`noise=n`: the same noise in every frame.)
+            if of.contains_key("noise") { r.reseed(num("noise", 0.0) as u32) } else { r.restart() }
             while r.samples < samples {
                 queue.submit([r.render(&camera, &light, false).unwrap()]);
                 wait();
