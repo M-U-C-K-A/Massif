@@ -127,8 +127,8 @@ const MOST_BLADES: f32 = 420_000.0;
 const BLADE: u64 = 24;
 
 /// The studio a house stands in, in place of the trees' sky and meadow: a
-/// plain backdrop, a grid on the floor and one on the walls behind the
-/// house, whichever side it is seen from.
+/// plain backdrop, and a box ruled in blocks and cells round the house: its
+/// floor, and its walls behind the house, whichever side it is seen from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Studio {
     pub back: egui::Color32,
@@ -138,14 +138,28 @@ pub struct Studio {
     pub strong: f32,
     /// How dark the house's shade on the floor is.
     pub shade: f32,
-    /// A cell across (x, z) and a storey up, in blocks.
+    /// From a line of the cells to the next across (x and z, last) and a
+    /// storey up, in blocks.
     pub cell: [f32; 3],
-    /// The house's middle (x, z), and how far from it the grid starts to
-    /// fade and is gone.
-    pub middle: [f32; 2],
+    /// How high the walls start to fade and are gone.
     pub fades: [f32; 2],
-    /// Where the walls stand: x0, x1, z0, z1.
+    /// Where the box stands: x0, x1, z0, z1.
     pub walls: [f32; 4],
+}
+
+impl Studio {
+    /// The middle of the box (x, z).
+    pub fn middle(&self) -> [f32; 2] {
+        let [x0, x1, z0, z1] = self.walls;
+        [(x0 + x1) * 0.5, (z0 + z1) * 0.5]
+    }
+
+    /// The lines of its cells across x (0) or z (1), from an edge of the box
+    /// to the other.
+    pub fn lines(&self, way: usize) -> Vec<f32> {
+        let (step, from, to) = (self.cell[2 * way].max(1.0), self.walls[2 * way], self.walls[2 * way + 1]);
+        (0..=((to - from) / step).round() as i32).map(|k| from + k as f32 * step).collect()
+    }
 }
 
 /// The tree's meshes, made once, in blocks: x east, y up, z south, its
@@ -1016,7 +1030,8 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
         u.kind = [a, b, c, st.fine];
         u.rough = [d, e, f, st.strong];
         u.roots[0] = [st.cell[0], st.cell[2], ppp, st.shade];
-        u.roots[1] = [st.middle[0], st.middle[1], st.fades[0], st.fades[1]];
+        let [x, z] = st.middle();
+        u.roots[1] = [x, z, st.fades[0], st.fades[1]];
         u.roots[2] = st.walls;
         u.roots[3] = [st.cell[1], 0.0, 0.0, 0.0];
     }

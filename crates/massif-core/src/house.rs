@@ -539,6 +539,16 @@ fn laid(b: &Building, way: u8) -> (Vec<([i32; 3], String)>, bool) {
         roofs.push(((x0, x1, z0, z1), ytop, along_z, ends, f, across * deep, roof_mode));
     }
     roofs.sort_by_key(|r| (-r.4, r.3.iter().filter(|e| !**e).count(), -r.5));
+    // A roof stops at the wall of the rooms beside it: none of its eaves nor
+    // of its boards stands in one of them.
+    let within = |p: &[i32; 3]| {
+        let y = p[1].div_euclid(ch);
+        p[1].rem_euclid(ch) != 0
+            && [0, 1].iter().any(|i| [0, 1].iter().any(|k| {
+                let c = [(p[0] - i).div_euclid(px), y, (p[2] - k).div_euclid(pz)];
+                room.contains(&c) && p[0] <= (c[0] + 1) * px && p[2] <= (c[2] + 1) * pz
+            }))
+    };
     let mut shell = HashSet::new();
     for (walls, ytop, along_z, ends, f, _, mode) in roofs {
         let mut layer = HashMap::new();
@@ -589,6 +599,9 @@ fn laid(b: &Building, way: u8) -> (Vec<([i32; 3], String)>, bool) {
             }
         }
         for (p, state) in layer {
+            if within(&p) {
+                continue;
+            }
             if let std::collections::hash_map::Entry::Vacant(slot) = out.entry(p) {
                 shell.insert(p);
                 slot.insert(state);
@@ -941,6 +954,46 @@ mod tests {
             assert!(!at(front[0], 3, front[2]).contains("trapdoor"), "eave clearance");
         }
         assert!(!at(2, 2, -1).contains("trapdoor"), "no awning before the door: {}", at(2, 2, -1));
+    }
+
+    /// No eave, tile nor barge board of a roof stands in a room of the wing
+    /// beside it, as high or not, whatever the roofs asked for.
+    #[test]
+    fn roofs_stop_at_the_walls_of_the_wings_they_meet() {
+        let plans: [&[[i32; 3]]; 7] = [
+            &[[0, 0, 0], [1, 0, 0], [0, 0, 1]],
+            &[[0, 0, 0], [1, 0, 0], [0, 0, 1], [0, 0, 2]],
+            &[[0, 0, 0], [1, 0, 0], [2, 0, 0], [1, 0, 1], [1, 0, 2]],
+            &[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1]],
+            &[[0, 0, 0], [1, 0, 0], [0, 0, 1], [0, 1, 1], [0, 0, 2]],
+            &[[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1], [0, 1, 0], [0, 2, 0], [2, 0, 1]],
+            &[[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0], [0, 0, 1], [0, 1, 1], [2, 0, 0]],
+        ];
+        let mut looked = 0;
+        for plan in plans {
+            for (cell, seed, roof) in [([5, 5, 5], 0, 0.0), ([5, 5, 5], 1, 1.0), ([5, 5, 5], 2, 2.0), ([7, 5, 7], 3, 0.0), ([8, 5, 6], 4, 0.0), ([5, 4, 5], 5, 3.0)] {
+                let mut b = house(plan);
+                (b.cell, b.seed) = (cell, seed);
+                b.params.insert("roof".into(), roof);
+                b.params.insert("wealth".into(), 1.0 + (seed % 3) as f32);
+                let blocks: HashMap<[i32; 3], String> = rooms(&b).into_iter().collect();
+                let [cw, ch, cd] = cell;
+                for c in plan {
+                    // (Inside its walls: those it shares are the rooms' both.)
+                    for x in c[0] * (cw - 1) + 1..(c[0] + 1) * (cw - 1) {
+                        for z in c[2] * (cd - 1) + 1..(c[2] + 1) * (cd - 1) {
+                            for y in c[1] * ch + 1..(c[1] + 1) * ch {
+                                looked += 1;
+                                let s = blocks.get(&[x, y, z]).map(String::as_str).unwrap_or("");
+                                let roof = (s.contains("_stairs[") && !s.contains("shape=")) || s.contains("_tiles") || s.contains("tile_slab");
+                                assert!(!roof, "{plan:?} {cell:?} seed {seed}: {s} at {:?} in room {c:?}", [x, y, z]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(looked > 5000, "{looked}");
     }
 
     /// A rich house's roof is of deepslate tiles, the others' of oak.

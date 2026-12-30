@@ -3996,6 +3996,97 @@ fn building_designer_turns_moves_and_builds_over_the_void() {
     save(&mut h, "designer-no-card");
 }
 
+/// The studio's grid is the house's: for each size of its cells and
+/// whatever its shape, the edges of every cell, there or to come, fall on
+/// its lines, and as many whole cells are free on its four sides; it does
+/// not move when the house grows. With MASSIF_SNAPSHOT_DIR, pictures of it
+/// (`designer-grid-*`).
+#[test]
+fn the_designers_grid_is_made_of_squares_of_a_cell() {
+    use crate::settlements_ui::Designer;
+    use massif_core::settlements::{Building, BuildingSource, Cell, CellKind};
+    let house = |size: i32, cells: &[[i32; 3]]| {
+        let mut b = Building::new(9, [0; 3], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
+        (b.cell[0], b.cell[2]) = (size, size);
+        b.cells = cells.iter().map(|&at| Cell { at, kind: CellKind::Room }).collect();
+        b
+    };
+    let small: &[[i32; 3]] = &[[0, 0, 0]];
+    let long: &[[i32; 3]] = &[[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0], [1, 1, 0], [2, 1, 0]];
+    let corner: &[[i32; 3]] = &[[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 0, 1], [0, 0, 2], [0, 1, 0], [1, 1, 0], [0, 1, 1]];
+    let over: &[[i32; 3]] = &[[0, 0, 0], [0, 1, 0], [0, 1, -1]];
+    // Whether `v` is one of the lines.
+    let on = |lines: &[f32], v: f32| lines.iter().any(|l| (l - v).abs() < 1e-3);
+    for size in 5..=8 {
+        for cells in [small, long, corner, over] {
+            let mut d = Designer::new(house(size, cells));
+            // One more on a side that had none, as a click adds it.
+            for grown in [false, true] {
+                if grown {
+                    d.building.cells.push(Cell { at: [-1, 0, 0], kind: CellKind::Room });
+                }
+                let st = d.studio();
+                let step = size as f32;
+                assert_eq!(st.cell, [step, d.building.cell[1] as f32, step]);
+                let boxes: Vec<_> = d.building.cells.iter().map(|c| d.box_of(c.at)).collect();
+                for (way, k) in [(0, 0), (1, 2)] {
+                    let lines = st.lines(way);
+                    let (from, to) = (st.walls[2 * way], st.walls[2 * way + 1]);
+                    let lo = boxes.iter().map(|b| b.0[k]).fold(f32::MAX, f32::min);
+                    let hi = boxes.iter().map(|b| b.1[k]).fold(f32::MIN, f32::max);
+                    assert!(lines.windows(2).all(|w| (w[1] - w[0] - step).abs() < 1e-3), "a stronger line every {size} blocks: {lines:?}");
+                    assert_eq!((lines[0], lines[lines.len() - 1]), (from, to), "the box is of whole squares");
+                    assert!(on(&lines, lo), "{size}: counted from the house's corner, {lo} of {lines:?}");
+                    assert_eq!(lo - from, 2.0 * step, "{size}: two squares free before it");
+                    assert!((2.0 * step..3.0 * step).contains(&(to - hi)), "{size}: and after it: {}", to - hi);
+                }
+            }
+        }
+    }
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
+        return;
+    }
+    let mut h = app(Tool::Structure);
+    h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    h.set_size(egui::vec2(1600.0, 900.0));
+    let open = |h: &mut Harness<'_, MassifApp>, b: Building| {
+        h.event(egui::Event::PointerMoved(pos2(4.0, 4.0)));
+        h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(Designer::new(b))));
+        h.run_steps(5);
+    };
+    for size in [5, 8] {
+        for (name, cells) in [("small", small), ("long", long), ("corner", corner)] {
+            open(&mut h, house(size, cells));
+            save(&mut h, &format!("designer-grid-{size}-{name}"));
+        }
+    }
+    open(&mut h, house(5, corner));
+    for name in ["Front", "Side", "Top"] {
+        h.get_by_label(name).click();
+        h.run_steps(120);
+        save(&mut h, &format!("designer-grid-view-{}", name.to_lowercase()));
+    }
+    // A cell about to be added.
+    open(&mut h, house(5, long));
+    let d = h.state_mut().designer_for_tests().expect("open");
+    let (lo, hi) = d.box_of([0, 0, 0]);
+    let p = d.screen_of([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]]).expect("on the screen");
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(4);
+    save(&mut h, "designer-grid-hover");
+    for (name, theme, high) in [("light", egui::ThemePreference::Light, false), ("light-high", egui::ThemePreference::Light, true), ("dark-high", egui::ThemePreference::Dark, true)] {
+        h.state_mut().settings.high_contrast = if high { crate::access::Follow::On } else { crate::access::Follow::Off };
+        h.ctx.set_theme(theme);
+        open(&mut h, house(5, long));
+        save(&mut h, &format!("designer-grid-{name}"));
+    }
+    h.state_mut().settings.high_contrast = crate::access::Follow::Off;
+    h.ctx.set_theme(egui::ThemePreference::Dark);
+    h.ctx.data_mut(|m| m.insert_temp(egui::Id::unique("no graphics card"), true));
+    open(&mut h, house(5, long));
+    save(&mut h, "designer-grid-no-card");
+}
+
 /// Maps with what 1.6 adds, exported for tools/ingame_check.py to open in
 /// Minecraft itself: with MASSIF_INGAME_MAPS (a folder), a map for each of
 /// Massif's packs, its village built with a path of the Path tool across

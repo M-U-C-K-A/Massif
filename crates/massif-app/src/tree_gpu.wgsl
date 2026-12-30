@@ -176,14 +176,14 @@ fn vs_back(@builtin(vertex_index) i: u32) -> Back {
 // ---- the studio ----
 
 // A house stands in a studio rather than a meadow (u.crown.w = 1): a plain
-// backdrop, a grid on the floor and one on the walls behind. What a tree
-// uses for its bark says then: kind, the backdrop's colour and how strong
-// the lines are a block apart; rough, the lines' colour and how strong
-// those a cell apart are; roots[0], a cell across (x, z), the pixels a
-// point and how dark a shade is; roots[1], the house's middle (x, z) and
-// where the grid starts and ends fading; roots[2], the walls (x0, x1, z0,
-// z1); roots[3], how high a storey is. (Colours as they are shown: not
-// through `tone`.)
+// backdrop, and a box ruled in blocks and cells: its floor, and its walls
+// behind the house. What a tree uses for its bark says then: kind, the
+// backdrop's colour and how strong the lines are a block apart; rough, the
+// lines' colour and how strong those a cell apart are; roots[0], from a cell
+// to the next (x, z), the pixels a point and how dark a shade is; roots[1],
+// the box's middle (x, z) and how high its walls start and end fading;
+// roots[2], the box (x0, x1, z0, z1); roots[3], how high a storey is.
+// (Colours as they are shown: not through `tone`.)
 
 // The backdrop at `ndc`: a little lighter behind the house. (Grain under
 // a level of grey: no bands.)
@@ -200,15 +200,20 @@ fn ruled(p: vec2<f32>, w: vec2<f32>, wide: f32) -> f32 {
     return max(a.x, a.y);
 }
 
-// How much of the grid shows at `p`: `blocks` where it is in blocks,
-// `cells` in cells, both with what a pixel is of them.
-fn grid(blocks: vec2<f32>, wb: vec2<f32>, cells: vec2<f32>, wc: vec2<f32>) -> f32 {
-    let ppp = u.roots[0].z;
-    return max(ruled(blocks, wb, ppp) * u.kind.w, ruled(cells, wc, ppp * 1.25) * u.rough.w);
+// How much of a pixel at `p` lies from `a` to `b`.
+fn within(p: f32, w: f32, a: f32, b: f32) -> f32 {
+    let s = max(w, 1e-4);
+    return clamp((p - a) / s + 1.0, 0.0, 1.0) * clamp((b - p) / s + 1.0, 0.0, 1.0);
 }
 
-fn near_house(p: vec3<f32>) -> f32 {
-    return 1.0 - smoothstep(u.roots[1].z, u.roots[1].w, length(p - vec3<f32>(u.roots[1].x, 0.0, u.roots[1].y)));
+// How much of the box's grid shows at `p`, in blocks, `w` of them a pixel: a
+// line for each block, a stronger one for each cell, counted from the box's
+// edge `start`. `up`: the second way is a wall's, whose storeys meet a block
+// under a whole number of them.
+fn grid(p: vec2<f32>, w: vec2<f32>, pitch: vec2<f32>, start: vec2<f32>, up: bool) -> f32 {
+    let ppp = u.roots[0].z;
+    let cells = vec2<f32>(p.x - start.x, select(p.y - start.y, p.y + 1.0, up)) / pitch;
+    return max(ruled(p, w, ppp) * u.kind.w, ruled(cells, w / pitch, ppp * 1.25) * u.rough.w);
 }
 
 // The walls behind the house as the eye goes round it (x and z), and how
@@ -222,42 +227,36 @@ fn walls() -> vec4<f32> {
     return vec4<f32>(select(u.roots[2].y, u.roots[2].x, e.x > 0.0), select(u.roots[2].w, u.roots[2].z, e.z > 0.0), w);
 }
 
-// Whether `p` is past the wall at `at`, seen from the eye's side.
-fn past(p: f32, at: f32, eye: f32) -> f32 {
-    return select(0.0, 1.0, (p - at) * sign(eye - at) < -0.01);
-}
-
 fn studio_wall(d: vec3<f32>, ndc: vec2<f32>, px: vec2<f32>) -> vec3<f32> {
     let e = u.eye.xyz;
     let w = walls();
     let high = u.roots[3].x;
+    let box = u.roots[2];
     let tx = (w.x - e.x) / select(d.x, 1e-5, abs(d.x) < 1e-5);
     let tz = (w.y - e.z) / select(d.z, 1e-5, abs(d.z) < 1e-5);
     let a = e + d * tx;
     let b = e + d * tz;
-    // (The storeys' floors a block under a whole number of them, the
-    // ground's at 0.)
-    let ca = vec2<f32>(a.z / u.roots[0].y, (a.y + 1.0) / high);
-    let cb = vec2<f32>(b.x / u.roots[0].x, (b.y + 1.0) / high);
-    var la = grid(a.zy, fwidth(a.zy), ca, fwidth(ca)) * w.z * near_house(a) * (1.0 - past(a.z, w.y, e.z) * w.w);
-    var lb = grid(b.xy, fwidth(b.xy), cb, fwidth(cb)) * w.w * near_house(b) * (1.0 - past(b.x, w.x, e.x) * w.z);
+    let wa = fwidth(a.zy);
+    let wb = fwidth(b.xy);
+    let fade = 1.0 - smoothstep(vec2<f32>(u.roots[1].z), vec2<f32>(u.roots[1].w), vec2<f32>(a.y, b.y));
+    var la = grid(a.zy, wa, vec2<f32>(u.roots[0].y, high), box.zz, true) * w.z * fade.x * within(a.z, wa.x, box.z, box.w);
+    var lb = grid(b.xy, wb, vec2<f32>(u.roots[0].x, high), box.xx, true) * w.w * fade.y * within(b.x, wb.x, box.x, box.y);
     la = select(0.0, la, tx > 0.0 && a.y > 0.0);
     lb = select(0.0, lb, tz > 0.0 && b.y > 0.0);
     return mix(studio_back(ndc, px), u.rough.rgb, max(la, lb) * 0.55);
 }
 
 fn studio_floor(pos: vec3<f32>, clip: vec2<f32>) -> vec3<f32> {
-    let e = u.eye.xyz;
-    let w = walls();
     let p = pos.xz;
-    let c = p / u.roots[0].xy;
-    let seen = near_house(pos);
-    let on = (1.0 - past(p.x, w.x, e.x) * w.z) * (1.0 - past(p.y, w.y, e.z) * w.w);
-    let line = grid(p, fwidth(p), c, fwidth(c)) * seen * on;
+    let box = u.roots[2];
+    let wide = fwidth(p);
+    let on = within(p.x, wide.x, box.x, box.y) * within(p.y, wide.y, box.z, box.w);
+    let line = grid(p, wide, u.roots[0].xy, box.xz, false) * on;
     let q = u.view_proj * vec4<f32>(pos, 1.0);
     // (The walls hide the floor past them: what shows there is theirs.)
-    var col = mix(studio_wall(normalize(pos - e), q.xy / q.w, clip), u.rough.rgb, line);
-    // The house's shade, and a darker rim where it meets the floor.
+    var col = mix(studio_wall(normalize(pos - u.eye.xyz), q.xy / q.w, clip), u.rough.rgb, line);
+    // The house's shade, gone before the box's edge, and a darker rim where
+    // it meets the floor.
     var d = 1e4;
     for (var k = 0; k < 16; k++) {
         let f = u.floors[k];
@@ -265,7 +264,8 @@ fn studio_floor(pos: vec3<f32>, clip: vec2<f32>) -> vec3<f32> {
             d = min(d, length(max(max(f.xy - p, p - f.zw), vec2<f32>(0.0))));
         }
     }
-    let shade = (1.0 - sunlit(pos, vec3<f32>(0.0, 1.0, 0.0), clip)) * u.roots[0].w * seen * on;
+    let inner = min(min(p.x - box.x, box.y - p.x) / u.roots[0].x, min(p.y - box.z, box.w - p.y) / u.roots[0].y);
+    let shade = (1.0 - sunlit(pos, vec3<f32>(0.0, 1.0, 0.0), clip)) * u.roots[0].w * smoothstep(0.0, 0.8, inner);
     let rim = exp(-d / 0.8) * u.roots[0].w * 0.8;
     return col * (1.0 - shade) * (1.0 - rim);
 }

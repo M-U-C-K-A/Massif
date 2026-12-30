@@ -409,9 +409,12 @@ is paint on the land, and a village lies over it.
 **Building Designer…** opens a window on a copy of one building, its seed,
 wealth, turn and settings kept, its blocks in 3D as the game draws them
 (slabs, stairs, shutters and lanterns as they are, in the game's textures
-when Minecraft is installed), in a plain studio of the theme's greys: a grid
-on the floor and one on the walls behind the house, whichever side you see it
-from, a fine line for each block and a stronger one for each cell and storey.
+when Minecraft is installed), in a plain studio of the theme's greys: a box
+ruled on its floor and on the walls behind the house, whichever side you see it
+from, a line for each block and a stronger one every 5 blocks, or whatever the
+**Cell size** is, counted from the house's corner. (Two rooms side by side
+share a wall, so a further room of 5 blocks adds 4.) The house stands in the
+middle, with two squares free on every side; the box grows with it.
 Its front and a side are to the eye.
 
 **The view.** Drag the background, or drag anywhere with the right or middle

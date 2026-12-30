@@ -3955,6 +3955,12 @@ impl Designer {
         cell_box(&self.building, self.home, at)
     }
 
+    /// The studio it stands in.
+    #[cfg(test)]
+    pub fn studio(&self) -> crate::tree_gpu::Studio {
+        studio(&Palette::themed(true, false), &self.building, self.home, &self.room())
+    }
+
     /// The middle of the roof over cell `at`, a block and a half over its
     /// walls, in the view's space: where a click adds a storey.
     #[cfg(test)]
@@ -4277,7 +4283,7 @@ impl Designer {
         let taking = aim.cell.is_some() && ui.input(|i| i.modifiers.command) && self.raise.is_none();
         let tool = if taking { DesignTool::Erase } else { self.tool };
         let camera = self.orbit.camera(&room, rect.size());
-        let studio = studio(&pal, &self.building, &room);
+        let studio = studio(&pal, &self.building, self.home, &room);
         if let Some(p) = &mut self.preview {
             crate::tree_view::stage::paint_house(&mut p.model, ui, rect, &camera, f32::from(theme::CARD_RADIUS), &studio);
         }
@@ -4794,23 +4800,34 @@ fn tool_width(ui: &Ui, name: &str, named: bool) -> f32 {
     if named { 34.0 + ui.painter().layout_no_wrap(name.to_owned(), egui::FontId::proportional(12.5), Color32::WHITE).size().x + 13.0 } else { 40.0 }
 }
 
-/// The studio of a house `b` taking `room`: the theme's greys, a grid of its
-/// blocks and cells, the walls a cell and more off it, on the cells' lines.
-fn studio(pal: &Palette, b: &Building, room: &crate::building_view::Room) -> crate::tree_gpu::Studio {
-    let (lo, hi) = room.bounds();
-    let cell = [(b.cell[0] - 1) as f32, b.cell[1] as f32, (b.cell[2] - 1) as f32];
-    let before = |v: f32, c: f32| ((v / c).floor() - 1.0) * c;
-    let after = |v: f32, c: f32| ((v / c).ceil() + 1.0) * c;
-    let mid = (lo + hi) * 0.5;
-    let round = (hi - lo).length() * 0.5;
-    let wide = cell[0].max(cell[2]);
+/// How many squares the studio keeps free on each side of the house.
+const FREE: f32 = 2.0;
+
+/// The studio of a house `b` taking `room`: the theme's greys, and a box
+/// ruled in blocks and in squares of a cell's size, counted from the house's
+/// corner, with [`FREE`] squares free on every side of it (up to a square's
+/// rest more on the last, for the box to be of whole squares).
+fn studio(pal: &Palette, b: &Building, home: [i32; 3], room: &crate::building_view::Room) -> crate::tree_gpu::Studio {
+    let step = [b.cell[0], b.cell[2]].map(|c| c.max(1) as f32);
+    let storey = b.cell[1].max(1) as f32;
+    let (mut lo, mut hi) = cell_box(b, home, b.cells.first().map_or(home, |c| c.at));
+    for c in &b.cells {
+        let (p, q) = cell_box(b, home, c.at);
+        for k in 0..3 {
+            (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(q[k]));
+        }
+    }
+    let ends = |lo: f32, hi: f32, step: f32| [lo - FREE * step, lo + (((hi - lo) / step - 1e-3).ceil() + FREE) * step];
+    let ([x0, x1], [z0, z1]) = (ends(lo[0], hi[0], step[0]), ends(lo[2], hi[2], step[1]));
     let back = if pal.high { pal.canvas } else { theme::mix(pal.canvas, pal.text, if pal.dark { 0.10 } else { 0.03 }) };
     let (fine, strong) = match (pal.high, pal.dark) {
         (true, _) => (0.28, 0.7),
         (_, true) => (0.09, 0.26),
         _ => (0.10, 0.30),
     };
-    crate::tree_gpu::Studio { back, line: pal.text, fine, strong, shade: if pal.dark { 0.5 } else { 0.3 }, cell, middle: [mid.x, mid.z], fades: [0.6 * round, 1.8 * round + 4.0 * wide], walls: [before(lo.x, cell[0]), after(hi.x, cell[0]), before(lo.z, cell[2]), after(hi.z, cell[2])] }
+    // (The walls are seen to the top of its roof, and fade over a storey.)
+    let top = room.bounds().1.y.max(hi[1]);
+    crate::tree_gpu::Studio { back, line: pal.text, fine, strong, shade: if pal.dark { 0.5 } else { 0.3 }, cell: [step[0], storey, step[1]], fades: [top, top + 1.5 * storey], walls: [x0, x1, z0, z1] }
 }
 
 /// What a support is called in a row of choices.

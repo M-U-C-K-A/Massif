@@ -687,52 +687,47 @@ pub fn paint_house(m: &mut Model, ui: &egui::Ui, rect: Rect, camera: &Camera, co
     m.paint(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect, View { yaw: -camera.yaw, pitch: camera.pitch, zoom: whole / camera.distance, pan: [0.0; 2] }, false);
 }
 
-/// The studio's grid without a graphics card: a line for each cell on the
-/// floor and on the walls behind, a cell's length at a time, fading as the
-/// card's does.
+/// The studio's grid without a graphics card: the lines of its cells, on the floor of the box and on its walls behind, a
+/// cell's length at a time.
 fn studio_lines(painter: &egui::Painter, rect: Rect, camera: &crate::tree_gpu::Camera, st: &Studio) {
     let eye = camera.eye;
-    let [cw, ch, cd] = st.cell;
-    let middle = Vec3::new(st.middle[0], 0.0, st.middle[1]);
-    let to = eye - middle;
+    let [_, ch, _] = st.cell;
+    let [mx, mz] = st.middle();
     let [x0, x1, z0, z1] = st.walls;
-    let (wx, wz) = (if to.x > 0.0 { x0 } else { x1 }, if to.z > 0.0 { z0 } else { z1 });
+    let (wx, wz) = (if eye.x > mx { x0 } else { x1 }, if eye.z > mz { z0 } else { z1 });
     let screen = |p: Vec3| {
         let q = camera.view_proj * p.extend(1.0);
         (q.w > 0.1).then(|| egui::pos2(rect.center().x + q.x / q.w * rect.width() * 0.5, rect.center().y - q.y / q.w * rect.height() * 0.5))
     };
     let line = |a: Vec3, b: Vec3| {
-        let t = (((a + b) * 0.5 - middle).length() - st.fades[0]) / (st.fades[1] - st.fades[0]).max(0.1);
-        let shown = 1.0 - t.clamp(0.0, 1.0);
+        let shown = 1.0 - ((a.y.max(b.y) - st.fades[0]) / (st.fades[1] - st.fades[0]).max(0.1)).clamp(0.0, 1.0);
         if shown > 0.02
             && let (Some(p), Some(q)) = (screen(a), screen(b))
         {
             painter.line_segment([p, q], egui::Stroke::new(1.0, st.line.gamma_multiply(st.strong * shown)));
         }
     };
-    let far = st.fades[1];
-    // (From the wall toward the eye, as far as the grid goes.)
-    let steps = |wall: f32, size: f32, eye: f32| {
-        let s = if eye > wall { size } else { -size };
-        (0..=(2.0 * far / size) as i32).map(move |k| (wall + s * k as f32, s))
-    };
-    for (x, sx) in steps(wx, cw, eye.x) {
-        for (z, sz) in steps(wz, cd, eye.z) {
-            let p = Vec3::new(x, 0.0, z);
-            line(p, p + Vec3::X * sx);
-            line(p, p + Vec3::Z * sz);
+    let (xs, zs) = (st.lines(0), st.lines(1));
+    for &x in &xs {
+        for z in zs.windows(2) {
+            line(Vec3::new(x, 0.0, z[0]), Vec3::new(x, 0.0, z[1]));
         }
     }
-    for k in 0..(far / ch) as i32 {
+    for &z in &zs {
+        for x in xs.windows(2) {
+            line(Vec3::new(x[0], 0.0, z), Vec3::new(x[1], 0.0, z));
+        }
+    }
+    for k in 0..(st.fades[1] / ch).ceil() as i32 {
         let (y, top) = ((k as f32 * ch - 1.0).max(0.0), (k + 1) as f32 * ch - 1.0);
-        for (z, sz) in steps(wz, cd, eye.z) {
+        for &z in &zs {
             line(Vec3::new(wx, y, z), Vec3::new(wx, top, z));
-            line(Vec3::new(wx, top, z), Vec3::new(wx, top, z + sz));
         }
-        for (x, sx) in steps(wx, cw, eye.x) {
+        for &x in &xs {
             line(Vec3::new(x, y, wz), Vec3::new(x, top, wz));
-            line(Vec3::new(x, top, wz), Vec3::new(x + sx, top, wz));
         }
+        line(Vec3::new(wx, top, z0), Vec3::new(wx, top, z1));
+        line(Vec3::new(x0, top, wz), Vec3::new(x1, top, wz));
     }
 }
 
