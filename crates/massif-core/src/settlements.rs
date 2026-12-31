@@ -839,6 +839,14 @@ impl Building {
         let [cw, ch, cd] = self.cell;
         let roof = if self.seed.is_multiple_of(2) { "minecraft:dark_oak_planks" } else { "minecraft:bricks" };
         let has = |at: [i32; 3]| self.cells.iter().find(|c| c.at == at).map(|c| c.kind);
+        // The columns of the gardens and terraces of each storey: those side
+        // by side are one, a fence only round them all.
+        let yards: std::collections::HashSet<[i32; 3]> = self
+            .cells
+            .iter()
+            .filter(|c| matches!(c.kind, CellKind::Garden | CellKind::Terrace))
+            .flat_map(|c| (0..cw).flat_map(move |x| (0..cd).map(move |z| [(c.at[0] - lo[0]) * (cw - 1) + x, c.at[1], (c.at[2] - lo[2]) * (cd - 1) + z])))
+            .collect();
         let mut out = Vec::new();
         for c in &self.cells {
             let bx = (c.at[0] - lo[0]) * (cw - 1);
@@ -857,6 +865,7 @@ impl Building {
                     let edge_s = z == cd - 1;
                     let corner = (edge_w || edge_e) && (edge_n || edge_s);
                     let p = |y: i32| [bx + x, by + y, bz + z];
+                    let fenced = (edge_w || edge_e || edge_n || edge_s) && (-1..=1).any(|i| (-1..=1).any(|k| !yards.contains(&[bx + x + i, c.at[1], bz + z + k])));
                     match c.kind {
                         CellKind::Room => {}
                         CellKind::Canopy => {
@@ -880,15 +889,15 @@ impl Building {
                         }
                         CellKind::Garden => {
                             out.push((p(0), "minecraft:grass_block"));
-                            if edge_w || edge_e || edge_n || edge_s {
+                            if fenced {
                                 out.push((p(1), "minecraft:oak_fence"));
-                            } else if (x + z + self.seed as i32) % 3 == 0 {
+                            } else if !(edge_w || edge_e || edge_n || edge_s) && (x + z + self.seed as i32) % 3 == 0 {
                                 out.push((p(1), "minecraft:poppy"));
                             }
                         }
                         CellKind::Terrace => {
                             out.push((p(0), "minecraft:spruce_planks"));
-                            if edge_w || edge_e || edge_n || edge_s {
+                            if fenced {
                                 out.push((p(1), "minecraft:oak_fence"));
                             }
                         }

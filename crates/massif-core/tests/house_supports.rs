@@ -206,7 +206,9 @@ fn print(h: &mut u64, b: &Building) {
 /// Houses as they were saved before, with no mark of supports: the very same
 /// blocks, those with a cell over the void too, but for the few whose attic
 /// was open to the sky, which is closed now ([`CLOSED`]), and but for the
-/// eaves that stood in the rooms of a wing beside them, which are gone.
+/// eaves that stood in the rooms of a wing beside them and the fences between
+/// terraces side by side, which are gone, and the slits half a block high in
+/// their valleys, closed too (`house_roofs.rs`).
 #[test]
 fn houses_saved_before_are_laid_as_they_were() {
     let (mut sum, mut n) = (0u64, 0);
@@ -227,7 +229,7 @@ fn houses_saved_before_are_laid_as_they_were() {
             (sum, n) = (sum.wrapping_add(h), n + 1);
         }
     }
-    assert_eq!((n, sum), (296, 0x040b_6988_6192_a701), "{sum:#x}");
+    assert_eq!((n, sum), (296, 0x3764_78c8_7bc4_4a19), "{sum:#x}");
 }
 
 /// Those of these 320 houses a roof of which left an attic open.

@@ -3996,13 +3996,12 @@ fn building_designer_turns_moves_and_builds_over_the_void() {
     save(&mut h, "designer-no-card");
 }
 
-/// The studio's grid is the house's: for each size of its cells and
-/// whatever its shape, the edges of every cell, there or to come, fall on
-/// its lines, and as many whole cells are free on its four sides; it does
-/// not move when the house grows. With MASSIF_SNAPSHOT_DIR, pictures of it
+/// The studio's grid is even: a line for each block and none stronger, for
+/// each size of a house's cells and whatever its shape; the edges of every
+/// cell fall on them, and as much is free on its four sides. With MASSIF_SNAPSHOT_DIR, pictures of it
 /// (`designer-grid-*`).
 #[test]
-fn the_designers_grid_is_made_of_squares_of_a_cell() {
+fn the_designers_grid_is_even() {
     use crate::settlements_ui::Designer;
     use massif_core::settlements::{Building, BuildingSource, Cell, CellKind};
     let house = |size: i32, cells: &[[i32; 3]]| {
@@ -4027,18 +4026,17 @@ fn the_designers_grid_is_made_of_squares_of_a_cell() {
                 }
                 let st = d.studio();
                 let step = size as f32;
-                assert_eq!(st.cell, [step, d.building.cell[1] as f32, step]);
+                assert_eq!((st.cell, st.strong), ([1.0; 3], st.fine), "no line stronger than the next");
                 let boxes: Vec<_> = d.building.cells.iter().map(|c| d.box_of(c.at)).collect();
                 for (way, k) in [(0, 0), (1, 2)] {
                     let lines = st.lines(way);
                     let (from, to) = (st.walls[2 * way], st.walls[2 * way + 1]);
                     let lo = boxes.iter().map(|b| b.0[k]).fold(f32::MAX, f32::min);
                     let hi = boxes.iter().map(|b| b.1[k]).fold(f32::MIN, f32::max);
-                    assert!(lines.windows(2).all(|w| (w[1] - w[0] - step).abs() < 1e-3), "a stronger line every {size} blocks: {lines:?}");
-                    assert_eq!((lines[0], lines[lines.len() - 1]), (from, to), "the box is of whole squares");
-                    assert!(on(&lines, lo), "{size}: counted from the house's corner, {lo} of {lines:?}");
-                    assert_eq!(lo - from, 2.0 * step, "{size}: two squares free before it");
-                    assert!((2.0 * step..3.0 * step).contains(&(to - hi)), "{size}: and after it: {}", to - hi);
+                    assert!(lines.windows(2).all(|w| (w[1] - w[0] - 1.0).abs() < 1e-3), "a line every block: {lines:?}");
+                    assert_eq!((lines[0], lines[lines.len() - 1]), (from, to));
+                    assert!(boxes.iter().all(|b| on(&lines, b.0[k]) && on(&lines, b.1[k])), "{size}: the walls stand on the lines");
+                    assert_eq!((lo - from, to - hi), (2.0 * step, 2.0 * step), "{size}: as much free on both sides");
                 }
             }
         }
@@ -4085,6 +4083,51 @@ fn the_designers_grid_is_made_of_squares_of_a_cell() {
     h.ctx.data_mut(|m| m.insert_temp(egui::Id::unique("no graphics card"), true));
     open(&mut h, house(5, long));
     save(&mut h, "designer-grid-no-card");
+}
+
+/// Pictures (MASSIF_SNAPSHOT_DIR, `designer-roofs-*`): two roofs side by side,
+/// from over their valley, and gardens and terraces side by side.
+#[test]
+fn the_designer_closes_valleys_and_joins_gardens() {
+    use crate::settlements_ui::Designer;
+    use massif_core::settlements::{Building, BuildingSource, Cell, CellKind};
+    use std::f32::consts::FRAC_PI_2;
+    if std::env::var_os("MASSIF_SNAPSHOT_DIR").is_none() {
+        return;
+    }
+    let mut h = app(Tool::Structure);
+    h.state_mut().blocks.catalogue = massif_assets::load_newest().and_then(|c| c.ok()).map(std::sync::Arc::new);
+    h.set_size(egui::vec2(1600.0, 900.0));
+    let mut show = |name: &str, size: i32, wealth: f32, cells: &[([i32; 3], CellKind)], views: &[(f32, f32)]| {
+        let mut b = Building::new(9, [0; 3], BuildingSource::Architecture { pack: String::new(), style: "House".into() });
+        (b.cell[0], b.cell[2]) = (size, size);
+        b.cells = cells.iter().map(|&(at, kind)| Cell { at, kind }).collect();
+        b.params.insert("wealth".into(), wealth);
+        massif_core::supports::mark(&mut b);
+        h.event(egui::Event::PointerMoved(pos2(4.0, 4.0)));
+        h.state_mut().dialog = Some(Dialog::BuildingDesigner(Box::new(Designer::new(b))));
+        h.run_steps(5);
+        for (k, &(yaw, pitch)) in views.iter().enumerate() {
+            h.state_mut().designer_for_tests().expect("open").look(yaw, pitch);
+            h.run_steps(4);
+            save(&mut h, &format!("designer-roofs-{name}-{k}"));
+        }
+    };
+    use CellKind::{Garden, Room, Terrace};
+    let room = |at: &[[i32; 3]]| at.iter().map(|&a| (a, Room)).collect::<Vec<_>>();
+    let above = [(-FRAC_PI_2 - 0.35, 0.8), (FRAC_PI_2 + 0.35, 0.7), (-0.6, 0.6)];
+    let rows = room(&[[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0], [1, 0, 1], [2, 0, 1], [3, 0, 1]]);
+    show("rows", 7, 1.0, &rows, &above);
+    show("rows-small", 5, 1.0, &rows, &above);
+    show("rows-rich", 6, 3.0, &rows, &above);
+    show("corner", 6, 1.0, &room(&[[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 0, 1], [0, 0, 2]]), &above);
+    show("dormer", 8, 3.0, &room(&[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]]), &above);
+    let mut yards = room(&[[0, 0, 0], [1, 0, 0], [0, 0, 1], [0, 1, 0], [1, 1, 0]]);
+    yards.extend([[1, 0, 1], [2, 0, 1], [1, 0, 2], [2, 0, 2]].map(|a| (a, Garden)));
+    show("gardens", 5, 1.0, &yards, &[(0.7, 0.75), (0.7, 0.35)]);
+    let mut decks = room(&[[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 0, 1], [1, 0, 1], [2, 0, 1], [0, 1, 0]]);
+    decks.extend([[1, 1, 0], [2, 1, 0], [1, 1, 1], [2, 1, 1]].map(|a| (a, Terrace)));
+    show("terraces", 5, 1.0, &decks, &[(0.7, 0.75)]);
 }
 
 /// While a village is built the window draws on, and Cancel leaves it at once

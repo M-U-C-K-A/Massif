@@ -4017,6 +4017,11 @@ impl Designer {
     }
 
     #[cfg(test)]
+    pub fn look(&mut self, yaw: f32, pitch: f32) {
+        self.orbit.look(&self.room(), self.view_rect.expect("drawn").size(), yaw, pitch);
+    }
+
+    #[cfg(test)]
     pub fn box_of(&self, at: [i32; 3]) -> ([f32; 3], [f32; 3]) {
         cell_box(&self.building, self.home, at)
     }
@@ -4874,13 +4879,13 @@ fn tool_width(ui: &Ui, name: &str, named: bool) -> f32 {
     if named { 34.0 + ui.painter().layout_no_wrap(name.to_owned(), egui::FontId::proportional(12.5), Color32::WHITE).size().x + 13.0 } else { 40.0 }
 }
 
-/// How many squares the studio keeps free on each side of the house.
+/// How many cells' widths the studio keeps free on each side of the house.
 const FREE: f32 = 2.0;
 
 /// The studio of a house `b` taking `room`: the theme's greys, and a box
-/// ruled in blocks and in squares of a cell's size, counted from the house's
-/// corner, with [`FREE`] squares free on every side of it (up to a square's
-/// rest more on the last, for the box to be of whole squares).
+/// ruled in blocks, every line as quiet as the next (a further cell shares a
+/// wall: none stronger every so many would fall on its edges), with [`FREE`]
+/// cells' widths free on every side of it.
 fn studio(pal: &Palette, b: &Building, home: [i32; 3], room: &crate::building_view::Room) -> crate::tree_gpu::Studio {
     let step = [b.cell[0], b.cell[2]].map(|c| c.max(1) as f32);
     let storey = b.cell[1].max(1) as f32;
@@ -4891,17 +4896,17 @@ fn studio(pal: &Palette, b: &Building, home: [i32; 3], room: &crate::building_vi
             (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(q[k]));
         }
     }
-    let ends = |lo: f32, hi: f32, step: f32| [lo - FREE * step, lo + (((hi - lo) / step - 1e-3).ceil() + FREE) * step];
+    let ends = |lo: f32, hi: f32, step: f32| [lo - FREE * step, hi + FREE * step];
     let ([x0, x1], [z0, z1]) = (ends(lo[0], hi[0], step[0]), ends(lo[2], hi[2], step[1]));
     let back = if pal.high { pal.canvas } else { theme::mix(pal.canvas, pal.text, if pal.dark { 0.10 } else { 0.03 }) };
-    let (fine, strong) = match (pal.high, pal.dark) {
-        (true, _) => (0.28, 0.7),
-        (_, true) => (0.09, 0.26),
-        _ => (0.10, 0.30),
+    let line = match (pal.high, pal.dark) {
+        (true, _) => 0.32,
+        (_, true) => 0.13,
+        _ => 0.15,
     };
     // (The walls are seen to the top of its roof, and fade over a storey.)
     let top = room.bounds().1.y.max(hi[1]);
-    crate::tree_gpu::Studio { back, line: pal.text, fine, strong, shade: if pal.dark { 0.5 } else { 0.3 }, cell: [step[0], storey, step[1]], fades: [top, top + 1.5 * storey], walls: [x0, x1, z0, z1] }
+    crate::tree_gpu::Studio { back, line: pal.text, fine: line, strong: line, shade: if pal.dark { 0.5 } else { 0.3 }, cell: [1.0; 3], fades: [top, top + 1.5 * storey], walls: [x0, x1, z0, z1] }
 }
 
 /// What a support is called in a row of choices.

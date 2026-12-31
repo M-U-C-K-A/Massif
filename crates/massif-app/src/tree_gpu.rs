@@ -139,8 +139,8 @@ pub struct Studio {
     pub strong: f32,
     /// How dark the house's shade on the floor is.
     pub shade: f32,
-    /// From a line of the cells to the next across (x and z, last) and a
-    /// storey up, in blocks.
+    /// From a strong line to the next across (x and z, last) and up, in
+    /// blocks: 1, as strong as the fine ones, for an even grid.
     pub cell: [f32; 3],
     /// How high the walls start to fade and are gone.
     pub fades: [f32; 2],

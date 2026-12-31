@@ -111,11 +111,148 @@ pub fn rooms(b: &Building) -> Vec<([i32; 3], String)> {
     // The roofs as they always were, unless one leaves an attic open to the
     // sky: closed then, and every other house is the same block for block.
     let from = u8::from(crate::supports::on(b));
-    let (first, closed) = laid(b, from);
-    if closed {
-        return first;
+    let roofed = |mend: bool| {
+        let (first, closed) = laid(b, from, mend);
+        if closed { first } else { (from + 1..=2).map(|way| laid(b, way, mend)).find(|(_, closed)| *closed).map_or(first, |(blocks, _)| blocks) }
+    };
+    // Nor a gap of half a block, as along a valley: its roofs are mended then.
+    sealed(b, roofed(false), 0).or_else(|| sealed(b, roofed(true), 64)).unwrap_or_else(|| roofed(true))
+}
+
+/// Whether the eighth `h` (0 or 1 each way) of a block of a house is full, as
+/// far as its roofs go: a stair's step and a slab's upper half are not.
+fn fills(state: &str, h: [i32; 3]) -> bool {
+    let has = |s: &str| state.contains(s);
+    if has("_slab[") {
+        return has("type=double") || (h[1] == 1) == has("type=top");
     }
-    (from + 1..=2).map(|way| laid(b, way)).find(|(_, closed)| *closed).map_or(first, |(blocks, _)| blocks)
+    if !has("_stairs[") {
+        return !["lantern", "ladder", "carpet", "vine", "campfire", "trapdoor", "_fence", "chain", "_bed[", "rod["].iter().any(|w| has(w)) && !crate::structures::is_wild_plant(state);
+    }
+    if (h[1] == 1) == has("half=top") {
+        return true;
+    }
+    // How far toward the side it rises to, and toward that side's left.
+    let (toward, left) = match FACINGS.iter().position(|f| has(&format!("facing={f}"))) {
+        Some(0) => (h[2] == 0, h[0] == 0),
+        Some(1) => (h[0] == 1, h[2] == 0),
+        Some(2) => (h[2] == 1, h[0] == 1),
+        _ => (h[0] == 0, h[2] == 1),
+    };
+    match ["inner_left", "inner_right", "outer_left", "outer_right"].iter().position(|w| has(w)) {
+        Some(0) => toward || left,
+        Some(1) => toward || !left,
+        Some(2) => toward && left,
+        Some(_) => toward && !left,
+        None => toward,
+    }
+}
+
+/// `laid`, the blocks of `b`, with no way left by its roofs from the sky into a
+/// room, were it half a block wide: the tile such a way goes by is made whole,
+/// or the last hole under the roof's edge walled, `most` of them; none if it is
+/// open still. A closed house stays as it is.
+fn sealed(b: &Building, laid: Vec<([i32; 3], String)>, most: usize) -> Option<Vec<([i32; 3], String)>> {
+    let (lo, _) = b.cell_bounds();
+    let [cw, ch, cd] = b.cell;
+    let (px, pz) = ((cw - 1).max(1), (cd - 1).max(1));
+    let room: HashSet<[i32; 3]> = b.cells.iter().filter(|c| c.kind == CellKind::Room).map(|c| [0, 1, 2].map(|k| c.at[k] - lo[k])).collect();
+    if room.len() < 2 || cw < 3 || cd < 3 {
+        return Some(laid);
+    }
+    let s = style(b.params.get("wealth").copied().unwrap_or(2.0), b.seed);
+    let mut out: HashMap<[i32; 3], String> = laid.into_iter().collect();
+    let (mut mn, mut mx) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for p in out.keys() {
+        for k in 0..3 {
+            (mn[k], mx[k]) = (mn[k].min(2 * p[k] - 2), mx[k].max(2 * p[k] + 3));
+        }
+    }
+    let size = [0, 1, 2].map(|k| (mx[k] - mn[k] + 1) as usize);
+    let index = |q: [i32; 3]| ((q[0] - mn[0]) as usize * size[1] + (q[1] - mn[1]) as usize) * size[2] + (q[2] - mn[2]) as usize;
+    let eighth = |k: i32| [k & 1, k >> 1 & 1, k >> 2];
+    let mut shut = vec![false; size[0] * size[1] * size[2]];
+    for (p, state) in &out {
+        let whole = (!state.contains("_stairs[") && !state.contains("_slab[")).then(|| fills(state, [0; 3]));
+        for h in (0..8).map(eighth) {
+            shut[index([0, 1, 2].map(|a| 2 * p[a] + h[a]))] = whole.unwrap_or_else(|| fills(state, h));
+        }
+    }
+    // The walls are shut, whatever their doors and windows are: the roofs only.
+    for &[x, f, z] in &room {
+        let sides = (0..cd).flat_map(|i| [([-1, 0], [0, i]), ([1, 0], [px, i])]).chain((0..cw).flat_map(|i| [([0, -1], [i, 0]), ([0, 1], [i, pz])]));
+        for (_, [i, k]) in sides.filter(|(d, _)| !room.contains(&[x + d[0], f, z + d[1]])) {
+            for (y, h) in (f * ch..(f + 1) * ch).flat_map(|y| (0..8).map(move |k| (y, eighth(k)))) {
+                let q = [2 * (x * px + i) + h[0], 2 * y + h[1], 2 * (z * pz + k) + h[2]];
+                if (0..3).all(|k| (mn[k]..=mx[k]).contains(&q[k])) {
+                    shut[index(q)] = true;
+                }
+            }
+        }
+    }
+    let block = |q: [i32; 3]| q.map(|v| v.div_euclid(2));
+    // The storeys' cells whose walls or inside `p` is in.
+    let cell = |p: [i32; 3], edge: i32| {
+        room.iter().any(|c| (c[1] * ch + 1 - edge..(c[1] + 1) * ch).contains(&p[1]) && (c[0] * px + 1 - edge..(c[0] + 1) * px + edge).contains(&p[0]) && (c[2] * pz + 1 - edge..(c[2] + 1) * pz + edge).contains(&p[2]))
+    };
+    let over = |p: [i32; 3]| room.iter().any(|c| (c[0] * px..=(c[0] + 1) * px).contains(&p[0]) && (c[2] * pz..=(c[2] + 1) * pz).contains(&p[2]));
+    // Which of it is inside a room: where a way ends.
+    let mut inside = vec![false; shut.len()];
+    for c in &room {
+        for x in 2 * (c[0] * px + 1)..2 * (c[0] + 1) * px {
+            for y in 2 * (c[1] * ch + 1)..2 * (c[1] + 1) * ch {
+                for z in 2 * (c[2] * pz + 1)..2 * (c[2] + 1) * pz {
+                    if (mn[1]..=mx[1]).contains(&y) {
+                        inside[index([x, y, z])] = true;
+                    }
+                }
+            }
+        }
+    }
+    for turn in 0.. {
+        let start = [mn[0], mx[1], mn[2]];
+        let mut from = vec![0u8; shut.len()];
+        let mut line = std::collections::VecDeque::from([start]);
+        from[index(start)] = 7;
+        const STEPS: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+        let mut found = None;
+        while let Some(q) = line.pop_front() {
+            if inside[index(q)] {
+                found = Some(q);
+                break;
+            }
+            for (k, d) in STEPS.iter().enumerate() {
+                let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+                if (0..3).all(|k| (mn[k]..=mx[k]).contains(&n[k])) && !shut[index(n)] && from[index(n)] == 0 {
+                    from[index(n)] = k as u8 + 1;
+                    line.push_back(n);
+                }
+            }
+        }
+        let Some(mut q) = found else { break };
+        if turn == most {
+            return None;
+        }
+        let mut way = Vec::new();
+        while q != start {
+            way.push(block(q));
+            let d = STEPS[from[index(q)] as usize - 1];
+            q = [q[0] - d[0], q[1] - d[1], q[2] - d[2]];
+        }
+        let tile = |p: &&[i32; 3]| out.get(*p).is_some_and(|t| t == s.apex || [s.tiles, EAVE, BARGE].iter().any(|w| t.starts_with(w))) && !cell(**p, 1);
+        // The first block of it with the sky over it, or the last before.
+        let roofed = |p: &[i32; 3]| (p[1] + 1..=mx[1] / 2).any(|y| out.contains_key(&[p[0], y, p[2]]));
+        let free = |p: &&[i32; 3]| !out.contains_key(*p) && !cell(**p, 0);
+        let hole = way.iter().find(|p| !roofed(p)).filter(|p| over(**p) && free(p)).or_else(|| way.iter().take_while(|p| roofed(p)).filter(free).last());
+        let (p, with) = way.iter().find(tile).map(|p| (*p, s.tile_block)).or(hole.map(|p| (*p, s.infill)))?;
+        out.insert(p, with.to_owned());
+        for h in (0..8).map(eighth) {
+            shut[index([0, 1, 2].map(|a| 2 * p[a] + h[a]))] = true;
+        }
+    }
+    let mut v: Vec<_> = out.into_iter().collect();
+    v.sort_by_key(|(p, _)| *p);
+    Some(v)
 }
 
 /// Whether one gets, from the air round the house `out` whose top cells are
@@ -143,13 +280,50 @@ fn open_to_the_sky(out: &HashMap<[i32; 3], String>, top: &HashSet<[i32; 3]>, [cw
     })
 }
 
+/// Whether a block of a roof is of the boards along a gable's edge, or of its
+/// eaves, of the same wood.
+fn is_board(state: &str) -> bool {
+    state.starts_with(BARGE) || state == BARGE_APEX
+}
+
+/// What lies where a course of tiles meets another roof's as high, `a` and `b`:
+/// either alone would leave half a block open under the tiles it does not
+/// rise to. A whole block between two slopes face to face, an inner corner
+/// between two square to each other; none if `a` closes both by itself.
+fn valley(a: &str, b: &str, s: &Style) -> Option<String> {
+    // The sides a block rises to: a bit each, in the order of `FACINGS`.
+    let rises = |state: &str| {
+        if state == s.apex {
+            return Some(0u8);
+        }
+        if state == s.tile_block {
+            return Some(15);
+        }
+        let rest = state.strip_prefix(s.tiles)?.strip_prefix("[facing=")?;
+        let k = FACINGS.iter().position(|f| rest.starts_with(f))?;
+        let next = if rest.contains("inner_right") { 1 << ((k + 1) % 4) } else if rest.contains("inner_left") { 1 << ((k + 3) % 4) } else { 0 };
+        Some(1 << k | next)
+    };
+    let (own, both) = (rises(a)?, rises(a)? | rises(b)?);
+    if own == both {
+        return None;
+    }
+    let has = |k: usize| both >> (k % 4) & 1 == 1;
+    Some(match (both.count_ones(), (0..4).find(|&k| has(k) && has(k + 1))) {
+        (1, _) => b.to_owned(),
+        (2, Some(k)) => format!("{}[facing={},half=bottom,shape=inner_right]", s.tiles, FACINGS[k]),
+        _ => s.tile_block.to_owned(),
+    })
+}
+
 /// A window's panes, and the places of its shutters, a pair a row.
 type Window = (Vec<[i32; 3]>, Vec<[[i32; 3]; 2]>);
 
 /// [`rooms`], its roofs laid one of three ways: 0, a wing's ridge always runs
 /// into the roof it meets; 1, along the wing's longer side; 2, each is closed
-/// by a gable at its own ends too. And whether they leave no attic open.
-fn laid(b: &Building, way: u8) -> (Vec<([i32; 3], String)>, bool) {
+/// by a gable at its own ends too. With `mend`, no gap is left where they meet
+/// each other or a wall. And whether they leave no attic open.
+fn laid(b: &Building, way: u8, mend: bool) -> (Vec<([i32; 3], String)>, bool) {
     let (lo, _) = b.cell_bounds();
     let [cw, ch, cd] = b.cell;
     let (px, pz) = ((cw - 1).max(1), (cd - 1).max(1));
@@ -549,7 +723,7 @@ fn laid(b: &Building, way: u8) -> (Vec<([i32; 3], String)>, bool) {
                 room.contains(&c) && p[0] <= (c[0] + 1) * px && p[2] <= (c[2] + 1) * pz
             }))
     };
-    let mut shell = HashSet::new();
+    let (mut shell, mut eaves) = (HashSet::new(), HashSet::new());
     for (walls, ytop, along_z, ends, f, _, mode) in roofs {
         let mut layer = HashMap::new();
         roof(&mut layer, walls, ytop, along_z, ends, &s, &|x, z| roofed(x, z, f));
@@ -591,6 +765,11 @@ fn laid(b: &Building, way: u8) -> (Vec<([i32; 3], String)>, bool) {
                         (false, true) => "east",
                         _ => "west",
                     };
+                    // (Where it meets the slope, the slope's own tiles beside
+                    // it: a stair along it would leave a gap under the next.)
+                    if mend && k != 0 && u == u0 + 2 {
+                        continue;
+                    }
                     layer.insert(local(u, ytop + 3, x), if k == 0 { s.tile_block.into() } else { format!("{BARGE}[facing={dir},half=bottom]") });
                     if k == 0 {
                         layer.insert(local(u, ytop + 4, x), s.apex.into());
@@ -598,13 +777,49 @@ fn laid(b: &Building, way: u8) -> (Vec<([i32; 3], String)>, bool) {
                 }
             }
         }
+        // An end left to the rest of the house is a gable all the same where
+        // no roof beside goes on from it: past a taller part half as wide, and
+        // over one that is lower than its ridge. (Whole where the tiles of
+        // that one run through it.)
+        for (end, v, out_of) in [(0, v0, v0 - 1), (1, v1, v1 + 1)].into_iter().filter(|_| mend) {
+            for u in u0..=u1 {
+                let [x, _, z] = local(u, 0, out_of);
+                if !ends[end] && top.iter().any(|c| c[1] == f && x >= c[0] * px && x <= (c[0] + 1) * px && z >= c[2] * pz && z <= (c[2] + 1) * pz) {
+                    continue;
+                }
+                for k in 1..=(u - u0).min(u1 - u) {
+                    let p = local(u, ytop + k, v);
+                    if shell.contains(&p) && (out[&p] == s.apex || out[&p].starts_with(s.tiles)) {
+                        out.insert(p, s.tile_block.to_owned());
+                    }
+                    layer.entry(p).or_insert_with(|| if u == (u0 + u1) / 2 { format!("{}[axis=y]", s.frame) } else { s.infill.to_owned() });
+                }
+            }
+        }
         for (p, state) in layer {
             if within(&p) {
                 continue;
             }
-            if let std::collections::hash_map::Entry::Vacant(slot) = out.entry(p) {
-                shell.insert(p);
-                slot.insert(state);
+            match out.entry(p) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    shell.insert(p);
+                    if p[1] == ytop {
+                        eaves.insert(p);
+                    }
+                    slot.insert(state);
+                }
+                // A gable's boards end where another roof's tiles lie, which
+                // would have a gap there.
+                std::collections::hash_map::Entry::Occupied(mut slot) if mend && p[1] > ytop && shell.contains(&p) && !eaves.contains(&p) && is_board(slot.get()) && !is_board(&state) => {
+                    slot.insert(state);
+                }
+                // The bottom of a valley: closed on both its sides.
+                std::collections::hash_map::Entry::Occupied(mut slot) if mend && shell.contains(&p) => {
+                    if let Some(closed) = valley(slot.get(), &state, &s) {
+                        slot.insert(closed);
+                    }
+                }
+                _ => {}
             }
         }
     }

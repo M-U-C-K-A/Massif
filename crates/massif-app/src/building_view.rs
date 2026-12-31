@@ -183,6 +183,12 @@ impl Orbit {
         self.camera
     }
 
+    /// The whole house at once, along `yaw` and `pitch`.
+    #[cfg(test)]
+    pub fn look(&mut self, room: &Room, size: Vec2, yaw: f32, pitch: f32) {
+        self.camera = Some(fit(room, yaw, pitch, size));
+    }
+
     /// Whether it goes on by itself: another frame is wanted.
     pub fn moving(&self) -> bool {
         self.gliding

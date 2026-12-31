@@ -411,10 +411,9 @@ wealth, turn and settings kept, its blocks in 3D as the game draws them
 (slabs, stairs, shutters and lanterns as they are, in the game's textures
 when Minecraft is installed), in a plain studio of the theme's greys: a box
 ruled on its floor and on the walls behind the house, whichever side you see it
-from, a line for each block and a stronger one every 5 blocks, or whatever the
-**Cell size** is, counted from the house's corner. (Two rooms side by side
-share a wall, so a further room of 5 blocks adds 4.) The house stands in the
-middle, with two squares free on every side; the box grows with it.
+from, one even line for each block. (Two rooms side by side share a wall, so a
+further room of 5 blocks adds 4.) The house stands in the middle, with room for
+two more parts on every side; the box grows with it.
 Its front and a side are to the eye.
 
 **The view.** Drag the background, or drag anywhere with the right or middle
@@ -436,7 +435,8 @@ away.
   the part a click adds shows in the accent colour, with what will carry it. A
   side or a roof pulled adds several in a row; pulled back, they go. A storey
   takes after the room under it (its walls, windows and use), a part beside
-  after the one it is added to; walls and roofs follow by themselves. Where
+  after the one it is added to; walls and roofs follow by themselves, and
+  gardens or terraces side by side are one, fenced round the outside. Where
   nothing can go, the place is red and says why.
 - **Change**: a click picks a part, and only its settings show beside the
   view: its **Kind**, for a room its **Wall** (Auto, Oak, Calcite, Stone),
@@ -465,10 +465,10 @@ the parts around it:
   stone feet; one that no other part leads to has a ladder.
 
 **What carries it**, in its settings, changes the support or takes it away.
-Houses made before are built exactly as they were, but for a wing's roof that
-left the attic open to the sky, now closed; an arch laid as a part of its own
-is kept. Once a house is changed here, each of its windows has a pair of
-shutters, or none.
+Houses made before are built exactly as they were, but for a roof that left the
+house open to the sky, now closed, and the fences between gardens or terraces
+side by side, now gone; an arch laid as a part of its own is kept. Once a house
+is changed here, each of its windows has a pair of shutters, or none.
 
 With no part picked, the settings are the whole house's: **Start from**
 lays it out anew (Small, Medium, Long, Corner, Tall, Large), its
