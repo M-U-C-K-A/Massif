@@ -23,17 +23,17 @@ use crate::compose::{Span, TileStack, block_top, ground_floor};
 use crate::coords::{BlockRect, TilePos, local_index};
 use crate::history::Edit;
 use crate::tile::NO_FLUID;
-use crate::voxel::{self, SculptMode};
+use crate::voxel::{self, ChunkPos, SculptMode};
 use crate::world::Dimension;
 
 /// [`voxel::displace_at`], dry land dug staying dry.
 pub fn displace_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: [f32; 3], amount: f32, mode: SculptMode) -> usize {
-    keeping_dry(edit, brush, center, amount.clamp(0.0, 64.0), mode, |edit| voxel::displace_at(edit, brush, center, normal, amount, mode))
+    keeping_dry(edit, brush, center, amount.clamp(0.0, 64.0), mode, |edit| leaving_none_loose(edit, brush, center, amount.clamp(0.0, 64.0), mode, |edit| voxel::displace_at(edit, brush, center, normal, amount, mode)))
 }
 
 /// [`voxel::sculpt_at`], dry land dug staying dry.
 pub fn sculpt_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: Option<[f32; 3]>, strength: f32, mode: SculptMode) -> usize {
-    keeping_dry(edit, brush, center, 0.0, mode, |edit| voxel::sculpt_at(edit, brush, center, normal, strength, mode))
+    keeping_dry(edit, brush, center, 0.0, mode, |edit| leaving_none_loose(edit, brush, center, 0.0, mode, |edit| voxel::sculpt_at(edit, brush, center, normal, strength, mode)))
 }
 
 /// A column of the ground, as the levels compose it.
@@ -150,6 +150,130 @@ fn keeping_dry(edit: &mut Edit, brush: &Brush, center: [f32; 3], more: f32, mode
     changed
 }
 
+/// The most blocks of a piece of land a dab leaves in the air that go with it.
+const CRUMB: usize = 8;
+
+/// The blocks of a box, solid or not, column by column from the bottom up, and
+/// the block over the ground its columns hold.
+struct Solids {
+    lo: [i32; 3],
+    size: [usize; 3],
+    solid: Vec<bool>,
+    land: Vec<i32>,
+}
+
+impl Solids {
+    fn read(dim: &Dimension, lo: [i32; 3], hi: [i32; 3]) -> Self {
+        let size: [usize; 3] = std::array::from_fn(|k| (hi[k] - lo[k]).max(0) as usize);
+        let rect = BlockRect::new(lo[0], lo[2], hi[0], hi[2]);
+        let tiles: Vec<TilePos> = rect.tiles().collect();
+        // (Each column's land, and its runs in the box.)
+        let read: Vec<(usize, i32, i32, i32)> = tiles
+            .par_iter()
+            .flat_map_iter(|&pos| {
+                let mut out = Vec::new();
+                if let Some(stack) = TileStack::new(dim, pos, false) {
+                    let clip = rect.intersect(&pos.rect());
+                    let mut spans = Vec::new();
+                    for z in clip.z0..clip.z1 {
+                        for x in clip.x0..clip.x1 {
+                            let cell = local_index(x, z);
+                            stack.spans(cell, &mut spans);
+                            let column = (z - lo[2]) as usize * size[0] + (x - lo[0]) as usize;
+                            let land = block_top(stack.ground().top.get(cell));
+                            out.extend(spans.iter().map(|s| (column, land, s.y0.max(lo[1]) - lo[1], s.y1.min(hi[1]) - lo[1])).filter(|r| r.2 < r.3));
+                        }
+                    }
+                }
+                out
+            })
+            .collect();
+        let mut all = Self { lo, size, solid: vec![false; size[0] * size[1] * size[2]], land: vec![i32::MIN; size[0] * size[2]] };
+        for (column, land, y0, y1) in read {
+            all.land[column] = land;
+            all.solid[column * size[1] + y0 as usize..column * size[1] + y1 as usize].fill(true);
+        }
+        all
+    }
+
+    fn at(&self, i: usize) -> [i32; 3] {
+        let (column, y) = (i / self.size[1], i % self.size[1]);
+        [self.lo[0] + (column % self.size[0]) as i32, self.lo[1] + y as i32, self.lo[2] + (column / self.size[0]) as i32]
+    }
+
+    /// The six blocks beside one; none for a block of the box's rim.
+    fn beside(&self, i: usize) -> Option<[usize; 6]> {
+        let p = self.at(i);
+        let inside = (0..3).all(|k| p[k] > self.lo[k] && p[k] < self.lo[k] + self.size[k] as i32 - 1);
+        let (column, row) = (self.size[1], self.size[1] * self.size[0]);
+        inside.then(|| [i - 1, i + 1, i - column, i + column, i - row, i + row])
+    }
+
+    /// The few blocks joined to `start` with nothing but air round them;
+    /// `None` when there are more than a few.
+    fn crumb(&self, start: usize) -> Option<Vec<usize>> {
+        // (Most of the land goes on straight down.)
+        if start % self.size[1] >= CRUMB && self.solid[start - CRUMB..=start].iter().all(|s| *s) {
+            return None;
+        }
+        let (mut piece, mut k) = (vec![start], 0);
+        while k < piece.len() {
+            for i in self.beside(piece[k])? {
+                if self.solid[i] && !piece.contains(&i) {
+                    piece.push(i);
+                }
+            }
+            if piece.len() > CRUMB {
+                return None;
+            }
+            k += 1;
+        }
+        Some(piece)
+    }
+}
+
+/// Dig with `dig` as [`keeping_dry`], and take away the few blocks of the
+/// land it leaves with nothing but air around them. What was built is left:
+/// matter with a terrain of its own, the other levels, whatever stands over
+/// the ground.
+fn leaving_none_loose(edit: &mut Edit, brush: &Brush, center: [f32; 3], more: f32, mode: SculptMode, dig: impl FnOnce(&mut Edit) -> usize) -> usize {
+    if mode != SculptMode::Remove {
+        return dig(edit);
+    }
+    let brush = voxel::within_reach(brush);
+    let reach = brush.reach().max(brush.radius.max(0.5)) + more + 2.0 + CRUMB as f32;
+    let (lo, hi): ([i32; 3], [i32; 3]) = (center.map(|c| (c - reach).floor() as i32), center.map(|c| (c + reach).ceil() as i32));
+    let before = Solids::read(edit.dim(), lo, hi);
+    let changed = dig(edit);
+    if changed == 0 {
+        return 0;
+    }
+    let after = Solids::read(edit.dim(), lo, hi);
+    let mut loose = Vec::new();
+    for gone in (0..after.solid.len()).filter(|&i| before.solid[i] && !after.solid[i]) {
+        for start in after.beside(gone).into_iter().flatten().filter(|&i| after.solid[i]) {
+            if loose.contains(&start) {
+                continue;
+            }
+            let of_the_land = |i: usize| {
+                let [x, y, z] = after.at(i);
+                let l = [x, y, z].map(|v| v.rem_euclid(voxel::SIZE));
+                let own = edit.dim().voxels.get(ChunkPos::containing(x, y, z)).is_some_and(|c| c.terrain(l[0], l[1], l[2]).is_some());
+                y < after.land[i / after.size[1]] && !own && edit.dim().selection.as_ref().is_none_or(|s| s.get(x, z) >= crate::selection::HALF)
+            };
+            if let Some(piece) = after.crumb(start).filter(|p| p.iter().all(|&i| of_the_land(i))) {
+                loose.extend(piece);
+            }
+        }
+    }
+    for i in loose.iter().copied() {
+        let [x, y, z] = after.at(i);
+        let l = [x, y, z].map(|v| v.rem_euclid(voxel::SIZE));
+        edit.voxel_chunk_mut(ChunkPos::containing(x, y, z)).set(l[0], l[1], l[2], 0);
+    }
+    changed + loose.len()
+}
+
 /// The levels that change for the columns `dug` (by z, x): that of the water
 /// they touch, the lowest first, which goes on into the dry holes joined to
 /// them; none for those no water comes to.
@@ -204,7 +328,6 @@ mod tests {
     use crate::brush::{BrushShape, Profile};
     use crate::history::History;
     use crate::tile::Tile;
-    use crate::voxel::ChunkPos;
     use crate::world::World;
 
     /// Land at 72 over a sea at 62 that starts at x 40, its bed at 50; a pond
@@ -402,6 +525,34 @@ mod tests {
         }
         h.commit();
         assert_eq!(at(&w, -21, -40), (vec![], 56));
+    }
+
+    /// A dab through the foot of a pinnacle takes its tip away with it, not a
+    /// post built beside it cut the same way, nor a block built in the air.
+    #[test]
+    fn no_block_of_the_land_is_left_in_the_air() {
+        let (mut w, mut h) = (land(), History::default());
+        w.dims[0].ground_mut().tile_mut(TilePos::containing(0, 0)).unwrap().top.set(local_index(0, 0), 76.0);
+        h.begin("Build", 0);
+        {
+            let mut edit = h.edit(&mut w, 0);
+            for (x, y) in (72..76).map(|y| (20, y)).chain([(22, 77)]) {
+                let chunk = edit.voxel_chunk_mut(ChunkPos::containing(x, y, 0));
+                chunk.set(x & 15, y & 15, 0, 255);
+                chunk.set_terrain(x & 15, y & 15, 0, Some(crate::registry::TerrainId(2)));
+            }
+        }
+        h.commit();
+        let was = whole(&w);
+        h.begin("Dig", 0);
+        dab(&mut w, &mut h, [0.5, 72.0, 0.5], 2.0, SculptMode::Remove);
+        dab(&mut w, &mut h, [20.5, 72.0, 0.5], 2.0, SculptMode::Remove);
+        h.commit();
+        assert_eq!(at(&w, 0, 0).1, 70, "the tip went with its foot");
+        assert_eq!(at(&w, 20, 0).1, 76, "the post was built");
+        assert_eq!(at(&w, 22, 0).1, 78, "and so was the block");
+        h.undo(&mut w);
+        assert!(whole(&w) == was);
     }
 
     #[test]
