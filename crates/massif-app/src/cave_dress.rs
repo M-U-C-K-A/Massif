@@ -696,7 +696,7 @@ fn actions(ui: &mut Ui, dress: &mut CaveDress, doc: &mut Document, picked: Optio
             hint(ui, tr!("Shown in the views, not in the map yet."));
         }
     } else if old.and_then(|id| recipe(doc.dimension(), id)).is_some_and(|r| r.made) {
-        hint(ui, tr!("This cave was made closed. To get in, dig an entrance with the Dig tool, in 3D Sculpt."));
+        hint(ui, tr!("This cave was made closed. To get in, dig an entrance in 3D Sculpt: Raise / Lower, with the right button."));
     }
 }
 
