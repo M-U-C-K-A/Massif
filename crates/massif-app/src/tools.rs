@@ -2712,6 +2712,12 @@ const DAB_BUDGET: f32 = 1.0 / 60.0;
 /// for a long press.
 const STROKE_STALL: f32 = 0.25;
 
+/// A dab that takes longer than this holds the app up: how long the button
+/// was held meanwhile cannot be told, and a click is not taken for a press
+/// as long as the dab (a brush over a whole large map took half a minute,
+/// then as much again as the click ended, for half a minute's worth).
+const DAB_STALL: f32 = 0.5;
+
 /// Continue a stroke to `to`. `dt` is the time since the previous call.
 ///
 /// Time counts in full, whatever the frame rate: a stroke raises, smooths
@@ -2723,10 +2729,11 @@ const STROKE_STALL: f32 = 0.25;
 pub fn continue_stroke(doc: &mut Document, tools: &ToolState, stroke: &mut Stroke, to: (f32, f32), dt: f32) {
     // The time held counts the brush's own work too: applied once it is
     // twice that, the map gets as much time as the brush.
-    let cap = STROKE_STALL.max(stroke.cost * 3.0);
+    let cost = stroke.cost.min(DAB_STALL);
+    let cap = STROKE_STALL.max(cost * 3.0);
     stroke.owed = (stroke.owed + dt.clamp(0.0, cap)).min(cap);
     stroke.to = to;
-    if !tools.pencil && stroke.cost > DAB_BUDGET && stroke.owed < stroke.cost * 2.0 {
+    if !tools.pencil && stroke.cost > DAB_BUDGET && stroke.owed < cost * 2.0 {
         return;
     }
     apply_stroke(doc, tools, stroke);
@@ -2735,7 +2742,7 @@ pub fn continue_stroke(doc: &mut Document, tools: &ToolState, stroke: &mut Strok
 /// Whether a stroke has time or a way held back, that [`finish_stroke`]
 /// would apply.
 pub fn stroke_pending(stroke: &Stroke) -> bool {
-    stroke.owed > 0.0 || stroke.to != stroke.last
+    (stroke.owed > 0.0 && stroke.cost <= DAB_STALL) || stroke.to != stroke.last
 }
 
 /// End a stroke as its button is let go: what was held back of it applied
@@ -5836,6 +5843,17 @@ mod tests {
         assert!((8..=13).contains(&applied), "every sixth frame: {applied} of 60");
         finish_stroke(&mut d, &tools, stroke);
         assert!((height(&d, 30, 30) - start - 7.2).abs() < 0.3, "{}", height(&d, 30, 30) - start);
+        // A click whose dab held the app up for 20 seconds: that dab alone.
+        let mut d = doc();
+        let (stroke, _) = begin_stroke(&mut d, &tools, (30.5, 30.5), false, false);
+        let mut stroke = stroke.unwrap();
+        continue_stroke(&mut d, &tools, &mut stroke, (30.5, 30.5), 1.0 / 60.0);
+        let once = height(&d, 30, 30);
+        stroke.cost = 20.0;
+        stroke.owed = 1.0;
+        assert!(!stroke_pending(&stroke));
+        finish_stroke(&mut d, &tools, stroke);
+        assert_eq!(height(&d, 30, 30), once);
         // A stall of three seconds counts for a quarter of one.
         let mut d = doc();
         let (stroke, _) = begin_stroke(&mut d, &tools, (30.5, 30.5), false, false);
