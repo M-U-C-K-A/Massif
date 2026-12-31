@@ -384,16 +384,29 @@ fn eyes_in_blocks_come_out_gently() {
         let mut n = nav;
         let at_once = n.step(c, &Hand { still: true, ..hand(1.0 / fps) }, &mut land).eye();
         assert!(!inside(&mut land, at_once));
+        // Not only out: where the land shows, over it, keys held or not.
+        let up = 64.0 + LOW;
+        assert!((at_once[1] - up).abs() < 0.01, "{at_once:?}");
         let mut frames = 0.0;
-        while inside(&mut land, c.eye()) {
-            let next = nav.step(c, &hand(1.0 / fps), &mut land);
-            assert!(dist(next.eye(), c.eye()) < 7.0 * (1.0 - (-GLIDE / fps).exp()) + 1e-6, "no jump");
+        while frames == 0.0 || nav.coming_out() {
+            let next = nav.step(c, &Hand { keys: [1.0, 0.0, 0.0], ..hand(1.0 / fps) }, &mut land);
+            assert!(dist(next.eye(), c.eye()) < (up - 58.0) * (1.0 - (-GLIDE / fps).exp()) + 1e-6, "no jump");
             c = next;
             frames += 1.0;
             assert!(frames < 2.0 * fps, "out within two seconds");
         }
-        assert!((c.yaw, c.pitch) == (0.0, 0.2) && c.eye()[1] < 65.0);
+        assert!((c.yaw, c.pitch) == (0.0, 0.2) && (c.eye()[1] - up).abs() < 0.01, "{:?}", c.eye());
     }
+}
+
+/// Spectator turned off beside a cave: into it, not up over the land.
+#[test]
+fn a_ghost_turned_off_beside_a_cave_stays_in_it() {
+    let mut land = cave();
+    let mut nav = Nav::default();
+    let mut c = nav.step(camera([0.0, 28.0, 0.0], 0.0, 0.2, 20.0), &Hand { ghost: true, ..hand(0.016) }, &mut land);
+    c = nav.step(c, &Hand { still: true, ..hand(0.016) }, &mut land);
+    assert!(!inside(&mut land, c.eye()) && (30.0..35.0).contains(&c.eye()[1]), "{:?}", c.eye());
 }
 
 #[test]

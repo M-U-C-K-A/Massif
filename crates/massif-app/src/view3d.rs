@@ -9066,11 +9066,12 @@ impl View3d {
             use crate::player::Blocks;
             let mut blocks = crate::player::MapBlocks::new(doc.dimension());
             let (x, z) = (eye[0].floor() as i32, eye[2].floor() as i32);
-            // In 3D Sculpt, the eyes in the ground (a ghost's): it is seen
-            // through, as in the game's spectator mode, up to the air
-            // beyond (the tracer starts there; the meshes show only the
-            // faces turned to the eyes, those of the caves beyond).
-            (blocks.fluid(x, (eye[1] + 0.12).floor() as i32, z), (sculpt || walking) && blocks.solid(x, eye[1].floor() as i32, z))
+            // In 3D Sculpt, the eyes in the ground (a ghost's, until they
+            // are out of it): it is seen through, as in the game's
+            // spectator mode, up to the air beyond (the tracer starts
+            // there; the meshes show only the faces turned to the eyes,
+            // those of the caves beyond).
+            (blocks.fluid(x, (eye[1] + 0.12).floor() as i32, z), (sculpt || walking || self.through_blocks || self.nav.coming_out()) && blocks.solid(x, eye[1].floor() as i32, z))
         };
         // The player's view looks like the game: its blocks, light, sky and
         // clouds, the brush marking the blocks it takes as Axiom does.

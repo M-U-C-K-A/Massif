@@ -230,6 +230,19 @@ fn way_out(land: &mut impl Land, eye: V3) -> V3 {
     [eye[0], top + EYE_RADIUS + 0.05, eye[2]]
 }
 
+/// `eye` brought up to where the land shows, [`LOW`] over it, if only the sky
+/// is above (not in a cave, nor under a roof): from just over the ground, a
+/// look down sees one block's top and nothing else.
+fn in_view(land: &mut impl Land, eye: V3) -> V3 {
+    match land.top(eye[0].floor() as i32, eye[2].floor() as i32) {
+        Some(top) if eye[1] >= top => {
+            let up = (top + LOW - eye[1]).max(0.0);
+            [eye[0], eye[1] + crate::player::sweep(land, eye.map(|c| c - EYE_RADIUS), eye.map(|c| c + EYE_RADIUS), 1, up), eye[2]]
+        }
+        _ => eye,
+    }
+}
+
 /// What a drag holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Grab {
@@ -266,6 +279,8 @@ pub struct Nav {
     glide: Option<Glide>,
     /// Being brought out of blocks, to there.
     out: Option<V3>,
+    /// The eyes were a ghost's until now.
+    ghost: bool,
     /// The last ground seen under the eyes: off the map, there is none.
     ground: Option<f64>,
 }
@@ -292,10 +307,16 @@ impl Nav {
         *self = Self::default();
     }
 
-    /// Moved from `camera` on, at rest there: eyes in blocks come out of
-    /// them gently.
+    /// Moved from `camera` on, at rest there: eyes in blocks (a ghost's, the
+    /// player's) come out of them gently.
     pub fn rest_at(&mut self, camera: Camera) {
-        *self = Self { last: Some(camera), ..Self::default() };
+        *self = Self { last: Some(camera), ghost: true, ..Self::default() };
+    }
+
+    /// Whether the eyes are being brought out of blocks, or about to be: a
+    /// ghost's until the next step.
+    pub fn coming_out(&self) -> bool {
+        self.ghost || self.out.is_some()
     }
 
     /// The camera kept at `camera`, a little off where `step` put it: what
@@ -368,11 +389,11 @@ impl Nav {
                 self.glide = None;
                 self.fly = [0.0; 3];
                 self.grab = None;
-                self.out = Some(way_out(land, e.at));
+                let out = way_out(land, e.at);
+                self.out = Some(if self.ghost { in_view(land, out) } else { out });
             }
-        } else {
-            self.out = None;
         }
+        self.ghost = hand.ghost;
         if let Some(to) = self.out {
             let left = dist(e.at, to);
             let share = if hand.still || left < 0.02 { 1.0 } else { (1.0 - (-hand.dt * GLIDE).exp()).max((4.0 * hand.dt / left).min(1.0)) };
