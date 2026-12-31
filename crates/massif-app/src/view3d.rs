@@ -885,6 +885,12 @@ impl Grid {
     }
 }
 
+/// Whether a column holds nothing: dry ground at the bottom of the world, as
+/// the chunks an import had no land for. The export writes no block there.
+fn is_void(top: f32, fluid: i16, min_y: i32) -> bool {
+    fluid == NO_FLUID && massif_core::compose::block_top(top) <= min_y
+}
+
 /// Compose the columns of the `w` × `d` rectangle at `(x0, z0)`, with the
 /// objects `standing` on them.
 #[cfg(test)]
@@ -966,11 +972,11 @@ fn compose_some(dim: &Dimension, x0: i32, z0: i32, w: usize, d: usize, mode: Map
                         row.pools.extend(fl.iter().take(fl.len() - usize::from(on_top)).copied());
                     }
                     // Ground at the bottom of the world leaves its column no
-                    // block; a block of its terrain stands for that bottom
-                    // here. With nothing, the column was taken for the end
-                    // of the map: no water over it, and the water around it
-                    // walled down to its floor, a pit in the sea.
-                    if sp.is_empty() {
+                    // block. Under water, a block of its terrain stands for
+                    // that bottom here: with nothing, the column was taken
+                    // for the end of the map, a pit in the sea. Dry, it is
+                    // the end of the map (see `is_void`).
+                    if sp.is_empty() && fluid != i32::MIN {
                         let ground = stack.ground();
                         sp.push(Span { y0: dim.min_y, y1: dim.min_y + 1, terrain: TerrainId(ground.terrain.get(cell)), top: ground.top.get(cell) });
                     }
@@ -2141,7 +2147,8 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
         };
         // The first air over each column's ground (MIN: no map there), and
         // the top block of its water (MIN: dry). What stands clear over the
-        // water (the deck of a bridge) is not the ground under it.
+        // water (the deck of a bridge) is not the ground under it. The sea does not
+        // pour into the chunks a tile was not given, which have no span.
         let ground: Vec<i32> = (0..gw * gd)
             .map(|c| {
                 let spans = grid.spans(grid.x0 + (c % gw) as i32, grid.z0 + (c / gw) as i32);
@@ -6331,7 +6338,7 @@ fn build_glimpse(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, cell: Til
                         Some(v) => v,
                         None => {
                             let sample = summary.sample(slot);
-                            let v = if sample.height.is_nan() {
+                            let v = if sample.height.is_nan() || is_void(sample.height, sample.fluid, dim.min_y) {
                                 (0, 0)
                             } else {
                                 let (x, z) = (tile.x * TILE_SIZE + lx as i32, tile.z * TILE_SIZE + lz as i32);
@@ -6430,6 +6437,9 @@ fn build_sampled(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, cell: Til
                     let top = view.top.get(c);
                     let fluid = view.fluid.get(c);
                     let (mut h, mut col) = (b.heights[c], base + b.colors[c]);
+                    if h == 0 && is_void(top, fluid, dim.min_y) {
+                        continue;
+                    }
                     if h == 0 {
                         // Overhangs and caves: their ground, at this scale,
                         // in a colour of the tile (rock where the tracer
@@ -10178,6 +10188,46 @@ mod tests {
         // from 65 to its corners, on its east side.
         assert!(!water.iter().any(|f| (f.dir == EAST || f.dir == WEST) && f.x == 64 && f.z == 64), "a wall at the step");
         assert!(water.iter().any(|f| f.dir == EAST && f.x == 65 && f.z == 64 && f.y == 65 && f.h == 1 && f.mat == 0xa2a2));
+    }
+
+    /// The chunks a tile was not given are ground at the bottom of the world
+    /// without water: the sea beside them ends there as it does at the edge of
+    /// the map, its side drawn down to its own floor, where it poured into
+    /// them as a curtain of water down to the bedrock.
+    #[test]
+    fn the_sea_does_not_pour_into_the_void() {
+        use massif_core::coords::local_index;
+        use massif_core::world::{Dimension, DimensionKind, WorldMeta};
+        let mut w = World::new(WorldMeta::default());
+        let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+        let mut tile = massif_core::tile::Tile::ground(40.0, TerrainId::ROCK.0, 63);
+        for z in 0..128 {
+            for x in 64..128 {
+                tile.top.set(local_index(x, z), -64.0);
+                tile.fluid.set(local_index(x, z), massif_core::tile::NO_FLUID);
+            }
+        }
+        dim.ground_mut().insert(TilePos::new(0, 0), tile);
+        w.dims = vec![dim];
+        let b = build_tile(&w.dims[0], &w.registry, 63.0, w.meta.seed, TilePos::new(0, 0), STYLE);
+        let water = &b.faces.water;
+        assert!(!water.iter().any(|f| f.dir == UP && f.x + f.len > 64), "water over the void");
+        assert!(water.iter().all(|f| f.dir == UP || f.y >= 40), "water below the sea floor");
+        // Nor is there a floor of bedrock: nothing, near, far off and at the
+        // first look (a grey plate around an import).
+        let pos = TilePos::new(0, 0);
+        let summary = crate::map_render::Summary::build(&w.dims[0], pos, 16).unwrap();
+        let glimpse = Glimpse::from([(pos, std::sync::Arc::new(summary))]);
+        let bare = |b: TileBuild, from: usize, what: &str| {
+            for (c, &h) in b.heights.iter().enumerate() {
+                assert_eq!(h == 0, c % 128 >= from, "{what}: column {c} is {h} high");
+            }
+        };
+        bare(build_level(&w.dims[0], &w.registry, 63.0, w.meta.seed, pos, 1, 1, STYLE), 64, "far off");
+        bare(build_rough(&w.dims[0], &w.registry, 63.0, w.meta.seed, pos, 1, STYLE), 64, "first look");
+        // Its columns, one every 8, each stand for those up to the next.
+        bare(build_glimpse(&w.dims[0], &w.registry, 63.0, w.meta.seed, pos, 1, STYLE, &glimpse), 68, "glimpse");
+        bare(b, 64, "near");
     }
 
     /// Ground at the bottom of the world (the deep sea of a map whose ocean
