@@ -648,7 +648,8 @@ fn turned_uv(m0: u32, p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
     if ((w & 4u) == 0u) {
         return uv;
     }
-    let cell = vec3<i32>(floor(p - n * 0.01));
+    // On the map, not from the frame's origin, which follows the camera.
+    let cell = vec3<i32>(floor(p - n * 0.01)) + vec3<i32>(i32(g.eye.w), 0, i32(g.cam_k.w));
     let code = (w >> (4u + 3u * (turn_hash(cell) >> 30u))) & 7u;
     uv = turn_uv(uv, code & 3u, (code & 4u) != 0u, abs(n.y) > 0.5);
     // Natural ground's top shifted too (`ground_shift`).
@@ -675,7 +676,8 @@ fn ground_shade(m0: u32, p: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(1.0);
     }
     let d = distance(p, g.eye.xyz);
-    return ground_patch(p.xz, d) * ground_jitter(vec2<i32>(floor(p.xz)), d);
+    let origin = vec2<f32>(g.eye.w, g.cam_k.w);
+    return ground_patch(p.xz + origin, d) * ground_jitter(vec2<i32>(floor(p.xz)) + vec2<i32>(origin), d);
 }
 
 /// `uv` turned `quarters` (tops only: sides stay upright) and mirrored.

@@ -12412,6 +12412,43 @@ mod gradient_shots {
         }
     }
 
+    /// The ground's texture stays on its blocks as the view moves: from the
+    /// same eye, looking the same way, the point looked at (which the frame's
+    /// origin follows) nearer or farther changes nothing of the picture.
+    #[test]
+    fn the_grounds_texture_stays_on_its_blocks() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipping");
+            return;
+        };
+        let Some(cat) = massif_assets::load_newest().and_then(Result::ok) else {
+            eprintln!("no game to take the textures from: skipping");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let mut w = World::new(massif_core::world::WorldMeta::default());
+        massif_assets::apply_colors(&mut w.registry, &cat);
+        let grass = w.registry.terrain_by_name("Grass").unwrap();
+        for (x, z) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            w.dims[0].ground_mut().insert(TilePos::new(x, z), massif_core::tile::Tile::ground(64.0, grass.0, massif_core::NO_FLUID));
+        }
+        let near = Camera { target: [0.5, 64.0, 0.5], yaw: 0.6, pitch: 0.8, distance: 20.0 };
+        let (eye, k) = (near.eye(), 1.35);
+        let far = Camera { target: std::array::from_fn(|i| eye[i] + (near.target[i] - eye[i]) * k), distance: near.distance * k as f32, ..near };
+        assert_ne!(near.target.map(f64::floor), far.target.map(f64::floor));
+        for (name, look) in [("game", 1.0), ("textured", 0.0)] {
+            let [a, b] = [near, far].map(|c| look_with(&device, &queue, &w, &cat, MapMode::Terrain, c, [640, 400], &|g| g.look[1] = look));
+            if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from) {
+                a.save(dir.join(format!("3d-ground-stays-{name}-a.png"))).unwrap();
+                b.save(dir.join(format!("3d-ground-stays-{name}-b.png"))).unwrap();
+            }
+            let moved = a.pixels().zip(b.pixels()).filter(|(p, q)| (0..3).any(|i| p[i].abs_diff(q[i]) > 6)).count();
+            eprintln!("{name}: {moved} pixels of {} changed", 640 * 400);
+            assert!(moved < 640 * 400 / 50, "{name}: {moved} pixels changed as the point looked at moved");
+        }
+    }
+
     fn game_look(device: &wgpu::Device, queue: &wgpu::Queue, world: &World, cat: &massif_assets::Catalogue, camera: Camera, size: [u32; 2]) -> image::RgbImage {
         look_with(device, queue, world, cat, MapMode::Terrain, camera, size, &|_| {})
     }
