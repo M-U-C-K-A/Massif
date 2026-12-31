@@ -2853,7 +2853,11 @@ to the shared one.)
   a time — at its **Speed** in Tool Settings, in blocks a second at full
   strength —, the brush's shape setting how far each point goes: a click
   adds a bump, holding grows it, and on a cliff it builds outward, into
-  overhangs, or digs caves into it.
+  overhangs, or digs caves into it. A hole dug in dry land stays dry, even
+  under the sea's level: water comes in only from a sea, a lake or a river it
+  touches, up to that water's level, and from there into the dry holes joined
+  to it, so a canal fills as soon as it reaches the shore. Holes dug in
+  earlier versions keep their water.
 - **Smooth** smooths the columns under the brush exactly as it does on
   the map — the same kernel, strength and passes, the brush's shape (a
   stamp too) only shaping its falloff —: a stroke in 3D and one on the map

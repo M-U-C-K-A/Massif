@@ -1388,6 +1388,13 @@ impl Edit<'_> {
         }
     }
 
+    /// Edit the ground, whatever the level edited, in the same step.
+    pub(crate) fn on_ground(&mut self, f: impl FnOnce(&mut Self)) {
+        let level = std::mem::replace(&mut self.level, 0);
+        f(self);
+        self.level = level;
+    }
+
     /// Edit an existing tile of the level.
     pub fn tile_mut(&mut self, pos: TilePos) -> Option<&mut Tile> {
         if !self.level().contains(pos) {

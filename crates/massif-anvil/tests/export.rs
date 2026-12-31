@@ -4912,3 +4912,125 @@ fn a_hall_dug_lets_no_water_run_in_the_exported_world() {
         }
     }
 }
+
+/// Whether a block of the export is air (1), standing water (2) or else (0).
+fn air_or_water(state: &str) -> u8 {
+    match state.split('|').next().unwrap() {
+        "minecraft:air" | "minecraft:cave_air" => 1,
+        "minecraft:water" if state == "minecraft:water" || state.contains("level=0") => 2,
+        _ => 0,
+    }
+}
+
+/// Land at 72, whose columns hold the level of the sea as generated land
+/// does, and that sea at 62 from x 80 on, its bed at 50.
+fn dry_land_by_the_sea() -> World {
+    let mut w = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Flat, sea_level: 62, ..GenParams::default() });
+    let ground = w.dims[0].ground_mut();
+    for pos in ground.positions().collect::<Vec<_>>() {
+        let tile = ground.tile_mut(pos).unwrap();
+        tile.fluid.fill(62);
+        for (x, z) in (pos.rect().z0..pos.rect().z1).flat_map(|z| (pos.rect().x0..pos.rect().x1).map(move |x| (x, z))) {
+            tile.top.set(local_index(x, z), if x >= 80 { 50.0 } else { 72.0 });
+        }
+    }
+    w
+}
+
+/// An entrance dug from land at 72 down to a cave made there, under the level
+/// of a sea that is far: in the exported world it is dry all the way, where
+/// the sea stood in its mouth before; a canal dug from the sea fills, every
+/// column as the views show it, and undone, the export is byte for byte as it
+/// was.
+#[test]
+fn an_entrance_dug_in_dry_land_is_dry_and_a_canal_fills() {
+    use massif_core::rock::dress::hall::Hall;
+    use massif_core::voxel::SculptMode::Remove;
+    let mut w = dry_land_by_the_sea();
+    let written = |w: &mut World, name: &str| {
+        let dir = temp_dir(name);
+        export(&w.snapshot(), &dir, &ExportOptions::default(), &Progress::default()).unwrap();
+        dir
+    };
+    let plain = written(&mut w, "dig-none");
+    let mut h = History::default();
+    let hall = Hall::under(&w.dims[0], (-40, 0), [24.0, 12.0, 18.0], 12, |_, _| true, 4).expect("room for it");
+    h.begin("Make a cave", 0);
+    hall.dig(&mut h.edit(&mut w, 0));
+    h.commit();
+    let heart = hall.heart();
+    let (from, to) = ([24.5f32, 74.0, 0.5], heart.map(|v| v as f32 + 0.5));
+    let way: Vec<[f32; 3]> = (0..=60).map(|k| std::array::from_fn(|i| from[i] + (to[i] - from[i]) * k as f32 / 60.0)).collect();
+    // The blocks of the box round the way, and the water in it.
+    let (lo, hi) = ([-70, hall.at[1] - 4, -26], [40, 90, 27]);
+    let water = |dir: &Path, w: &World| {
+        let mut read = Reader::new(dir);
+        let mut wet = Vec::new();
+        for (x, z) in (lo[2]..hi[2]).flat_map(|z| (lo[0]..hi[0]).map(move |x| (x, z))) {
+            let stack = TileStack::new(&w.dims[0], TilePos::containing(x, z), false).unwrap();
+            let (mut spans, mut fluids) = (Vec::new(), Vec::new());
+            stack.spans(local_index(x, z), &mut spans);
+            stack.fluids(local_index(x, z), &spans, &mut fluids);
+            for y in lo[1]..hi[1] {
+                // (What stands in the water, a slab or a plant, is no air.)
+                let (state, shown) = (read.state(x, y, z), fluids.iter().any(|f| (f.0..f.1).contains(&y)));
+                let is = air_or_water(&state) == 2 || state.contains("waterlogged=true");
+                assert!(if shown { air_or_water(&state) != 1 } else { !is }, "({x}, {y}, {z}): {state} where the views show water {shown}");
+                if shown || is {
+                    wet.push([x, y, z]);
+                }
+            }
+        }
+        (wet, way.iter().all(|p| { let b = p.map(|v| v.floor() as i32); air_or_water(&read.state(b[0], b[1], b[2])) == 1 }))
+    };
+    // As it was dug before: the sea in the mouth.
+    h.begin("As before", 0);
+    for p in &way {
+        massif_core::voxel::sculpt(&mut h.edit(&mut w, 0), &hard(6.0), *p, 1.0, Remove);
+    }
+    h.commit();
+    let dir = written(&mut w, "dig-before");
+    let (wet, _) = water(&dir, &w);
+    eprintln!("heart {heart:?}; as before, {} blocks of water in the entrance", wet.len());
+    assert!(wet.len() > 50, "the entrance goes under the sea's level");
+    std::fs::remove_dir_all(&dir).unwrap();
+    h.undo(&mut w);
+    h.begin("Dig", 0);
+    for p in &way {
+        massif_core::dig::sculpt_at(&mut h.edit(&mut w, 0), &hard(6.0), *p, None, 1.0, Remove);
+    }
+    h.commit();
+    let dir = written(&mut w, "dig-entrance");
+    let (wet, open) = water(&dir, &w);
+    assert!(wet.is_empty(), "{} blocks of water: {:?}", wet.len(), &wet[..wet.len().min(6)]);
+    assert!(open, "open all the way to the cave");
+    std::fs::remove_dir_all(&dir).unwrap();
+    // The canal, from the sea.
+    h.begin("Dig", 0);
+    for x in (50..=80).rev().step_by(3) {
+        for y in [70.0, 65.0, 60.0] {
+            massif_core::dig::sculpt_at(&mut h.edit(&mut w, 0), &hard(5.0), [x as f32 + 0.5, y, 60.5], None, 1.0, Remove);
+        }
+    }
+    h.commit();
+    let dir = written(&mut w, "dig-canal");
+    let mut read = Reader::new(&dir);
+    for x in 50..90 {
+        for y in 57..66 {
+            let state = read.state(x, y, 60);
+            assert_eq!(air_or_water(&state), if y < 62 { 2 } else { 1 }, "({x}, {y}, 60): {state}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    // Undone: the canal, the entrance, the cave.
+    for _ in 0..3 {
+        assert!(h.undo(&mut w).is_some());
+    }
+    let dir = written(&mut w, "dig-undone");
+    for entry in std::fs::read_dir(region_dir(&plain)).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(region_bytes(&region_dir(&plain).join(&name)) == region_bytes(&region_dir(&dir).join(&name)), "{name:?} differs");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&plain).unwrap();
+}

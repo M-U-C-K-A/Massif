@@ -3035,7 +3035,7 @@ fn apply_stroke(doc: &mut Document, tools: &ToolState, stroke: &mut Stroke) {
                 let y = surface_at(edit.dim(), x, z);
                 if let Some(y) = y {
                     let strength = sculpt_strength(brush, dt * share);
-                    massif_core::voxel::sculpt(&mut edit, brush, [x, y, z], strength, mode);
+                    massif_core::dig::sculpt_at(&mut edit, brush, [x, y, z], None, strength, mode);
                 }
             }
             Tool::Eyedropper | Tool::Measure | Tool::TravelRange | Tool::Spawn | Tool::DressCave | Tool::Flood | Tool::Pan | Tool::River | Tool::Road | Tool::SelectRect | Tool::SelectEllipse | Tool::SelectLasso | Tool::SelectBrush | Tool::Structure | Tool::Building | Tool::Village | Tool::VillagePlan | Tool::BuildingPlace | Tool::Selection | Tool::Villages => {}
@@ -3222,7 +3222,7 @@ pub fn begin_sculpt(doc: &mut Document, tools: &mut ToolState, inverse: bool, at
 /// melts its bumps, painting paints the terrain of the columns under the
 /// brush, the map's brushes act on the columns around, as on the map.
 pub fn sculpt_dab(doc: &mut Document, tools: &ToolState, stroke: &mut SculptStroke, frame: &massif_core::voxel::Frame, dt: f32) -> usize {
-    use massif_core::voxel::{self, SculptMode};
+    use massif_core::{dig, voxel::SculptMode};
     // (A stroke of the map's brushes keeps its own step, a click none.)
     if matches!(stroke.what, Stroke3d::Sculpt(..) | Stroke3d::Paint { .. }) {
         keep_step(doc, &mut stroke.step, &stroke.label);
@@ -3242,11 +3242,11 @@ pub fn sculpt_dab(doc: &mut Document, tools: &ToolState, stroke: &mut SculptStro
         Stroke3d::Water(hold) => hold_water(doc, tools, hold, dt) as usize,
         Stroke3d::Sculpt(SculptMode::Smooth, _) => {
             let mut edit = doc.history.edit(&mut doc.world, 0);
-            voxel::sculpt_at(&mut edit, &brush, frame.center, Some(frame.normal), sculpt_strength(&brush, dt), SculptMode::Smooth)
+            dig::sculpt_at(&mut edit, &brush, frame.center, Some(frame.normal), sculpt_strength(&brush, dt), SculptMode::Smooth)
         }
         &mut Stroke3d::Sculpt(mode, speed) => {
             let mut edit = doc.history.edit(&mut doc.world, 0);
-            voxel::displace_at(&mut edit, &brush, frame.center, frame.normal, brush.strength * speed * dt, mode)
+            dig::displace_at(&mut edit, &brush, frame.center, frame.normal, brush.strength * speed * dt, mode)
         }
         &mut Stroke3d::Paint { inverse, back } => {
             let zones = ((inverse && back.is_none()) || (!inverse && tools.zones_left && !tools.pattern.on)).then(|| zones_of(doc));
@@ -5533,6 +5533,56 @@ mod tests {
         end_sculpt(&mut d, &tools, s);
         assert!(n > 0);
         assert!(height(&d, 5, 5) > 64.0);
+    }
+
+    /// A hole dug inland, under the sea's level, stays dry: with Dig, with
+    /// Raise / Lower's right button in 3D Sculpt, and with Dig on the map;
+    /// one step to undo each. (Dug as before, the sea stood in it.)
+    #[test]
+    fn a_hole_dug_inland_holds_no_sea() {
+        let mut d = doc();
+        for pos in d.dimension().ground().positions().collect::<Vec<_>>() {
+            d.world.dims[0].ground_mut().tile_mut(pos).unwrap().fluid.fill(62);
+        }
+        // The water the views and the export read in the column.
+        let sea_in = |d: &Document| {
+            let stack = massif_core::compose::TileStack::new(d.dimension(), massif_core::TilePos::new(0, 0), false).unwrap();
+            let (mut spans, mut fluids) = (Vec::new(), Vec::new());
+            stack.spans(massif_core::coords::local_index(20, 20), &mut spans);
+            stack.fluids(massif_core::coords::local_index(20, 20), &spans, &mut fluids);
+            fluids
+        };
+        let mut tools = ToolState::default();
+        tools.brush.radius = 6.0;
+        tools.brush.strength = 1.0;
+        for (tool, inverse) in [(Tool::Dig, false), (Tool::Raise, true)] {
+            tools.select(tool);
+            let mut s = None;
+            for _ in 0..400 {
+                if height(&d, 20, 20) < 56.0 {
+                    break;
+                }
+                let frame = massif_core::voxel::Frame { center: [20.5, height(&d, 20, 20), 20.5], normal: [0.0, 1.0, 0.0] };
+                let s = s.get_or_insert_with(|| begin_sculpt(&mut d, &mut tools, inverse, &frame).0.expect("a stroke"));
+                sculpt_dab(&mut d, &tools, s, &frame, 0.1);
+            }
+            end_sculpt(&mut d, &tools, s.unwrap());
+            assert!(height(&d, 20, 20) < 58.0, "{tool:?}: dug to {}", height(&d, 20, 20));
+            assert!(sea_in(&d).is_empty(), "{tool:?}: {:?}", sea_in(&d));
+            d.undo();
+            assert_eq!(height(&d, 20, 20), 64.0, "{tool:?}: one step");
+            assert_eq!(d.dimension().ground().view(massif_core::TilePos::new(0, 0)).unwrap().fluid.get(massif_core::coords::local_index(20, 20)), 62, "{tool:?}: the level the land held is back");
+        }
+        tools.select(Tool::Dig);
+        let mut stroke = begin_stroke(&mut d, &tools, (20.0, 20.0), false, false).0.unwrap();
+        for _ in 0..400 {
+            if height(&d, 20, 20) < 56.0 {
+                break;
+            }
+            continue_stroke(&mut d, &tools, &mut stroke, (20.0, 20.0), 0.1);
+        }
+        end_stroke(&mut d, stroke);
+        assert!(height(&d, 20, 20) < 58.0 && sea_in(&d).is_empty(), "on the map: {:?}", sea_in(&d));
     }
 
     /// One Smooth stroke over the same place, in 3D Sculpt and on the map,

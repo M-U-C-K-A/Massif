@@ -37,7 +37,7 @@ pub const SOLID: u8 = 128;
 pub const MAX_SCULPT_RADIUS: f32 = 64.0;
 
 /// `brush`, no wider than [`MAX_SCULPT_RADIUS`].
-fn within_reach(brush: &Brush) -> std::borrow::Cow<'_, Brush> {
+pub(crate) fn within_reach(brush: &Brush) -> std::borrow::Cow<'_, Brush> {
     if brush.radius > MAX_SCULPT_RADIUS {
         std::borrow::Cow::Owned(Brush {
             radius: MAX_SCULPT_RADIUS,

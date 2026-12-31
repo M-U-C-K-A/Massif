@@ -35,6 +35,7 @@ pub mod connect;
 pub mod coords;
 pub mod layer_stack;
 pub mod curve;
+pub mod dig;
 pub mod expand;
 pub mod facade;
 pub mod facade_house;

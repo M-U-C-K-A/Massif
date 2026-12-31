@@ -17,6 +17,16 @@ pub fn block_top(h: f32) -> i32 {
     (h + 0.5).floor() as i32
 }
 
+/// Where the ground's water rests in a column of solid `spans` whose ground
+/// comes up to `top`: whether that surface was opened to the sky, and the
+/// surface itself, or then the next solid floor under it.
+pub(crate) fn ground_floor(spans: &[Span], top: i32, min_y: i32) -> (bool, i32) {
+    if spans.iter().any(|s| s.y0 < top && s.y1 >= top) {
+        return (false, top);
+    }
+    (true, spans.iter().filter(|s| s.y1 <= top).map(|s| s.y1).max().unwrap_or(min_y))
+}
+
 /// A vertical run of solid blocks: `y0 <= y < y1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Span {
@@ -479,18 +489,7 @@ impl<'a> TileStack<'a> {
                     // opened that surface to the sky: then it fills the pit
                     // down to the next solid floor. A cave with a roof stays
                     // dry because the roof still covers the surface.
-                    let covered = spans.iter().any(|s| s.y0 < top && s.y1 >= top);
-                    let floor = if covered {
-                        top
-                    } else {
-                        spans
-                            .iter()
-                            .filter(|s| s.y1 <= top)
-                            .map(|s| s.y1)
-                            .max()
-                            .unwrap_or(self.min_y)
-                    };
-                    (floor, level)
+                    (ground_floor(spans, top, self.min_y).1, level)
                 }
                 (Some(bottom), kind) => {
                     let bottom = block_top(bottom.get(cell));
