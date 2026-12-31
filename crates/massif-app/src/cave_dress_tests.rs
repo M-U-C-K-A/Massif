@@ -277,6 +277,7 @@ fn a_map_without_caves_gets_one_from_a_click() {
     assert_eq!(h.state().doc.dimension().structures[0].sections, wanted.0.sections);
     assert_eq!(h.state().doc.history.undo_label(), Some("Make a cave"));
     shot(&mut h, "5-done");
+    assert!(h.query_by_label_contains("dig an entrance").is_some(), "how to get in");
     let after = beside(&mut h);
     assert!(light(after) > light(dimmed) * 5 / 4, "the map as it was: {after:?}");
     if let Some(dir) = &dir {

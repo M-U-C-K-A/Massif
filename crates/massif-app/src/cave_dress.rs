@@ -121,6 +121,9 @@ impl Default for Made {
 struct Recipe {
     dressing: How,
     at: [i32; 3],
+    /// Whether the cave was made by the tool: closed all round.
+    #[serde(default)]
+    made: bool,
 }
 
 /// What is asked for: a cave, how, on which map, in the place of which
@@ -409,7 +412,7 @@ fn make(base: &World, ask: &Ask, stop: &AtomicBool) -> Result<Ghost, Not> {
     let within = |x: i32, z: i32| dim.selection.as_ref().is_none_or(|s| s.get(x, z) > 127);
     let Part { mut structure, did, .. } = dress_here(dim, Spot { at: ask.at, reach: how.reach }, within, &dressing, ask.old, stop)?;
     crate::structure_tool::colors_of(&mut structure, crate::true_color::catalogue().as_deref());
-    structure.recipe = serde_json::to_string(&Recipe { dressing: ask.how.clone(), at: ask.at }).ok();
+    structure.recipe = serde_json::to_string(&Recipe { dressing: ask.how.clone(), at: ask.at, made: ask.hall.is_some() || ask.old.and_then(|id| recipe(dim, id)).is_some_and(|r| r.made) }).ok();
     structure.id = dim.next_structure_id();
     let structure = Arc::new(structure);
     let d = &mut world.dims[n];
@@ -423,6 +426,11 @@ fn make(base: &World, ask: &Ask, stop: &AtomicBool) -> Result<Ghost, Not> {
     tiles.dedup();
     tiles.retain(|t| d.ground().contains(*t));
     Ok(Ghost { of: ask.of, world, tiles, structure, dug, lake: did.level.map(|_| did.wide), basins: did.basins })
+}
+
+/// What structure `id` of the map was made from, if it dresses a cave.
+fn recipe(dim: &massif_core::Dimension, id: u32) -> Option<Recipe> {
+    serde_json::from_str(dim.structures.iter().find(|s| s.id == id)?.recipe.as_deref()?).ok()
 }
 
 /// The best place near `at` to see the cave from.
@@ -484,8 +492,7 @@ fn pick(doc: &Document, tools: &mut ToolState, there: Option<[i32; 3]>, column: 
     tools.layer_y = at[1];
     (dress.of, dress.picked) = (Some(state(doc)), Some((at, old)));
     // Dressed already: as it was, to change it.
-    let recipe = old.and_then(|id| doc.dimension().structures.iter().find(|s| s.id == id)).and_then(|s| serde_json::from_str::<Recipe>(s.recipe.as_deref()?).ok());
-    if let Some(r) = recipe {
+    if let Some(r) = old.and_then(|id| recipe(doc.dimension(), id)) {
         dress.how = r.dressing;
         dress.picked = Some((r.at, old));
         dress.made = Some(Ask { of: state(doc), how: dress.how.clone(), at: r.at, old, hall: None });
@@ -682,12 +689,14 @@ fn actions(ui: &mut Ui, dress: &mut CaveDress, doc: &mut Document, picked: Optio
                 }
             });
         } else if let Some(wide) = g.lake {
-            hint(ui, &tr!("Shown in the views, not in the map yet. Lake: {wide} blocks at its widest.", wide = wide));
+            hint(ui, &tr!("Shown in the views, not in the map yet. Its lake covers {wide} blocks.", wide = wide));
         } else if g.basins > 0 {
             hint(ui, &tr!("Shown in the views, not in the map yet. Terraces: {n} basins.", n = g.basins));
         } else {
             hint(ui, tr!("Shown in the views, not in the map yet."));
         }
+    } else if old.and_then(|id| recipe(doc.dimension(), id)).is_some_and(|r| r.made) {
+        hint(ui, tr!("This cave was made closed. To get in, dig an entrance with the Dig tool, in 3D Sculpt."));
     }
 }
 

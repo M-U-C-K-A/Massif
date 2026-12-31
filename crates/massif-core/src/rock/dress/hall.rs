@@ -49,10 +49,10 @@ impl Hall {
         let mut why = NoHall::Shallow;
         for (n, scale) in SCALES.into_iter().enumerate() {
             let half = half.map(|h| h * scale);
-            // (Its bays go out of its own half-widths: see `chamber`.)
-            let (rx, rz) = ((half[0] * 1.1 + torn(&half)) as i32, (half[2] * 1.5 + torn(&half)) as i32);
-            // (Its bays reach a little farther than its roof breaks.)
-            let (rx, rz) = (rx + 4, rz + 4);
+            // (Its bays go out of its own half-widths, see `chamber`, a little
+            // farther than its roof breaks, and it lies whichever way.)
+            let r = ((half[0] * 1.1).max(half[2] * 1.5) + torn(&half)) as i32 + 4;
+            let (rx, rz) = (r, r);
             let mut low = i32::MAX;
             let mut no = None;
             // (Each of its border's columns, and one in two of its inside's.)
@@ -97,6 +97,25 @@ impl Hall {
         let beds = Beds { beds: vec![bed(0.9, (3.0, 6.0)), bed(0.3, (2.0, 4.0)), bed(0.7, (3.0, 5.0))], dip: [0.05, 0.02], waver: 1.0, round: 1.0, from: None, seed: None };
         let mut c = CaveShape::new(self.seed, self.half[1], beds, TerrainId::ROCK).chamber([0.5, self.half[1], 0.5], self.half);
         c.floor.slabs = 0;
+        // Its walls are broken in lumps of a few blocks: by whole blocks of
+        // the joints, which run near the map's own directions, they would be
+        // straight for forty.
+        let k = (self.half[1] / 12.0).sqrt().clamp(0.5, 2.0);
+        c.worn = 0.0;
+        c.void.detail = crate::rock::Detail { joints: 3.0 * k, broken: k, cracks: 0.0, rough: 3.0 * k, rough_size: 5.0 * k, ..c.void.detail };
+        c.void.blend = 1.5;
+        // And it lies askew, for the same reason.
+        let h = crate::caves::noise::hash3(self.seed ^ 0xA5CE, self.at[0], 0, self.at[2]);
+        let turn = (35.0 + 20.0 * part_of(h, 0)).to_radians() * if h >> 63 == 0 { 1.0 } else { -1.0 };
+        let (sin, cos) = turn.sin_cos();
+        let turned = |v: V3| [v[0] * cos - v[2] * sin, v[1], v[0] * sin + v[2] * cos];
+        for s in c.void.parts.iter_mut().chain(&mut c.void.hollows) {
+            s.side = turned(s.side);
+            for p in &mut s.handles {
+                let at = turned([p.at[0] - 0.5, p.at[1], p.at[2] - 0.5]);
+                p.at = [at[0] + 0.5, at[1], at[2] + 0.5];
+            }
+        }
         c
     }
 

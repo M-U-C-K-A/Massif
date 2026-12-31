@@ -2473,7 +2473,7 @@ terrain graph's, one dug by hand.
   there is no room for it whole, kept three blocks off any water, inside the
   selection and off what is built. When there is no room at all, a line says
   why. **Make one where there is none**, off, only picks the caves there are.
-  The hall is closed: dig a way in with the **Dig** tool, in 3D Sculpt.
+  The hall is closed: dig an entrance with the **Dig** tool, in 3D Sculpt.
 - **2. Choose its look**, **Lush**, **Dripstone** or **Volcanic**. The rest is
   folded under **More**, and can be left as it is: how many **Plants**,
   **Stalactites** or **Basalt spikes**; its **Water** (**Lava** in a volcanic

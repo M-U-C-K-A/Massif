@@ -550,7 +550,11 @@ fn a_hall_is_dug_under_a_point_and_opens_no_water() {
                     if before.len() == 1 && after.len() > 1 {
                         let roof = after.last().unwrap();
                         thinnest = thinnest.min(roof.y1 - roof.y0);
-                        widest = [widest[0].max((cx - x).abs() as f32 - hall.half[0] * 1.1 - hall.half[1] * 0.8), widest[1].max((cz - z).abs() as f32 - hall.half[2] * 1.5 - hall.half[1] * 0.8)];
+                        let wide = (hall.half[0] * 1.1).max(hall.half[2] * 1.5) + hall.half[1] * 0.8;
+                        // (What is dug, not the rock lined round it.)
+                        if after.windows(2).any(|w| w[1].y0 > w[0].y1) {
+                            widest = [widest[0].max((cx - x).abs() as f32 - wide), widest[1].max((cz - z).abs() as f32 - wide)];
+                        }
                         assert!(roof.y1 - roof.y0 >= 10, "a roof of {} at {cx}, {cz}: {named}", roof.y1 - roof.y0);
                         seen += 1;
                         under_sea += usize::from(!wet.is_empty());
@@ -575,6 +579,76 @@ fn a_hall_is_dug_under_a_point_and_opens_no_water() {
     eprintln!("the thinnest roof {thinnest}, {widest:?} past the half-widths");
     assert!(widest.iter().all(|w| *w <= 8.0), "{widest:?}");
     assert!(seen > 5000 && under_sea > 300, "{seen} columns, {under_sea} under water");
+}
+
+/// A hall seen from over it: its longest straight side, the longest two sides
+/// that meet in a square corner (the shorter of them), the thinnest of its
+/// roof, and its plan.
+fn sides(world: &World, half: [f32; 3], seed: u64) -> (usize, usize, i32, Vec<Vec<bool>>) {
+    use crate::compose::TileStack;
+    use crate::coords::{TilePos, local_index};
+    let hall = super::dress::hall::Hall::under(&world.dims[0], (0, 0), half, 12, |_, _| true, seed).unwrap();
+    assert_eq!(hall.half, half, "whole");
+    let mut dug = world.clone();
+    let mut history = History::new(2);
+    history.begin("Hall", 0);
+    hall.dig(&mut history.edit(&mut dug, 0));
+    history.commit();
+    let mut stacks = std::collections::HashMap::new();
+    let mut roof = i32::MAX;
+    let mut open = |x: i32, z: i32| {
+        let t = TilePos::containing(x, z);
+        let mut spans = Vec::new();
+        let Some(s) = stacks.entry(t).or_insert_with(|| TileStack::new(&dug.dims[0], t, false)) else { return false };
+        s.spans(local_index(x, z), &mut spans);
+        // (Air between them: rock lined round the cave is a span too.)
+        let air = spans.windows(2).any(|w| w[1].y0 > w[0].y1);
+        if air {
+            roof = roof.min(spans.last().map_or(0, |s| s.y1 - s.y0));
+        }
+        air
+    };
+    const N: i32 = 84;
+    let plan: Vec<Vec<bool>> = (-N..=N).map(|z| (-N..=N).map(|x| open(x, z)).collect()).collect();
+    let mut longest = 0;
+    // The sides along x, and along z, by the corners they end at.
+    let mut ends = [std::collections::HashMap::new(), std::collections::HashMap::new()];
+    for across in [false, true] {
+        let at = |a: usize, b: usize| if across { plan[b][a] } else { plan[a][b] };
+        for a in 1..plan.len() {
+            for inside in [false, true] {
+                let mut run = 0;
+                for b in 0..plan.len() {
+                    if at(a, b) == inside && at(a - 1, b) != inside {
+                        run += 1;
+                        longest = longest.max(run);
+                    } else if run > 0 {
+                        for end in [b - run, b] {
+                            let most = ends[across as usize].entry(if across { (a, end) } else { (end, a) }).or_insert(0);
+                            *most = run.max(*most);
+                        }
+                        run = 0;
+                    }
+                }
+            }
+        }
+    }
+    let corner = ends[0].iter().filter_map(|(p, a)| Some(*a.min(ends[1].get(p)?))).max().unwrap_or(0);
+    (longest, corner, roof, plan)
+}
+
+/// Seen from over it, no side of it is straight for long: it is round and
+/// uneven all the way, whatever its size.
+#[test]
+fn a_hall_has_no_straight_side() {
+    let world = land();
+    for half in [[14.0, 8.0, 11.0], [24.0, 12.0, 18.0], [38.0, 17.0, 28.0]] {
+        // (How wide it is, the longer way.)
+        let wide = |p: &[Vec<bool>]| p.iter().filter(|r| r.contains(&true)).count().max((0..p.len()).filter(|&i| p.iter().any(|r| r[i])).count());
+        let got: Vec<_> = (1..=6).map(|seed| sides(&world, half, seed)).map(|(side, corner, roof, plan)| (wide(&plan), side, corner, roof)).collect();
+        eprintln!("{half:?}: how wide, the longest side, the longest square corner, the thinnest roof: {got:?}");
+        assert!(got.iter().all(|&(wide, side, corner, roof)| side > 0 && side <= wide / 4 && corner <= wide / 8 && roof >= 10), "{half:?}: {got:?}");
+    }
 }
 
 /// It keeps to the map, to the columns allowed, off the bottom of the world
