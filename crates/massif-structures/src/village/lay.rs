@@ -741,6 +741,6 @@ pub fn lay(lib: Option<&Library>, plans: &dyn PlanSource, ground: &dyn Ground, t
     if let Some(l) = lib {
         unknown.extend(l.unknowns());
     }
-    let ways = if params.plan.as_ref().is_some_and(|p| p.painted) { stages.roads.cells(&stages.area).into_keys().collect() } else { Default::default() };
+    let ways = stages.roads.cells(&stages.area).into_keys().collect();
     Ok(Built { structure: s, heights: adapted.heights.clone(), unknown, land, palette: theme.local.clone(), pack, homes: Vec::new(), cut_off: stages.buildings.cut_off, ways })
 }

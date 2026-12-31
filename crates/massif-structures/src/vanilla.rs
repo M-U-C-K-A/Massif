@@ -164,8 +164,8 @@ pub struct Built {
     /// How many of a village's buildings were left out, no path reaching
     /// its square from their door inside its area.
     pub cut_off: usize,
-    /// The columns of a village's roads and paths, where its Area was
-    /// painted; none: they are told by their blocks.
+    /// The columns of a village's roads and paths; none: they are told by
+    /// their blocks.
     pub ways: HashSet<(i32, i32)>,
 }
 

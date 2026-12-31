@@ -1315,6 +1315,48 @@ fn a_medieval_village_fits_the_hills() {
     assert!(alone.is_empty() && road.is_empty(), "rallying point alone: {alone:#?}\nwith a main road: {road:#?}");
 }
 
+/// The paths as the map draws them, their middle lines, are one from the
+/// square to every door that has a path to it, with no Area painted: told by
+/// the blocks seen from above, they were in pieces under eaves and awnings.
+#[test]
+fn the_lines_of_a_village_s_paths_join_its_doors_to_its_square() {
+    type Cells = std::collections::HashSet<(i32, i32)>;
+    // What of `all` is joined to within `near` columns of `from`.
+    let joined = |all: &Cells, from: (i32, i32), near: i32| {
+        let mut todo: Vec<(i32, i32)> = all.iter().copied().filter(|c| (c.0 - from.0).abs().max((c.1 - from.1).abs()) <= near).collect();
+        let mut met: Cells = todo.iter().copied().collect();
+        while let Some((x, z)) = todo.pop() {
+            for c in (-1..=1).flat_map(|i| (-1..=1).map(move |k| (x + i, z + k))) {
+                if all.contains(&c) && met.insert(c) {
+                    todo.push(c);
+                }
+            }
+        }
+        met
+    };
+    let t = Temp::new("lines");
+    let root = super::medieval::write_medieval_pack(&t.0).unwrap();
+    let th = &read_pack(&root).unwrap()[0];
+    let rect = BlockRect::new(0, 0, 240, 240);
+    let inside = |x: i32, z: i32| rect.contains(x, z);
+    let mark = massif_core::settlements::Mark { step: "square".into(), shape: massif_core::settlements::Shape::Point([120, 120]) };
+    let plan = super::layout::plan(th.layout.as_ref().unwrap(), &[mark]);
+    for seed in 1..=3 {
+        let mut req = request(th, rect, &inside, Params { density: 0.7, plan: Some(Box::new(plan.clone())), ..Params::default() });
+        req.seed = seed;
+        let (st, _) = stages(None, &Hills, &req).unwrap();
+        let built = build(None, &Hills, &req).unwrap();
+        let doors: Vec<(i32, i32)> = st.buildings.placed.iter().filter(|p| !th.kind(&p.kind).is_some_and(|k| k.middle)).map(|p| (p.front()[0], p.front()[1])).collect();
+        let reach = |set: &Cells, near: i32| doors.iter().filter(|d| set.iter().any(|c| (c.0 - d.0).abs().max((c.1 - d.1).abs()) <= near)).count();
+        let paths: Cells = st.roads.cells(&st.area).into_keys().collect();
+        let lines: Cells = massif_core::settlements::street_lines(&built.ways, 4).into_iter().map(|c| (c[0], c[1])).collect();
+        // (A line ends up to a spur and half a path's width before a door.)
+        let (has, drawn) = (reach(&joined(&paths, (120, 120), 8), 1), reach(&joined(&lines, (120, 120), 12), 6));
+        eprintln!("seed {seed}: {} doors, {has} with a path to the square, {drawn} by the lines drawn", doors.len());
+        assert!(doors.len() > 10 && has * 10 >= doors.len() * 9 && drawn >= has, "seed {seed}: {} doors, {has} with a path to the square, {drawn} by the lines drawn", doors.len());
+    }
+}
+
 #[test]
 fn a_japanese_village_fits_the_hills() {
     let alone = measure_hills_village(true, false);
