@@ -37,7 +37,7 @@ pub const SOLID: u8 = 128;
 pub const MAX_SCULPT_RADIUS: f32 = 64.0;
 
 /// `brush`, no wider than [`MAX_SCULPT_RADIUS`].
-pub(crate) fn within_reach(brush: &Brush) -> std::borrow::Cow<'_, Brush> {
+fn within_reach(brush: &Brush) -> std::borrow::Cow<'_, Brush> {
     if brush.radius > MAX_SCULPT_RADIUS {
         std::borrow::Cow::Owned(Brush {
             radius: MAX_SCULPT_RADIUS,
@@ -923,6 +923,14 @@ pub fn tangents(n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
 /// [`sculpt`], laid along a surface facing `normal` when there is one: the
 /// brush's shape (a custom image too) on the slope, fading off it.
 pub fn sculpt_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: Option<[f32; 3]>, strength: f32, mode: SculptMode) -> usize {
+    sculpt_telling(edit, brush, center, normal, strength, mode, None)
+}
+
+/// The blocks a dab took away, in no order.
+pub(crate) type Gone = std::sync::Mutex<Vec<[i32; 3]>>;
+
+/// [`sculpt_at`], the blocks it takes away put in `gone`.
+pub(crate) fn sculpt_telling(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: Option<[f32; 3]>, strength: f32, mode: SculptMode, gone: Option<&Gone>) -> usize {
     let brush = &*within_reach(brush);
     let r = brush.radius.max(0.5);
     let reach = brush.reach().max(r);
@@ -983,6 +991,7 @@ pub fn sculpt_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: Optio
     let selection = edit.dim().selection.clone();
     edit.par_voxels(&positions, |pos, chunk| {
         let (x0, y0, z0) = pos.origin();
+        let mut here = Vec::new();
         for ly in 0..SIZE {
             let y = y0 + ly;
             if y < lo[1] || y >= hi[1] {
@@ -1033,10 +1042,16 @@ pub fn sculpt_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: Optio
                     let new = new.round().clamp(0.0, 255.0) as u8;
                     if new != old as u8 {
                         chunk.set(lx, ly, lz, new);
+                        if new < SOLID && old as u8 >= SOLID && gone.is_some() {
+                            here.push([x, y, z]);
+                        }
                         changed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
             }
+        }
+        if let Some(gone) = gone.filter(|_| !here.is_empty()) {
+            gone.lock().unwrap().append(&mut here);
         }
     });
     changed.into_inner()
@@ -1049,6 +1064,11 @@ pub fn sculpt_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: Optio
 /// a layer, it does not fill the brush's whole volume. Returns the number
 /// of voxels changed.
 pub fn displace_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: [f32; 3], amount: f32, mode: SculptMode) -> usize {
+    displace_telling(edit, brush, center, normal, amount, mode, None)
+}
+
+/// [`displace_at`], the blocks it takes away put in `gone`.
+pub(crate) fn displace_telling(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: [f32; 3], amount: f32, mode: SculptMode, gone: Option<&Gone>) -> usize {
     let outward = match mode {
         SculptMode::Add => 1.0f32,
         SculptMode::Remove => -1.0,
@@ -1094,6 +1114,7 @@ pub fn displace_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: [f3
     let selection = edit.dim().selection.clone();
     edit.par_voxels(&positions, |pos, chunk| {
         let (x0, y0, z0) = pos.origin();
+        let mut here = Vec::new();
         for ly in 0..SIZE {
             let y = y0 + ly;
             if y < lo[1] || y >= hi[1] {
@@ -1123,6 +1144,9 @@ pub fn displace_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: [f3
                     let new = new.round().clamp(0.0, 255.0) as u8;
                     if new != old {
                         chunk.set(lx, ly, lz, new);
+                        if new < SOLID && old >= SOLID && gone.is_some() {
+                            here.push([x, y, z]);
+                        }
                         if new >= SOLID && old < SOLID {
                             // New matter: made of what it came from (or of
                             // what lies a block further back, past the air
@@ -1137,6 +1161,9 @@ pub fn displace_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: [f3
                     }
                 }
             }
+        }
+        if let Some(gone) = gone.filter(|_| !here.is_empty()) {
+            gone.lock().unwrap().append(&mut here);
         }
     });
     changed.into_inner()

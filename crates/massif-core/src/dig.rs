@@ -15,25 +15,25 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
-
-use rayon::prelude::*;
+use std::ops::Range;
 
 use crate::brush::Brush;
 use crate::compose::{Span, TileStack, block_top, ground_floor};
 use crate::coords::{BlockRect, TilePos, local_index};
 use crate::history::Edit;
+use crate::registry::TerrainId;
 use crate::tile::NO_FLUID;
-use crate::voxel::{self, ChunkPos, SculptMode};
+use crate::voxel::{self, ChunkPos, Gone, SculptMode};
 use crate::world::Dimension;
 
 /// [`voxel::displace_at`], dry land dug staying dry.
 pub fn displace_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: [f32; 3], amount: f32, mode: SculptMode) -> usize {
-    keeping_dry(edit, brush, center, amount.clamp(0.0, 64.0), mode, |edit| leaving_none_loose(edit, brush, center, amount.clamp(0.0, 64.0), mode, |edit| voxel::displace_at(edit, brush, center, normal, amount, mode)))
+    settling(edit, mode, |edit, gone| voxel::displace_telling(edit, brush, center, normal, amount, mode, gone))
 }
 
 /// [`voxel::sculpt_at`], dry land dug staying dry.
 pub fn sculpt_at(edit: &mut Edit, brush: &Brush, center: [f32; 3], normal: Option<[f32; 3]>, strength: f32, mode: SculptMode) -> usize {
-    keeping_dry(edit, brush, center, 0.0, mode, |edit| leaving_none_loose(edit, brush, center, 0.0, mode, |edit| voxel::sculpt_at(edit, brush, center, normal, strength, mode)))
+    settling(edit, mode, |edit, gone| voxel::sculpt_telling(edit, brush, center, normal, strength, mode, gone))
 }
 
 /// A column of the ground, as the levels compose it.
@@ -52,11 +52,9 @@ struct Column {
 }
 
 impl Column {
-    fn read(stack: &TileStack, cell: usize, spans: &mut Vec<Span>) -> Self {
-        stack.spans(cell, spans);
-        let tile = stack.ground();
-        let (land, level) = (block_top(tile.top.get(cell)), tile.fluid.get(cell));
-        let (open, floor) = ground_floor(spans, land, stack.min_y);
+    /// The one whose ground comes up to `land` and holds `level`, of `spans`.
+    fn of(spans: &[Span], land: i32, level: i16, min_y: i32) -> Self {
+        let (open, floor) = ground_floor(spans, land, min_y);
         let wet = level != NO_FLUID && air(spans, floor, level as i32).next().is_some();
         Self { land, floor, open, level, wet }
     }
@@ -76,63 +74,134 @@ fn air(spans: &[Span], lo: i32, hi: i32) -> impl Iterator<Item = (i32, i32)> {
     ends.zip(starts).map(move |(a, b)| (a.max(lo), b.min(hi))).filter(|(a, b)| a < b)
 }
 
-/// The columns of `rect`, row by row; `None` off the map.
-fn columns(dim: &Dimension, rect: BlockRect) -> Vec<Option<Column>> {
-    let width = (rect.x1 - rect.x0) as usize;
-    let tiles: Vec<TilePos> = rect.tiles().collect();
-    let read: Vec<Vec<(usize, Column)>> = tiles
-        .par_iter()
-        .filter_map(|&pos| {
-            let stack = TileStack::new(dim, pos, false)?;
-            let clip = rect.intersect(&pos.rect());
-            let mut spans = Vec::new();
-            Some((clip.z0..clip.z1).flat_map(|z| (clip.x0..clip.x1).map(move |x| (x, z))).map(|(x, z)| ((z - rect.z0) as usize * width + (x - rect.x0) as usize, Column::read(&stack, local_index(x, z), &mut spans))).collect())
-        })
-        .collect();
-    let mut all = vec![None; width * (rect.z1 - rect.z0) as usize];
-    for (i, c) in read.into_iter().flatten() {
-        all[i] = Some(c);
-    }
-    all
+/// The columns round a dab, each read once.
+struct Land<'a> {
+    dim: &'a Dimension,
+    stacks: HashMap<TilePos, Option<TileStack<'a>>>,
+    /// The columns of `near`, row by row, and those out of it: where each is
+    /// in `read`.
+    near: BlockRect,
+    inside: Vec<u32>,
+    outside: HashMap<(i32, i32), u32>,
+    /// Each column and its spans in `spans`; `None` off the map.
+    read: Vec<Option<(Column, Range<usize>)>>,
+    spans: Vec<Span>,
+    scratch: Vec<Span>,
 }
 
-/// Dig with `dig`, a dab of `brush` at `center` that reaches `more` blocks
-/// past it, and settle the water of what it opened.
-fn keeping_dry(edit: &mut Edit, brush: &Brush, center: [f32; 3], more: f32, mode: SculptMode, dig: impl FnOnce(&mut Edit) -> usize) -> usize {
+impl<'a> Land<'a> {
+    const UNREAD: u32 = u32::MAX;
+
+    fn new(dim: &'a Dimension, near: BlockRect) -> Self {
+        let cells = ((near.x1 - near.x0) * (near.z1 - near.z0)) as usize;
+        Self { dim, stacks: HashMap::new(), near, inside: vec![Self::UNREAD; cells], outside: HashMap::new(), read: Vec::new(), spans: Vec::new(), scratch: Vec::new() }
+    }
+
+    fn column(&mut self, x: i32, z: i32) -> Option<(Column, &[Span])> {
+        let r = &self.near;
+        let at = if r.x0 <= x && x < r.x1 && r.z0 <= z && z < r.z1 { &mut self.inside[((z - r.z0) * (r.x1 - r.x0) + x - r.x0) as usize] } else { self.outside.entry((x, z)).or_insert(Self::UNREAD) };
+        if *at == Self::UNREAD {
+            *at = self.read.len() as u32;
+            let dim = self.dim;
+            let stack = self.stacks.entry(TilePos::containing(x, z)).or_insert_with_key(|pos| TileStack::new(dim, *pos, false));
+            self.read.push(stack.as_ref().map(|stack| {
+                let cell = local_index(x, z);
+                stack.spans(cell, &mut self.scratch);
+                let tile = stack.ground();
+                let from = self.spans.len();
+                self.spans.extend_from_slice(&self.scratch);
+                (Column::of(&self.scratch, block_top(tile.top.get(cell)), tile.fluid.get(cell), stack.min_y), from..self.spans.len())
+            }));
+        }
+        let (column, spans) = self.read[*at as usize].as_ref()?;
+        Some((*column, &self.spans[spans.clone()]))
+    }
+
+    fn solid(&mut self, [x, y, z]: [i32; 3]) -> bool {
+        self.column(x, z).is_some_and(|(_, spans)| spans.iter().any(|s| s.y0 <= y && y < s.y1))
+    }
+
+    /// The few blocks joined to `start` with nothing but air round them;
+    /// `None` when it is air, or there are more than a few.
+    fn crumb(&mut self, start: [i32; 3]) -> Option<Vec<[i32; 3]>> {
+        // (Most of the land goes on straight down.)
+        let (_, spans) = self.column(start[0], start[2])?;
+        let mut run = 0;
+        let mut end = i32::MIN;
+        for s in spans {
+            if s.y0 != end {
+                if end > start[1] {
+                    break;
+                }
+                run = s.y0;
+            }
+            end = s.y1;
+        }
+        if end <= start[1] || run > start[1] || (end - run) as usize > CRUMB {
+            return None;
+        }
+        let (mut piece, mut k) = (vec![start], 0);
+        while k < piece.len() {
+            for b in beside(piece[k]) {
+                if !piece.contains(&b) && self.solid(b) {
+                    piece.push(b);
+                }
+            }
+            if piece.len() > CRUMB {
+                return None;
+            }
+            k += 1;
+        }
+        Some(piece)
+    }
+}
+
+/// The six blocks beside one.
+fn beside([x, y, z]: [i32; 3]) -> [[i32; 3]; 6] {
+    [[x, y - 1, z], [x, y + 1, z], [x - 1, y, z], [x + 1, y, z], [x, y, z - 1], [x, y, z + 1]]
+}
+
+/// The most blocks of a piece of land a dab leaves in the air that go with it.
+const CRUMB: usize = 8;
+
+/// Dig with `dig`, a dab that tells the blocks it takes away, and settle what
+/// that opened: only the columns of those blocks are looked at, and those
+/// beside them, so that it costs little more than the dab.
+fn settling(edit: &mut Edit, mode: SculptMode, dig: impl FnOnce(&mut Edit, Option<&Gone>) -> usize) -> usize {
     if mode == SculptMode::Add {
-        return dig(edit);
+        return dig(edit, None);
     }
-    let brush = voxel::within_reach(brush);
-    let reach = brush.reach().max(brush.radius.max(0.5)) + more + 2.0;
-    let rect = BlockRect::around(center[0], center[2], reach);
-    // Where no column holds a level there is nothing to settle. (A dab high
-    // over the water counts too: it may open the roof of a hollow that goes
-    // down under it.)
-    let ground = edit.dim().ground();
-    if !rect.expand(1).tiles().any(|pos| ground.view(pos).is_some_and(|t| t.fluid.uniform_value() != Some(NO_FLUID))) {
-        return dig(edit);
-    }
-    let before = columns(edit.dim(), rect);
-    let changed = dig(edit);
-    if changed == 0 {
-        return 0;
-    }
-    let after = columns(edit.dim(), rect);
-    let width = rect.x1 - rect.x0;
-    // The dry columns whose ground was opened, or opened deeper.
-    let dug: BTreeMap<(i32, i32), Column> = before
-        .iter()
-        .zip(&after)
-        .enumerate()
-        .filter_map(|(i, (b, a))| {
-            let ((Some(b), Some(a)), i) = ((b, a), i as i32) else { return None };
-            (a.open && !b.wet && (!b.open || a.floor < b.floor)).then_some(((rect.z0 + i / width, rect.x0 + i % width), Column { wet: false, ..*a }))
-        })
-        .collect();
-    if dug.is_empty() {
+    let gone = Gone::default();
+    let mut changed = dig(edit, Some(&gone));
+    let mut gone = gone.into_inner().unwrap();
+    if gone.is_empty() {
         return changed;
     }
-    let settled = settle(edit.dim(), &dug);
+    let (mut lo, mut hi) = (gone[0], gone[0]);
+    for b in &gone {
+        for k in 0..3 {
+            (lo[k], hi[k]) = (lo[k].min(b[k]), hi[k].max(b[k]));
+        }
+    }
+    let near = BlockRect::new(lo[0], lo[2], hi[0] + 1, hi[2] + 1).expand(2);
+    let mut land = Land::new(edit.dim(), near);
+    if mode == SculptMode::Remove {
+        let loose = left_loose(&mut land, &gone);
+        if !loose.is_empty() {
+            drop(land);
+            for &[x, y, z] in &loose {
+                let l = [x, y, z].map(|v| v.rem_euclid(voxel::SIZE));
+                edit.voxel_chunk_mut(ChunkPos::containing(x, y, z)).set(l[0], l[1], l[2], 0);
+            }
+            changed += loose.len();
+            gone.extend(loose);
+            land = Land::new(edit.dim(), near);
+        }
+    }
+    let settled = settle(&mut land, gone);
+    if settled.is_empty() {
+        return changed;
+    }
     let mut tiles: BTreeMap<(i32, i32), Vec<(usize, i16)>> = BTreeMap::new();
     for ((z, x), level) in settled {
         let pos = TilePos::containing(x, z);
@@ -150,163 +219,100 @@ fn keeping_dry(edit: &mut Edit, brush: &Brush, center: [f32; 3], more: f32, mode
     changed
 }
 
-/// The most blocks of a piece of land a dab leaves in the air that go with it.
-const CRUMB: usize = 8;
-
-/// The blocks of a box, solid or not, column by column from the bottom up, and
-/// the block over the ground its columns hold.
-struct Solids {
-    lo: [i32; 3],
-    size: [usize; 3],
-    solid: Vec<bool>,
-    land: Vec<i32>,
+/// The few blocks of the land a dab that took `gone` away left with nothing
+/// but air around them, to go too. What was built is left: matter with a
+/// terrain of its own, the other levels, whatever stands over the ground.
+fn left_loose(land: &mut Land, gone: &[[i32; 3]]) -> Vec<[i32; 3]> {
+    let dim = land.dim;
+    let mut loose: Vec<[i32; 3]> = Vec::new();
+    for start in gone.iter().flat_map(|b| beside(*b)) {
+        let Some(piece) = land.crumb(start).filter(|p| !loose.contains(&p[0])) else { continue };
+        let of_the_land = piece.iter().all(|&[x, y, z]| {
+            let l = [x, y, z].map(|v| v.rem_euclid(voxel::SIZE));
+            let own = dim.voxels.get(ChunkPos::containing(x, y, z)).is_some_and(|c| c.terrain(l[0], l[1], l[2]).is_some());
+            land.column(x, z).is_some_and(|(c, _)| y < c.land) && !own && dim.selection.as_ref().is_none_or(|s| s.get(x, z) >= crate::selection::HALF)
+        });
+        if of_the_land {
+            loose.extend(piece);
+        }
+    }
+    loose
 }
 
-impl Solids {
-    fn read(dim: &Dimension, lo: [i32; 3], hi: [i32; 3]) -> Self {
-        let size: [usize; 3] = std::array::from_fn(|k| (hi[k] - lo[k]).max(0) as usize);
-        let rect = BlockRect::new(lo[0], lo[2], hi[0], hi[2]);
-        let tiles: Vec<TilePos> = rect.tiles().collect();
-        // (Each column's land, and its runs in the box.)
-        let read: Vec<(usize, i32, i32, i32)> = tiles
-            .par_iter()
-            .flat_map_iter(|&pos| {
-                let mut out = Vec::new();
-                if let Some(stack) = TileStack::new(dim, pos, false) {
-                    let clip = rect.intersect(&pos.rect());
-                    let mut spans = Vec::new();
-                    for z in clip.z0..clip.z1 {
-                        for x in clip.x0..clip.x1 {
-                            let cell = local_index(x, z);
-                            stack.spans(cell, &mut spans);
-                            let column = (z - lo[2]) as usize * size[0] + (x - lo[0]) as usize;
-                            let land = block_top(stack.ground().top.get(cell));
-                            out.extend(spans.iter().map(|s| (column, land, s.y0.max(lo[1]) - lo[1], s.y1.min(hi[1]) - lo[1])).filter(|r| r.2 < r.3));
-                        }
-                    }
-                }
-                out
-            })
-            .collect();
-        let mut all = Self { lo, size, solid: vec![false; size[0] * size[1] * size[2]], land: vec![i32::MIN; size[0] * size[2]] };
-        for (column, land, y0, y1) in read {
-            all.land[column] = land;
-            all.solid[column * size[1] + y0 as usize..column * size[1] + y1 as usize].fill(true);
+/// The columns (by z, x) that `gone` opened to the sky, or opened deeper, and
+/// that were dry before: only those that go down under some water's level
+/// around.
+fn opened(land: &mut Land, mut gone: Vec<[i32; 3]>) -> BTreeMap<(i32, i32), Column> {
+    let mut highest = NO_FLUID;
+    for pos in land.near.tiles() {
+        let Some(tile) = land.dim.ground().view(pos) else { continue };
+        if let Some(level) = tile.fluid.uniform_value() {
+            highest = highest.max(level);
+            continue;
         }
-        all
-    }
-
-    fn at(&self, i: usize) -> [i32; 3] {
-        let (column, y) = (i / self.size[1], i % self.size[1]);
-        [self.lo[0] + (column % self.size[0]) as i32, self.lo[1] + y as i32, self.lo[2] + (column / self.size[0]) as i32]
-    }
-
-    /// The six blocks beside one; none for a block of the box's rim.
-    fn beside(&self, i: usize) -> Option<[usize; 6]> {
-        let p = self.at(i);
-        let inside = (0..3).all(|k| p[k] > self.lo[k] && p[k] < self.lo[k] + self.size[k] as i32 - 1);
-        let (column, row) = (self.size[1], self.size[1] * self.size[0]);
-        inside.then(|| [i - 1, i + 1, i - column, i + column, i - row, i + row])
-    }
-
-    /// The few blocks joined to `start` with nothing but air round them;
-    /// `None` when there are more than a few.
-    fn crumb(&self, start: usize) -> Option<Vec<usize>> {
-        // (Most of the land goes on straight down.)
-        if start % self.size[1] >= CRUMB && self.solid[start - CRUMB..=start].iter().all(|s| *s) {
-            return None;
-        }
-        let (mut piece, mut k) = (vec![start], 0);
-        while k < piece.len() {
-            for i in self.beside(piece[k])? {
-                if self.solid[i] && !piece.contains(&i) {
-                    piece.push(i);
-                }
+        let clip = land.near.intersect(&pos.rect());
+        for z in clip.z0..clip.z1 {
+            for x in clip.x0..clip.x1 {
+                highest = highest.max(tile.fluid.get(local_index(x, z)));
             }
-            if piece.len() > CRUMB {
-                return None;
-            }
-            k += 1;
         }
-        Some(piece)
     }
+    let mut dug = BTreeMap::new();
+    if highest == NO_FLUID {
+        return dug;
+    }
+    gone.sort_unstable_by_key(|b| (b[2], b[0], b[1]));
+    let min_y = land.dim.min_y;
+    let mut was = Vec::new();
+    for blocks in gone.chunk_by(|a, b| (a[0], a[2]) == (b[0], b[2])) {
+        let (x, z) = (blocks[0][0], blocks[0][2]);
+        let Some((c, spans)) = land.column(x, z) else { continue };
+        if !c.open || c.floor >= highest as i32 {
+            continue;
+        }
+        // As it was: those blocks back in it.
+        was.clear();
+        was.extend_from_slice(spans);
+        was.extend(blocks.iter().map(|b| Span { y0: b[1], y1: b[1] + 1, terrain: TerrainId::ROCK, top: 0.0 }));
+        was.sort_unstable_by_key(|s| s.y0);
+        let before = Column::of(&was, c.land, c.level, min_y);
+        if !before.wet && (!before.open || c.floor < before.floor) {
+            dug.insert((z, x), Column { wet: false, ..c });
+        }
+    }
+    dug
 }
 
-/// Dig with `dig` as [`keeping_dry`], and take away the few blocks of the
-/// land it leaves with nothing but air around them. What was built is left:
-/// matter with a terrain of its own, the other levels, whatever stands over
-/// the ground.
-fn leaving_none_loose(edit: &mut Edit, brush: &Brush, center: [f32; 3], more: f32, mode: SculptMode, dig: impl FnOnce(&mut Edit) -> usize) -> usize {
-    if mode != SculptMode::Remove {
-        return dig(edit);
-    }
-    let brush = voxel::within_reach(brush);
-    let reach = brush.reach().max(brush.radius.max(0.5)) + more + 2.0 + CRUMB as f32;
-    let (lo, hi): ([i32; 3], [i32; 3]) = (center.map(|c| (c - reach).floor() as i32), center.map(|c| (c + reach).ceil() as i32));
-    let before = Solids::read(edit.dim(), lo, hi);
-    let changed = dig(edit);
-    if changed == 0 {
-        return 0;
-    }
-    let after = Solids::read(edit.dim(), lo, hi);
-    let mut loose = Vec::new();
-    for gone in (0..after.solid.len()).filter(|&i| before.solid[i] && !after.solid[i]) {
-        for start in after.beside(gone).into_iter().flatten().filter(|&i| after.solid[i]) {
-            if loose.contains(&start) {
-                continue;
-            }
-            let of_the_land = |i: usize| {
-                let [x, y, z] = after.at(i);
-                let l = [x, y, z].map(|v| v.rem_euclid(voxel::SIZE));
-                let own = edit.dim().voxels.get(ChunkPos::containing(x, y, z)).is_some_and(|c| c.terrain(l[0], l[1], l[2]).is_some());
-                y < after.land[i / after.size[1]] && !own && edit.dim().selection.as_ref().is_none_or(|s| s.get(x, z) >= crate::selection::HALF)
-            };
-            if let Some(piece) = after.crumb(start).filter(|p| p.iter().all(|&i| of_the_land(i))) {
-                loose.extend(piece);
-            }
-        }
-    }
-    for i in loose.iter().copied() {
-        let [x, y, z] = after.at(i);
-        let l = [x, y, z].map(|v| v.rem_euclid(voxel::SIZE));
-        edit.voxel_chunk_mut(ChunkPos::containing(x, y, z)).set(l[0], l[1], l[2], 0);
-    }
-    changed + loose.len()
-}
-
-/// The levels that change for the columns `dug` (by z, x): that of the water
-/// they touch, the lowest first, which goes on into the dry holes joined to
-/// them; none for those no water comes to.
-fn settle(dim: &Dimension, dug: &BTreeMap<(i32, i32), Column>) -> BTreeMap<(i32, i32), i16> {
+/// The levels that change once `gone` is taken away: the columns it opened
+/// take that of the water they touch, the lowest first, which goes on into the
+/// dry holes joined to them; none, those no water comes to.
+fn settle(land: &mut Land, gone: Vec<[i32; 3]>) -> BTreeMap<(i32, i32), i16> {
     const BESIDE: [(i32, i32); 4] = [(0, 1), (0, -1), (1, 0), (-1, 0)];
-    let mut stacks: HashMap<TilePos, Option<TileStack>> = HashMap::new();
-    let mut read = |z: i32, x: i32| -> Option<(Column, Vec<Span>)> {
-        let stack = stacks.entry(TilePos::containing(x, z)).or_insert_with_key(|pos| TileStack::new(dim, *pos, false)).as_ref()?;
-        let mut spans = Vec::new();
-        let read = Column::read(stack, local_index(x, z), &mut spans);
-        Some((dug.get(&(z, x)).copied().unwrap_or(read), spans))
-    };
+    let dug = opened(land, gone);
     let mut filled: BTreeMap<(i32, i32), i16> = BTreeMap::new();
     let mut from = BinaryHeap::new();
     for &(z, x) in dug.keys() {
         for (dz, dx) in BESIDE {
             let at = (z + dz, x + dx);
-            if let Some((c, _)) = read(at.0, at.1).filter(|(c, _)| c.wet) {
+            if let Some((c, _)) = land.column(at.1, at.0).filter(|(c, _)| c.wet)
+                && !dug.contains_key(&at)
+            {
                 from.push(Reverse((c.level, at)));
             }
         }
     }
     while let Some(Reverse((level, (z, x)))) = from.pop() {
-        let Some((source, spans)) = read(z, x) else { continue };
-        let water: Vec<(i32, i32)> = air(&spans, source.floor, level as i32).collect();
+        let Some((source, spans)) = land.column(x, z) else { continue };
+        let water: Vec<(i32, i32)> = air(spans, source.floor, level as i32).collect();
         for (dz, dx) in BESIDE {
             let at = (z + dz, x + dx);
             if filled.contains_key(&at) {
                 continue;
             }
-            let Some((c, spans)) = read(at.0, at.1).filter(|(c, _)| c.takes(level as i32)) else { continue };
+            let Some((read, spans)) = land.column(at.1, at.0) else { continue };
+            let c = dug.get(&at).copied().unwrap_or(read);
             // (Side by side at some height, not one over a wall of the other.)
-            if air(&spans, c.floor, level as i32).any(|a| water.iter().any(|w| a.0 < w.1 && w.0 < a.1)) {
+            if c.takes(level as i32) && air(spans, c.floor, level as i32).any(|a| water.iter().any(|w| a.0 < w.1 && w.0 < a.1)) {
                 filled.insert(at, level);
                 from.push(Reverse((level, at)));
             }
@@ -315,8 +321,8 @@ fn settle(dim: &Dimension, dug: &BTreeMap<(i32, i32), Column>) -> BTreeMap<(i32,
     for (at, c) in dug {
         // (Land lower than the level it holds, matter built in a sea and
         // dug again, keeps it: that sea is all round.)
-        if !filled.contains_key(at) && c.level != NO_FLUID && c.level as i32 > c.floor && c.level as i32 <= c.land {
-            filled.insert(*at, NO_FLUID);
+        if !filled.contains_key(&at) && c.level != NO_FLUID && c.level as i32 > c.floor && c.level as i32 <= c.land {
+            filled.insert(at, NO_FLUID);
         }
     }
     filled

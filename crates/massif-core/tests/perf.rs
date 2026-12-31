@@ -486,3 +486,53 @@ fn slope_gradient_over_a_4k_map() {
     }
     eprintln!("best: {best_wall:.2} s wall, {best_cpu:.2} s CPU");
 }
+
+/// What keeping dry land dry costs a dab of a stroke that digs, against the
+/// digging alone: on land that holds the level of the sea, 40 blocks and 5
+/// blocks over it, at the speeds of Raise / Lower and of Dig.
+#[test]
+#[ignore]
+fn digging_in_3d_and_its_water() {
+    use massif_core::voxel::SculptMode::Remove;
+    for over in [5.0f32, 40.0] {
+        let mut world = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: Landform::Hills, seed: 3, ..GenParams::default() });
+        for pos in world.dims[0].ground().positions().collect::<Vec<_>>() {
+            let tile = world.dims[0].ground_mut().tile_mut(pos).unwrap();
+            for c in 0..massif_core::TILE_AREA {
+                tile.top.set(c, 62.0 + over + (c % 7) as f32 * 0.1);
+            }
+            tile.fluid.fill(62);
+        }
+        let mut history = History::default();
+        for (tool, speed) in [("Raise / Lower", 24.0f32), ("Dig", 16.0)] {
+            for radius in [8.0f32, 24.0, 64.0] {
+                let brush = Brush::symmetric(BrushShape::Circle, Profile::Sine, radius);
+                let mut stroke = |dig: bool| {
+                    let step = speed / 60.0;
+                    history.begin("perf", 0);
+                    let mut edit = history.edit(&mut world, 0);
+                    let mut spent = 0.0;
+                    for k in 0..20 {
+                        let at = [0.5, 62.0 + over - k as f32 * step, 0.5];
+                        let started = cpu_seconds();
+                        if dig {
+                            massif_core::dig::displace_at(&mut edit, &brush, at, [0.0, 1.0, 0.0], step, Remove);
+                        } else {
+                            massif_core::voxel::displace_at(&mut edit, &brush, at, [0.0, 1.0, 0.0], step, Remove);
+                        }
+                        spent += (cpu_seconds() - started) * 1000.0;
+                    }
+                    history.commit();
+                    history.undo(&mut world);
+                    spent / 20.0
+                };
+                let (mut was, mut now) = (f64::MAX, f64::MAX);
+                for _ in 0..7 {
+                    was = was.min(stroke(false));
+                    now = now.min(stroke(true));
+                }
+                eprintln!("{tool:<14} r{radius:<3} {over:>2} over the sea: {was:>7.2} ms of processor a dab, with its water {now:>7.2} (+{:.2}, x{:.2})", now - was, now / was);
+            }
+        }
+    }
+}
