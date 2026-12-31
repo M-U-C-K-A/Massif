@@ -1279,6 +1279,67 @@ fn plants_of_land_and_water_grow_in_the_shallows() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Seagrass in shallow water that goes down a block at an angle to the grid,
+/// and in still water: wherever there is water without it, there is water or
+/// what grows in it with it. A tall one lost a half where the water runs
+/// down the step, and the other half was written as air: a hole, that the
+/// game fills as soon as something beside it changes.
+#[test]
+fn seagrass_leaves_no_air_in_the_water() {
+    use massif_core::coords::{BlockRect, TILE_SIZE, local_index};
+    use massif_core::tile::{NO_FLUID, Tile};
+    use massif_core::world::{Dimension, DimensionKind, World, WorldMeta};
+    let lake = |steps: bool, planted: bool| {
+        let mut w = World::new(WorldMeta::default());
+        let sand = w.registry.terrain_by_name("Sand").unwrap().0;
+        let grass = w.registry.covers.iter().position(|c| c.name == "Seagrass").unwrap() as u16 + 1;
+        let mut dim = Dimension::new(DimensionKind::Overworld, -64, 320);
+        for pos in BlockRect::new(0, 0, 128, 128).tiles() {
+            let mut t = Tile::ground(90.0, sand, NO_FLUID);
+            let o = pos.origin();
+            for (x, z) in (o.1..o.1 + TILE_SIZE).flat_map(|z| (o.0..o.0 + TILE_SIZE).map(move |x| (x, z))).filter(|c| (16..112).contains(&c.0) && (16..112).contains(&c.1)) {
+                let level = if steps { 80 - (x as f32 + 0.35 * z as f32).div_euclid(24.0) as i16 } else { 80 };
+                let i = local_index(x, z);
+                t.top.set(i, level as f32 - 2.0);
+                t.fluid.set(i, level);
+                t.cover.set(i, if planted { grass } else { 0 });
+            }
+            dim.ground_mut().insert(pos, t);
+        }
+        w.dims = vec![dim];
+        w
+    };
+    let options = ExportOptions { target: Target::release("1.21.11").unwrap(), ..ExportOptions::default() };
+    for steps in [false, true] {
+        if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            // (For tools/water_check.py, in the game itself.)
+            massif_format::save(&lake(steps, true).snapshot(), &Path::new(&dir).join(if steps { "seagrass-steps.massif" } else { "seagrass-flat.massif" })).unwrap();
+        }
+        let dirs = [false, true].map(|planted| {
+            let dir = temp_dir(&format!("seagrass-{steps}-{planted}"));
+            export(&lake(steps, planted).snapshot(), &dir, &options, &Progress::default()).unwrap();
+            dir
+        });
+        let [mut bare, mut grown] = [Reader::new(&dirs[0]), Reader::new(&dirs[1])];
+        let (mut tall, mut dry) = (0, Vec::new());
+        for (x, z) in (16..112).flat_map(|z| (16..112).map(move |x| (x, z))) {
+            for y in 70..82 {
+                if bare.block(x, y, z) != "minecraft:water" {
+                    continue;
+                }
+                match grown.block(x, y, z).as_str() {
+                    "minecraft:water" | "minecraft:seagrass" => {}
+                    "minecraft:tall_seagrass" => tall += 1,
+                    other => dry.push((x, y, z, other.to_owned())),
+                }
+            }
+        }
+        assert!(tall > 100, "{tall} halves of tall seagrass");
+        assert!(dry.is_empty(), "steps {steps}: {} blocks of the water gone: {:?}", dry.len(), &dry[..dry.len().min(8)]);
+        dirs.iter().for_each(|d| std::fs::remove_dir_all(d).unwrap());
+    }
+}
+
 #[test]
 fn covers_grow_where_they_are_painted() {
     let mut world = covered_world();

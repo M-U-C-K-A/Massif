@@ -919,7 +919,7 @@ impl<'a> ExportContext<'a> {
                 return 0;
             }
             let has = |k: &str, v: &str| props.iter().any(|(pk, pv)| pk == k && pv == v);
-            (if has("half", "upper") { 2 } else { 1 }) | if has("waterlogged", "true") { 4 } else { 0 }
+            (if has("half", "upper") { 2 } else { 1 }) | if has("waterlogged", "true") || name.ends_with("tall_seagrass") { 4 } else { 0 }
         }).collect();
         Ok(Self {
             eighths,
@@ -1677,7 +1677,7 @@ fn write_items(w: &mut NbtWriter, list: &[(&[u8], Option<[i32; 3]>)]) {
 /// Take out the halves of two-block plants (tall grass, sunflowers…) whose
 /// other half is not in its place: a lower one without its upper over it,
 /// an upper one without its lower under it; the water stays where one was
-/// waterlogged. Blocks are looked at up to `top`.
+/// waterlogged, or grows in water (seagrass). Blocks are looked at up to `top`.
 fn mend_halves(ctx: &ExportContext, blocks: &mut [u16], top: i32) {
     let half = |s: u16| ctx.halves.get(s as usize).copied().unwrap_or(0);
     let rows = (blocks.len() / 256).min((top - ctx.min_y).max(0) as usize + 1);

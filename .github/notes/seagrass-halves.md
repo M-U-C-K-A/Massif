@@ -1,0 +1,1 @@
+**No more holes of air in water with seagrass.** Where water goes down a step, a tall seagrass could lose one of its two halves on export, and the other was written as air: a hole in the water, that Minecraft filled as soon as a block beside it changed. The water now stays whole.
