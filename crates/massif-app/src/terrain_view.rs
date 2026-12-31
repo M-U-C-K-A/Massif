@@ -2722,7 +2722,7 @@ mod tests {
     /// sky seen between the water and the ground.
     #[test]
     fn the_water_stands_on_the_ground_seen_from_the_side() {
-        let instance = wgpu::Instance::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
         let n = 64;
@@ -2748,7 +2748,7 @@ mod tests {
     /// renderer that takes the relief over from the one before it.
     #[test]
     fn a_relief_on_the_card_leaves_only_its_heights_in_memory() {
-        let instance = wgpu::Instance::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
         let n = 96;
@@ -2790,7 +2790,7 @@ mod tests {
         if std::env::var_os("MASSIF_PERF").is_none() {
             return;
         }
-        let instance = wgpu::Instance::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
         let mut limits = wgpu::Limits::default();
         limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;

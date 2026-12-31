@@ -14,7 +14,7 @@ fn a_map_from_a_point_of_view() {
     let (Some(map), Some(view), Some(out)) = (var("MASSIF_SHOT_MAP"), var("MASSIF_SHOT_VIEW"), var("MASSIF_SHOT")) else { return };
     let number = |name: &str, or: f32| var(name).and_then(|v| v.parse().ok()).unwrap_or(or);
     let v: Vec<f64> = view.split_whitespace().map(|n| n.parse().expect("six numbers")).collect();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).expect("a graphics card");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
     let cat = massif_assets::load_newest().and_then(Result::ok).map(Arc::new);
