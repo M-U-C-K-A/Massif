@@ -2,7 +2,125 @@ Massif is a map editor for Minecraft Java worlds in the spirit of WorldPainter, 
 
 ## New in 1.6.3
 
-What changed since 1.6.2 is gathered here when it comes out.
+Caves dressed in three steps, rocks and spikes of your own, villages that belong to their land, paths you can change after they are built, the Building Designer made again, and rain in the Render.
+
+**Importing a WorldPainter world asks which heights you want.** The two switches of the import window are now one choice by result. **Smooth, lower** is what an import did until now: no step anywhere, your layers a block lower than in WorldPainter. **As WorldPainter** puts everything where WorldPainter does. **Smooth, same heights** is new: every whole block and every layer stays exactly where WorldPainter puts it, and the bare ground gets layers on top that rise to meet yours, so that builds made on a WorldPainter export still fit. The same is in **Edit ▸ Smooth terrain…** for any map, as **Never lower the ground**. The guide said that one switch off gave WorldPainter's heights; it took both, and it now says so.
+
+
+**What changed is shown once after an update.** The first time a new version opens, a short window lists what it brings. It does so however the version came: put in place as you quit, by **Restart to update**, or by a download of your own. It waits until your map is open or your backup restored, works offline, and is in **Help ▸ What's new** at any time.
+
+
+**The sun on the water looks like the sun on water.** Seen from above, the glint of the sun in the 3D view was a regular lattice of white dots. The waves now have no order that repeats: sparks on the waves close by, a soft sheen far off, a little rougher where a gust passes, and they stay in place on the map as the view moves.
+
+
+**It rains in the Render.** **Sun and Sky ▸ Rain** has one **Amount**, or a **Drizzle**, a **Shower** and a **Storm** ready made: the sky greys, the ground gets wet and dark, puddles fill and mirror the lanterns, rings spread on the rivers and the sea, a small crown of water jumps where a drop lands, and the drops fall slanted by the wind. Roofs, trees and caves keep dry what is under them. In an animation every drop falls from one frame to the next. The drawn styles leave the rain out, and OpenEXR images keep all of it but the falling drops.
+
+
+**No more stray grass blocks between two terrains.** Where two terrains of a terrain graph met, snow and rock for instance, single blocks of grass that no node asked for could show along the edge. They are gone: such a block now takes the terrain that covers most of it. Apply a graph again on a map made before and its stray grass blocks go too; the rest of its ground stays the same.
+
+
+**Strata in a terrain's Layers.** In a terrain's settings, a block can now be in the layers several times: terracotta 2, clay 1, terracotta 1 is three layers, where the second terracotta used to thicken the first. Drag a layer by its handle, or use its arrows, to move it, and click its block to put another in its place at the same thickness. The first row is the top of the ground, and the dialog says so. Noise and Blobs still add up a block picked twice, and terrains made before stay as they are.
+
+
+**Blocks with short names stand in Render.** An object or a map that writes a block without all of its properties, as many tree files do, is drawn as Minecraft reads it: a lone wall shows its post, a log stands upright, a slab lies at the bottom. Trees whose trunk ends in a wall no longer float a block above the ground.
+
+
+**Rough roads no longer shine in Render.** A resource pack that draws asphalt or gravel on concrete or glazed terracotta had it lit as polished stone, with the sky in it. Render now looks at the texture: one with a grain is matt, and the smooth blocks of the game shine as before.
+
+
+**Glazed terracotta faces the right way in Render.** A block of glazed terracotta was always drawn the same way round, whichever way it faced. Its pattern now turns as it does in the game, so the patterns made of four of them close.
+
+
+**The Building Designer, made again**
+
+The window where you build a village house now shows it in a plain studio, in the middle of a box ruled in blocks, one quiet line for each, with room for two more parts on every side, and its view is easy to hold: drag the background or right-drag to turn round the house, Shift-drag or two fingers to move, the wheel or a pinch to come toward the pointer, F to see it whole, and buttons for the front, the side, the top and three quarters. Nothing moves when you add a part, and a click that slips is still a click. The tools stand in one bar: Room, Porch, Garden or terrace, Change and Eraser; a right click on a part opens its menu, Change or Take away, and Ctrl + right-click (⌘ + right-click on a Mac) takes it away at once, whatever the tool, the part lit red while the key is held; the side under the pointer lights up, the part a click adds is shown first, and a place where nothing can go says why. You can now build over the void: the part gets a stone arch between two walls, timber brackets out of one, or posts down to the ground, by itself, and you can change it. A room can go at the foot of a tower left on posts, and under it. Where two wings meet, the eaves of one stop at the wall of the other, and the valley between their roofs is closed: in the game's blocks, two roofs side by side left a slit half a block high along it, through which one saw the room. Gardens side by side are one garden, and terraces side by side one terrace, with a fence only round the outside. The house opens at any storey to reach its rooms. Houses made before are built as they were, but for the faults of their roofs (eaves that ran into the room of the wing beside them are gone, with the furniture they hid back in its place, and an attic, a valley or the side of a dormer left open to the sky is closed) and the fences between gardens or terraces side by side, which go. What stands on your maps changes only when the house, or its village, is built again.
+
+
+**Paths you can change after they are built, seven kinds of bridge, and crossings with something in the middle**
+
+A path you have built is now an object of the map. Click it with the Path tool: its points, its style and its settings are back, and Update path builds it again as one step to undo. Remove path gives back the land, the water, the trees and the plants as they were, with what you sculpted or painted since. The Selection tool moves, copies and deletes paths too. Bridges come in seven kinds, each with its picture: stone arches, arches and towers, monumental, wooden humpback, flat on piles, under a roof, rope and planks. Massif picks one from the style and the length, or you choose, for the whole path or for one bridge by the handle over it, and deep dry ravines are bridged as well. A bridge keeps its kind while you move the points of its path and one width from end to end, and the Selection tool opens its choices with a click, beside the bridge. Each bridge has a Height too: automatic, lower or higher; new ones stand lower over water than before. The land beside a path is changed only where the path needs it, and long paths are built and moved without the window waiting. On a mountainside the path follows the ground, its banks eased as far as they must rather than cut into a wall. Decoration and Lights are sliders, and the style is picked from pictures. Where two paths cross, they join; the handle over the crossing puts a fountain, a tree, a lamp, a monument, a garden, a well or a signpost there. Paths in maps made before stay as they are.
+
+
+**Conquest Reforged's grass is green on the map, in the 3D View and in the Render**
+
+With Conquest Reforged's blocks read, the grass of the 2D map was nearly black in True Colour, under the specks of its plants. The mod lays the top of its grass in two steps, first a pattern of empty tiles, then the ones to show, and Massif read the first step alone. It follows both now, for any pack made this way, and the ground has the colour of its tiles in the biome's tint, from near as from afar, on the map as in the 3D View and the Render. A tile that a pack leaves empty on a whole block shows the block's plain texture.
+
+
+**Villages and houses made for Conquest Reforged's blocks**
+
+A village **Built of** Conquest Reforged's blocks is no longer the game's with its blocks swapped: three peoples build by rules of their own, along the roads the village draws for itself. The **Medieval** pack has stone ground floors with arcades, jettied timber storeys, dormers, a church with its portal and bell tower, a town hall, a watch tower and a market of covered stalls. The **Desert** village, new beside the two packs, is a town of the sand: mud houses wall to wall round their courts, lanes under rooms, arches and cloths, wind towers, a caravanserai, and walled palm gardens watered by channels where the town ends. The **Japanese** pack has rows of town houses, larger ones in walled gardens, stone lanterns, bamboo and flooded rice terraces round its temple.
+
+Every house of the three opens in the **Building Designer**: add or stack a cell, take one away, and it is drawn again in its village's style. Where the mod's blocks are read, any house of cells can be drawn that way too: **Blocks** says Minecraft or Conquest, and **Style** Medieval, Japanese or Desert. The mod's lamps (paper lanterns, bronze lanterns, braziers) light the Render as bright as they are set, and the 3D View no longer stops on graphics cards of 256 texture layers when a map holds more of a mod's models than that.
+
+**Wealth** is seen from afar there: a poor village is of low cottages under thatch, or of bare mud in the desert; a rich one of houses of two and three storeys, with more arcades, garden walls and paved lanes, or more wind towers.
+
+
+**Working together needs the same Massif on every side**
+
+Everyone who works on one map live must have Massif 1.6.3. Paths and villages now keep more of themselves in the map, which 1.6.2 would have dropped without a word, so a 1.6.2 and a 1.6.3 no longer join the same map: the window says that both need the same version. Update them all, then share the map again. Your maps open as before.
+
+
+**Villages that belong to their land, and to each other**
+
+A new village is built of what the ground round it has: sandstone in the desert, pale stone under a chalk hill, walls of boards and beams of birch or spruce in the woods, tiled roofs where no tree grows, and roads of the broken stone of the place. **Built of** goes back to its pack's own blocks, which every village already on your maps keeps. A small village near a larger one takes some of its fashion, whichever was built first. And **Join the villages**, in the settings of the Villages tool, lays the roads people would walk between those you built: by the pass rather than over the ridge, by a bridge over the river, along the roads there are, wider where more villages use them.
+
+
+**Villages of Conquest Reforged's blocks**
+
+With Conquest Reforged's blocks read, a village's **Built of** offers them: its walls, frames, roofs, roads and squares take the mod's plaster, beams, shingles, thatch, slates and flagstones, and so do the roads that join it to others. They are chosen after the stone and wood of its land, or after its pack's. Doors, beds, chests and workstations stay the game's, as villagers need them, and so does whatever the mod has no block for.
+
+
+**A village stays in the Area you paint**
+
+However you paint a village's Area, in several strokes, with a notch rubbed out or while the village is still being built, nothing it builds stands outside it, and what you see is always built from what is drawn. Every house has a path to the square inside the Area. The map draws those paths whole, from the square to the doors, with or without a painted Area, once the village is built again. A house you only click with the Selection tool is no longer taken for one you moved, which every later build then kept where it stood. The panel says how many buildings moved by hand stay in place, with a button to let the village move them, which also repairs a village saved with houses left outside its Area, and says so when the Area has no room for all you asked or no way to a house. The window stays live while a village is built, and Cancel leaves it at once. Carried with the Selection tool, a village goes whole, its Area, its square and its roads with it, and nothing of it stays where it was; its frame on the map is as large as what is built. When the houses are too few to fill the Area, the panel says so.
+
+
+**Conquest Reforged's palms and Japanese houses in the Building Designer**
+
+The palms of Conquest Reforged have all their fronds in the Render: half of them were white sheets. In the Building Designer, a Japanese house with a cell taken away no longer has a panel standing outside its wall.
+
+A rich desert town has a wind tower on one house in six at most, far from each other and of uneven heights: they stood on three rich houses in four, all level.
+
+The three villages in Conquest Reforged's blocks are made to be walked. Every door is joined to the square by a lane, level before the door and with no step higher than a block. The large Japanese houses are entered by proper steps, and the medieval and Japanese houses with an upper floor have a way up to it, stairs where there is room and a ladder where there is not, with a rail round the opening. The corners of the Japanese roofs no longer float.
+
+
+**A village in two clicks, and three tools for all that is built.** Structures, Villages and Selection stand side by side in the Tools panel, in a row of their own, and everything about them is in Tool Settings: the Villages panel is gone. Take Villages and click on the map: the village is built there. Draw its road or its area, make it richer, larger or denser, and it is built again as you go, each change and its build one step to undo; untick Build as you draw to build it yourself. A menu goes from one village to another, and the settings used least are folded under More settings. Selection picks a house, a road, a structure or a whole village, and lists what stands on the map when nothing is selected; it does all that the Building tool did. Workspaces saved with the Villages panel give its room to the panel beside it. Pack says whose village it is, and Built of in what blocks. Poor and Rich can be told apart at a glance: small houses under boards and open or fenced gardens for the one; for the other larger houses, most with a storey over a ground floor of stone, tiled roofs, and walls round the gardens. A village built again keeps the stone of its land.
+
+
+**Trunks keep their bark in older versions of the game**
+
+With the textures of a game before 1.21.4, as Conquest Reforged's 1.20.1, the trunks of some garden trees of villages were drawn as cubes of plain brown: those of pale oak, a wood that game does not have. The 3D View and the Render now show a wood or a chain the game read does not have as the block an export for that version writes, dark oak for pale oak.
+
+
+**Ice spikes and boulders, made to measure**
+
+Make rocks, a rock of its own among the Decor tools, makes ice spikes and boulders from a few settings: a kind, a preset, how wide and tall, the stone, the wear, the moss and the snow, how many spikes, and a seed that gives another one each time. A boulder is a block of flat broken faces, and each seed another form: a wedge, a ridge, steps, leaning sheets, one split in two. You see the rock turn in 3D as you change it, with a person beside it to feel its size. It stands on a quiet, even grid, or on the ground it belongs on: snow, bare rock or sand. Rocks go up to 256 blocks wide with the slider, and 512 typed in. Pick Field to paint a whole field at once: a great burst here and there, clusters round it and single spikes between. The rocks go to an object layer you paint like any other, and stand in snow layers and grass without a gap at their foot.
+
+
+**Spikes and boulders of any block**
+
+Make rocks makes spikes of basalt, sandstone, granite and other stones as well as of ice, and any block can be picked for them and for boulders, those of a mod such as Conquest Reforged included, with its slabs and stairs. Spikes come in four shapes, whatever they are made of: sharp ones that burst from one root, columns packed side by side, slender needles of uneven heights, some under a cap, on a broken slope, and blunt fangs. The shape and the layout are one choice and the material another: an ice field turned to sandstone is the same field, of sandstone.
+
+
+**Dress a cave**
+
+A new tool of the Underground group turns a bare cave into a lush one, with moss, glow berries, azaleas and dripleaves, or into one of dripstone, with its stalactites and columns that spread out at their foot and head, or into a volcanic one, of basalt, blackstone and lava. Lakes have uneven beds and shores, and waterfalls are two to four blocks wide and break on stones. The map shows the caves through the ground: click one, or anywhere else to have a new cave made under that point, of the size and the depth you set; then choose how much grows, its water or lava (none, pools, a lake, or terraces: a stair of basins down the hall, each running over into the next in narrow falls) and its light, and see it from inside in 3D before it is done. The panel goes step by step, a word beside the pointer says what a click will do, and a 3D view opens by itself when none is there. It works in 3D Sculpt as on the map, on every cave of a map, takes one step to undo, the making of the cave with it, and a click in a cave dressed changes it. In Render, glow lichen now shows as in the game: its light is soft and spread over its wall, where a bright spot hid it. The Caves tool now starts with a cave layer of its own when the map has none, where it painted nothing without a word.
+
+
+**Lava in Render**
+
+Lava has a dark crust with a few soft veins and molten pools in place of one small texture repeated, and lights the rock around it more, warm beside it and grey farther away. Where it falls it has a bright core in strands and dark cooled edges, and by night it stays orange instead of burning white. A resource pack with a lava of its own keeps it.
+
+
+**Steadier 3D views, and a click that is one click.** In the 3D views, the grass hanging down the sides of grass blocks takes the colour of its biome in True Colour, as in the game; the texture and the shades of the ground stay on their blocks as you move; and far hills no longer change colour each time the camera starts or stops. Around a Minecraft world imported in part, the 3D View no longer draws a grey floor nor lets the sea pour down into it. Turning Spectator off inside the ground brings you up over the land, where you see where you are, or into the cave beside you. And a click with a brush as wide as a large map applies it once, where it went on for as long as Massif had been busy.
+
+
+**No more holes of air in water with seagrass.** Where water goes down a step, a tall seagrass could lose one of its two halves on export, and the other was written as air: a hole in the water, that Minecraft filled as soon as a block beside it changed. The water now stays whole.
+
+
+**A hole dug in dry land stays dry**
+
+Dig in 3D Sculpt under the level of the sea, far from any shore, and no water stands in the hole any more: the entrance of a cave is dry all the way down. Water comes in only from a sea, a lake or a river the hole touches, up to that water's level, and goes on into the dry holes joined to it, so canals fill as soon as they reach the shore. A dab that leaves a few blocks of the land hanging in the air takes them away; what you built stays. The holes of your maps keep the water they have.
 
 ## New in 1.6.2
 

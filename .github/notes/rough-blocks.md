@@ -1,1 +1,0 @@
-**Rough roads no longer shine in Render.** A resource pack that draws asphalt or gravel on concrete or glazed terracotta had it lit as polished stone, with the sky in it. Render now looks at the texture: one with a grain is matt, and the smooth blocks of the game shine as before.

@@ -1,3 +1,0 @@
-**Villages that belong to their land, and to each other**
-
-A new village is built of what the ground round it has: sandstone in the desert, pale stone under a chalk hill, walls of boards and beams of birch or spruce in the woods, tiled roofs where no tree grows, and roads of the broken stone of the place. **Built of** goes back to its pack's own blocks, which every village already on your maps keeps. A small village near a larger one takes some of its fashion, whichever was built first. And **Join the villages**, in the settings of the Villages tool, lays the roads people would walk between those you built: by the pass rather than over the ridge, by a bridge over the river, along the roads there are, wider where more villages use them.
