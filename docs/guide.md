@@ -2389,6 +2389,9 @@ a cave, the caves keep a block under the floor of any lake or sea next to
 them, and the export makes rock of the few blocks that would still let a
 fluid run (a carve's room or a sculpted hollow beside a lake, say).
 
+Sand or gravel over a cave may fall into it when the game updates a block
+beside it, as in the game's own caves.
+
 The **Caves** tool (Underground group) paints a layer where its caves go;
 the right button rubs it out. Its settings, in Tool Settings, change the
 caves wherever the layer is painted, at any time: nothing is carved for
