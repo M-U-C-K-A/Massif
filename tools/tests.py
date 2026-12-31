@@ -20,6 +20,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST = os.path.join(ROOT, "tools", "mac-tests.txt")
 # The tests of a crate that a test may take: ten minutes, then it hangs.
 LIMIT = 600
+# But for those known to be long, by their whole name: 328 s on a quiet Mac,
+# past ten minutes while another app works.
+LIMITS = {"every_piece_of_wood_is_carried": 1800}
 
 
 def pack(folder):
@@ -85,7 +88,7 @@ def one(test):
     for left in (2, 1, 0):
         start = time.time()
         try:
-            r = subprocess.run([program, "--exact", name], cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LIMIT)
+            r = subprocess.run([program, "--exact", name], cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LIMITS.get(name, LIMIT))
             code, said = r.returncode, r.stdout.decode(errors="replace")
         except subprocess.TimeoutExpired as e:
             code, said = "too long", (e.stdout or b"").decode(errors="replace")
