@@ -15,8 +15,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+mod layer_picker;
+mod terrain_picker;
+
 /// A parameter's value as the dialog holds it.
 enum Value {
+    Layers(layer_picker::Picker),
     Text(String),
     Number(f64),
     Flag(bool),
@@ -47,6 +51,8 @@ pub struct ScriptForm {
     state: State,
     /// The source could not be read.
     unreadable: Option<String>,
+    preview_source: Option<String>,
+    overlay: massif_script::overlay::Overlay,
 }
 
 /// What the dialog wants done.
@@ -69,6 +75,7 @@ impl ScriptForm {
             .params
             .iter()
             .map(|p| match p.parse(p.default.as_deref().unwrap_or("")) {
+                ParamValue::Layers(_) => Value::Layers(Default::default()),
                 ParamValue::String(s) => Value::Text(s),
                 ParamValue::Integer(i) => Value::Number(i as f64),
                 ParamValue::Float(f) => Value::Number(f),
@@ -76,7 +83,7 @@ impl ScriptForm {
                 ParamValue::File(f) => Value::File(f),
             })
             .collect();
-        Self { path, descriptor, values, args: String::new(), console: Vec::new(), state: State::Ready, unreadable }
+        Self { path, descriptor, values, args: String::new(), console: Vec::new(), state: State::Ready, unreadable, preview_source: None, overlay: Default::default() }
     }
 
     pub fn name(&self) -> String {
@@ -90,7 +97,8 @@ impl ScriptForm {
     /// Start the script on `world` (a copy of the map), showing dimension
     /// `dim`; the trees it asks for laid in the blocks of `trees`, a mod's.
     pub fn start(&mut self, world: massif_core::World, dim: usize, world_path: Option<PathBuf>, trees: Option<Arc<massif_core::blockset::BlockSet>>) {
-        let script = match Script::load(&self.path) {
+        let preview = self.preview_source.is_some();
+        let script = match self.preview_source.as_ref().map(|source| Ok(Script { path: self.path.clone(), source: source.clone() })).unwrap_or_else(|| Script::load(&self.path)) {
             Ok(s) => s,
             Err(e) => {
                 self.console.push(Line::Error(e));
@@ -110,6 +118,7 @@ impl ScriptForm {
                     (ParamKind::Float, Value::Number(n)) => ParamValue::Float(*n),
                     (ParamKind::Boolean, Value::Flag(b)) => ParamValue::Boolean(*b),
                     (ParamKind::File, Value::File(f)) => ParamValue::File(f.clone()),
+                    (_, Value::Layers(picker)) => ParamValue::Layers(picker.selected.clone()),
                     (_, Value::Text(t)) => p.parse(t),
                     _ => p.parse(p.default.as_deref().unwrap_or("")),
                 };
@@ -139,22 +148,41 @@ impl ScriptForm {
         let handle = std::thread::Builder::new()
             .name("script".into())
             .stack_size(16 << 20)
-            .spawn(move || massif_script::run(&script, options))
+            .spawn(move || if preview { massif_script::preview(&script, options) } else { massif_script::run(&script, options) })
             .ok();
+        if handle.is_none() {
+            self.console.push(Line::Error("Could not start script worker".into()));
+            return;
+        }
         self.state = State::Running(Running { lines: rx, progress, cancel, handle, started: Instant::now() });
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) -> Choice {
+    pub fn ui(&mut self, ui: &mut Ui, doc: &mut crate::doc::Document, mut settings: Option<&mut Option<(crate::layers::Kind, usize)>>, editing: Option<&mut bool>) -> Choice {
         let pal = Palette::of(ui);
         let mut choice = Choice::Keep;
-        ui.set_width(620.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(theme::glyph(Icon::FileCode).to_string()).size(17.0).color(pal.accent));
-            ui.label(RichText::new(self.name()).size(16.0).bold());
+        let preview = self.preview_source.is_some();
+        if !preview { ui.set_width(620.0); }
+        let missing = self.descriptor.params.iter().zip(&self.values).any(|(p, v)| {
+            !p.optional && matches!(v, Value::Layers(picker) if picker.selected.is_empty())
         });
-        let about = self.descriptor.description.clone().unwrap_or_else(|| tr!("A script: one of Massif's, in Lua, or one of WorldPainter's, run as it is.").to_owned());
+        ui.horizontal(|ui| {
+            let title = |ui: &mut Ui| {
+                ui.label(RichText::new(theme::glyph(Icon::FileCode).to_string()).size(17.0).color(pal.accent));
+                ui.add(egui::Label::new(RichText::new(self.name()).size(16.0).bold()).truncate())
+                    .on_hover_text(self.path.display().to_string());
+            };
+            if preview {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    choice = self.run_button(ui, missing);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), title);
+                });
+            } else {
+                title(ui);
+            }
+        });
+        let about = self.descriptor.description.clone().unwrap_or_else(|| if preview { "Local Lua script".to_owned() } else { tr!("A script: one of Massif's, in Lua, or one of WorldPainter's, run as it is.").to_owned() });
         ui.add(egui::Label::new(RichText::new(about).size(12.0).color(pal.weak)).wrap());
-        ui.label(RichText::new(self.path.display().to_string()).size(11.0).color(pal.weak));
+        if !preview { ui.label(RichText::new(self.path.display().to_string()).size(11.0).color(pal.weak)); }
         ui.add_space(10.0);
         if let Some(e) = &self.unreadable {
             ui.label(RichText::new(e).color(pal.danger));
@@ -167,9 +195,28 @@ impl ScriptForm {
                 well(ui, |ui| {
                     for (p, v) in self.descriptor.params.iter().zip(self.values.iter_mut()) {
                         let label = if p.optional { tr!("{name} (optional)", name = p.label()) } else { p.label().to_owned() };
+                        if let Value::Layers(picker) = v {
+                            row(ui, &label, |ui| picker.ui(ui, doc, settings.as_deref_mut()));
+                            continue;
+                        }
+                        if p.kind == ParamKind::Species && let Value::Text(key) = v {
+                            row(ui, &label, |ui| {
+                                if let Some(picked) = crate::species_ui::script_picker(ui, ("script species", &p.name), key) {
+                                    *key = picked;
+                                }
+                            });
+                            continue;
+                        }
                         row(ui, &label, |ui| {
                             let r = match v {
+                                Value::Layers(_) => unreachable!(),
                                 Value::Text(t) => ui.add(egui::TextEdit::singleline(t).desired_width(220.0)),
+                                Value::Number(n) if p.bounds().is_some() => {
+                                    let (lo, hi) = p.bounds().unwrap();
+                                    let decimals = if p.kind == ParamKind::Integer { 0 } else { 4 };
+                                    ui.add(Field::new(n, lo..=hi).max_decimals(decimals).width(210.0))
+                                        .on_hover_text(format!("{lo} … {hi}"))
+                                }
                                 Value::Number(n) => match p.kind {
                                     ParamKind::Percentage => ui.add(Field::new(n, 0.0..=100.0).suffix(" %").max_decimals(0).width(140.0)),
                                     // Numbers without bounds: typed or dragged, no bar to fill.
@@ -203,27 +250,12 @@ impl ScriptForm {
             ui.add_space(8.0);
         }
 
+        if missing { ui.weak("Choose at least one layer for each required selection."); }
         // What it prints.
         self.receive(ui.ctx());
-        ui.label(RichText::new(tr!("Output")).size(11.5).color(pal.weak).medium());
-        egui::Frame::new().fill(pal.well()).stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(theme::GROUP_RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical().max_height(220.0).min_scrolled_height(220.0).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                if self.console.is_empty() {
-                    let hint = if self.running() { tr!("Running…") } else { tr!("What the script prints shows here.") };
-                    ui.label(RichText::new(hint).size(11.5).color(pal.weak));
-                }
-                for line in &self.console {
-                    let (text, colour) = match line {
-                        Line::Out(t) => (t.as_str(), pal.text),
-                        Line::Warn(t) => (t.as_str(), pal.weak),
-                        Line::Error(t) => (t.as_str(), pal.danger),
-                    };
-                    ui.add(egui::Label::new(RichText::new(text).monospace().size(11.5).color(colour)).wrap());
-                }
-            });
-        });
-        ui.add_space(8.0);
+        if !preview {
+            self.output(ui, None);
+        }
 
         // How far it is, and how it ended.
         match &self.state {
@@ -241,6 +273,7 @@ impl ScriptForm {
             State::Done { ending, elapsed, changed } => {
                 let secs = elapsed.as_secs_f32();
                 let (text, colour) = match ending {
+                    Ending::Done | Ending::Exit(0) if *changed && preview => (tr!("Preview ready · no changes applied").to_owned(), pal.success),
                     Ending::Done | Ending::Exit(0) if *changed => (tr!("Done in {secs:.2} s: the map changed, one step to undo.", secs), pal.success),
                     Ending::Done | Ending::Exit(0) => (tr!("Done in {secs:.2} s: the map did not change.", secs), pal.success),
                     Ending::Exit(code) => (tr!("The script ended with code {code}; the map is as it was.", code), pal.danger),
@@ -257,37 +290,95 @@ impl ScriptForm {
             }
             State::Ready => {}
         }
-        ui.add_space(10.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match &self.state {
-            State::Running(run) => {
-                if ui.button(tr!("Stop")).clicked() {
-                    run.cancel.store(true, Ordering::Relaxed);
+        if !preview {
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                choice = self.run_button(ui, missing);
+                if editable {
+                    if ui.button(tr!("Close")).clicked() {
+                        choice = Choice::Close;
+                    }
+                    self.copy_output(ui);
                 }
-            }
-            _ => {
-                let again = matches!(self.state, State::Done { .. });
-                if ui.add_enabled(self.unreadable.is_none(), theme::primary_button(ui, if again { tr!("Run again") } else { tr!("Run") })).clicked() {
-                    choice = Choice::Run;
-                }
-                if ui.button(tr!("Close")).clicked() {
-                    choice = Choice::Close;
-                }
-                if !self.console.is_empty() && ui.button(theme::with_icon(Icon::Copy, tr!("Copy output"))).clicked() {
-                    let text: Vec<&str> = self
-                        .console
-                        .iter()
-                        .map(|l| match l {
-                            Line::Out(t) | Line::Warn(t) | Line::Error(t) => t.as_str(),
-                        })
-                        .collect();
-                    ui.ctx().copy_text(text.join("\n"));
-                }
-            }
-        });
+            });
+        } else if editable && let Some(editing) = editing && !*editing {
+            ui.add_space(10.0);
+            let edit = egui::Button::new(RichText::new("Edit code").color(egui::Color32::BLACK))
+                .fill(egui::Color32::from_rgb(255, 112, 40));
+            *editing = ui.add(edit).clicked();
+        }
         if let Some(applied) = self.finish() {
             choice = applied;
         }
         choice
+    }
+
+    fn run_button(&self, ui: &mut Ui, missing: bool) -> Choice {
+        if let State::Running(run) = &self.state {
+            if ui.button(tr!("Stop")).clicked() {
+                run.cancel.store(true, Ordering::Relaxed);
+            }
+        } else {
+            let label = if self.preview_source.is_some() {
+                tr!("Preview")
+            } else if matches!(self.state, State::Done { .. }) {
+                tr!("Run again")
+            } else {
+                tr!("Run")
+            };
+            if ui.add_enabled(!missing && self.unreadable.is_none(), theme::primary_button(ui, label)).clicked() {
+                return Choice::Run;
+            }
+        }
+        Choice::Keep
+    }
+
+    fn copy_output(&self, ui: &mut Ui) {
+        if !self.console.is_empty() && ui.button(theme::with_icon(Icon::Copy, tr!("Copy output"))).clicked() {
+            let text: Vec<&str> = self
+                .console
+                .iter()
+                .map(|l| match l {
+                    Line::Out(t) | Line::Warn(t) | Line::Error(t) => t.as_str(),
+                })
+                .collect();
+            ui.ctx().copy_text(text.join("\n"));
+        }
+    }
+
+    fn output(&self, ui: &mut Ui, bottom: Option<f32>) {
+        let pal = Palette::of(ui);
+        let preview = self.preview_source.is_some();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr!("Output")).size(11.5).color(pal.weak).medium());
+            if preview { self.copy_output(ui); }
+        });
+        self.output_body(ui, bottom);
+    }
+
+    fn output_body(&self, ui: &mut Ui, bottom: Option<f32>) {
+        let pal = Palette::of(ui);
+        let preview = self.preview_source.is_some();
+        let frame = egui::Frame::new().fill(pal.well()).stroke(egui::Stroke::new(1.0, pal.border)).corner_radius(theme::GROUP_RADIUS).inner_margin(egui::Margin::same(8));
+        let height = bottom.map_or(220., |y| (y - ui.cursor().top() - frame.total_margin().sum().y).max(80.));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::vertical().scroll_bar_visibility(if preview { egui::scroll_area::ScrollBarVisibility::AlwaysHidden } else { egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded }).max_height(height).min_scrolled_height(height).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                if self.console.is_empty() {
+                    let hint = if self.running() { tr!("Running…") } else { tr!("What the script prints shows here.") };
+                    ui.label(RichText::new(hint).size(11.5).color(pal.weak));
+                }
+                for line in &self.console {
+                    let (text, colour) = match line {
+                        Line::Out(t) => (t.as_str(), pal.text),
+                        Line::Warn(t) => (t.as_str(), pal.weak),
+                        Line::Error(t) => (t.as_str(), pal.danger),
+                    };
+                    ui.add(egui::Label::new(RichText::new(text).monospace().size(11.5).color(colour)).wrap());
+                }
+            });
+        });
+        if !preview { ui.add_space(8.0); }
     }
 
     /// Take what the script printed.
@@ -305,7 +396,11 @@ impl ScriptForm {
         if !run.handle.as_ref().is_some_and(|h| h.is_finished()) {
             return None;
         }
-        let outcome = run.handle.take()?.join().ok()?;
+        let Ok(outcome) = run.handle.take()?.join() else {
+            self.console.push(Line::Error("Script worker failed".into()));
+            self.state = State::Ready;
+            return None;
+        };
         while let Ok(line) = run.lines.try_recv() {
             self.console.push(line);
         }
@@ -317,6 +412,7 @@ impl ScriptForm {
         }
         let ok = matches!(outcome.ending, Ending::Done | Ending::Exit(0));
         let changed = ok && outcome.changed;
+        self.overlay = outcome.overlay;
         self.state = State::Done { ending: outcome.ending, elapsed: outcome.elapsed, changed };
         match (changed, outcome.world) {
             (true, Some(world)) => Some(Choice::Apply(Box::new(world), tr!("Script {name}", name = self.name()))),
@@ -324,3 +420,7 @@ impl ScriptForm {
         }
     }
 }
+
+mod page;
+pub use page::ScriptsPage;
+mod assist;

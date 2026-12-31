@@ -750,6 +750,7 @@ fn run_in(source: &str, file: &str, bindings: &Bindings, cancel: std::sync::Arc<
             for (name, v) in &bindings.params {
                 use crate::descriptor::Value as P;
                 match v {
+                    P::Layers(items) => params.set(name.as_str(), ctx.json_parse(serde_json::json!(items).to_string())?)?,
                     P::String(s) => params.set(name.as_str(), s.as_str())?,
                     P::Integer(i) => params.set(name.as_str(), *i as f64)?,
                     P::Float(f) => params.set(name.as_str(), *f)?,

@@ -340,6 +340,7 @@ pub struct FilterDef {
 
 /// A world a script holds.
 pub struct Slot {
+    pub(crate) tracker: Option<crate::overlay::Tracker>,
     pub world: World,
     /// The file it came from.
     pub path: Option<PathBuf>,
@@ -383,6 +384,7 @@ impl Slot {
             world,
             path,
             format: None,
+            tracker: None,
             terrain_ids: vec![None; VALUES.len()],
             biome_ids: vec![None; 256],
             beaches: None,
@@ -861,7 +863,7 @@ impl Session {
 
     /// The registry of world `w`, its species as they grow in the mod's
     /// blocks where trees are laid in them.
-    fn growing(&mut self, w: usize) -> R<&mut Registry> {
+    pub(crate) fn growing(&mut self, w: usize) -> R<&mut Registry> {
         let set = self.trees.clone();
         let reg = &mut self.slot(w)?.world.registry;
         if let Some(set) = &set {

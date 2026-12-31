@@ -635,6 +635,7 @@ pub struct ToolState {
     pub saved_zones: Vec<SavedZones>,
     /// The new tools ([`Tool::NEW`]) tried once: no longer marked.
     pub tried: Vec<Tool>,
+    pub tried_scripts: bool,
     pub roughness: f32,
     pub terrain: u16,
     pub biome: u16,
@@ -2037,6 +2038,7 @@ impl Default for ToolState {
             recent_terrains: Vec::new(),
             saved_zones: Vec::new(),
             tried: Vec::new(),
+            tried_scripts: false,
             roughness: 4.0,
             terrain: 1,
             biome: 0,

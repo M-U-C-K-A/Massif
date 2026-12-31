@@ -190,6 +190,114 @@ without a loop in the script, `g:sum()`, `g:min()`, `g:max()`,
 
 `map:height(x, z)` and `map:set_height(x, z, h)` read and write one column.
 
+### Picking a height or slope from the map
+
+In **Edit code → + Variable**, choose a numeric input, then choose Height,
+Above sea or Slope and a comparison. Save the script. Below the map, click
+the parameter’s **Pick** button and click the terrain to set its value.
+The swatch changes the highlight. Typing or dragging the value updates
+the highlighted area too. Click the same button again to hide it.
+
+The [terrain filters example](terrain-filters.lua) uses both of these rules:
+
+```lua
+-- script.param.line.type=integer
+-- script.param.line.default=80
+-- script.param.line.pick=height>=
+-- script.param.angle.type=float
+-- script.param.angle.default=40
+-- script.param.angle.pick=slope>
+```
+
+The picker shows one condition at a time. Use `height` for the same block Y,
+`relative_height` for height minus sea level, or `slope` for degrees.
+Append `>`, `>=`, `<` or `<=` for a threshold. Integer inputs round down.
+Use `.pick=off` to disable automatic picking for height, y or slope.
+
+Apply the same condition in Lua. For example, read
+`local angles = map:get("slope", x0, z0, x1, z1)` and check
+`angles[i] > massif.params.angle`. The slope uses the height gradient
+between neighboring columns along X and Z. Large maps sample the highlight
+at preview resolution, while clicks read the full-resolution column.
+**Preview → Overlay** shows the actual changes after all conditions run.
+
+### Highlighting changes in Scripts
+
+Click **Preview**, then **Overlay** beside **After**. Click a swatch below
+the map to recolor its section without running the script again. These
+colors only affect the preview. Unmarked writes share the Default swatch.
+
+Set the global `preview_color` before writing a region. The color applies
+when you call `map:set` or `map:set_height`, so write separate sections
+in separate calls. For example, with two prepared layer grids:
+
+```lua
+preview_color = BLUE
+map:set("cover", x0, z0, x1, z1, cover)
+preview_color = GREEN
+map:set("trees", x0, z0, x1, z1, trees)
+preview_color = nil  -- return to Default
+```
+
+Use BLUE, RED, GREEN, YELLOW, ORANGE, PURPLE, CYAN, PINK, WHITE or BLACK.
+The last write that changes a column sets its color. Columns restored to
+their original values stay clear. On large maps one preview pixel can
+represent several columns.
+
+### Choosing layers in Scripts
+
+For fixed references, open **Edit code**, place the cursor or select text,
+then choose **Insert layers**. Select one or more layers and click **Insert**.
+One selection inserts an expression like `massif.map:layer("Grass", "cover")`.
+Multiple selections insert a Lua table of expressions. **Save & close** saves
+changes and returns Output to the center pane.
+
+Choose **+ Variable → Layers** or add a header like this example. Save the
+script, click **Choose layers…**, then search and tick any number of layers.
+Selections stay checked when the search changes. **+ New layer** adds a layer
+to the world immediately as a separate undo step and opens Layer settings.
+Discarding a script preview leaves that layer in the map.
+
+```lua
+-- script.param.targets.type=layers
+-- script.param.targets.displayName=Target layers
+for _, layer in ipairs(massif.params.targets) do
+    print(layer.kind, layer.id, layer.name)
+end
+```
+
+Lua receives the layers in selection order. Each ID belongs to its kind
+(`cover`, `trees`, `pockets` or `combined`). Combined layers are presets and
+cannot be written as a single column grid. Set
+`-- script.param.targets.optional=true` to accept an empty list.
+The picker is interactive in the app. Headless runs start with an empty list.
+
+### Planting a saved tree species
+
+Open Grow trees from the tree icon in Scripts. Give the tree a **New species**
+name and save it on this map. In **plant-forest.lua**, pick that species,
+select the height range and preview the forest. The coverage slider controls
+the extent of patches. The layer controls spacing and density within them.
+
+A parameter of type `species` gives the script a species key. Use
+`map:tree_layer(key)` to find or generate a tree layer for a saved or built-in
+species. It returns a table with `kind`, `id` and `name`. For example, this
+paints a square of forest starting at the origin on a map covering that area.
+
+```lua
+-- script.param.tree.type=species
+-- script.param.tree.default=oak
+local map = massif.map
+local layer = map:tree_layer(massif.params.tree)
+map:set("trees", 0, 0, 64, 64, layer.id)
+```
+
+A painted column marks where trees may grow. Massif chooses the actual
+placements and variants. If you added specific trees to an object layer
+instead of saving a species, use `map:layer("Layer name")` to reuse it.
+Custom species belong to their map. Sharing the Lua file alone does not
+transfer the species.
+
 ### Terrains, ground covers and object layers
 
 A script makes the map's own terrains and layers, as the Terrain and Layers

@@ -259,6 +259,23 @@ pub const HEADER_CONTROL_H: f32 = 24.0;
 pub const HEADER_INSET: f32 = (HEADER_H - HEADER_CONTROL_H) / 2.0;
 pub const HEADER_CONTROL_RADIUS: u8 = nested(CARD_RADIUS, HEADER_INSET);
 pub const PAD: f32 = 12.0;
+
+/// The look of an area's header: frameless commands, shown under the
+/// pointer and when chosen, HEADER_CONTROL_H tall, rounded to follow the
+/// card's corner at HEADER_INSET, their text PAD from the card's edge.
+pub fn header_style(ui: &mut egui::Ui) {
+    let radius = if square(ui.ctx()) { nested(0, HEADER_INSET) } else { HEADER_CONTROL_RADIUS };
+    ui.spacing_mut().item_spacing.x = 4.0;
+    ui.spacing_mut().interact_size.y = HEADER_CONTROL_H;
+    ui.spacing_mut().button_padding = vec2(PAD - HEADER_INSET, 3.0);
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.inactive.bg_fill = Color32::TRANSPARENT;
+    for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open, &mut w.noninteractive] {
+        state.bg_stroke = Stroke::NONE;
+        state.corner_radius = egui::CornerRadius::same(radius);
+    }
+}
 /// A note floating over the map (a message, the tag by the cursor): its
 /// margins, and the widest it grows before its words fold.
 pub const FLOAT_PAD_X: f32 = 12.0;
