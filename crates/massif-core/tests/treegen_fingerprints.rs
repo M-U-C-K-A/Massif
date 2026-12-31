@@ -22,7 +22,7 @@ fn fingerprint(def: &ObjectDef) -> u64 {
     for s in def.size.iter().chain(def.anchor.iter()) {
         eat(&s.to_le_bytes());
     }
-    for &k in &def.blocks {
+    for &k in def.blocks.iter() {
         eat(def.palette[k as usize].as_bytes());
         eat(b";");
     }

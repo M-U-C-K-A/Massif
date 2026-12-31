@@ -4,7 +4,7 @@
 //! grows and falls on it.
 
 use super::split::Draw;
-use super::weather::{Lattice, Mass};
+use super::weather::{HALF, Lattice, Mass};
 use crate::objects::ObjectDef;
 use serde::{Deserialize, Serialize};
 
@@ -257,6 +257,7 @@ impl Blocks {
     /// has neither. Spikes keep their points.
     pub fn smooth(&mut self, points: bool) {
         const SIX: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0), (0, -1, 0)];
+        use rayon::prelude::*;
         let n = self.n;
         for round in 0..6 {
             let fill = round % 2 == 0;
@@ -264,10 +265,9 @@ impl Blocks {
                 continue;
             }
             let from = if fill { EMPTY } else { FULL };
-            let mut there = Vec::new();
-            for (y, z, x) in (0..n[1]).flat_map(|y| (0..n[2]).flat_map(move |z| (0..n[0]).map(move |x| (y, z, x)))) {
+            let changes = |(y, z, x): (i32, i32, i32)| {
                 if self.get(x, y, z) != from {
-                    continue;
+                    return None;
                 }
                 let full = SIX.map(|d| self.get(x + d.0, y + d.1, z + d.2) == FULL);
                 let count = full.iter().filter(|f| **f).count();
@@ -276,9 +276,12 @@ impl Blocks {
                 } else {
                     count < 3 || !full[0] && !full[1] || !full[2] && !full[3]
                 };
-                if change {
-                    there.push(self.at(x, y, z).unwrap());
-                }
+                change.then(|| self.at(x, y, z).unwrap())
+            };
+            let there: Vec<usize> = (0..n[1]).into_par_iter().flat_map_iter(|y| (0..n[2]).flat_map(move |z| (0..n[0]).map(move |x| (y, z, x))).filter_map(changes)).collect();
+            // (Only filled, what was not filled now will not be the next time.)
+            if points && there.is_empty() {
+                return;
             }
             there.into_iter().for_each(|i| self.shape[i] = if fill { FULL } else { EMPTY });
         }
@@ -314,12 +317,25 @@ pub(super) fn pick(mix: &Mix, t: f32) -> &Family {
 /// Lays the rock of `m` in blocks: an object standing at the middle of the
 /// box, its foot where the ground's top is.
 pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -> ObjectDef {
-    let n = [m.n[0] / 2, m.n[1] / 2, m.n[2] / 2].map(|v| v as i32);
+    let n = m.n.map(|v| (v as f32 * m.step) as i32);
+    // (Cells of half a block, or wider, with what lies between them.)
+    let halves = m.step == HALF;
     let mut b = Blocks { n, shape: vec![EMPTY; (n[0] * n[1] * n[2]) as usize] };
     let shaped = pal.face.iter().chain(&pal.soft).chain(&pal.top).chain(&pal.crack).chain(&pal.foot).all(|(f, _)| f.slab.is_some() && f.stairs.is_some());
     // In parts of half a block every way, where all its blocks have them.
     let fine = shaped && pal.face.iter().chain(&pal.soft).chain(&pal.top).chain(&pal.crack).chain(&pal.foot).map(|(f, _)| f).chain(&pal.mossy).all(|f| f.parts.is_some());
-    let part = |x: i32, y: i32, z: i32| -> [f32; 8] { std::array::from_fn(|k| m.rock[m.at(x as usize * 2 + (k & 1), y as usize * 2 + (k >> 2), z as usize * 2 + (k >> 1 & 1))]) };
+    let plain = if halves { Vec::new() } else { m.plain() };
+    let part = |x: i32, y: i32, z: i32| -> [f32; 8] {
+        if halves {
+            return std::array::from_fn(|k| m.rock[m.at(x as usize * 2 + (k & 1), y as usize * 2 + (k >> 2), z as usize * 2 + (k >> 1 & 1))]);
+        }
+        let p = [x, y, z].map(|v| v as f32);
+        let c = m.cell(p.map(|v| v + 0.5));
+        if plain[c] {
+            return [m.rock[c]; 8];
+        }
+        std::array::from_fn(|k| m.between(&m.rock, [p[0] + 0.25 + 0.5 * (k & 1) as f32, p[1] + 0.25 + 0.5 * (k >> 2) as f32, p[2] + 0.25 + 0.5 * (k >> 1 & 1) as f32]))
+    };
     let every = || (0..n[1]).flat_map(move |y| (0..n[2]).flat_map(move |z| (0..n[0]).map(move |x| [x, y, z])));
     let crowd = m.crowd(3);
     // Which way the surface looks there, as a whole: up is 1 on a level top,
@@ -327,6 +343,11 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
     let lie = |p: [i32; 3]| -> [f32; 3] {
         let c = p.map(|v| v * 2);
         let read = |k: usize, by: i32| {
+            if !halves {
+                let mut q = p.map(|v| v as f32 + 0.5);
+                q[k] = (q[k] + (by as f32 - 0.5) * m.step).max(0.0);
+                return m.between(&crowd, q);
+            }
             let mut q = c;
             q[k] = (c[k] + by).clamp(0, m.n[k] as i32 - 1);
             crowd[m.at(q[0] as usize, q[1] as usize, q[2] as usize)]
@@ -336,18 +357,25 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
         g.map(|v| v / long)
     };
     // Whole blocks, and those the surface goes through.
-    let mut cut: Vec<([i32; 3], [f32; 8])> = Vec::new();
-    for p in every() {
-        let of = part(p[0], p[1], p[2]);
-        let sum: f32 = of.iter().sum();
-        if sum >= if shaped { 4.0 } else { 3.8 } {
-            let i = b.at(p[0], p[1], p[2]).unwrap();
-            b.shape[i] = FULL;
-        }
-        if shaped && sum > 0.9 && sum <= 7.4 {
-            cut.push((p, of));
-        }
-    }
+    let mut cut: Vec<([i32; 3], [f32; 8])> = {
+        use rayon::prelude::*;
+        let wide = n[0] as usize;
+        b.shape.par_chunks_mut(wide * n[2] as usize).enumerate().flat_map_iter(|(y, layer)| {
+            let mut cut = Vec::new();
+            for (i, shape) in layer.iter_mut().enumerate() {
+                let p = [i % wide, y, i / wide].map(|v| v as i32);
+                let of = part(p[0], p[1], p[2]);
+                let sum: f32 = of.iter().sum();
+                if sum >= if shaped { 4.0 } else { 3.8 } {
+                    *shape = FULL;
+                }
+                if shaped && sum > 0.9 && sum <= 7.4 {
+                    cut.push((p, of));
+                }
+            }
+            cut
+        }).collect()
+    };
     if fine {
         for &(p, of) in &cut {
             let i = b.at(p[0], p[1], p[2]).unwrap();
@@ -388,13 +416,15 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
             }
         }
     }
-    hold(&mut b, -m.from[1], 7);
+    hold(&mut b, -m.from[1], 7, !halves);
     // The material by the place.
     let (patches, wet, green) = (Lattice::new(seed ^ 0x7061, 4.6), Lattice::new(seed ^ 0x7765, 1.0), Lattice::new(seed ^ 0x6772, 6.5));
     let mut out = Laid { n, palette: vec!["minecraft:air".into()], blocks: vec![0; b.shape.len()] };
     // (Tops open to the sky: where a column of rock ends.)
     let ground = -m.from[1];
     let tall = (b.n[1] - ground) as f32;
+    // (What its heart is laid in, once it was.)
+    let mut heart = None;
     for p @ [x, y, z] in every() {
         let shape = b.get(x, y, z);
         if shape == EMPTY {
@@ -402,10 +432,15 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
         }
         let world = [x + m.from[0], y + m.from[1], z + m.from[2]].map(|v| v as f32 + 0.5);
         let open = shape != FULL || WAYS.iter().any(|w| b.get(x + w.0, y, z + w.1) != FULL) || b.get(x, y + 1, z) != FULL || b.get(x, y - 1, z) != FULL;
+        if !open && let Some(k) = heart {
+            let i = b.at(x, y, z).unwrap();
+            out.blocks[i] = k;
+            continue;
+        }
         let family = if !open || y < ground - 1 {
             &pal.face[0].0
         } else {
-            let mean = |of: &[f32]| (0..8).map(|k| of[m.at(x as usize * 2 + (k & 1), y as usize * 2 + (k >> 2), z as usize * 2 + (k >> 1 & 1))]).sum::<f32>() / 8.0;
+            let mean = |of: &[f32]| if !halves { m.between(of, p.map(|v| v as f32 + 0.5)) } else { (0..8).map(|k| of[m.at(x as usize * 2 + (k & 1), y as usize * 2 + (k >> 2), z as usize * 2 + (k >> 1 & 1))]).sum::<f32>() / 8.0 };
             let (full, soft) = (mean(&crowd), mean(&m.soft));
             let above = b.get(x, y + 1, z);
             let steep = above != EMPTY;
@@ -425,7 +460,7 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
                 &pal.face
             };
             // Each bed is of its own; a rock without any, in patches.
-            let bed = m.bed[m.at(x as usize * 2, y as usize * 2, z as usize * 2)];
+            let bed = m.bed[m.cell(p.map(|v| v as f32))];
             // Pale where the weather has washed it, on tops and edges; dark
             // where the wet stays, in hollows, under it and at its foot.
             let looks = lie(p);
@@ -443,6 +478,9 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
         let k = out.name(b.state(family, p, shape));
         let i = b.at(x, y, z).unwrap();
         out.blocks[i] = k;
+        if !open {
+            heart = Some(k);
+        }
     }
     out.bank(&b, pal, how, ground, seed, m.from);
     out.dress(&b, how, ground, seed, m.from, &lie);
@@ -450,8 +488,15 @@ pub(super) fn lay(m: &Mass, pal: &Palette, how: &Dress, seed: u64, name: &str) -
 }
 
 /// Leaves only what holds: the pieces of the rock that go into the ground
-/// and are at least one part in `share` of the largest.
-pub(super) fn hold(b: &mut Blocks, ground: i32, share: usize) {
+/// and are at least one part in `share` of the largest. `whole`: each block is
+/// taken as a whole one, which is as good where they all are, and takes an
+/// eighth of the room.
+pub(super) fn hold(b: &mut Blocks, ground: i32, share: usize, whole: bool) {
+    if whole {
+        let keep = held(b.n, b.shape.iter().map(|&s| s != EMPTY).collect(), ground - 2, share);
+        b.shape.iter_mut().zip(keep).filter(|(_, k)| !k).for_each(|(s, _)| *s = EMPTY);
+        return;
+    }
     let n = b.n.map(|v| v * 2);
     let at = |x: i32, y: i32, z: i32| (x + n[0] * (z + n[2] * y)) as usize;
     let mut full = vec![false; (n[0] * n[1] * n[2]) as usize];
@@ -466,6 +511,24 @@ pub(super) fn hold(b: &mut Blocks, ground: i32, share: usize) {
             }
         }
     }
+    let stays = held(n, full, ground * 2 - 4, share);
+    for y in 0..b.n[1] {
+        for z in 0..b.n[2] {
+            for x in 0..b.n[0] {
+                let i = b.at(x, y, z).unwrap();
+                if b.shape[i] != EMPTY && !(0..8).any(|k| stays[at(x * 2 + (k & 1), y * 2 + (k >> 2), z * 2 + (k >> 1 & 1))]) {
+                    b.shape[i] = EMPTY;
+                }
+            }
+        }
+    }
+}
+
+/// Which cells of a box of `n` hold: those of the pieces of `full` that go
+/// down to `deep` and are at least one part in `share` of the largest, and all
+/// of the largest.
+fn held(n: [i32; 3], full: Vec<bool>, deep: i32, share: usize) -> Vec<bool> {
+    let at = |x: i32, y: i32, z: i32| (x + n[0] * (z + n[2] * y)) as usize;
     let mut piece = vec![0u16; full.len()];
     let mut sizes: Vec<(usize, i32)> = vec![(0, 0)];
     let mut todo = Vec::new();
@@ -495,17 +558,8 @@ pub(super) fn hold(b: &mut Blocks, ground: i32, share: usize) {
         sizes.push((size, low));
     }
     let most = sizes.iter().map(|s| s.0).max().unwrap_or(0);
-    let stays: Vec<bool> = sizes.iter().map(|&(size, low)| size == most || (size.saturating_mul(share) > most && low <= ground * 2 - 4)).collect();
-    for y in 0..b.n[1] {
-        for z in 0..b.n[2] {
-            for x in 0..b.n[0] {
-                let i = b.at(x, y, z).unwrap();
-                if b.shape[i] != EMPTY && !(0..8).any(|k| stays[piece[at(x * 2 + (k & 1), y * 2 + (k >> 2), z * 2 + (k >> 1 & 1))] as usize]) {
-                    b.shape[i] = EMPTY;
-                }
-            }
-        }
-    }
+    let stays: Vec<bool> = sizes.iter().map(|&(size, low)| size == most || (size.saturating_mul(share) > most && low <= deep)).collect();
+    piece.into_iter().map(|p| stays[p as usize]).collect()
 }
 
 /// The states laid, by block of the box.

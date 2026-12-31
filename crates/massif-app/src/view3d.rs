@@ -12871,7 +12871,7 @@ mod gradient_shots {
                     && let Some(i) = ours.palette.iter().position(|s| s == "minecraft:air")
                 {
                     let tips: Vec<u16> = ours.palette.iter().enumerate().filter(|(_, s)| s.contains("_branch_tip")).map(|(k, _)| k as u16).collect();
-                    for b in &mut ours.blocks {
+                    for b in std::sync::Arc::make_mut(&mut ours.blocks) {
                         if tips.contains(b) {
                             *b = i as u16;
                         }

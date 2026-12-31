@@ -603,8 +603,8 @@ mod tests {
     #[test]
     fn the_tree_pack_species_keep_the_packs_trees() {
         let s = find(&[], "Tall spruces").unwrap();
-        let ours: Vec<Vec<u16>> = s.trees_and_sizes(1).into_iter().map(|d| d.blocks).collect();
-        let pack: Vec<Vec<u16>> = TreeKind::TallSpruce.trees_and_sizes().into_iter().map(|d| d.blocks).collect();
+        let ours: Vec<std::sync::Arc<Vec<u16>>> = s.trees_and_sizes(1).into_iter().map(|d| d.blocks).collect();
+        let pack: Vec<std::sync::Arc<Vec<u16>>> = TreeKind::TallSpruce.trees_and_sizes().into_iter().map(|d| d.blocks).collect();
         assert_eq!(ours, pack);
         // Grown again from their origin, the same trees.
         let again = s.trees_and_sizes(1);

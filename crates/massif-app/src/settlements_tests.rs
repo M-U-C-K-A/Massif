@@ -4026,7 +4026,7 @@ fn the_designers_grid_is_even() {
                 }
                 let st = d.studio();
                 let step = size as f32;
-                assert_eq!((st.cell, st.strong), ([1.0; 3], st.fine), "no line stronger than the next");
+                assert_eq!(st.step, 1.0, "a line for each block");
                 let boxes: Vec<_> = d.building.cells.iter().map(|c| d.box_of(c.at)).collect();
                 for (way, k) in [(0, 0), (1, 2)] {
                     let lines = st.lines(way);

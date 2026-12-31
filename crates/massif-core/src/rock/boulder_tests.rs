@@ -168,8 +168,12 @@ fn it_is_as_large_as_asked() {
         }
         // Whatever the numbers, something that can be stood.
         for bad in [f32::NAN, -4.0, 1e9] {
-            let def = RockRecipe { width: bad, height: bad, wear: bad, sink: bad, ..r.clone() }.make("a");
-            assert!(def.size.iter().all(|&s| s < 256) && def.count() > 0, "{:?} {bad}: {:?}", r.kind, def.size);
+            // (A great number, a rock as large as they go: what is kept of it.)
+            let size = if bad > 0.0 { RockRecipe { width: bad, height: bad, ..r.clone() }.small().width } else { bad };
+            assert!(size.is_nan() || size <= 128.0, "{:?} {bad}: {size}", r.kind);
+            let def = RockRecipe { width: size, height: size, wear: bad, sink: bad, ..r.clone() }.make("a");
+            // (As deep in the ground as it is tall, and more by its width.)
+            assert!(def.size.iter().all(|&s| s < 400) && def.count() > 0, "{:?} {bad}: {:?}", r.kind, def.size);
         }
     }
 }
@@ -214,4 +218,92 @@ fn spikes_are_of_any_block_in_any_shape() {
     // What was made of a block is read again with it.
     let r = RockRecipe { blocks: Some(of(true)), shape: Some(Shape::Needles), ..RockRecipe::new(Kind::Needle, Material::Basalt, 12.0, 2) };
     assert_eq!(RockRecipe::of(&r.make("a")), Some(r));
+}
+
+/// A rock already in a map, or in a recipe shared, is made again block for
+/// block: these are those of 1.6.3's previews, of each kind and shape.
+#[test]
+fn rocks_of_before_are_the_same() {
+    let hash = |def: &ObjectDef| {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |b: u8| h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        def.size.iter().chain(&def.anchor).flat_map(|v| v.to_le_bytes()).for_each(&mut eat);
+        def.palette.iter().flat_map(|s| s.bytes()).for_each(&mut eat);
+        def.blocks.iter().flat_map(|v| v.to_le_bytes()).for_each(&mut eat);
+        h
+    };
+    let of = |kind, m, width: f32, height: f32, shape, seed| RockRecipe { height, shape, moss: 0.3, snow: 0.2, fallen: 0.8, ..RockRecipe::new(kind, m, width, seed) };
+    let all = [
+        of(Kind::Ice, Material::Ice, 76.0, 74.0, None, 3),
+        of(Kind::Ice, Material::Ice, 96.0, 96.0, None, 8),
+        of(Kind::Ice, Material::Basalt, 10.0, 16.0, None, 20),
+        of(Kind::Needle, Material::Basalt, 34.0, 38.0, Some(Shape::Columns), 3),
+        of(Kind::Needle, Material::Sandstone, 56.0, 64.0, Some(Shape::Needles), 4),
+        of(Kind::Needle, Material::PinkGranite, 32.0, 32.0, Some(Shape::Blunt), 5),
+        of(Kind::Boulder, Material::Granite, 15.0, 8.0, None, 14),
+        of(Kind::Boulder, Material::Slate, 24.0, 12.0, None, 15),
+    ];
+    let made: Vec<u64> = all.iter().map(|r| hash(&r.make("t"))).collect();
+    assert_eq!(made, BEFORE, "{made:#x?}");
+}
+
+const BEFORE: [u64; 8] = [9603311492642744165, 8192990040983041760, 5629857651190713130, 11415335511468834518, 2814882085877806698, 3740521416329020511, 14230940315095863012, 2460077266616232024];
+
+/// A great rock is as large as asked, stands on its foot in one piece, and is
+/// the small one of its recipe, laid larger.
+#[test]
+fn a_great_rock_is_the_small_one_laid_larger() {
+    for (kind, m) in [(Kind::Ice, Material::Ice), (Kind::Needle, Material::Basalt), (Kind::Boulder, Material::Granite)] {
+        let r = RockRecipe { height: 100.0, fallen: 0.0, ..RockRecipe::new(kind, m, 140.0, 3) };
+        let (small, great) = (r.small(), r.make("great"));
+        let by = r.width / small.width;
+        assert!(by > 1.4 && small.width <= MOST_SPIKES, "{kind:?}: {small:?}");
+        let small = small.make("small");
+        for k in 0..3 {
+            let (a, b) = (small.size[k] as f32 * by, great.size[k] as f32);
+            assert!((a - b).abs() < 8.0 + a * 0.12, "{kind:?}: {:?} is not {by} times {:?}", great.size, small.size);
+        }
+        let share = great.count() as f32 / (small.count() as f32 * by.powi(3));
+        assert!((0.75..1.25).contains(&share), "{kind:?}: {share} of its blocks");
+        // One piece: every block is reached from the others.
+        let [w, h, l] = great.size.map(|v| v as usize);
+        let mut left: Vec<bool> = great.blocks.iter().map(|&b| b != 0).collect();
+        let mut most = 0;
+        for i in 0..left.len() {
+            let (mut front, mut n) = (vec![i], 0);
+            while let Some(i) = front.pop() {
+                if !std::mem::take(&mut left[i]) {
+                    continue;
+                }
+                n += 1;
+                let (x, z, y) = (i % w, i / w % l, i / (w * l));
+                front.extend([(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (z > 0).then(|| i - w), (z + 1 < l).then(|| i + w), (y > 0).then(|| i - w * l), (y + 1 < h).then(|| i + w * l)].into_iter().flatten());
+            }
+            most = most.max(n);
+        }
+        assert!(most as f32 > 0.97 * great.count() as f32, "{kind:?}: {most} of {} blocks in one piece", great.count());
+    }
+}
+
+#[test]
+#[ignore = "timings and memory, in release: one size by its name in ROCK, as Ice:256"]
+fn a_great_rock_timed() {
+    let Ok(which) = std::env::var("ROCK") else { return };
+    let (kind, width) = which.split_once(':').expect("Kind:width");
+    let (kind, m) = match kind {
+        "Ice" => (Kind::Ice, Material::Ice),
+        "Needle" => (Kind::Needle, Material::Sandstone),
+        "Columns" => (Kind::Needle, Material::Basalt),
+        _ => (Kind::Boulder, Material::Granite),
+    };
+    let width: f32 = width.parse().expect("a width");
+    let r = RockRecipe { height: if kind == Kind::Boulder { width * 0.5 } else { width }, fallen: 0.8, snow: 0.3, ..RockRecipe::new(kind, m, width, 3) };
+    let mut best = f64::INFINITY;
+    for _ in 0..3 {
+        let t = std::time::Instant::now();
+        let def = std::hint::black_box(r.make("a"));
+        best = best.min(t.elapsed().as_secs_f64());
+        eprintln!("{which}: {:.2} s, {:?}, {} blocks, {} MB in the map ({} said)", t.elapsed().as_secs_f64(), def.size, def.count(), def.blocks.len() >> 19, r.bytes() >> 20);
+    }
+    eprintln!("{which}: best {best:.2} s");
 }

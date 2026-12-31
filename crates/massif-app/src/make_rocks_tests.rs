@@ -28,6 +28,11 @@ fn form(h: &mut Bench) -> &mut crate::make_rocks::RockForm {
     }
 }
 
+/// Clicks the last of what is called `label`: the dialog's, over the window's.
+fn press(h: &Bench, label: &str) {
+    h.get_all_by_label(label).last().expect("on the screen").click();
+}
+
 /// Until the rocks asked for are made and the dialog closed.
 fn wait(h: &mut Bench) {
     let t = std::time::Instant::now();
@@ -45,7 +50,7 @@ fn rocks_made_are_painted_and_undone() {
     use massif_core::{Brush, BrushShape, Profile};
     let mut h = open(ThemeChoice::Dark, 1.0);
     let (layers, objects) = (h.state().doc.world.registry.object_layers.len(), h.state().doc.world.registry.objects.len());
-    h.get_by_label("Boulder").click();
+    press(&h, "Boulder");
     h.run_steps(4);
     assert_eq!(form(&mut h).set().recipe.kind, Kind::Boulder);
     // Another seed from under the stage.
@@ -122,21 +127,35 @@ fn the_ice_field_is_a_layer_of_all_sizes() {
     assert!(wide[0] > 2 * wide[1] - 20 && layer.objects[0].1 < layer.objects[9].1, "{wide:?}: the great one the rarest");
 }
 
-/// Spikes of any material: one ready-made brings the shape that suits it, the
-/// shape can then be another, and the rocks made keep both.
+/// An arrangement keeps the material in hand, a material keeps the
+/// arrangement, and the rocks made are of both.
 #[test]
 fn spikes_of_any_material_and_shape() {
     use massif_core::rock::boulder::Shape;
     let mut h = open(ThemeChoice::Dark, 1.0);
-    h.get_by_label("Spikes").click();
+    press(&h, "Spikes");
     h.run_steps(3);
-    for (name, material, shape) in [("Basalt columns", Material::Basalt, Shape::Columns), ("Sandstone needles", Material::Sandstone, Shape::Needles), ("Granite fangs", Material::PinkGranite, Shape::Blunt)] {
-        h.get_by_label(name).click();
+    let pick = |h: &mut Bench, was: &str, now: &str| {
+        h.get_by_value(was).click();
         h.run_steps(4);
-        let r = form(&mut h).set().recipe.clone();
-        assert_eq!((r.kind, r.material, r.shape.unwrap_or(r.material.shape())), (Kind::Needle, material, shape), "{name}");
+        h.get_all_by_label(now).last().expect("in the list").click();
+        h.run_steps(4);
+    };
+    let field = form(&mut h).set().clone();
+    pick(&mut h, "Ice", "Sandstone");
+    let of = |h: &mut Bench| form(h).set().clone();
+    let now = of(&mut h);
+    assert_eq!(now.recipe.material, Material::Sandstone);
+    assert_eq!(now, crate::make_rocks::Set { recipe: RockRecipe { material: Material::Sandstone, snow: 0.0, ..field.recipe.clone() }, ..field.clone() }, "an ice field's burst, made of sandstone");
+    pick(&mut h, "Sandstone", "Ice");
+    assert_eq!(of(&mut h), field, "and back, snow and all");
+    pick(&mut h, "Ice", "Granite");
+    for (name, shape) in [("Needles", Shape::Needles), ("Fangs", Shape::Blunt), ("Columns", Shape::Columns)] {
+        press(&h, name);
+        h.run_steps(4);
+        let r = of(&mut h).recipe;
+        assert_eq!((r.kind, r.material, r.shape, r.snow), (Kind::Needle, Material::PinkGranite, Some(shape), 0.0), "{name}");
     }
-    form(&mut h).set().recipe.shape = Some(Shape::Columns);
     let objects = h.state().doc.world.registry.objects.len();
     h.get_by_label_contains("to a new layer").click();
     wait(&mut h);
@@ -165,16 +184,59 @@ fn renders_of_make_rocks() {
         h.state_mut().tools.make_rocks = true;
         h.run_steps(20);
         for name in ["Spikes", "Boulder"] {
-            h.get_by_label(name).click();
+            press(&h, name);
             h.run_steps(6);
             h.render().expect("rendered").save(dir.join(format!("make-rocks-{look}-{}.png", name.to_lowercase().replace(' ', "-")))).unwrap();
         }
-        for name in ["Basalt columns", "Sandstone needles", "Granite fangs"].into_iter().filter(|_| look == "dark") {
-            h.get_by_label("Spikes").click();
+        // Every arrangement of spikes, of what it is often seen in, on the
+        // grid and on its ground.
+        let all = [("Field", Material::Ice), ("Field", Material::Sandstone), ("Great burst", Material::RedSandstone), ("Single", Material::Ice), ("Columns", Material::Basalt), ("Needles", Material::Sandstone), ("Fangs", Material::PinkGranite)];
+        for (name, material) in all.into_iter().filter(|_| look == "dark") {
+            press(&h, "Spikes");
             h.run_steps(3);
-            h.get_by_label(name).click();
-            h.run_steps(6);
-            h.render().expect("rendered").save(dir.join(format!("make-rocks-{}.png", name.to_lowercase().replace(' ', "-")))).unwrap();
+            press(&h, name);
+            h.run_steps(3);
+            let r = &mut form(&mut h).set().recipe;
+            (r.material, r.snow) = (material, if material == Material::Ice { 0.35 } else { 0.0 });
+            for on in ["Grid", "Ground"] {
+                press(&h, on);
+                h.run_steps(6);
+                let name = format!("{name} {material:?} {on}").to_lowercase().replace(' ', "-");
+                h.render().expect("rendered").save(dir.join(format!("make-rocks-{name}.png"))).unwrap();
+            }
+        }
+        if look == "dark" {
+            // From the foot of it, looking up and along the ground, on both.
+            for on in ["Ground", "Grid"] {
+                press(&h, on);
+                h.run_steps(3);
+                for (k, pitch) in [-0.5f32, 0.0].into_iter().enumerate() {
+                    form(&mut h).seat.at_the_foot(pitch);
+                    h.run_steps(4);
+                    h.render().expect("rendered").save(dir.join(format!("make-rocks-foot-{}-{k}.png", on.to_lowercase()))).unwrap();
+                }
+                form(&mut h).seat = Default::default();
+                h.run_steps(3);
+                // (Turned down as far as it goes, by hand.)
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1116.0, 532.0));
+                for k in 0..200 {
+                    form(&mut h).seat.step(&crate::nav::Hand { rect, fov: 0.6, dt: 1.0 / 60.0, still: true, ghost: false, pointer: Some(rect.center()), pressed: k == 0, turn: Some(egui::vec2(2.0, -6.0)), slide: None, zoom: 0.0, to_middle: false, forward: 0.0, keys: [0.0; 3], speed: 10.0, map: [-32.0, -32.0, 32.0, 32.0] }, false);
+                }
+                h.run_steps(3);
+                h.render().expect("rendered").save(dir.join(format!("make-rocks-lowest-{}.png", on.to_lowercase()))).unwrap();
+                form(&mut h).seat = Default::default();
+            }
+            // As wide as the slider goes.
+            for (name, material) in [("Great burst", Material::Ice), ("Needles", Material::Sandstone), ("Columns", Material::Basalt)] {
+                press(&h, name);
+                h.run_steps(3);
+                let r = &mut form(&mut h).set().recipe;
+                (r.material, r.width, r.height) = (material, 256.0, 220.0);
+                h.run_steps(6);
+                h.render().expect("rendered").save(dir.join(format!("make-rocks-256-{material:?}.png").to_lowercase())).unwrap();
+            }
+            press(&h, "Field");
+            h.run_steps(3);
         }
         // (Of blocks picked: what the list and the pickers do.)
         if look == "dark" {
@@ -183,7 +245,7 @@ fn renders_of_make_rocks() {
             h.run_steps(6);
             h.render().expect("rendered").save(dir.join("make-rocks-any-block.png")).unwrap();
         }
-        h.get_by_label("Boulder").click();
+        press(&h, "Boulder");
         h.run_steps(3);
         // (A small one and a great one: how large the person is beside each.)
         for width in [5.0f32, 24.0].into_iter().filter(|_| look == "dark") {
@@ -193,6 +255,44 @@ fn renders_of_make_rocks() {
             h.render().expect("rendered").save(dir.join(format!("make-rocks-boulder-{width}.png"))).unwrap();
         }
     }
+}
+
+/// The rocks are shown on the ruled studio at first, or on the ground their
+/// material belongs on: the choice is kept for the next time.
+#[test]
+fn what_they_are_shown_on_is_kept() {
+    let mut h = open(ThemeChoice::Dark, 1.0);
+    assert_eq!(form(&mut h).on_ground, Some(false));
+    press(&h, "Ground");
+    h.run_steps(3);
+    assert_eq!(form(&mut h).on_ground, Some(true));
+    h.get_all_by_label("Cancel").last().expect("a way out").click();
+    h.run_steps(5);
+    assert!(h.state().dialog.is_none());
+    // (On its row, not on one of its own that the panel cuts.)
+    let at = |l: &str| h.get_all_by_label(l).next().expect("among the tools").rect().center().y;
+    assert!((at("Make rocks…") - at("Objects")).abs() < 2.0, "{} {}", at("Make rocks…"), at("Objects"));
+    if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+        h.render().expect("rendered").save(std::path::Path::new(&dir).join("make-rocks-tools.png")).unwrap();
+    }
+    h.get_all_by_label("Make rocks…").next().expect("among the tools").click();
+    h.run_steps(10);
+    assert_eq!(form(&mut h).on_ground, Some(true), "opened again from the tools");
+}
+
+/// The dialog says why rocks are too large, too many or too tall, and says
+/// nothing of those it starts with.
+#[test]
+fn the_largest_say_why() {
+    use massif_core::rock::boulder::LARGEST;
+    let mut f = crate::make_rocks::RockForm::default();
+    assert!(f.sets.iter().all(|s| s.remarks(257.0).is_empty()));
+    let set = f.set();
+    (set.recipe.width, set.recipe.height, set.mixed, set.count) = (LARGEST, 200.0, false, 1);
+    assert_eq!(set.remarks(257.0).len(), 1, "{:?}", set.remarks(257.0));
+    set.recipe.height = 300.0;
+    set.count = 32;
+    assert_eq!(set.remarks(257.0).len(), 3, "{:?}", set.remarks(257.0));
 }
 
 /// How long each size of each kind takes to make, and to put on the stage

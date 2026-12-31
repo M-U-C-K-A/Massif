@@ -239,7 +239,7 @@ fn populated_trees_have_their_leaves() {
     let reg = &h.state().doc.world.registry;
     let (mut logs, mut leaves) = (0usize, 0usize);
     for o in &reg.objects {
-        for &b in &o.blocks {
+        for &b in o.blocks.iter() {
             let s = o.palette.get(b as usize).map_or("", String::as_str);
             logs += s.contains("_log") as usize;
             leaves += s.contains("leaves") as usize;

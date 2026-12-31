@@ -11,6 +11,8 @@ use crate::caves::noise::hash3;
 
 /// How many cells a block is wide.
 pub(super) const FINE: usize = 2;
+/// How many blocks a cell is wide.
+pub(super) const HALF: f32 = 1.0 / FINE as f32;
 
 /// Smooth noise, −1 to 1, read many times over a small box: values on a
 /// lattice, straight between.
@@ -48,6 +50,9 @@ pub(super) struct Mass {
     pub joint: Vec<f32>,
     /// The number of its bed, any two next to each other apart.
     pub bed: Vec<u8>,
+    /// How many blocks a cell is wide: [`HALF`], but in a rock laid larger
+    /// than it was made (see [`Mass::grow`]).
+    pub step: f32,
 }
 
 impl Mass {
@@ -55,7 +60,7 @@ impl Mass {
     pub fn new(from: [i32; 3], size: [usize; 3]) -> Self {
         let n = size.map(|s| s * FINE);
         let all = n[0] * n[1] * n[2];
-        Mass { n, from, rock: vec![0.0; all], soft: vec![0.0; all], joint: vec![0.0; all], bed: vec![0; all] }
+        Mass { n, from, rock: vec![0.0; all], soft: vec![0.0; all], joint: vec![0.0; all], bed: vec![0; all], step: HALF }
     }
 
     #[inline]
@@ -72,7 +77,44 @@ impl Mass {
 
     /// The first layer of cells over the ground.
     pub fn ground(&self) -> usize {
-        (-self.from[1]).max(0) as usize * FINE
+        ((-self.from[1]).max(0) as f32 / self.step) as usize
+    }
+
+    /// The same rock `by` times as large, to be laid in blocks: its cells are
+    /// that much wider, so that it takes no more room than the small one.
+    pub fn grow(&mut self, by: usize) {
+        self.from = self.from.map(|v| v * by as i32);
+        self.step *= by as f32;
+    }
+
+    /// The cell the place `p` is in, in blocks from the corner of the box.
+    #[inline]
+    pub fn cell(&self, p: [f32; 3]) -> usize {
+        let q = [0, 1, 2].map(|k| ((p[k] / self.step) as usize).min(self.n[k] - 1));
+        self.at(q[0], q[1], q[2])
+    }
+
+    /// `of` (a number for each cell) at `p`, in blocks from the corner of the
+    /// box: straight between the middles of the cells round it.
+    pub fn between(&self, of: &[f32], p: [f32; 3]) -> f32 {
+        let q = [0, 1, 2].map(|k| (p[k] / self.step - 0.5).clamp(0.0, self.n[k] as f32 - 1.0));
+        let (i, f) = (q.map(|v| v as usize), q.map(f32::fract));
+        let next = [0, 1, 2].map(|k| (i[k] + 1).min(self.n[k] - 1));
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let row = |y: usize, z: usize| mix(of[self.at(i[0], y, z)], of[self.at(next[0], y, z)], f[0]);
+        mix(mix(row(i[1], i[2]), row(next[1], i[2]), f[1]), mix(row(i[1], next[2]), row(next[1], next[2]), f[1]), f[2])
+    }
+
+    /// Whether the cells round each are as it is, all rock or all bare: what
+    /// lies there needs no closer look.
+    pub fn plain(&self) -> Vec<bool> {
+        use rayon::prelude::*;
+        let [nx, ny, nz] = self.n;
+        (0..ny).into_par_iter().flat_map_iter(|y| (0..nz).flat_map(move |z| (0..nx).map(move |x| (x, y, z)))).map(|(x, y, z)| {
+            let v = self.rock[self.at(x, y, z)];
+            let round = |c: usize, n: usize| c.saturating_sub(1)..=(c + 1).min(n - 1);
+            (v == 0.0 || v == 1.0) && round(y, ny).all(|j| round(z, nz).all(|k| self.rock[self.at(x.saturating_sub(1), j, k)..=self.at((x + 1).min(nx - 1), j, k)].iter().all(|&w| w == v)))
+        }).collect()
     }
 
     /// How full the space within `r` cells of each cell is, the ground
@@ -189,6 +231,15 @@ pub(super) struct Wear {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Laid larger, a rock stands as deep in the ground as it did, in cells.
+    #[test]
+    fn the_ground_is_at_the_same_cell_of_a_rock_laid_larger() {
+        let mut m = Mass::new([-3, -2, -3], [6, 6, 6]);
+        assert_eq!(m.ground(), 4);
+        m.grow(4);
+        assert_eq!((m.ground(), m.from[1]), (4, -8));
+    }
 
     /// The space round a place, counted cell by cell, gives the same.
     #[test]

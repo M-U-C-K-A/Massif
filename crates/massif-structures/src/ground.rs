@@ -472,7 +472,7 @@ fn layer_woods(reg: &massif_core::registry::Registry, n: u16) -> Vec<(&'static s
         let Some(def) = reg.objects.get(o as usize).filter(|d| d.size[1] >= 4) else { continue };
         // The log it has most of.
         let mut count = vec![0u32; def.palette.len()];
-        for &b in &def.blocks {
+        for &b in def.blocks.iter() {
             if let Some(c) = count.get_mut(b as usize) {
                 *c += 1;
             }

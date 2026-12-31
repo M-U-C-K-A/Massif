@@ -63,7 +63,7 @@ pub fn small_map() -> World {
         }
     }
     for k in 0..4u16 {
-        w.registry.objects.push(massif_core::objects::ObjectDef { name: format!("Tree {k}"), size: [1, 2 + k, 1], palette: vec![String::new(), "minecraft:oak_log[axis=y]".into()], blocks: vec![1; 2 + k as usize], anchor: [0; 3], source: String::new(), colors: Vec::new(), tree_size: 0, rules: None, canopy: 0.0, origin: None, measured: Default::default() });
+        w.registry.objects.push(massif_core::objects::ObjectDef { name: format!("Tree {k}"), size: [1, 2 + k, 1], palette: vec![String::new(), "minecraft:oak_log[axis=y]".into()], blocks: vec![1; 2 + k as usize].into(), anchor: [0; 3], source: String::new(), colors: Vec::new(), tree_size: 0, rules: None, canopy: 0.0, origin: None, measured: Default::default() });
     }
     w.meta.terrain_graph = serde_json::from_str(r#"{"format":"massif.terrain-graph","version":7,"nodes":{"a":{"type":"noise.fbm","params":{"scale":1200.5}},"b":{"type":"output.map","inputs":{"height":"a"}}}}"#).ok();
     w

@@ -5548,14 +5548,14 @@ fn a_forest_grows_the_maps_species() {
     assert_eq!(of("my_fir").len(), 8);
     // The tree pack's big oaks are the pack's, as Populate and the Packs
     // panel lay them.
-    let pack: Vec<Vec<u16>> = massif_core::treepack::TreeKind::BigOak.trees().into_iter().map(|t| t.blocks).collect();
+    let pack: Vec<std::sync::Arc<Vec<u16>>> = massif_core::treepack::TreeKind::BigOak.trees().into_iter().map(|t| t.blocks).collect();
     assert!(of("big_oaks").iter().all(|o| pack.contains(&o.blocks)), "the pack's own trees");
     // The fir saved taller: the Forest's firs grow again, before any Apply.
-    let firs: Vec<Vec<u16>> = of("my_fir").into_iter().map(|o| o.blocks).collect();
+    let firs: Vec<std::sync::Arc<Vec<u16>>> = of("my_fir").into_iter().map(|o| o.blocks).collect();
     fir.height = 40.0;
     let mut reg = doc.world.registry.clone();
     assert_eq!(save(&mut reg, Species { id: "my_fir".into(), name: "My fir".into(), recipe: Recipe::Grown(fir) }), 8);
-    let after: Vec<Vec<u16>> = reg.objects.iter().filter(|o| o.origin.as_ref().is_some_and(|g| g.species == "my_fir")).map(|o| o.blocks.clone()).collect();
+    let after: Vec<std::sync::Arc<Vec<u16>>> = reg.objects.iter().filter(|o| o.origin.as_ref().is_some_and(|g| g.species == "my_fir")).map(|o| o.blocks.clone()).collect();
     assert!(firs.iter().zip(&after).all(|(a, b)| a != b));
     assert!(find(&reg.species, "My fir").is_some());
 }

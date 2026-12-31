@@ -127,21 +127,31 @@ pub const FLOORS: usize = 16;
 const MOST_BLADES: f32 = 420_000.0;
 const BLADE: u64 = 24;
 
-/// The studio a house stands in, in place of the trees' sky and meadow: a
-/// plain backdrop, and a box ruled in blocks and cells round the house: its
-/// floor, and its walls behind the house, whichever side it is seen from.
+/// What lies under what is shown, and the light over it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Ground {
+    #[default]
+    Grass,
+    Snow,
+    Rock,
+    Sand,
+    RedSand,
+}
+
+/// The studio a house or a rock stands in, in place of the trees' sky and
+/// meadow: a plain backdrop, and a box ruled evenly round it, every line as
+/// quiet as the next: its floor, and its walls behind it, whichever side it is
+/// seen from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Studio {
     pub back: egui::Color32,
     pub line: egui::Color32,
-    /// How strong the lines are, a block and a cell apart.
-    pub fine: f32,
-    pub strong: f32,
-    /// How dark the house's shade on the floor is.
+    /// How strong the lines are.
+    pub strength: f32,
+    /// How dark the shade on the floor is.
     pub shade: f32,
-    /// From a strong line to the next across (x and z, last) and up, in
-    /// blocks: 1, as strong as the fine ones, for an even grid.
-    pub cell: [f32; 3],
+    /// From a line to the next, across and up, in blocks.
+    pub step: f32,
     /// How high the walls start to fade and are gone.
     pub fades: [f32; 2],
     /// Where the box stands: x0, x1, z0, z1.
@@ -149,16 +159,27 @@ pub struct Studio {
 }
 
 impl Studio {
+    /// The studio in the colours of `pal`, its box `walls` with a line every
+    /// `step` blocks.
+    pub fn of(pal: &crate::theme::Palette, step: f32, walls: [f32; 4], fades: [f32; 2]) -> Studio {
+        let back = if pal.high { pal.canvas } else { crate::theme::mix(pal.canvas, pal.text, if pal.dark { 0.10 } else { 0.03 }) };
+        let strength = match (pal.high, pal.dark) {
+            (true, _) => 0.32,
+            (_, true) => 0.13,
+            _ => 0.15,
+        };
+        Studio { back, line: pal.text, strength, shade: if pal.dark { 0.5 } else { 0.3 }, step, fades, walls }
+    }
+
     /// The middle of the box (x, z).
     pub fn middle(&self) -> [f32; 2] {
         let [x0, x1, z0, z1] = self.walls;
         [(x0 + x1) * 0.5, (z0 + z1) * 0.5]
     }
 
-    /// The lines of its cells across x (0) or z (1), from an edge of the box
-    /// to the other.
+    /// Its lines across x (0) or z (1), from an edge of the box to the other.
     pub fn lines(&self, way: usize) -> Vec<f32> {
-        let (step, from, to) = (self.cell[2 * way].max(1.0), self.walls[2 * way], self.walls[2 * way + 1]);
+        let (step, from, to) = (self.step.max(1.0), self.walls[2 * way], self.walls[2 * way + 1]);
         (0..=((to - from) / step).round() as i32).map(|k| from + k as f32 * step).collect()
     }
 }
@@ -177,14 +198,12 @@ pub struct Scene {
     reach: f32,
     roots: [[f32; 4]; ROOTS],
     person: Option<Vec3>,
-    /// A house's floors, its own sun, and the studio it stands in.
+    /// A house's floors, and its own sun.
     floors: [[f32; 4]; FLOORS],
     sun: Option<Vec3>,
-    pub studio: Option<Studio>,
     kind: [f32; 4],
     rough: [f32; 4],
-    /// The ground lies under snow rather than grass.
-    pub white: bool,
+    pub under: Ground,
 }
 
 fn linear(c: [u8; 3]) -> [f32; 3] {
@@ -422,7 +441,7 @@ impl Scene {
             Leaf::Pine => ([3.0, 0.3, 0.55, 0.0], [0.8, 1.0, 0.35, 0.25]),
             Leaf::Spruce => ([1.6, 0.16, 1.2, 0.0], [0.8, 0.7, 0.3, 0.4]),
         };
-        Scene { wood: (wv, wi), leaves: (lv, li), blocks: Blocks::default(), ground: disc(reach), bark: bark_lin, snow, trunk, reach, roots: feet, kind, rough, person: None, floors: [[0.0; 4]; FLOORS], sun: None, studio: None, white: false }
+        Scene { wood: (wv, wi), leaves: (lv, li), blocks: Blocks::default(), ground: disc(reach), bark: bark_lin, snow, trunk, reach, roots: feet, kind, rough, person: None, floors: [[0.0; 4]; FLOORS], sun: None, under: Ground::Grass }
     }
 }
 
@@ -430,7 +449,7 @@ impl Scene {
     /// A tree in blocks, its trunk `trunk` blocks from its middle at its
     /// foot (at the origin), and the ground `reach` blocks round it.
     pub fn in_blocks(blocks: Blocks, trunk: f32, reach: f32) -> Scene {
-        Scene { wood: Default::default(), leaves: Default::default(), blocks, ground: disc(reach), bark: [0.1; 3], snow: 0.0, trunk, reach, roots: [[0.0; 4]; ROOTS], kind: [1.0, 0.3, 1.0, 0.0], rough: [0.0; 4], person: None, floors: [[0.0; 4]; FLOORS], sun: None, studio: None, white: false }
+        Scene { wood: Default::default(), leaves: Default::default(), blocks, ground: disc(reach), bark: [0.1; 3], snow: 0.0, trunk, reach, roots: [[0.0; 4]; ROOTS], kind: [1.0, 0.3, 1.0, 0.0], rough: [0.0; 4], person: None, floors: [[0.0; 4]; FLOORS], sun: None, under: Ground::Grass }
     }
 
     /// A house standing on its `floors` (x0, z0, x1, z1), `reach` blocks round
@@ -975,9 +994,9 @@ pub struct Frame {
 
 /// Draws `scene` into `rect` of `painter`, seen through `camera` (made for
 /// `rect`'s size), the grass `time` seconds into its sway; rounded by
-/// `corner`. False when there is no graphics card to draw with.
+/// `corner`; in `studio` in place of its own ground and sky. False when there is no graphics card to draw with.
 #[allow(clippy::too_many_arguments)]
-pub fn paint(gpu: &Mutex<Option<Gpu>>, scene: &Scene, frame: Frame, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, camera: &Camera, time: f32, corner: f32) -> bool {
+pub fn paint(gpu: &Mutex<Option<Gpu>>, scene: &Scene, frame: Frame, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, camera: &Camera, time: f32, corner: f32, studio: Option<&Studio>) -> bool {
     let mut gpu = gpu.lock().unwrap_or_else(|e| e.into_inner());
     let ppp = ctx.pixels_per_point();
     let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
@@ -988,9 +1007,10 @@ pub fn paint(gpu: &Mutex<Option<Gpu>>, scene: &Scene, frame: Frame, ctx: &egui::
     let Some(g) = gpu.as_mut() else { return false };
     let m = camera.view_proj.to_cols_array();
     let key = [m[0], m[5], m[10], m[12], m[13], m[14], camera.eye.x + camera.eye.z, time];
-    if g.last != Some((size, key, scene.studio)) || g.target.is_none() {
-        draw(g, scene, frame, camera, size, time, [m[0], m[5], m[10], m[12], m[13], m[14], camera.eye.x + camera.eye.z], ppp);
-        g.last = Some((size, key, scene.studio));
+    let studio = studio.copied();
+    if g.last != Some((size, key, studio)) || g.target.is_none() {
+        draw(g, scene, frame, camera, size, time, [m[0], m[5], m[10], m[12], m[13], m[14], camera.eye.x + camera.eye.z], ppp, studio);
+        g.last = Some((size, key, studio));
     }
     let id = g.target.as_ref().expect("drawn").id;
     painter.add(egui::epaint::RectShape::filled(rect, corner, egui::Color32::WHITE).with_texture(id, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))));
@@ -998,7 +1018,7 @@ pub fn paint(gpu: &Mutex<Option<Gpu>>, scene: &Scene, frame: Frame, ctx: &egui::
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2], time: f32, key: Key, ppp: f32) {
+fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2], time: f32, key: Key, ppp: f32, studio: Option<Studio>) {
     let sun = scene.sun.unwrap_or_else(sun);
     // The sun's view: square on the tree and its ground.
     let reach = scene.reach.max(frame.radius).hypot(frame.half_height * 1.2) * 1.05;
@@ -1008,7 +1028,7 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
     let texel = 2.0 * reach / g.shadow_size as f32;
     // Grass a fair size whatever the tree's, fewer blades when seen small.
     let area = std::f32::consts::PI * scene.reach * scene.reach;
-    let blades = if scene.studio.is_some() { 0.0 } else { 300.0 };
+    let blades = if studio.is_some() || scene.under != Ground::Grass { 0.0 } else { 300.0 };
     let blades = (area * blades * (camera.scale / 30.0).clamp(0.2, 1.0)).min(MOST_BLADES) as u32;
     let mut u = Uniforms {
         view_proj: camera.view_proj.to_cols_array_2d(),
@@ -1025,21 +1045,20 @@ fn draw(g: &mut Gpu, scene: &Scene, frame: Frame, camera: &Camera, size: [u32; 2
         roots: scene.roots,
         person: {
             let [x, z, stands] = scene.person.map_or([0.0; 3], |p| [p.x, p.z, 1.0]);
-            [x, z, stands, scene.white as u8 as f32]
+            [x, z, stands, scene.under as u8 as f32]
         },
         floors: scene.floors,
     };
-    if let Some(st) = &scene.studio {
+    if let Some(st) = &studio {
         let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
         let ([a, b, c], [d, e, f]) = (rgb(st.back), rgb(st.line));
         u.crown[3] = 1.0;
-        u.kind = [a, b, c, st.fine];
-        u.rough = [d, e, f, st.strong];
-        u.roots[0] = [st.cell[0], st.cell[2], ppp, st.shade];
+        u.kind = [a, b, c, st.strength];
+        u.rough = [d, e, f, 0.0];
+        u.roots[0] = [st.step, 0.0, ppp, st.shade];
         let [x, z] = st.middle();
         u.roots[1] = [x, z, st.fades[0], st.fades[1]];
         u.roots[2] = st.walls;
-        u.roots[3] = [st.cell[1], 0.0, 0.0, 0.0];
     }
     let queue = g.rs.queue.clone();
     let device = g.rs.device.clone();

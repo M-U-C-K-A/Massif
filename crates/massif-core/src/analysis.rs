@@ -908,7 +908,7 @@ impl<'a> Ctx<'a> {
         let mut objects = Vec::with_capacity(reg.objects.len());
         for o in &reg.objects {
             let mut counts = vec![0u64; o.palette.len()];
-            for &b in &o.blocks {
+            for &b in o.blocks.iter() {
                 if let Some(n) = counts.get_mut(b as usize) {
                     *n += 1;
                 }

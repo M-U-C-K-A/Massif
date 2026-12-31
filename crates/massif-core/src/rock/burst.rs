@@ -7,7 +7,7 @@
 //! directions, and which side it is nearest: so its edges run its whole
 //! length, and each side has a tone of its own, that is seen from afar.
 
-use super::boulder::{Kind, RockRecipe, TURN};
+use super::boulder::{Kind, MOST_SPIKES, RockRecipe, TURN};
 use super::masonry::{Blocks, EMPTY, FULL, Family, Laid, Palette, hold, pick};
 use super::split::Draw;
 use super::weather::Lattice;
@@ -133,8 +133,12 @@ fn cap(face: &str) -> Option<&'static str> {
     }
 }
 
-/// The burst `r` says, of a sane size.
+/// The burst `r` says, of a sane size. One larger than [`MOST_SPIKES`] is that
+/// one drawn larger, each spike as slender as it was.
 pub(super) fn make(r: &RockRecipe, pal: &Palette, name: &str) -> ObjectDef {
+    let full = r;
+    let by = (r.width.max(r.height) / MOST_SPIKES).max(1.0);
+    let r = &RockRecipe { width: r.width / by, height: r.height / by, ..r.clone() };
     let d = Draw::new(r.seed, 0x6275 + r.kind as u64);
     let (h, half) = (r.height, r.width * 0.5);
     let point = match r.kind {
@@ -199,9 +203,20 @@ pub(super) fn make(r: &RockRecipe, pal: &Palette, name: &str) -> ObjectDef {
         plates.push(Plate { at: [t.cos() * out, size * tilt.sin() * 0.55, t.sin() * out], axes: [up, edge, top], half: [size + 1.5, size * d.between(0.5, 0.9), d.between(0.7, 0.85)], bare: d.f() < 0.75 });
     }
 
+    if by > 1.0 {
+        for s in &mut shafts {
+            s.foot = s.foot.map(|v| v * by);
+            (s.long, s.root, s.wide) = (s.long * by, s.root * by, s.wide * by);
+        }
+        for q in &mut plates {
+            (q.at, q.half) = (q.at.map(|v| v * by), q.half.map(|v| v * by));
+        }
+    }
+    let (r, h, half) = (full, full.height, full.width * 0.5);
+
     // The box, no wider than what was asked but for the slant of a point.
     let side = (half * 1.2 + 2.0).ceil() as i32;
-    let low = shafts.iter().map(|s| s.root).fold(3.0, f32::max).min(24.0).ceil() as i32 + 1;
+    let low = shafts.iter().map(|s| s.root).fold(3.0, f32::max).min(24.0 * by).ceil() as i32 + 1;
     let from = [-side, -low, -side];
     let n = [side * 2 + 1, low + h.ceil() as i32 + 3, side * 2 + 1];
     let mut b = Blocks { n, shape: vec![EMPTY; (n[0] * n[1] * n[2]) as usize] };
@@ -233,7 +248,18 @@ pub(super) fn make(r: &RockRecipe, pal: &Palette, name: &str) -> ObjectDef {
         let start = [0, 1, 2].map(|k| s.foot[k] - s.way[k] * s.root);
         let fat = s.wide * 1.7;
         let [x, y, z] = [0, 1, 2].map(|k| span(k, start[k].min(end[k]) - fat, start[k].max(end[k]) + fat));
-        for p in (y.0..y.1).flat_map(|b| (z.0..z.1).flat_map(move |c| (x.0..x.1).map(move |a| [a, b, c]))) {
+        // Where it is at each height: a great one that leans is far from
+        // filling its box.
+        let row = |b: i32| {
+            let t = ((b + from[1]) as f32 + 0.5 - s.foot[1]) / s.way[1];
+            let far = (s.wide * 2.6 + 1.0) / s.way[1];
+            let near = |k: usize, all: (i32, i32)| {
+                let (lo, hi) = span(k, s.foot[k] + s.way[k] * t - far, s.foot[k] + s.way[k] * t + far);
+                lo.max(all.0)..hi.min(all.1)
+            };
+            (near(0, x), near(2, z))
+        };
+        for p in (y.0..y.1).flat_map(|b| { let (x, z) = row(b); z.flat_map(move |c| x.clone().map(move |a| [a, b, c])) }) {
             let w = whole(p);
             let Some(at) = s.at(w).filter(|at| s.width(at.t) >= THIN) else { continue };
             let i = b.at(p[0], p[1], p[2]).unwrap();
@@ -316,7 +342,7 @@ pub(super) fn make(r: &RockRecipe, pal: &Palette, name: &str) -> ObjectDef {
         }
     }
     // What does not go down into the ground is not of it.
-    hold(&mut b, low, usize::MAX);
+    hold(&mut b, low, usize::MAX, true);
     for i in 0..b.shape.len() {
         let under = i.checked_sub((n[0] * n[2]) as usize);
         let capped = out.blocks[i] != 0 && b.shape[i] == EMPTY && cap(&pal.face[0].0.block).is_some_and(|c| out.palette[out.blocks[i] as usize] == c) && under.is_some_and(|u| b.shape[u] == FULL);

@@ -439,7 +439,7 @@ mod tests {
         s.border = Some(Border { post: vec!["stone".into(); 900], every: 65000, ..Border::default() });
         s.lamp = Some(Lamp { every: 1, ..Lamp::default() });
         let mut broken = ObjectDef::new("Broken", [2, 1, 1], vec!["minecraft:air".into(), "minecraft:stone".into()], vec![1, 1]);
-        broken.blocks = vec![700];
+        broken.blocks = vec![700].into();
         s.props = vec![Prop { kind: PropKind::Object, object: Some(Box::new(broken)), ..Prop::default() }, Prop { kind: PropKind::Object, ..Prop::default() }];
         let s = s.checked();
         assert_eq!((s.width, s.edges, s.wear), (3.0, 1.0, Some(0.2)));

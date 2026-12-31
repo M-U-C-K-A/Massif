@@ -28,10 +28,16 @@ pub const VERSION: u16 = 1;
 /// follows.
 pub const SOURCE: &str = "massif:rock ";
 
-/// The widest and the highest a rock can be, in blocks.
-pub const MOST: f32 = 64.0;
+/// The widest and the highest a rock can be, in blocks. Twice that would take
+/// eight times the room in memory: this one takes up to 1.4 GB while it is made,
+/// 4 to 10 seconds, and 170 to 290 MB in the map.
+pub const LARGEST: f32 = 512.0;
 
-/// The same of a burst of spikes.
+/// The widest and the highest a rock is made half a block by half a block.
+/// Larger, it is made smaller, and laid larger (see [`RockRecipe::grown`]).
+const MOST: f32 = 64.0;
+
+/// The same of spikes.
 pub const MOST_SPIKES: f32 = 96.0;
 
 /// The angles drawn at random go from 0 to here: a hair under a whole turn.
@@ -288,8 +294,7 @@ impl RockRecipe {
     fn sane(&self) -> Self {
         let within = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
         let share = |v: f32| within(v, 0.0, 1.0, 0.0);
-        let most = if matches!(self.kind, Kind::Needle | Kind::Ice | Kind::Crystals) { MOST_SPIKES } else { MOST };
-        let width = within(self.width, 4.0, most, 12.0);
+        let width = within(self.width, 4.0, LARGEST, 12.0);
         let ratio = match self.kind {
             Kind::Boulder => 0.5,
             Kind::Split => 0.66,
@@ -301,7 +306,7 @@ impl RockRecipe {
             Kind::Ice => 1.1,
             Kind::Crystals => 1.0,
         };
-        let height = if self.height > 0.0 { within(self.height, 2.0, most, 8.0) } else { (width * ratio).clamp(2.0, most) };
+        let height = if self.height > 0.0 { within(self.height, 2.0, LARGEST, 8.0) } else { (width * ratio).clamp(2.0, LARGEST) };
         RockRecipe { width, height, wear: share(self.wear), moss: share(self.moss), snow: share(self.snow), sink: share(self.sink), fallen: share(self.fallen), ..self.clone() }
     }
 
@@ -309,6 +314,33 @@ impl RockRecipe {
     /// has at its width.
     pub fn tall(&self) -> f32 {
         self.sane().height
+    }
+
+    /// How many times smaller a rock this large is made before it is laid: 1, up
+    /// to the size that is made half a block by half a block; then 2, and 4.
+    fn grown(&self) -> usize {
+        let most = if self.kind == Kind::Needle { MOST_SPIKES } else { MOST };
+        match self.width.max(self.height) {
+            v if v <= most => 1,
+            v if v <= 256.0 => 2,
+            _ => 4,
+        }
+    }
+
+    /// This rock as small as it is made before it is laid larger: the same
+    /// one, for a small picture.
+    pub fn small(&self) -> RockRecipe {
+        let r = self.sane();
+        let by = if matches!(r.kind, Kind::Ice | Kind::Crystals) { (r.width.max(r.height) / MOST_SPIKES).max(1.0) } else { r.grown() as f32 };
+        RockRecipe { width: r.width / by, height: r.height / by, ..r }
+    }
+
+    /// How many bytes a rock of these settings takes in a map, about: those of
+    /// its box.
+    pub fn bytes(&self) -> usize {
+        let r = self.sane();
+        let side = r.width * 1.25 + 6.0;
+        (side * side * (r.height + 12.0)) as usize * 2
     }
 
     /// The recipe an object was made by, if it was made here.
@@ -324,8 +356,10 @@ impl RockRecipe {
             return self.told(super::burst::make(&r, &r.blocks.clone().unwrap_or_else(|| r.material.palette()), name));
         }
         let d = Draw::new(r.seed, r.kind as u64 + 1);
+        let by = r.grown();
+        let r = RockRecipe { width: r.width / by as f32, height: r.height / by as f32, ..r };
         if r.kind == Kind::Needle {
-            return self.needles(&r, &nature, &d, name);
+            return self.needles(&r, by, &nature, &d, name);
         }
         let plan = match r.kind {
             Kind::Boulder => boulder(&r, &nature, &d),
@@ -363,13 +397,15 @@ impl RockRecipe {
         if r.kind == Kind::Boulder {
             m.stand();
         }
+        m.grow(by);
         let palette = r.blocks.clone().unwrap_or_else(|| r.material.palette());
         self.told(lay(&m, &palette, &Dress { moss: r.moss, snow: r.snow, streaks: nature.streaks, beds: nature.soft > 0.0, points: false, fallen: r.fallen, soil: r.soil() }, r.seed, name))
     }
 
-    /// Spikes of stone (see [`super::spires`]), hardly worn: rounded over,
+    /// Spikes of stone (see [`super::spires`]) of `r`, laid `by` times as large,
+    /// hardly worn: rounded over,
     /// their thin ends would go.
-    fn needles(&self, r: &RockRecipe, nature: &Nature, d: &Draw, name: &str) -> ObjectDef {
+    fn needles(&self, r: &RockRecipe, by: usize, nature: &Nature, d: &Draw, name: &str) -> ObjectDef {
         let shape = r.shape.unwrap_or(r.material.shape());
         // (Needles are banded finely.)
         let thick = nature.beds * (r.height / 20.0).clamp(1.0, if shape == Shape::Needles { 1.0 } else { 2.0 });
@@ -385,6 +421,7 @@ impl RockRecipe {
         if shape != Shape::Needles {
             super::spires::tidy(&mut m);
         }
+        m.grow(by);
         let palette = r.blocks.clone().unwrap_or_else(|| r.material.palette());
         self.told(lay(&m, &palette, &Dress { moss: r.moss, snow: r.snow, streaks: nature.streaks, beds: nature.soft > 0.0, points: true, fallen: r.fallen, soil: r.soil() }, r.seed, name))
     }

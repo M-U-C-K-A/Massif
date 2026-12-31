@@ -54,7 +54,7 @@ fn grown_trees_go_to_a_new_layer_and_to_the_one_picked() {
     // Drooping oaks, saved as the species: every oak of the map grows
     // again, and the map keeps the species.
     let oaks: Vec<usize> = reg.objects.iter().enumerate().filter(|(_, o)| o.origin.as_ref().is_some_and(|g| g.species.split('@').next() == Some("oak"))).map(|(k, _)| k).collect();
-    let before: Vec<Vec<u16>> = oaks.iter().map(|&k| reg.objects[k].blocks.clone()).collect();
+    let before: Vec<std::sync::Arc<Vec<u16>>> = oaks.iter().map(|&k| reg.objects[k].blocks.clone()).collect();
     h.state_mut().tools.grow_trees = true;
     h.run_steps(20);
     if let Some(Dialog::GrowTrees(f)) = &mut h.state_mut().dialog {
@@ -68,7 +68,7 @@ fn grown_trees_go_to_a_new_layer_and_to_the_one_picked() {
     let reg = &h.state().doc.world.registry;
     assert_eq!(reg.species.len(), 1, "the edited oak, kept in the map");
     assert_eq!(massif_core::species::find(&reg.species, "Oak").unwrap().recipe, massif_core::species::Recipe::Grown(reg.species[0].recipe.clone().grown().unwrap()));
-    let after: Vec<Vec<u16>> = oaks.iter().map(|&k| reg.objects[k].blocks.clone()).collect();
+    let after: Vec<std::sync::Arc<Vec<u16>>> = oaks.iter().map(|&k| reg.objects[k].blocks.clone()).collect();
     assert!(!oaks.is_empty() && before.iter().zip(&after).all(|(a, b)| a != b), "every oak grown again");
     if let Some(Dialog::GrowTrees(f)) = &h.state().dialog {
         assert!(f.said.as_deref().is_some_and(|s| s.contains(&oaks.len().to_string())), "{:?}", f.said);

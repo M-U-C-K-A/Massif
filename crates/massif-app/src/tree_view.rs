@@ -278,11 +278,11 @@ impl Model {
     /// through `camera`, rounded by `corner`, its grass swaying if `sways`
     /// and the theme does not reduce motion. False when it cannot (no
     /// graphics card, blocks made for `paint`): `paint` it then.
-    pub fn paint_gpu(&self, ui: &egui::Ui, rect: Rect, camera: &crate::tree_gpu::Camera, corner: f32, sways: bool) -> bool {
+    pub fn paint_gpu(&self, ui: &egui::Ui, rect: Rect, camera: &crate::tree_gpu::Camera, corner: f32, sways: bool, studio: Option<&crate::tree_gpu::Studio>) -> bool {
         let Some(scene) = &self.scene else { return false };
         let still = !sways || crate::theme::reduce_motion(ui.ctx());
         let time = if still { 0.0 } else { ui.input(|i| i.time) as f32 };
-        let drawn = crate::tree_gpu::paint(&self.gpu, scene, self.staged(), ui.ctx(), ui.painter(), rect, camera, time, corner);
+        let drawn = crate::tree_gpu::paint(&self.gpu, scene, self.staged(), ui.ctx(), ui.painter(), rect, camera, time, corner, studio);
         if drawn && !still {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -1545,7 +1545,7 @@ mod tests {
                 let views = [View::default(), View { yaw: 2.6, pitch: 0.18, ..View::default() }, View { zoom: 2.6, pitch: 0.3, ..View::default() }, View { zoom: 3.2, pitch: 0.2, yaw: 1.2, pan: [0.0, -0.75] }];
                 for (k, (v, m)) in views.iter().zip(&self.models).enumerate() {
                     let r = Rect::from_min_size(pos2(full.min.x + k as f32 * 500.0, full.min.y), egui::vec2(500.0, full.height())).shrink(4.0);
-                    if !self.gpu || !m.paint_gpu(ui, r, &crate::tree_gpu::camera(m.staged(), r.size(), *v, FOV), 8.0, self.sway) {
+                    if !self.gpu || !m.paint_gpu(ui, r, &crate::tree_gpu::camera(m.staged(), r.size(), *v, FOV), 8.0, self.sway, None) {
                         m.paint(&ui.painter().with_clip_rect(r), r.shrink(6.0), *v, true);
                     }
                 }

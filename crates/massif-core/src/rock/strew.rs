@@ -101,6 +101,9 @@ pub fn put(reg: &mut Registry, made: Vec<(ObjectDef, u16)>, r: &RockRecipe, mixe
     let mut layer = ObjectLayerDef::new(name, &all, reg);
     layer.objects = rows;
     layer.color = colour(r.material);
+    // (A great one is wider than any tree: as far apart all the same.)
+    let reach = all.iter().map(|&k| reg.objects[k as usize].reach()).max().unwrap_or(0);
+    layer.spacing = layer.spacing.max((2 * reach + 2).min(2048) as u16);
     // (Rock breaks out of any ground.)
     (layer.soil_only, layer.density) = (false, if r.kind == Kind::Ice { 0.55 } else { 0.4 });
     if mixed {

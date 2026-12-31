@@ -19,11 +19,11 @@ use super::*;
 use crate::grow_trees::Shown;
 use crate::theme::RichTextExt;
 use crate::nav::{Hand, Land, Nav};
-use crate::tree_gpu::{BlockV, Blocks, Scene, Studio};
+use crate::tree_gpu::{BlockV, Blocks, Ground, Scene, Studio};
 use crate::view3d::Camera;
 use egui::Vec2;
 use glam::Vec3;
-use massif_core::rock::boulder::{Material, RockRecipe};
+use massif_core::rock::boulder::{Kind, Material, RockRecipe};
 use massif_core::treegen::TreeParams;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -41,6 +41,10 @@ const NEAR: f32 = 7.0;
 const FAR: f64 = 3.0;
 /// How high the eyes stay over the ground.
 const LOW: f32 = 1.2;
+/// Where they rest: a hair over it. Right on it, the rounding of a camera puts
+/// them under it as often as not, in the ground for [`crate::nav`], which then
+/// brings them out of it at each frame and hears no drag.
+const REST: f32 = LOW + 1e-3;
 /// How fast it turns by itself, radians a second.
 const SPIN: f64 = 0.25;
 /// A person's height.
@@ -282,7 +286,7 @@ impl Shape {
     fn new(own: &Hull, framed: &Hull, person: Option<Vec3>, fill: impl FnOnce(&mut Grid), fine: bool) -> Shape {
         let (lo, hi) = if framed.layers.is_empty() { (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5)) } else { framed.bounds() };
         let mine = if own.layers.is_empty() { (lo, hi) } else { own.bounds() };
-        let mut grid = Grid::new(mine, if fine { ((mine.1.y - mine.0.y) / 160.0).max(0.25) } else { 0.5 });
+        let mut grid = Grid::new(mine, if fine { ((mine.1.y - mine.0.y) / 160.0).max(0.25) } else if (mine.1 - mine.0).max_element() > 128.0 { 1.0 } else { 0.5 });
         fill(&mut grid);
         // (What lies between two directions, given back.)
         let mut hull: Vec<Vec3> = framed.points().map(|p| Vec3::new(p.x * 1.01, p.y, p.z * 1.01)).collect();
@@ -337,6 +341,20 @@ impl Shape {
         if r.1 <= l.1 + 0.5 { r.0 } else { l.0 }
     }
 
+    /// The studio round it and round the person: a box with a line for each
+    /// block round a small rock, every 4 or 16 blocks round a larger one,
+    /// whose blocks' lines would be a haze, and room round it.
+    fn studio(&self, pal: &crate::theme::Palette) -> Studio {
+        let (lo, hi) = self.hull.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+        let most = (hi - lo).max_element();
+        let step = [1.0, 4.0].into_iter().find(|s| most <= s * 24.0).unwrap_or(16.0);
+        let free = (most * 0.15).max(1.0);
+        // (On the blocks' own edges: the stage's origin is the middle of one.)
+        let ends = |lo: f32, hi: f32| [((lo + 0.5 - free) / step).floor() * step - 0.5, ((hi + 0.5 + free) / step).ceil() * step - 0.5];
+        let ([x0, x1], [z0, z1]) = (ends(lo.x, hi.x), ends(lo.z, hi.z));
+        Studio::of(pal, step, [x0, x1, z0, z1], [hi.y, hi.y + most * 0.2])
+    }
+
     fn middle(&self) -> Vec3 {
         let m = (self.lo + self.hi) * 0.5;
         Vec3::new(m.x, self.hi.y * 0.5, m.z)
@@ -370,6 +388,32 @@ impl Shape {
     /// one of its whole blocks.
     fn met(&self, eye: Vec3) -> bool {
         crate::nav::inside(&mut Stage(self), (eye + TO_NAV).to_array().map(f64::from))
+    }
+
+    /// The eyes of `c`, gone round the tree's middle by `by`.
+    fn round(&self, c: &Camera, by: f32) -> Vec3 {
+        let m = self.middle();
+        m + glam::Quat::from_rotation_y(by) * (eye_of(c) - m)
+    }
+
+    /// `c` tilted up no further than there is something to see. From low down
+    /// the eyes stop at the ground while the view goes on tilting: its foot
+    /// stays in the view, or, from too near for all of its height, the view
+    /// stops at its top.
+    fn tilted(&self, c: Camera) -> Camera {
+        let (eye, m, half) = (eye_of(&c), self.middle(), (self.hi - self.lo) * 0.5);
+        let ahead = -axes(c.yaw, 0.0)[2];
+        let away = (m - eye).dot(ahead);
+        if c.pitch >= 0.0 || away <= 0.0 {
+            return c;
+        }
+        let near = (away - half.dot(ahead.abs())).max(away * 0.5);
+        let room = ((FOV * 0.5).tan() * 0.9).atan();
+        let (foot, top) = ((-eye.y).atan2(near), (self.hi.y - eye.y).atan2(away));
+        // (The more of its height is over the view's, the nearer to its top.)
+        let over = (top - foot - FOV).max(0.0);
+        let up = (foot + room + (over * 3.0).min((top - foot - 2.0 * room).max(0.0))).max(0.0);
+        if -c.pitch <= up { c } else { camera_at(eye, c.yaw, -up, c.distance) }
     }
 
     /// Whether `c` is a place to see the tree from: over the ground, out of
@@ -498,6 +542,18 @@ impl Seat {
         self.moved
     }
 
+    /// Near the ground a few steps before its foot, looking along `pitch`
+    /// (under 0: up).
+    #[cfg(test)]
+    pub fn at_the_foot(&mut self, pitch: f32) {
+        let Some(shape) = &self.shape else { return };
+        let [_, _, back] = axes(YAW, 0.0);
+        let out = shape.hull.iter().filter(|p| p.y < 6.0).map(|p| p.dot(back)).fold(0.0, f32::max);
+        let c = camera_at((back * (out + 5.0)).with_y(LOW + 0.05), YAW, pitch, out + 5.0);
+        self.nav.rest_at(c);
+        (self.camera, self.moved) = (Some(c), true);
+    }
+
     /// Set for tree `number` of `shape` in a view of `size`: all of it, or,
     /// once moved, as the user left it, as much nearer or further as the
     /// tree is smaller or bigger.
@@ -512,7 +568,7 @@ impl Seat {
                 let (a, b) = (old.fit(c.yaw, c.pitch, was.x / was.y.max(1.0)), now(c.yaw, c.pitch));
                 let k = b.distance / a.distance.max(0.1);
                 let eye = eye_of(&b) + (eye_of(&c) - eye_of(&a)) * k;
-                let kept = camera_at(eye.with_y(eye.y.max(LOW)), c.yaw, c.pitch, c.distance * k);
+                let kept = shape.tilted(camera_at(eye.with_y(eye.y.max(REST)), c.yaw, c.pitch, c.distance * k));
                 if shape.seen(&kept, aspect, shape.far(aspect)) { kept } else { b }
             }
             _ => now(YAW, PITCH),
@@ -585,9 +641,7 @@ impl Seat {
             // Round the tree's middle, as far from it as it was.
             self.moved = true;
             let by = (SPIN * hand.dt) as f32;
-            let m = shape.middle();
-            let eye = m + glam::Quat::from_rotation_y(by) * (eye_of(&camera) - m);
-            let c = camera_at(eye, camera.yaw + by, camera.pitch, camera.distance);
+            let c = camera_at(shape.round(&camera, by), camera.yaw + by, camera.pitch, camera.distance);
             self.nav.keep(c);
             self.camera = Some(c);
             return;
@@ -596,8 +650,18 @@ impl Seat {
             return;
         }
         let next = self.nav.step(camera, hand, &mut land);
+        let eye = eye_of(&next);
+        let next = if eye.y < REST {
+            // Turned lower than the ground: as far off as it was, or each
+            // move of the hand would bring it nearer.
+            let turned = (next.yaw, next.pitch) != (camera.yaw, camera.pitch);
+            let eye = if turned { shape.round(&camera, next.yaw - camera.yaw) } else { eye };
+            camera_at(eye.with_y(REST), next.yaw, next.pitch, next.distance)
+        } else {
+            next
+        };
         // (Gliding back to the whole tree, it gets there by itself.)
-        let next = if self.moved { self.kept(&shape, &camera, next, aspect) } else { next };
+        let next = if self.moved { self.kept(&shape, &camera, shape.tilted(next), aspect) } else { next };
         if !self.moved && !self.nav.moving() {
             // All of it, whatever the way back met.
             let c = shape.fit(YAW, PITCH, aspect);
@@ -627,6 +691,15 @@ impl Seat {
             let (from, to) = (of(was), of(&shape.fit(was.yaw, was.pitch, aspect)));
             let part = |t: f32| made(&std::array::from_fn(|k| from[k] + (to[k] - from[k]) * t));
             return (0..8).rev().map(|k| part(0.5f32.powi(k))).find(|c| shape.seen(c, aspect, far)).unwrap_or_else(|| shape.fit(YAW, PITCH, aspect));
+        }
+        // Turned: round it all the same, as high as it was.
+        let by = next.yaw - was.yaw;
+        let eye = shape.round(was, by);
+        let eye = eye.with_y(eye.y.max(REST));
+        // (A hair more level where it was at the very edge of what is seen.)
+        let round = [0.0, 1e-3, 1e-2].map(|ease| camera_at(eye, next.yaw, was.pitch - ease * was.pitch.signum(), was.distance));
+        if let Some(c) = round.into_iter().find(|c| by != 0.0 && shape.seen(c, aspect, far)) {
+            return c;
         }
         let (mut at, to) = (of(was), of(&next));
         // All at once, then its place and its angle each.
@@ -710,10 +783,7 @@ pub fn house(ctx: &egui::Context, def: &ObjectDef, cat: Option<&massif_assets::C
 pub fn paint_house(m: &mut Model, ui: &egui::Ui, rect: Rect, camera: &Camera, corner: f32, studio: &Studio) {
     let eye = Vec3::from_array(camera.eye().map(|v| v as f32));
     let seen = crate::tree_gpu::Camera::looking(eye, camera.yaw, camera.pitch, FOV, rect.size(), camera.distance, m.radius * 1.5);
-    if let Some(s) = &mut m.scene {
-        s.studio = Some(*studio);
-    }
-    if m.paint_gpu(ui, rect, &seen, corner, false) {
+    if m.paint_gpu(ui, rect, &seen, corner, false, Some(studio)) {
         return;
     }
     ui.painter().rect_filled(rect, corner, studio.back);
@@ -728,11 +798,11 @@ pub fn paint_house(m: &mut Model, ui: &egui::Ui, rect: Rect, camera: &Camera, co
     m.paint(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect, View { yaw: -camera.yaw, pitch: camera.pitch, zoom: whole / camera.distance, pan: [0.0; 2] }, false);
 }
 
-/// The studio's grid without a graphics card: the lines of its cells on
-/// the floor of the box and on its walls behind, a cell's length at a time.
+/// The studio's grid without a graphics card: its lines on the
+/// floor of the box and on its walls behind, a step's length at a time.
 fn studio_lines(painter: &egui::Painter, rect: Rect, camera: &crate::tree_gpu::Camera, st: &Studio) {
     let eye = camera.eye;
-    let [_, ch, _] = st.cell;
+    let ch = st.step.max(1.0);
     let [mx, mz] = st.middle();
     let [x0, x1, z0, z1] = st.walls;
     let (wx, wz) = (if eye.x > mx { x0 } else { x1 }, if eye.z > mz { z0 } else { z1 });
@@ -745,7 +815,7 @@ fn studio_lines(painter: &egui::Painter, rect: Rect, camera: &crate::tree_gpu::C
         if shown > 0.02
             && let (Some(p), Some(q)) = (screen(a), screen(b))
         {
-            painter.line_segment([p, q], egui::Stroke::new(1.0, st.line.gamma_multiply(st.strong * shown)));
+            painter.line_segment([p, q], egui::Stroke::new(1.0, st.line.gamma_multiply(st.strength * shown)));
         }
     };
     let (xs, zs) = (st.lines(0), st.lines(1));
@@ -760,7 +830,7 @@ fn studio_lines(painter: &egui::Painter, rect: Rect, camera: &crate::tree_gpu::C
         }
     }
     for k in 0..(st.fades[1] / ch).ceil() as i32 {
-        let (y, top) = ((k as f32 * ch - 1.0).max(0.0), (k + 1) as f32 * ch - 1.0);
+        let (y, top) = (k as f32 * ch, (k + 1) as f32 * ch);
         for &z in &zs {
             line(Vec3::new(wx, y, z), Vec3::new(wx, top, z));
         }
@@ -781,19 +851,27 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// Its picture in `rect`, seen as `seat` sees it, or whole.
-    pub fn paint(&self, ui: &egui::Ui, rect: Rect, seat: Option<&Seat>, corner: f32) {
+    /// Its picture in `rect`, seen as `seat` sees it, or whole; `ruled`: in
+    /// the studio of the Building Designer rather than on its own ground.
+    pub fn paint(&self, ui: &egui::Ui, rect: Rect, seat: Option<&Seat>, corner: f32, ruled: bool) {
+        let studio = ruled.then(|| self.shape.studio(&crate::theme::Palette::of(ui)));
         let size = rect.size();
         let whole = || self.shape.fit(YAW, PITCH, size.x / size.y.max(1.0));
         let reach = self.model.radius * 1.5;
         let lens = seat.and_then(|s| s.lens(size, reach)).unwrap_or_else(|| lens(&whole(), &self.shape, size, reach));
-        if self.model.paint_gpu(ui, rect, &lens, corner, seat.is_some()) {
+        // (Only grass and leaves sway.)
+        let sways = seat.is_some() && studio.is_none() && self.model.scene.as_ref().is_some_and(|s| s.under == Ground::Grass);
+        if self.model.paint_gpu(ui, rect, &lens, corner, sways, studio.as_ref()) {
             return;
         }
-        // Without a graphics card: over a plain light sky.
-        ui.painter().rect_filled(rect, corner, SKY);
+        // Without a graphics card: over the studio's lines, or a plain light
+        // sky.
+        ui.painter().rect_filled(rect, corner, studio.map_or(SKY, |s| s.back));
+        if let Some(s) = &studio {
+            studio_lines(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect, &lens, s);
+        }
         let view = seat.map_or_else(|| view_of(&whole(), &self.model, size), |s| s.view(&self.model, size));
-        self.model.paint(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect, view, true);
+        self.model.paint(&ui.painter().with_clip_rect(rect.shrink(1.0)), rect, view, studio.is_none());
     }
 }
 
@@ -1048,15 +1126,34 @@ pub fn raise(ctx: &egui::Context, p: &TreeParams, o: &Order, main: bool) -> Tree
     Tree { model, shape: std::sync::Arc::new(shape) }
 }
 
-/// The rock of `r` on the stage, on snow when it is of ice or snowed on.
+/// The ground a rock of `r` belongs on.
+fn ground_of(r: &RockRecipe) -> Ground {
+    match r.material {
+        _ if r.snow > 0.3 => Ground::Snow,
+        Material::Ice => Ground::Snow,
+        Material::Sandstone => Ground::Sand,
+        Material::RedSandstone => Ground::RedSand,
+        // (A mossy boulder lies in a meadow; any other stone, among stones.)
+        _ if r.kind == Kind::Boulder && r.moss > 0.2 => Ground::Grass,
+        _ => Ground::Rock,
+    }
+}
+
+/// The rock of `r` on the stage, on the ground it belongs on.
 /// `main`: the one shown first, with a person beside it to give its size.
 pub fn set_down(ctx: &egui::Context, r: &RockRecipe, o: &Order, main: bool) -> Tree {
     let def = r.make("preview");
     let hull = Hull::of_blocks(&def, false);
-    let white = r.material == Material::Ice || r.snow > 0.3;
+    let under = ground_of(r);
     let mut model = on_stage(ctx, &def, o.catalogue.as_deref());
     if !crate::tree_gpu::ready(ctx) {
-        model.lay_floor(ctx, o.catalogue.as_deref(), if white { "minecraft:snow_block" } else { "minecraft:grass_block" });
+        model.lay_floor(ctx, o.catalogue.as_deref(), match under {
+            Ground::Grass => "minecraft:grass_block",
+            Ground::Snow => "minecraft:snow_block",
+            Ground::Rock => "minecraft:stone",
+            Ground::Sand => "minecraft:sand",
+            Ground::RedSand => "minecraft:red_sand",
+        });
     }
     let mut shape = Shape::new(&hull, &hull, None, |g| fill_blocks(g, &def), false);
     let person_at = main.then(|| shape.beside());
@@ -1064,7 +1161,7 @@ pub fn set_down(ctx: &egui::Context, r: &RockRecipe, o: &Order, main: bool) -> T
         shape.frame(at);
     }
     if let Some(scene) = &mut model.scene {
-        scene.white = white;
+        scene.under = under;
         if let Some(at) = person_at {
             let (v, i) = person(at);
             scene.stand(at, &v, &i);
@@ -1076,11 +1173,13 @@ pub fn set_down(ctx: &egui::Context, r: &RockRecipe, o: &Order, main: bool) -> T
 
 /// The stage and the small pictures under it, in `height` points: what
 /// `nursery` has made, seen from `seat`, named `name`; the small ones, under
-/// `heading`, each with its name of `others`. Where the stage is, and which
+/// `heading`, each with its name of `others`; `ruled`: in the studio (see
+/// [`Tree::paint`]). Where the stage is, and which
 /// small one was clicked (`takes`: they can be).
 #[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut egui::Ui, nursery: &Nursery, seat: &mut Seat, height: f32, name: &str, heading: &str, others: &[String], takes: bool) -> (Rect, Option<usize>) {
+pub fn show(ui: &mut egui::Ui, nursery: &Nursery, seat: &mut Seat, height: f32, name: &str, heading: &str, others: &[String], takes: bool, ruled: bool) -> (Rect, Option<usize>) {
     let pal = crate::theme::Palette::of(ui);
+    let empty = if ruled { Studio::of(&pal, 1.0, [0.0; 4], [0.0; 2]).back } else { SKY };
     let width = ui.available_width().max(300.0);
     let gap = 6.0;
     let side = (width - gap * (crate::grow_trees::NEXT as f32 - 1.0)) / crate::grow_trees::NEXT as f32;
@@ -1090,12 +1189,12 @@ pub fn show(ui: &mut egui::Ui, nursery: &Nursery, seat: &mut Seat, height: f32, 
     if let Some(tree) = &nursery.main {
         seat.follow(&tree.shape, nursery.number, rect.size());
         seat.moved_by(ui, &response);
-        tree.paint(ui, rect, Some(seat), radius as f32);
+        tree.paint(ui, rect, Some(seat), radius as f32, ruled);
         let [tall, wide] = tree.shape.size.map(|v| v.round().max(1.0) as i64);
         crate::grow_trees::tag(ui, rect.left_bottom() + egui::vec2(8.0, -8.0), &tr!("{tall} blocks tall, {wide} wide", tall, wide));
     } else {
         // (The very first one is on its way.)
-        ui.painter().rect_filled(rect, radius, SKY);
+        ui.painter().rect_filled(rect, radius, empty);
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
@@ -1112,9 +1211,9 @@ pub fn show(ui: &mut egui::Ui, nursery: &Nursery, seat: &mut Seat, height: f32, 
         for (k, (next, name)) in nursery.next.iter().zip(others).enumerate() {
             let (rect, response) = ui.allocate_exact_size(egui::vec2(side, small), if takes { egui::Sense::click() } else { egui::Sense::hover() });
             match next {
-                Some(tree) => tree.paint(ui, rect, None, radius as f32),
+                Some(tree) => tree.paint(ui, rect, None, radius as f32, ruled),
                 None => {
-                    ui.painter().rect_filled(rect, radius, SKY);
+                    ui.painter().rect_filled(rect, radius, empty);
                 }
             }
             crate::grow_trees::tag(ui, rect.left_bottom() + egui::vec2(6.0, -6.0), name);
@@ -1135,6 +1234,11 @@ pub fn show(ui: &mut egui::Ui, nursery: &Nursery, seat: &mut Seat, height: f32, 
 /// The room of a tree's blocks.
 fn fill_blocks(g: &mut Grid, def: &ObjectDef) {
     filled(def, |_, p| {
+        // (Cells a block wide: one is enough.)
+        if g.side >= 1.0 {
+            g.set(p + 0.5);
+            return;
+        }
         for c in 0..8 {
             g.set(p + Vec3::new(0.25 + 0.5 * (c & 1) as f32, 0.25 + 0.5 * (c >> 1 & 1) as f32, 0.25 + 0.5 * (c >> 2) as f32));
         }
@@ -1208,10 +1312,31 @@ fn on_stage(ctx: &egui::Context, def: &ObjectDef, cat: Option<&massif_assets::Ca
 /// cells round it are, through the leaves.
 struct Sky {
     n: [i32; 3],
-    /// How much light goes through each block, and what each cell sees
-    /// (under 0 until worked out).
-    through: Vec<f32>,
-    seen: Vec<f32>,
+    /// How much light goes through each block of the palette, the blocks, and
+    /// what each cell sees, once worked out: those at a face only, and a great
+    /// rock is nearly all heart.
+    lets: Vec<f32>,
+    blocks: std::sync::Arc<Vec<u16>>,
+    seen: std::collections::HashMap<u32, f32, std::hash::BuildHasherDefault<Spread>>,
+}
+
+/// Cells by their number, spread out: quicker than the library's own.
+#[derive(Default)]
+struct Spread(u64);
+
+impl std::hash::Hasher for Spread {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        let h = (v as u64 ^ self.0).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = h ^ h >> 32;
+    }
 }
 
 impl Sky {
@@ -1234,16 +1359,11 @@ impl Sky {
             })
             .collect();
         let n = def.size.map(|s| s as i32);
-        let mut through = vec![1.0; def.blocks.len()];
-        for y in 0..n[1] {
-            for z in 0..n[2] {
-                for x in 0..n[0] {
-                    through[((y * n[2] + z) * n[0] + x) as usize] = lets.get(def.at(x as usize, y as usize, z as usize) as usize).copied().unwrap_or(1.0);
-                }
-            }
-        }
-        let seen = vec![-1.0; through.len()];
-        Sky { n, through, seen }
+        Sky { n, lets, blocks: def.blocks.clone(), seen: Default::default() }
+    }
+
+    fn through(&self, i: usize) -> f32 {
+        self.blocks.get(i).and_then(|&b| self.lets.get(b as usize)).copied().unwrap_or(1.0)
     }
 
     fn index(&self, c: [i32; 3]) -> Option<usize> {
@@ -1256,12 +1376,11 @@ impl Sky {
         const WAYS: [([i32; 3], f32); 9] = [([0, 1, 0], 1.5), ([1, 0, 0], 0.5), ([-1, 0, 0], 0.5), ([0, 0, 1], 0.5), ([0, 0, -1], 0.5), ([1, 1, 1], 1.0), ([-1, 1, 1], 1.0), ([1, 1, -1], 1.0), ([-1, 1, -1], 1.0)];
         let here = self.index(c);
         if let Some(i) = here {
-            if self.seen[i] >= 0.0 {
-                return self.seen[i];
-            }
-            if self.through[i] == 0.0 {
-                self.seen[i] = 0.0;
+            if self.through(i) == 0.0 {
                 return 0.0;
+            }
+            if let Some(&v) = self.seen.get(&(i as u32)) {
+                return v;
             }
         }
         let (mut sum, mut all) = (0.0, 0.0);
@@ -1271,7 +1390,7 @@ impl Sky {
             for _ in 0..7 {
                 at = [at[0] + d[0], at[1] + d[1], at[2] + d[2]];
                 match self.index(at) {
-                    Some(i) => light *= self.through[i],
+                    Some(i) => light *= self.through(i),
                     None if at[1] < 0 => break,
                     None => {}
                 }
@@ -1281,7 +1400,7 @@ impl Sky {
         }
         let v = (sum / all).max(0.06);
         if let Some(i) = here {
-            self.seen[i] = v;
+            self.seen.insert(i as u32, v);
         }
         v
     }

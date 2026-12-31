@@ -43,6 +43,8 @@ const SET_HEIGHT: &[&str] = &["M2 20h20", "M5 4h14", "M12 7.5v9", "m9 10 3-3 3 3
 const ROUGHEN: &[&str] = &["M2 20h20", "M2 20 5 14l2.5 3 3.5-8 3 5 2-3 3.5 6 2.5-2 1 5"];
 /// A road running away between its edges, dashes down its middle.
 const ROAD: &[&str] = &["M4 21 9.5 3", "M20 21 14.5 3", "M12 21v-3.5", "M12 13.5v-3", "M12 6.5V4.5"];
+/// A boulder with its broken faces, a stone beside it.
+const ROCK: &[&str] = &["M2 20h20", "M4 20 3 14l4-7 6-3 5 5 1 5.5", "m7 7 3 5-2 8", "M13 4l-3 8 5.5 3L18 9", "m15 20 1-4 3-1.5 2 2 .5 3.5"];
 /// A hollow in the ground, water standing in it, rising: fill this place.
 const FLOOD: &[&str] = &[
     "M2 9h3.5l3 11h7l3-11H22",
@@ -194,6 +196,11 @@ pub fn set_style(ctx: &egui::Context, style: IconStyle) {
 
 fn style(ctx: &egui::Context) -> IconStyle {
     ctx.data(|d| d.get_temp(style_key())).unwrap_or_default()
+}
+
+/// A rock, for what makes them.
+pub fn rock() -> Art {
+    Art::Paths(ROCK)
 }
 
 /// Draw the icon of `tool` in `rect` (square), in `color`, in the style of

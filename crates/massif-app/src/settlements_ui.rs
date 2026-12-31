@@ -4898,15 +4898,9 @@ fn studio(pal: &Palette, b: &Building, home: [i32; 3], room: &crate::building_vi
     }
     let ends = |lo: f32, hi: f32, step: f32| [lo - FREE * step, hi + FREE * step];
     let ([x0, x1], [z0, z1]) = (ends(lo[0], hi[0], step[0]), ends(lo[2], hi[2], step[1]));
-    let back = if pal.high { pal.canvas } else { theme::mix(pal.canvas, pal.text, if pal.dark { 0.10 } else { 0.03 }) };
-    let line = match (pal.high, pal.dark) {
-        (true, _) => 0.32,
-        (_, true) => 0.13,
-        _ => 0.15,
-    };
     // (The walls are seen to the top of its roof, and fade over a storey.)
     let top = room.bounds().1.y.max(hi[1]);
-    crate::tree_gpu::Studio { back, line: pal.text, fine: line, strong: line, shade: if pal.dark { 0.5 } else { 0.3 }, cell: [1.0; 3], fades: [top, top + 1.5 * storey], walls: [x0, x1, z0, z1] }
+    crate::tree_gpu::Studio::of(pal, 1.0, [x0, x1, z0, z1], [top, top + 1.5 * storey])
 }
 
 /// What a support is called in a row of choices.

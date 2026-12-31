@@ -103,7 +103,7 @@ impl Volume {
             author: String::new(),
             size,
             palette,
-            blocks: object.blocks.clone(),
+            blocks: object.blocks.to_vec(),
             // The anchor goes in the block above the ground: the origin is
             // the block under it.
             origin: [object.anchor[0] as i32, object.anchor[1] as i32 - 1, object.anchor[2] as i32],

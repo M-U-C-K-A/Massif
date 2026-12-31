@@ -579,7 +579,7 @@ impl GrowForm {
         }
         let used = ui.cursor().top() - top;
         let others: Vec<String> = (1..=NEXT as u64).map(|k| tr!("Seed {seed}", seed = self.params.seed.wrapping_add(k)).to_string()).collect();
-        let (stage, picked) = stage::show(ui, &self.nursery, &mut self.seat, height - used, tr!("Grow trees"), tr!("Other seeds: click one to take it"), &others, true);
+        let (stage, picked) = stage::show(ui, &self.nursery, &mut self.seat, height - used, tr!("Grow trees"), tr!("Other seeds: click one to take it"), &others, true, false);
         #[cfg(test)]
         {
             self.stage = stage;

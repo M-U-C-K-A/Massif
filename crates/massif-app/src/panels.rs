@@ -72,6 +72,21 @@ fn tool_button(ui: &mut Ui, tool: Tool, selected: bool, size: f32) -> egui::Resp
     response
 }
 
+/// The rock maker among the tools: not a tool in hand, but a window whose
+/// rocks the Objects tool then paints.
+fn rocks_button(ui: &mut Ui, tools: &mut ToolState) {
+    let pal = Palette::of(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("Make rocks…")));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, theme::TILE_RADIUS, ui.style().interact(&response).bg_fill);
+    }
+    crate::icons::paint_art(ui.painter(), Rect::from_center_size(rect.center(), vec2(28.0 * 0.66, 28.0 * 0.66)), crate::icons::rock(), pal.text);
+    if response.on_hover_text(tr!("Make rocks: spikes and boulders from a few settings, to paint with the Objects tool")).clicked() {
+        tools.make_rocks = true;
+    }
+}
+
 /// The tool in hand, as a chip that only shows it: its icon and name, in
 /// the accent where it acts (else greyed).
 fn tool_tag(ui: &mut Ui, tool: Tool, label: &str, acts: bool) -> egui::Response {
@@ -157,7 +172,7 @@ pub fn tools_panel(ui: &mut Ui, tools: &mut ToolState) {
     let fill = theme::mix(pal.panel, pal.text, if pal.dark { 0.035 } else { 0.028 });
     // In a narrow area the rows keep their tools on one line: their names
     // give way to their icons (the name shows under the pointer).
-    let most = Tool::GROUPS.iter().map(|(_, _, list)| list.len()).max().unwrap_or(0) as f32;
+    let most = Tool::GROUPS.iter().map(|(group, _, list)| list.len() + usize::from(*group == "Decor")).max().unwrap_or(0) as f32;
     // One column for every row's name, as wide as the widest in this
     // language: the icons of every row then start at the same place.
     let font = egui::FontId::proportional(11.5);
@@ -172,6 +187,8 @@ pub fn tools_panel(ui: &mut Ui, tools: &mut ToolState) {
     let full_w = (widest + 8.0).max(58.0);
     let compact = ui.available_width() - 12.0 < full_w + 4.0 + most * 32.0;
     let label_w = if compact { 20.0 } else { full_w };
+    // (And come closer together, for the longest row to stay on its line.)
+    let gap = if compact { ((ui.available_width() - 12.5 - label_w) / most - 28.0).floor().clamp(1.0, 4.0) } else { 4.0 };
     for (group, icon, list) in Tool::GROUPS {
         let row = egui::Frame::new()
             .fill(fill)
@@ -180,7 +197,7 @@ pub fn tools_panel(ui: &mut Ui, tools: &mut ToolState) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    ui.spacing_mut().item_spacing = vec2(gap, 4.0);
                     let short = crate::i18n::tr_name(group).split(' ').next().unwrap_or(group);
                     let (rect, name) = ui.allocate_exact_size(vec2(label_w, 28.0), Sense::hover());
                     let text = if compact { theme::glyph(icon).to_string() } else { format!("{}  {short}", theme::glyph(icon)) };
@@ -202,6 +219,9 @@ pub fn tools_panel(ui: &mut Ui, tools: &mut ToolState) {
                         if crate::cards::tool(button, tool).clicked() {
                             tools.select(tool);
                         }
+                    }
+                    if group == "Decor" {
+                        rocks_button(ui, tools);
                     }
                 });
             });
@@ -1518,7 +1538,7 @@ fn object_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document, block
     if crate::widgets::button(ui, theme::with_icon(Icon::TreeDeciduous, tr!("Grow trees…"))).on_hover_text(tr!("Trees grown from a few settings, in as many variants as you like")).clicked() {
         tools.grow_trees = true;
     }
-    if crate::widgets::button(ui, theme::with_icon(Icon::Mountain, tr!("Make rocks…"))).on_hover_text(tr!("Ice spikes and boulders made from a few settings, in as many variants as you like")).clicked() {
+    if crate::widgets::button(ui, theme::with_icon(Icon::Mountain, tr!("Make rocks…"))).on_hover_text(tr!("Spikes and boulders made from a few settings, in as many variants as you like")).clicked() {
         tools.make_rocks = true;
     }
     hint(ui, tr!("Trees, rocks, ruins from .schem, .schematic, .bp, .litematic or .nbt files — or drop them on the window. Every layer of the map: the Layers panel."));
@@ -1708,7 +1728,7 @@ pub fn object_layer_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Docum
             if crate::widgets::button(ui, theme::with_icon(Icon::TreeDeciduous, tr!("Grow trees…"))).on_hover_text(tr!("Trees grown from a few settings, added to this layer or a new one")).clicked() {
                 tools.grow_trees = true;
             }
-            if crate::widgets::button(ui, theme::with_icon(Icon::Mountain, tr!("Make rocks…"))).on_hover_text(tr!("Ice spikes and boulders made from a few settings, added to this layer or a new one")).clicked() {
+            if crate::widgets::button(ui, theme::with_icon(Icon::Mountain, tr!("Make rocks…"))).on_hover_text(tr!("Spikes and boulders made from a few settings, added to this layer or a new one")).clicked() {
                 tools.make_rocks = true;
             }
         });

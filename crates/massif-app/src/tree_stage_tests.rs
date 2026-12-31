@@ -167,6 +167,68 @@ fn whatever_the_hand_does_the_tree_is_seen_from_over_the_ground() {
     }
 }
 
+/// The box a rock stands in: a line a block round a small one, fewer round a
+/// large one, never so many that they are a haze; on the blocks' own edges,
+/// with room on every side.
+#[test]
+fn a_rocks_grid_goes_by_its_size() {
+    use massif_core::rock::boulder::Kind;
+    for (width, step) in [(12.0, 1.0), (60.0, 4.0), (256.0, 16.0)] {
+        let def = RockRecipe::new(Kind::Boulder, Material::Granite, width, 3).make("t");
+        let hull = Hull::of_blocks(&def, false);
+        let shape = Shape::new(&hull, &hull, None, |g| fill_blocks(g, &def), false);
+        let st = shape.studio(&crate::theme::Palette::dark());
+        assert_eq!(st.step, step, "{width}");
+        for (way, k) in [(0, 0), (1, 2)] {
+            let lines = st.lines(way);
+            assert!((4..=40).contains(&lines.len()), "{width}: {} lines", lines.len());
+            assert!(lines.iter().all(|l| ((l + 0.5) / step).fract() == 0.0), "{width}: {lines:?}");
+            assert_eq!(lines.last(), Some(&st.walls[2 * way + 1]));
+            assert!(shape.hull.iter().all(|p| p[k] - lines[0] >= 0.99 && lines[lines.len() - 1] - p[k] >= 0.99), "{width}: room round it");
+        }
+    }
+}
+
+/// Turned under a rock, the view stops at the ground with the rock's foot
+/// still in it, and there it still goes round. From near, it goes up to the
+/// rock's top, and has its foot again further off.
+#[test]
+fn from_the_ground_a_rock_does_not_leave_the_view() {
+    use massif_core::rock::boulder::Kind;
+    let size = vec2(1116.0, 532.0);
+    let aspect = size.x / size.y;
+    for (kind, material, width, height) in [(Kind::Ice, Material::Ice, 76.0, 74.0), (Kind::Needle, Material::Granite, 32.0, 32.0), (Kind::Boulder, Material::Granite, 15.0, 8.0)] {
+        let def = RockRecipe { height, ..RockRecipe::new(kind, material, width, 3) }.make("t");
+        let hull = Hull::of_blocks(&def, false);
+        let shape = std::sync::Arc::new(Shape::new(&hull, &hull, None, |g| fill_blocks(g, &def), false));
+        let mut seat = Seat::default();
+        seat.follow(&shape, 1, size);
+        let drag = |seat: &mut Seat, by: Vec2, steps: usize| {
+            let mut p = pos2(558.0, 266.0);
+            for k in 0..steps {
+                p += by;
+                seat.step(&Hand { pointer: Some(p), pressed: k == 0, still: true, turn: Some(by), ..hand(size) }, false);
+                let [_, y] = shown_at(&seat.camera().unwrap(), shape.middle().with_y(0.0), aspect);
+                assert!(y.abs() < 1.0, "{kind:?} {k}: its foot at {y}");
+            }
+            seat.step(&hand(size), false);
+        };
+        drag(&mut seat, vec2(0.0, -6.0), 150);
+        let low = seat.camera().unwrap();
+        assert!(eye_of(&low).y < LOW + 0.1 && low.pitch < -0.1, "{kind:?}: from low down, {low:?}");
+        drag(&mut seat, vec2(5.0, -1.0), 40);
+        assert!((seat.camera().unwrap().yaw - low.yaw).abs() > 0.8, "{kind:?}: it goes round, {low:?} {:?}", seat.camera());
+        // In to where its height does not fit, looking up as far as it goes.
+        let m = shape.middle();
+        let c = camera_at(m.with_y(REST) + axes(YAW, 0.0)[2] * (shape.hi.y * 0.6), YAW, -1.5, shape.hi.y * 0.6);
+        let [foot, top] = [0.0, shape.hi.y].map(|y| shown_at(&shape.tilted(c), m.with_y(y), aspect)[1]);
+        assert!(foot < -1.0 && (0.5..1.0).contains(&top), "{kind:?}: from near, its foot at {foot}, its top at {top}");
+        let c = camera_at(m.with_y(REST) + axes(YAW, 0.0)[2] * (shape.hi.y * 5.0), YAW, shape.tilted(c).pitch, shape.hi.y * 5.0);
+        let foot = shown_at(&shape.tilted(c), m.with_y(0.0), aspect)[1];
+        assert!((-1.0..-0.5).contains(&foot), "{kind:?}: from further, its foot at {foot}");
+    }
+}
+
 #[test]
 fn a_drag_turns_about_the_point_held_and_moves_with_it() {
     let size = vec2(900.0, 620.0);

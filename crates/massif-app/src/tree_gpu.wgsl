@@ -31,8 +31,8 @@ struct U {
     // The trunk's buttresses: their way across the ground (x, z), and their
     // size (none 0).
     roots: array<vec4<f32>, 8>,
-    // Where someone stands (x, z), whether anyone does, and whether snow
-    // lies on the ground (1) rather than grass (0).
+    // Where someone stands (x, z), whether anyone does, and what the ground
+    // is (`Ground`): grass (0), snow, rock, sand or red sand (4).
     person: vec4<f32>,
     // Where no grass grows: a house's floors (x0, z0, x1, z1), empty past
     // the last.
@@ -140,16 +140,24 @@ fn sky_light(n: vec3<f32>) -> vec3<f32> {
 }
 
 // The backdrop seen along `d`: a plain light sky, paler down to the horizon.
+// Over snow, stone or sand, a quieter one: a pale ground under a bright sky
+// hurts the eyes.
 fn backdrop(d: vec3<f32>) -> vec3<f32> {
-    return mix(vec3<f32>(0.95, 1.18, 1.45), vec3<f32>(0.40, 0.68, 1.22), smoothstep(0.0, 1.0, max(d.y, 0.0) * 1.3));
+    let up = smoothstep(0.0, 1.0, max(d.y, 0.0) * 1.3);
+    if (u.person.w > 0.5) {
+        return mix(vec3<f32>(0.40, 0.49, 0.60), vec3<f32>(0.17, 0.26, 0.41), up);
+    }
+    return mix(vec3<f32>(0.95, 1.18, 1.45), vec3<f32>(0.40, 0.68, 1.22), up);
 }
 
 // The ground's `c` at `p` as seen from the eye: its own colour nearly all
 // the way, then into the sky in a narrow haze along the horizon, the same
-// whatever the tree's size.
+// whatever the tree's size. (But never under what stands there: seen from
+// near the ground, a great rock's foot is in that haze, and hung in the sky.)
 fn hazed(c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     let d = normalize(p - u.eye.xyz);
-    return mix(backdrop(d), c, smoothstep(0.022, 0.085, -d.y) * 0.94);
+    let under = 1.0 - smoothstep(u.sun.w * 0.9, u.sun.w * 2.2, length(p.xz - u.trunk.xy));
+    return mix(backdrop(d), c, max(smoothstep(0.022, 0.085, -d.y), under) * 0.94);
 }
 
 fn tone(c: vec3<f32>) -> vec3<f32> {
@@ -177,13 +185,12 @@ fn vs_back(@builtin(vertex_index) i: u32) -> Back {
 // ---- the studio ----
 
 // A house stands in a studio rather than a meadow (u.crown.w = 1): a plain
-// backdrop, and a box ruled in blocks and cells: its floor, and its walls
-// behind the house. What a tree uses for its bark says then: kind, the
-// backdrop's colour and how strong the lines are a block apart; rough, the
-// lines' colour and how strong those a cell apart are; roots[0], from a cell
-// to the next (x, z), the pixels a point and how dark a shade is; roots[1],
-// the box's middle (x, z) and how high its walls start and end fading;
-// roots[2], the box (x0, x1, z0, z1); roots[3], how high a storey is.
+// backdrop, and a box ruled evenly: its floor, and its walls behind the
+// house. What a tree uses for its bark says then: kind, the backdrop's colour
+// and how strong the lines are; rough, the lines' colour; roots[0], from a
+// line to the next in blocks, nothing, the pixels a point and how dark a shade
+// is; roots[1], the box's middle (x, z) and how high its walls start and end
+// fading; roots[2], the box (x0, x1, z0, z1).
 // (Colours as they are shown: not through `tone`.)
 
 // The backdrop at `ndc`: a little lighter behind the house. (Grain under
@@ -207,14 +214,12 @@ fn within(p: f32, w: f32, a: f32, b: f32) -> f32 {
     return clamp((p - a) / s + 1.0, 0.0, 1.0) * clamp((b - p) / s + 1.0, 0.0, 1.0);
 }
 
-// How much of the box's grid shows at `p`, in blocks, `w` of them a pixel: a
-// line for each block, a stronger one for each cell, counted from the box's
-// edge `start`. `up`: the second way is a wall's, whose storeys meet a block
-// under a whole number of them.
-fn grid(p: vec2<f32>, w: vec2<f32>, pitch: vec2<f32>, start: vec2<f32>, up: bool) -> f32 {
-    let ppp = u.roots[0].z;
-    let cells = vec2<f32>(p.x - start.x, select(p.y - start.y, p.y + 1.0, up)) / pitch;
-    return max(ruled(p, w, ppp) * u.kind.w, ruled(cells, w / pitch, ppp * 1.25) * u.rough.w);
+// How much of the box's grid shows at `p`, in blocks, `w` of them a pixel:
+// its lines, each as strong as the next, counted from `start`: the box's edge,
+// or the floor.
+fn grid(p: vec2<f32>, w: vec2<f32>, start: vec2<f32>) -> f32 {
+    let step = u.roots[0].x;
+    return ruled((p - start) / step, w / step, u.roots[0].z * 1.25) * u.kind.w;
 }
 
 // The walls behind the house as the eye goes round it (x and z), and how
@@ -231,7 +236,6 @@ fn walls() -> vec4<f32> {
 fn studio_wall(d: vec3<f32>, ndc: vec2<f32>, px: vec2<f32>) -> vec3<f32> {
     let e = u.eye.xyz;
     let w = walls();
-    let high = u.roots[3].x;
     let box = u.roots[2];
     let tx = (w.x - e.x) / select(d.x, 1e-5, abs(d.x) < 1e-5);
     let tz = (w.y - e.z) / select(d.z, 1e-5, abs(d.z) < 1e-5);
@@ -240,8 +244,8 @@ fn studio_wall(d: vec3<f32>, ndc: vec2<f32>, px: vec2<f32>) -> vec3<f32> {
     let wa = fwidth(a.zy);
     let wb = fwidth(b.xy);
     let fade = 1.0 - smoothstep(vec2<f32>(u.roots[1].z), vec2<f32>(u.roots[1].w), vec2<f32>(a.y, b.y));
-    var la = grid(a.zy, wa, vec2<f32>(u.roots[0].y, high), box.zz, true) * w.z * fade.x * within(a.z, wa.x, box.z, box.w);
-    var lb = grid(b.xy, wb, vec2<f32>(u.roots[0].x, high), box.xx, true) * w.w * fade.y * within(b.x, wb.x, box.x, box.y);
+    var la = grid(a.zy, wa, vec2<f32>(box.z, 0.0)) * w.z * fade.x * within(a.z, wa.x, box.z, box.w);
+    var lb = grid(b.xy, wb, vec2<f32>(box.x, 0.0)) * w.w * fade.y * within(b.x, wb.x, box.x, box.y);
     la = select(0.0, la, tx > 0.0 && a.y > 0.0);
     lb = select(0.0, lb, tz > 0.0 && b.y > 0.0);
     return mix(studio_back(ndc, px), u.rough.rgb, max(la, lb) * 0.55);
@@ -252,7 +256,7 @@ fn studio_floor(pos: vec3<f32>, clip: vec2<f32>) -> vec3<f32> {
     let box = u.roots[2];
     let wide = fwidth(p);
     let on = within(p.x, wide.x, box.x, box.y) * within(p.y, wide.y, box.z, box.w);
-    let line = grid(p, wide, u.roots[0].xy, box.xz, false) * on;
+    let line = grid(p, wide, box.xz) * on;
     let q = u.view_proj * vec4<f32>(pos, 1.0);
     // (The walls hide the floor past them: what shows there is theirs.)
     var col = mix(studio_wall(normalize(pos - u.eye.xyz), q.xy / q.w, clip), u.rough.rgb, line);
@@ -265,7 +269,7 @@ fn studio_floor(pos: vec3<f32>, clip: vec2<f32>) -> vec3<f32> {
             d = min(d, length(max(max(f.xy - p, p - f.zw), vec2<f32>(0.0))));
         }
     }
-    let inner = min(min(p.x - box.x, box.y - p.x) / u.roots[0].x, min(p.y - box.z, box.w - p.y) / u.roots[0].y);
+    let inner = min(min(p.x - box.x, box.y - p.x), min(p.y - box.z, box.w - p.y)) / u.roots[0].x;
     let shade = (1.0 - sunlit(pos, vec3<f32>(0.0, 1.0, 0.0), clip)) * u.roots[0].w * smoothstep(0.0, 0.8, inner);
     let rim = exp(-d / 0.8) * u.roots[0].w * 0.8;
     return col * (1.0 - shade) * (1.0 - rim);
@@ -788,6 +792,27 @@ fn soil(p: vec2<f32>, px: f32) -> vec3<f32> {
     return c;
 }
 
+// The ground where no grass grows: snow, a little uneven where the wind laid
+// it, bare rock with its cracks and gravel, or sand in ripples.
+fn bare(p: vec2<f32>, px: f32) -> vec3<f32> {
+    let wide = patches(p * 0.12, 6.0);
+    let fine = 1.0 - smoothstep(0.03, 0.15, px);
+    let grain = (noise3(vec3<f32>(p * 7.0, 4.0)) - 0.5) * fine;
+    if (u.person.w < 1.5) {
+        return vec3<f32>(0.235, 0.275, 0.325) * (0.88 + 0.22 * wide + 0.06 * grain);
+    }
+    if (u.person.w < 2.5) {
+        let near = 1.0 - smoothstep(0.1, 0.5, px);
+        let stones = noise3(vec3<f32>(p * 1.7, 12.0));
+        let crack = 1.0 - smoothstep(0.0, 0.035, abs(patches(p * 0.22, 15.0) - 0.5));
+        let c = mix(vec3<f32>(0.082, 0.080, 0.076), vec3<f32>(0.155, 0.150, 0.140), smoothstep(0.25, 0.75, wide)) * (0.92 + 0.3 * grain + 0.22 * (stones - 0.5) * near);
+        return c * (1.0 - 0.4 * crack * near);
+    }
+    let ripple = sin((p.x * 0.8 + p.y * 0.45 + 2.2 * patches(p * 0.1, 21.0)) * 5.0) * (1.0 - smoothstep(0.1, 0.35, px));
+    let sand = select(vec3<f32>(0.330, 0.270, 0.170), vec3<f32>(0.290, 0.130, 0.055), u.person.w > 3.5);
+    return sand * (0.86 + 0.24 * wide + 0.035 * ripple + 0.12 * grain);
+}
+
 @fragment
 fn fs_ground(i: GroundOut) -> @location(0) vec4<f32> {
     if (u.crown.w > 0.5) {
@@ -805,8 +830,9 @@ fn fs_ground(i: GroundOut) -> @location(0) vec4<f32> {
     // (And as bright as they are where there are none.)
     grass = grass * mix(0.8, 1.2, smoothstep(u.sun.w * 0.15, u.sun.w * 0.95, length(p - u.trunk.xy)));
     var albedo = mix(soil(p, px), grass, smoothstep(0.0, 0.7, g) * 0.92);
-    // (Snow, a little uneven where the wind laid it.)
-    albedo = mix(albedo, vec3<f32>(0.62, 0.67, 0.74) * (0.9 + 0.16 * patches(p * 0.12, 6.0)), u.person.w);
+    if (u.person.w > 0.5) {
+        albedo = bare(p, px);
+    }
     let n = vec3<f32>(0.0, 1.0, 0.0);
     let lit = sunlit(i.pos, n, i.clip.xy) * u.sun.y;
     var c = albedo * (SUN_LIGHT * lit + SKY_LIGHT * ground_ao(p) * 0.9);
@@ -858,7 +884,7 @@ fn cs_blades(@builtin(global_invocation_id) id: vec3<u32>) {
     let meadow = 1.0 + 0.9 * smoothstep(0.45, 0.75, patches(at * 0.2, 4.0));
     var o: Blade;
     o.at = at;
-    o.height = (1.0 - u.person.w) * trodden * u.misc.z * meadow * (0.45 + 0.75 * h2) * (0.3 + 0.7 * keep) * step(h3, keep * 1.15) * step(0.0001, keep);
+    o.height = trodden * u.misc.z * meadow * (0.45 + 0.75 * h2) * (0.3 + 0.7 * keep) * step(h3, keep * 1.15) * step(0.0001, keep);
     o.ao = ground_ao(at);
     o.sun = sunlit(vec3<f32>(at.x, 0.2, at.y), vec3<f32>(0.0, 1.0, 0.0), vec2<f32>(f32(b % 1024u), f32(b / 1024u)));
     blades[b] = o;

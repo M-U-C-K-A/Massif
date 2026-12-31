@@ -14,6 +14,7 @@ use crate::compose::{Materializer, Span, TileStack, hash2};
 use crate::coords::{BlockRect, TilePos, local_index};
 use crate::registry::{Registry, is_soil};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// `state` with property `key` set to `value`, added when it has none.
 pub fn set_property(state: &str, key: &str, value: &str) -> String {
@@ -50,8 +51,10 @@ pub struct ObjectDef {
     /// leaves what is there.
     pub palette: Vec<String>,
     /// The palette index of each block of the box, x first, then z, then y.
+    /// Shared by the copies of the object: a map's settings are copied at every
+    /// step to undo, and a great rock takes hundreds of megabytes.
     #[serde(with = "packed")]
-    pub blocks: Vec<u16>,
+    pub blocks: Arc<Vec<u16>>,
     /// The block of the box set on the ground: the foot of a trunk. It goes
     /// in the first block above the surface.
     pub anchor: [u16; 3],
@@ -370,7 +373,7 @@ impl ObjectDef {
             name: name.to_owned(),
             size,
             palette,
-            blocks,
+            blocks: Arc::new(blocks),
             anchor: [0; 3],
             source: String::new(),
             colors: Vec::new(),
@@ -389,11 +392,12 @@ impl ObjectDef {
     /// drop entries no block uses.
     fn normalise(&mut self) {
         let volume = self.volume();
-        self.blocks.resize(volume, 0);
+        let blocks = Arc::make_mut(&mut self.blocks);
+        blocks.resize(volume, 0);
         let mut palette = vec!["minecraft:air".to_owned()];
         let mut map = Vec::with_capacity(self.palette.len());
         let mut used = vec![false; self.palette.len()];
-        for &b in &self.blocks {
+        for &b in blocks.iter() {
             if let Some(u) = used.get_mut(b as usize) {
                 *u = true;
             }
@@ -409,7 +413,7 @@ impl ObjectDef {
                 map.push((palette.len() - 1) as u16);
             }
         }
-        for b in &mut self.blocks {
+        for b in blocks {
             *b = map.get(*b as usize).copied().unwrap_or(0);
         }
         self.palette = palette;
@@ -606,7 +610,7 @@ impl ObjectDef {
                                 def.palette.len() - 1
                             }
                         };
-                        def.blocks[i] = n as u16;
+                        Arc::make_mut(&mut def.blocks)[i] = n as u16;
                     }
                 }
             }
@@ -694,6 +698,7 @@ impl ObjectDef {
 /// base 64.
 mod packed {
     use serde::{Deserialize, Deserializer, Serializer};
+    use std::sync::Arc;
 
     pub fn serialize<S: Serializer>(blocks: &[u16], s: S) -> Result<S::Ok, S::Error> {
         let bytes: Vec<u8> = blocks.iter().flat_map(|b| b.to_le_bytes()).collect();
@@ -701,11 +706,11 @@ mod packed {
         s.serialize_str(&super::base64::encode(&packed))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<u16>>, D::Error> {
         let text = String::deserialize(d)?;
         let packed = super::base64::decode(&text).ok_or_else(|| serde::de::Error::custom("the blocks of an object are not in base 64"))?;
         let bytes = crate::codec::zstd_decompress_section(&packed).map_err(serde::de::Error::custom)?;
-        Ok(bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect())
+        Ok(Arc::new(bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect()))
     }
 }
 
@@ -1921,7 +1926,7 @@ mod tests {
         // Nothing-states fold into 0, unused entries go.
         let o = ObjectDef::new("x", [2, 1, 1], vec!["minecraft:stone".into(), "minecraft:structure_void".into(), "minecraft:sand".into()], vec![1, 0]);
         assert_eq!(o.palette, vec!["minecraft:air".to_owned(), "minecraft:stone".to_owned()]);
-        assert_eq!(o.blocks, vec![0, 1]);
+        assert_eq!(*o.blocks, [0, 1]);
         assert_eq!(o.anchor, [1, 0, 0]);
     }
 
@@ -2294,7 +2299,7 @@ mod tests {
         // A stray leaf far out on a branch hardly counts.
         let mut stray = crowned("Stray", 5);
         let side = 11;
-        stray.blocks[side - 1] = 2;
+        Arc::make_mut(&mut stray.blocks)[side - 1] = 2;
         stray.measured = Measured::default();
         assert!(stray.canopy_radius() < wide.canopy_radius() + 0.6);
         wide.canopy = 7.5;

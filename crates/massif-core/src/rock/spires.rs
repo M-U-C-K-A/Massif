@@ -10,6 +10,7 @@ use super::boulder::{RockRecipe, Shape, TURN, beds};
 use super::split::Draw;
 use super::weather::{Lattice, Mass};
 use crate::caves::noise::hash3;
+use rayon::prelude::*;
 
 /// How the spikes of a stone stand.
 struct Habit {
@@ -180,8 +181,18 @@ pub(super) fn make(r: &RockRecipe, thick: f32, soft: f32, d: &Draw) -> Mass {
         }
         (best.0, best.1, next - near)
     };
-    let [nx, ny, nz] = m.n;
-    for y in 0..ny {
+    let [nx, _, nz] = m.n;
+    // (Those of the packing they share: the same at every height.)
+    let shared: Vec<([f32; 2], u64, f32)> = if columns {
+        (0..nx * nz).into_par_iter().map(|i| { let p = m.middle(i % nx, 0, i / nx); column(p[0], p[2]) }).collect()
+    } else {
+        Vec::new()
+    };
+    // A layer after the other, on every core: none looks at another.
+    let layer = nx * nz;
+    let [mut rock, mut softs, mut joints] = [&mut m.rock, &mut m.soft, &mut m.joint].map(std::mem::take);
+    let mut bed = std::mem::take(&mut m.bed);
+    rock.par_chunks_mut(layer).zip(softs.par_chunks_mut(layer)).zip(joints.par_chunks_mut(layer)).zip(bed.par_chunks_mut(layer)).enumerate().for_each(|(y, (((rock, softs), joints), bed))| {
         let high = m.middle(0, y, 0)[1];
         let k = layers.at.partition_point(|&t| t <= high).min(layers.soft.len() - 1);
         let pinch = layers.soft[k];
@@ -216,7 +227,7 @@ pub(super) fn make(r: &RockRecipe, thick: f32, soft: f32, d: &Draw) -> Mass {
                         // (Each stands or falls whole: its middle says how
                         // high. Those that stand upright share one packing.)
                         let upright = s.aside[0].hypot(s.aside[1]) < s.tall * 0.08;
-                        let (c, h, edge) = if upright { column(p[0], p[2]) } else { column(q[0], q[1]) };
+                        let (c, h, edge) = if upright { shared[x + nx * z] } else { column(q[0], q[1]) };
                         let c = if upright { [c[0] - s.at[0], c[1] - s.at[1]] } else { c };
                         let luck = (h >> 32 & 0xffff) as f32 / 65536.0;
                         let out = s.out(c) / s.wide;
@@ -282,11 +293,12 @@ pub(super) fn make(r: &RockRecipe, thick: f32, soft: f32, d: &Draw) -> Mass {
                         (full, joint) = (1.0, 0.0);
                     }
                 }
-                let i = m.at(x, y, z);
-                (m.rock[i], m.soft[i], m.joint[i], m.bed[i]) = (full, if columns { 0.0 } else { give }, joint, k as u8);
+                let i = x + nx * z;
+                (rock[i], softs[i], joints[i], bed[i]) = (full, if columns { 0.0 } else { give }, joint, k as u8);
             }
         }
-    }
+    });
+    (m.rock, m.soft, m.joint, m.bed) = (rock, softs, joints, bed);
     m
 }
 

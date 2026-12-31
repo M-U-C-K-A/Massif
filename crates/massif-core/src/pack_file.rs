@@ -751,7 +751,7 @@ impl Pack {
                         name: o.name.clone(),
                         size: o.size,
                         palette: o.palette.clone(),
-                        blocks: o.blocks.clone(),
+                        blocks: std::sync::Arc::new(o.blocks.clone()),
                         anchor: o.anchor,
                         source: format!("{} ({})", self.name, EXTENSION),
                         colors: o.colors.clone(),
@@ -981,7 +981,7 @@ fn object_of(o: &ObjectDef) -> PackObject {
         palette: o.palette.clone(),
         anchor: o.anchor,
         colors: o.colors.clone(),
-        blocks: o.blocks.clone(),
+        blocks: o.blocks.to_vec(),
     }
 }
 
@@ -1006,7 +1006,7 @@ fn layer_fits(reg: &Registry, def: &crate::objects::ObjectLayerDef, l: &PackLaye
         && def.objects.len() == l.objects.len()
         && def.objects.iter().zip(&l.objects).all(|(&(k, weight), choice)| {
             let (Some(p), q) = (reg.objects.get(k as usize), &objects[choice.object as usize]) else { return false };
-            weight == choice.weight && p.size == q.size && p.palette == q.palette && p.anchor == q.anchor && p.blocks == q.blocks
+            weight == choice.weight && p.size == q.size && p.palette == q.palette && p.anchor == q.anchor && *p.blocks == q.blocks
         })
 }
 
