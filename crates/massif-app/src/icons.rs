@@ -91,6 +91,14 @@ const AUTO_BIOME: &[&str] = &[
     "M22 4h-4",
 ];
 
+/// A hill with the mouth of a cave in it, stalactites hanging from its roof.
+const DRESS_CAVE: &[&str] = &[
+    "M2 20.5L6.2 9.5L11 4L16.8 7.5L22 20.5Z",
+    "M7.5 20.5v-4.7a4.5 4.5 0 0 1 9 0v4.7",
+    "M10.6 11.6v3.6",
+    "M13.6 11.6v2",
+];
+
 /// Two houses side by side, one behind the other.
 const VILLAGES: &[&str] = &[
     "M3 21V12.5L8.5 7.5L14 12.5V21Z",
@@ -139,7 +147,7 @@ fn art(tool: Tool) -> Art {
         Tool::Caves => Art::Glyph(Icon::Shovel),
         Tool::CaveBiome => Art::Glyph(Icon::Leaf),
         Tool::Layer => Art::Glyph(Icon::SquareSplitVertical),
-        Tool::DressCave => Art::Glyph(Icon::Sprout),
+        Tool::DressCave => Art::Paths(DRESS_CAVE),
         Tool::Combined => Art::Glyph(Icon::Combine),
         Tool::Structure => Art::Glyph(Icon::Castle),
         Tool::Villages => Art::Paths(VILLAGES),

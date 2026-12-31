@@ -78,6 +78,19 @@ pub fn tallest(dim: &Dimension, x: i32, z: i32, about: i32) -> Option<[i32; 3]> 
     columns.into_iter().map(|[i, j]| (x + i, z + j)).find_map(|(x, z)| r.tallest(x, z).filter(|t| t.0 > 1).map(|(_, y)| [x, y, z]))
 }
 
+/// The block of a cave nearest to `p`, up to `about` blocks away: that of the
+/// cave whose wall was pointed at.
+pub fn beside(dim: &Dimension, p: [i32; 3], about: i32) -> Option<[i32; 3]> {
+    let lo = [p[0] - about, (p[1] - about).max(dim.min_y), p[2] - about];
+    let hi = [p[0] + about + 1, (p[1] + about + 1).min(dim.max_y), p[2] + about + 1];
+    if lo[1] >= hi[1] {
+        return None;
+    }
+    let r = Room::read(dim, (lo, hi), 0, Some(EVERY));
+    let all = (lo[1]..hi[1]).flat_map(|y| (lo[2]..hi[2]).flat_map(move |z| (lo[0]..hi[0]).map(move |x| [x, y, z])));
+    all.filter(|&q| r.hollow(q)).min_by_key(|q| ((0..3).map(|k| (q[k] - p[k]).pow(2)).sum::<i32>(), *q))
+}
+
 /// The caves of a tile as seen from over the land: for each column, how tall
 /// its tallest is (0: none) and the height of the middle of it.
 pub fn plan(dim: &Dimension, tile: TilePos) -> Vec<(u16, i16)> {
@@ -100,8 +113,9 @@ pub fn dress_here(dim: &Dimension, spot: Spot, within: impl Fn(i32, i32) -> bool
     if stop.load(Ordering::Relaxed) {
         return Err(Not::Stopped);
     }
-    // What one can get to.
-    let start = r.at(at).filter(|_| r.hollow(at)).ok_or(Not::NoCave)?;
+    // What one can get to. (From the map's last column, of what is beside.)
+    let at = (-1..=1).flat_map(|i| (-1..=1).map(move |k| [i, 0, k])).map(|d| (d[0] * d[0] + d[2] * d[2], add(at, d))).filter(|p| r.hollow(p.1)).min().ok_or(Not::NoCave)?.1;
+    let start = r.at(at).ok_or(Not::NoCave)?;
     let mut seen = vec![false; r.kind.len()];
     seen[start] = true;
     let mut way = VecDeque::from([at]);

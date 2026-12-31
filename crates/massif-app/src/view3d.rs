@@ -8952,6 +8952,10 @@ impl View3d {
                 self.pressed = stroke.is_none();
                 self.sculpt = stroke.map(|s| (s, Instant::now()));
             }
+            (None, true, None) if tools.tool == crate::tools::Tool::DressCave && response.is_pointer_button_down_on() && !self.pressed => {
+                self.pressed = true;
+                self.feedback = Some(tr!("No land there: click the land, over where the cave should be.").to_owned());
+            }
             (Some(_), false, _) => {
                 if let Some((stroke, _)) = self.sculpt.take()
                     && let Some(note) = crate::tools::end_sculpt(doc, tools, stroke)
@@ -9159,7 +9163,8 @@ impl View3d {
                 let l = local(b);
                 globals.pick = [l[0], l[1], l[2], 1.0];
             }
-            if let (Some(f), true) = (self.frame, sculpting) {
+            // (A cave is clicked, not brushed.)
+            if let (Some(f), true) = (self.frame, sculpting && tools.tool != crate::tools::Tool::DressCave) {
                 let f = Self::laid(f, along_slope);
                 let brush = tools.brush_3d();
                 let c = local([f.center[0] as f64, f.center[1] as f64, f.center[2] as f64]);
@@ -9287,7 +9292,11 @@ impl View3d {
         // outline (a custom brush's too), and the way the surface faces. In
         // the game's look the blocks it takes are marked instead (but for a
         // custom brush's outline).
-        let marked = game && tools.brush_3d().outline().is_none();
+        let caves = sculpting && tools.tool == crate::tools::Tool::DressCave;
+        if let (Some(f), Some(p), true) = (self.frame, response.hover_pos(), caves) {
+            crate::cave_dress::say_click_3d(ui, p, f.center, doc, &mut tools.cave_dress);
+        }
+        let marked = caves || game && tools.brush_3d().outline().is_none();
         if let Some(f) = self.frame.filter(|_| !marked).map(|f| Self::laid(f, along_slope)) {
             let m = Mat4::from_cols_array_2d(&globals.view_proj);
             let to_screen = |p: [f32; 3]| -> Option<egui::Pos2> {

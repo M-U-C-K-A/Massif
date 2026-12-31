@@ -279,8 +279,8 @@ pub fn tool_card(tool: Tool) -> Card<'static> {
             Some(Demo::CaveBiome),
         ),
         Tool::DressCave => card(
-            tr!("Dresses a cave of the map, whatever made it: moss, plants and vines with their light in a lush cave, stalactites and pillars in one of dripstone, pools or a lake. What it does shows before it is in the map."),
-            vec![(tr!("Click"), tr!("Pick a cave, or one dressed to change it")), (tr!("PageUp, PageDown"), tr!("Once picked, see it a layer up or down"))],
+            tr!("Dresses a cave of the map, whatever made it: moss, plants and vines with their light in a lush cave, stalactites and pillars in one of dripstone, pools or a lake. Where there is no cave, it makes one. What it does shows before it is in the map."),
+            vec![(tr!("Click"), tr!("Pick a cave, dressed or not; where there is none, make one")), (tr!("PageUp, PageDown"), tr!("Once picked, see it a layer up or down"))],
             Some(tr!("Caves join into one another: it is dressed as far as Reach from the click, or inside the selection.")),
             Some(Demo::Caves),
         ),

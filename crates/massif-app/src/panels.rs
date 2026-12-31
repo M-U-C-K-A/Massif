@@ -246,23 +246,26 @@ pub fn sculpt_toolbar(ui: &mut Ui, tools: &mut ToolState, play: bool, library: &
         ui.spacing_mut().interact_size.y = 22.0;
         let name = crate::i18n::tr_name(tools.tool.label());
         crate::cards::tool(tool_tag(ui, tools.tool, name, use3d != Use3d::MapOnly || tools.tool == Tool::Road), tools.tool);
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
-        // The brush: the one of the Brushes panel and Brush Settings, as on
-        // the map, said in a word; a click shows the Brushes panel.
-        let b = tools.brush_3d();
-        let most = massif_core::voxel::MAX_SCULPT_RADIUS;
-        let capped = matches!(use3d, Use3d::Sculpt | Use3d::Smooth) && tools.brush.radius > most;
-        let texture = library.thumbnail(ui.ctx(), &tools.brush_source, ui.visuals().dark_mode);
-        let brush_name = library.name(&tools.brush_source);
-        let tag = brush_tag(ui, texture, &brush_name, &format!("{:.0}", b.radius), capped, &format!("{:.0}%", b.strength * 100.0));
-        let tip = if capped {
-            tr!("Pick the brush in the Brushes panel; its size, intensity and rotation in Brush Settings. 3D Sculpt shapes {most:.0} blocks around at most.", most)
-        } else {
-            tr!("Pick the brush in the Brushes panel; its size, intensity and rotation in Brush Settings.").into()
-        };
-        show_brushes = tag.on_hover_text(tip).clicked();
+        // (A cave is clicked, not brushed.)
+        if tools.tool != Tool::DressCave {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            // The brush: the one of the Brushes panel and Brush Settings, as on
+            // the map, said in a word; a click shows the Brushes panel.
+            let b = tools.brush_3d();
+            let most = massif_core::voxel::MAX_SCULPT_RADIUS;
+            let capped = matches!(use3d, Use3d::Sculpt | Use3d::Smooth) && tools.brush.radius > most;
+            let texture = library.thumbnail(ui.ctx(), &tools.brush_source, ui.visuals().dark_mode);
+            let brush_name = library.name(&tools.brush_source);
+            let tag = brush_tag(ui, texture, &brush_name, &format!("{:.0}", b.radius), capped, &format!("{:.0}%", b.strength * 100.0));
+            let tip = if capped {
+                tr!("Pick the brush in the Brushes panel; its size, intensity and rotation in Brush Settings. 3D Sculpt shapes {most:.0} blocks around at most.", most)
+            } else {
+                tr!("Pick the brush in the Brushes panel; its size, intensity and rotation in Brush Settings.").into()
+            };
+            show_brushes = tag.on_hover_text(tip).clicked();
+        }
         // What Paint paints: the terrain chosen (in Terrain or Blocks).
         if tools.tool == Tool::PaintTerrain {
             ui.add_space(6.0);
@@ -281,6 +284,7 @@ pub fn sculpt_toolbar(ui: &mut Ui, tools: &mut ToolState, play: bool, library: &
             Use3d::Brush if tools.tool == Tool::Smooth => tr!("Left: smooth · Shift+drag: move · Alt+drag: turn · ⌘+wheel: size · Alt+wheel: fly to the point").into(),
             Use3d::Sculpt if tools.tool == Tool::Dig => tr!("Left: dig · right: add · Shift+drag: move · Alt+drag: turn · ⌘+wheel: size · Alt+wheel: fly to the point").into(),
             Use3d::Sculpt => tr!("Left: add · right: dig · Shift+drag: move · Alt+drag: turn · ⌘+wheel: size · Alt+wheel: fly to the point").into(),
+            Use3d::Click if tools.tool == Tool::DressCave => std::borrow::Cow::Borrowed(tr!("Click: the cave there, or a new one under the land · right: let it go · Shift+drag: move · Alt+drag: turn")),
             Use3d::Click => tr!("Click: {name} where the cursor points · Shift+drag: move · Alt+drag: turn", name).into(),
             Use3d::Brush => tr!("Left: {name} · right: its inverse · Shift+drag: move · Alt+drag: turn · ⌘+wheel: size · Alt+wheel: fly to the point", name).into(),
         };

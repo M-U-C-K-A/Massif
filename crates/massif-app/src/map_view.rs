@@ -244,8 +244,6 @@ pub struct MapView {
     pub cut: Option<i32>,
     /// The height of the last cut, to come back to.
     pub cut_y: i32,
-    /// The Dress a cave tool cut it, at the cave picked.
-    cut_at_cave: bool,
     /// The Layer tool's height as last given to it: which of the two moved
     /// since, the tool's or the map's, the other follows.
     layer_synced: i32,
@@ -384,7 +382,6 @@ impl Default for MapView {
             objects: None,
             cut: None,
             cut_y: 0,
-            cut_at_cave: false,
             layer_synced: 0,
             fitted: None,
             fit_view: None,
@@ -602,17 +599,8 @@ impl MapView {
         use crate::header_fit as fit;
         // The Layer tool edits the layer the map is cut at: in hand, the
         // map is cut.
-        // Dress a cave cuts it at the cave picked, and shows the whole map
-        // again once that is let go.
-        let at_cave = tools.tool == Tool::DressCave && tools.cave_dress.picked();
-        if self.cut_at_cave && !at_cave {
-            self.cut = None;
-        }
-        self.cut_at_cave = at_cave && (self.cut_at_cave || self.cut.is_none());
-        if tools.tool == Tool::Layer || at_cave || tools.tool == Tool::DressCave && self.cut.is_some() {
-            if self.cut_at_cave && self.cut.is_none() {
-                self.cut = Some(tools.layer_y);
-            }
+        // Dress a cave follows a map already cut, and never cuts it.
+        if tools.tool == Tool::Layer || tools.tool == Tool::DressCave && self.cut.is_some() {
             if self.cut.is_none() {
                 self.cut = Some(self.cut_y);
             }
@@ -1912,8 +1900,9 @@ impl MapView {
                 *feedback = tools::click(doc, tools, bx, bz, inverse);
             } else if tools.tool.uses_brush() {
                 tools::show_painted(doc, tools);
+                let ready = crate::caves::ready(doc, tools, inverse);
                 let (stroke, msg) = tools::begin_stroke(doc, tools, (x as f32, z as f32), inverse, secondary);
-                *feedback = msg.or(feedback.take());
+                *feedback = msg.or(ready).or(feedback.take());
                 if let Some(stroke) = stroke {
                     // What the preview read of the land, the stroke need not
                     // read again.
@@ -2645,10 +2634,10 @@ impl MapView {
         }
         if tools.tool == Tool::DressCave {
             let screen = |q: (f32, f32)| self.to_screen(canvas, q.0 as f64, q.1 as f64);
+            let hover = pointer.filter(|_| response.hovered()).map(|p| self.to_world(canvas, p)).map(|(x, z)| (x.floor() as i32, z.floor() as i32));
             match self.cut {
-                Some(cut) => crate::cave_dress::draw(ui, &painter, canvas, &screen, cut, doc, &mut tools.cave_dress),
+                Some(cut) => crate::cave_dress::draw(ui, &painter, canvas, &screen, cut, hover, doc, &mut tools.cave_dress),
                 None => {
-                    let hover = pointer.filter(|_| response.hovered()).map(|p| self.to_world(canvas, p)).map(|(x, z)| (x.floor() as i32, z.floor() as i32));
                     let (a, b) = (self.to_world(canvas, canvas.min), self.to_world(canvas, canvas.max));
                     let seen = massif_core::BlockRect::new(a.0.floor() as i32, a.1.floor() as i32, b.0.ceil() as i32, b.1.ceil() as i32);
                     crate::cave_dress::draw_plan(ui, &painter, canvas, &screen, seen, hover, doc, &mut tools.cave_dress);

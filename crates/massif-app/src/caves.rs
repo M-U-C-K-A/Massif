@@ -153,6 +153,33 @@ pub fn layer_editor(ui: &mut Ui, def: &mut CaveDef, (lo, hi): (i32, i32)) -> boo
     *def != before
 }
 
+/// Before a stroke of the Caves tool: a cave layer to paint with. Painted
+/// with none chosen, a stroke did nothing and said nothing; now the map's
+/// first is taken, or one like the game's made, and it is said.
+pub fn ready(doc: &mut Document, tools: &mut ToolState, inverse: bool) -> Option<String> {
+    if tools.tool != crate::tools::Tool::Caves || inverse {
+        return None;
+    }
+    let mut defs = doc.dimension().caves.to_vec();
+    let there = |n: u16| defs.get((n as usize).wrapping_sub(1)).is_some_and(|d| !d.removed);
+    if there(tools.cave_layer) {
+        return None;
+    }
+    if let Some(k) = defs.iter().position(|d| !d.removed) {
+        tools.cave_layer = k as u16 + 1;
+        return Some(tr!("Painting the cave layer “{name}”: pick another in Tool Settings.", name = defs[k].name));
+    }
+    let def = vanilla_layer(doc);
+    let name = def.name.clone();
+    defs.push(def);
+    tools.cave_layer = defs.len() as u16;
+    let dim = doc.dim;
+    doc.world.dims[dim].caves = CaveLayers::new(defs);
+    doc.caves_changed = true;
+    doc.mark_changed();
+    Some(tr!("A cave layer made, “{name}”, and painted under the ground here: its settings are in Tool Settings.", name))
+}
+
 /// Tool Settings of the Caves tool: the dimension's cave layers to pick
 /// from, a new one, and the settings of the one picked.
 pub fn cave_settings(ui: &mut Ui, tools: &mut ToolState, doc: &mut Document) {

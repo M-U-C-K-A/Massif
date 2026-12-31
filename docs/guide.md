@@ -2461,22 +2461,32 @@ its rock is covered, plants grow in it or stalactites hang from its roof and
 its columns grow thicker at their foot and head, water gathers on its floor. It takes any cave of the map: a cave layer's, a
 terrain graph's, one dug by hand.
 
-- **Pick it.** With the tool in hand the 2D map shows the caves through the
-  ground, the taller the brighter. Click one: the tallest under the click is
-  taken, or that beside it, and the map is cut at its height to show it. In
-  3D Sculpt, click where the cave is, from inside it or over it. To take a
-  precise one of several over each other, cut the map first with the
+- **1. Click where you want a cave.** With the tool in hand the 2D map shows the
+  caves through the ground, the taller the brighter. Click one: the tallest
+  under the click is taken, or that beside it, and drawn over the land, which
+  stays in sight around it. A word beside the pointer says what a click will do. In
+  3D Sculpt, click the land over the cave, or its wall from inside it. To take
+  a precise one of several over each other, cut the map first with the
   **Underground** button of its header.
-- **Choose how.** The look, **Lush**, **Dripstone** or **Volcanic**; how many
-  **Plants**, **Stalactites** or **Basalt spikes**; its **Water** (**Lava** in
-  a volcanic cave), dry, pools, a lake or terraces; the **Glow** of its
-  berries and lichen. **New variation** draws it again. Each change
-  shows in the views at once, but nothing is in the map yet.
-- **See it in 3D** stands the 3D view in the cave, dressed, where one sees
-  the most of it, free to fly around; **Leave the cave** brings it back.
-- **Dress it** puts it in the map, in one step to undo. A click in a cave
-  dressed takes its settings back: **Dress it again** puts the new look in
-  place of the old one, **Undress it** leaves the cave bare as it was.
+- **Where there is no cave, one is made**: a hall under that point, **Small**,
+  **Medium** or **Large**, with as much **Rock over it** as set: smaller where
+  there is no room for it whole, kept three blocks off any water, inside the
+  selection and off what is built. When there is no room at all, a line says
+  why. **Make one where there is none**, off, only picks the caves there are.
+  The hall is closed: dig a way in with the **Dig** tool, in 3D Sculpt.
+- **2. Choose its look**, **Lush**, **Dripstone** or **Volcanic**. The rest is
+  folded under **More**, and can be left as it is: how many **Plants**,
+  **Stalactites** or **Basalt spikes**; its **Water** (**Lava** in a volcanic
+  cave), dry, pools, a lake or terraces; the **Glow** of its berries and
+  lichen. **New variation** draws it again. Each change shows in the views at
+  once, but nothing is in the map yet.
+- **3. Keep it.** **See it in 3D** first stands the 3D view in the
+  cave, dressed, where one sees the most of it, free to fly around; a view
+  opens beside the map when none is there. **Leave the cave** brings it back.
+  **Put it in the map** does so in one step to undo, a cave made with what
+  dresses it. A click in a cave dressed takes its settings back: **Dress it
+  again** puts the new look in place of the old one, **Undress it** leaves the
+  cave bare as it was.
 
 The caves of a map join into one another for thousands of blocks, so the cave
 is dressed as far as **Reach** from the click, and thins out there; a click

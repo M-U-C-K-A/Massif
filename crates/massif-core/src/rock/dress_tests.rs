@@ -444,3 +444,159 @@ fn lava_that_leaks_or_meets_water_is_a_fault() {
     first.1 = n;
     assert!(faults(&world.dims[0], &hot).iter().any(|f| f.1.contains("meet")));
 }
+
+/// The caves of the map's last columns, on each side, with every water: what
+/// clings there holds to rock the export writes, and no sill that keeps a
+/// lake lies past the edge.
+#[test]
+fn nothing_of_the_last_column_holds_to_what_is_past_the_map() {
+    use super::dress::here::{Spot, dress_here, tallest};
+    let mut done = 0;
+    for seed in [3, 8] {
+        let world = caved(seed);
+        let dim = &world.dims[0];
+        let b = dim.ground().bounds().unwrap();
+        let ((x0, z0), (x1, z1)) = (b.0.origin(), (b.1.origin().0 + 127, b.1.origin().1 + 127));
+        let sides = (8..x1 - x0).step_by(48).flat_map(|k| [(x0, z0 + k), (x1, z0 + k), (x0 + k, z0), (x0 + k, z1)]);
+        for (n, at) in sides.filter_map(|(x, z)| tallest(dim, x, z, 5)).enumerate() {
+            for (id, _) in super::dress::LOOKS {
+                let (lake, stepped) = [(false, false), (true, false), (false, true)][n % 3];
+                let how = Dressing { water: 0.7, lake, stepped, light: 2.0, ..Dressing::new(n as u64, Look::named(id).unwrap()) };
+                let Ok(part) = dress_here(dim, Spot { at, reach: 32 }, |_, _| true, &how, None, &Default::default()) else { continue };
+                done += 1;
+                let bad = faults(dim, &part.structure);
+                assert!(bad.is_empty(), "{id} at {at:?}, lake {lake}, terraces {stepped}: {} faults, {:?}", bad.len(), &bad[..bad.len().min(6)]);
+                let off = part.structure.sections.iter().flat_map(|s| s.blocks.iter().map(|b| s.block(b.0))).find(|p| !(x0..=x1).contains(&p[0]) || !(z0..=z1).contains(&p[2]));
+                assert_eq!(off, None, "{id} at {at:?}: a block past the edge");
+                // Nor does anything grow in the last column, where it may
+                // hold to what is past it.
+                let edge = |p: [i32; 3]| p[0] == x0 || p[0] == x1 || p[2] == z0 || p[2] == z1;
+                let grown = part.structure.sections.iter().flat_map(|s| s.blocks.iter().map(|b| (s.block(b.0), &part.structure.palette[b.1 as usize]))).find(|(p, b)| edge(*p) && ["lichen", "vine", "water", "lava", "pointed", "leaf", "azalea", "moss_carpet"].iter().any(|n| b.contains(n)));
+                assert_eq!(grown, None, "{id} at {at:?}");
+            }
+        }
+    }
+    assert!(done > 20, "{done} caves at the edge");
+    // That of the check in the game, whose lichen fell.
+    let mut world = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: Landform::Hills, seed: 1234, ..GenParams::default() });
+    let (lo, hi) = (world.dims[0].min_y, world.dims[0].max_y);
+    let mut history = History::new(4);
+    history.begin("Caves", 0);
+    {
+        let mut edit = history.edit(&mut world, 0);
+        edit.set_caves(crate::caves::CaveLayers::new(vec![crate::caves::CaveDef::vanilla("Caves", 58, lo, hi, 30)]));
+        crate::ops::fill_caves(&mut edit, 1);
+    }
+    history.commit();
+    let dim = &world.dims[0];
+    let mut bad = Vec::new();
+    for (x, z) in [(120, 120), (120, 200), (200, 120), (200, 200), (160, 160)] {
+        let Some(at) = tallest(dim, x, z, 30) else { continue };
+        for (id, lake) in [("dripstone", false), ("lush", false), ("lush", true)] {
+            let how = Dressing { water: 1.0, lake, ..Dressing::new(904, Look::named(id).unwrap()) };
+            let part = dress_here(dim, Spot { at, reach: 64 }, |_, _| true, &how, None, &Default::default()).expect("dressed");
+            bad.extend(faults(dim, &part.structure).into_iter().map(|f| (id, at, f)));
+        }
+    }
+    assert!(bad.is_empty(), "{} faults, {:?}", bad.len(), &bad[..bad.len().min(12)]);
+}
+
+/// The land with a sea over half of it, and a lake.
+fn wet_land() -> World {
+    generate(&GenParams { tiles_x: 3, tiles_z: 3, landform: Landform::Islands, seed: 5, sea_level: 62, ..GenParams::default() })
+}
+
+/// A hall under land, under the sea and among the game's caves: rock over it,
+/// air in its middle, large enough, and the water where it was.
+#[test]
+fn a_hall_is_dug_under_a_point_and_opens_no_water() {
+    use super::dress::hall::Hall;
+    use super::dress::here::{Spot, dress_here, tallest};
+    use crate::compose::TileStack;
+    use crate::coords::{TilePos, local_index};
+    let (mut under_sea, mut seen) = (0, 0);
+    let (mut thinnest, mut widest) = (i32::MAX, [0.0f32; 2]);
+    for (w, world) in [wet_land(), land(), caved(3)].into_iter().enumerate() {
+        for (n, (x, z)) in [(0, 0), (-90, 60), (70, -80), (100, 100), (-60, -100), (40, 90)].into_iter().enumerate() {
+            for (size, half) in [[14.0, 8.0, 11.0], [24.0, 12.0, 18.0], [38.0, 17.0, 28.0]].into_iter().enumerate() {
+                let Ok(hall) = Hall::under(&world.dims[0], (x, z), half, 12, |_, _| true, n as u64) else { continue };
+                let mut dug = world.clone();
+                let mut history = History::new(2);
+                history.begin("Hall", 0);
+                let cut = hall.dig(&mut history.edit(&mut dug, 0));
+                history.commit();
+                let (was, now) = (&world.dims[0], &dug.dims[0]);
+                let named = format!("map {w}, at {x}, {z}, size {size}: {hall:?}, {cut:?}");
+                assert!(cut.blocks as f32 > hall.half.iter().product::<f32>() * 2.0, "small: {named}");
+                let heart = hall.heart();
+                assert!(tallest(now, x, z, 0).is_some() && super::dress::here::beside(now, heart, 1) == Some(heart), "its middle is rock: {named}");
+                // Each column over it: its land as it was, its water too, and
+                // rock enough over what was dug.
+                let mut stacks = std::collections::HashMap::new();
+                for (cx, cz) in (-64..=64).step_by(2).flat_map(|i| (-64..=64).step_by(2).map(move |k| (x + i, z + k))) {
+                    let t = TilePos::containing(cx, cz);
+                    let Some((a, b)) = stacks.entry(t).or_insert_with(|| TileStack::new(was, t, false).zip(TileStack::new(now, t, false))) else { continue };
+                    let c = local_index(cx, cz);
+                    let read = |s: &TileStack| {
+                        let (mut spans, mut fluids) = (Vec::new(), Vec::new());
+                        s.spans(c, &mut spans);
+                        s.fluids(c, &spans, &mut fluids);
+                        (spans, fluids.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>())
+                    };
+                    let ((before, wet), (after, still)) = (read(a), read(b));
+                    assert_eq!(wet, still, "the water at {cx}, {cz}: {named}");
+                    let top = |s: &[crate::compose::Span]| s.last().map(|s| s.y1);
+                    assert_eq!(top(&before), top(&after), "the land at {cx}, {cz}: {named}");
+                    if before.len() == 1 && after.len() > 1 {
+                        let roof = after.last().unwrap();
+                        thinnest = thinnest.min(roof.y1 - roof.y0);
+                        widest = [widest[0].max((cx - x).abs() as f32 - hall.half[0] * 1.1 - hall.half[1] * 0.8), widest[1].max((cz - z).abs() as f32 - hall.half[2] * 1.5 - hall.half[1] * 0.8)];
+                        assert!(roof.y1 - roof.y0 >= 10, "a roof of {} at {cx}, {cz}: {named}", roof.y1 - roof.y0);
+                        seen += 1;
+                        under_sea += usize::from(!wet.is_empty());
+                    }
+                }
+                // Dressed as any other, with nothing that leaks.
+                if size == 1 {
+                    for (id, _) in super::dress::LOOKS {
+                        let how = Dressing { water: 0.5, lake: n % 2 == 0, ..Dressing::new(n as u64, Look::named(id).unwrap()) };
+                        let part = dress_here(now, Spot { at: heart, reach: 64 }, |_, _| true, &how, None, &Default::default()).expect("dressed");
+                        let bad = faults(now, &part.structure);
+                        assert!(bad.is_empty(), "{id}: {} faults, {:?}: {named}", bad.len(), &bad[..bad.len().min(6)]);
+                        assert!(part.did.blocks > 500, "{id}: bare: {named}");
+                    }
+                }
+                history.undo(&mut dug);
+                assert_eq!(dug.dims[0].voxels.encode(), was.voxels.encode(), "undone: {named}");
+            }
+        }
+    }
+    // (Within the columns looked at for room, by which it keeps to the map.)
+    eprintln!("the thinnest roof {thinnest}, {widest:?} past the half-widths");
+    assert!(widest.iter().all(|w| *w <= 8.0), "{widest:?}");
+    assert!(seen > 5000 && under_sea > 300, "{seen} columns, {under_sea} under water");
+}
+
+/// It keeps to the map, to the columns allowed, off the bottom of the world
+/// and off what is built: smaller, or none, and why.
+#[test]
+fn a_hall_has_room_or_says_why() {
+    use super::dress::hall::{Hall, NoHall};
+    let half = [24.0, 12.0, 18.0];
+    let world = land();
+    let dim = &world.dims[0];
+    let (_, end) = dim.ground().bounds().unwrap();
+    let x1 = end.origin().0 + 127;
+    let whole = Hall::under(dim, (0, 0), half, 12, |_, _| true, 1).unwrap();
+    assert_eq!(whole.half, half);
+    assert_eq!(Hall::under(dim, (x1, 0), half, 12, |_, _| true, 1), Err(NoHall::Edge));
+    assert!(Hall::under(dim, (x1 - 24, 0), half, 12, |_, _| true, 1).unwrap().half[0] < 24.0, "smaller by the edge");
+    assert_eq!(Hall::under(dim, (0, 0), half, 12, |x, _| x < 5, 1), Err(NoHall::Outside));
+    assert_eq!(Hall::under(dim, (0, 0), half, 400, |_, _| true, 1), Err(NoHall::Shallow));
+    let mut built = land();
+    let (_, s, _) = dressed(1, &Dressing::new(1, Look::lush()), false);
+    let mut s = (*s).clone();
+    (s.min, s.max) = ([-4, whole.at[1] - 20, -4], [4, 150, 4]);
+    built.dims[0].structures.push(Arc::new(s));
+    assert_eq!(Hall::under(&built.dims[0], (0, 0), half, 12, |_, _| true, 1), Err(NoHall::Built));
+}

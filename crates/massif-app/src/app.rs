@@ -4006,26 +4006,59 @@ impl MassifApp {
         self.dialog = Some(Dialog::Caves(Box::new(form)));
     }
 
-    /// See it in 3D, of the Dress a cave tool: a 3D view stands in the cave
-    /// picked, that on screen or that of the first workspace with one; and
+    /// See it in 3D, of the Dress a cave tool: the 3D view on screen stands
+    /// in the cave picked, one opened beside the map where there is none; and
     /// comes back out of it.
     fn see_cave(&mut self, ctx: &egui::Context) {
         let see = self.tools.cave_dress.see.take();
         if see == Some(true) && let Some((eye, ahead)) = self.tools.cave_dress.sight {
-            let shows = |app: &Self, kind| app.layout.current().root.shows(kind);
-            if !shows(self, EditorKind::View3d) && !shows(self, EditorKind::Sculpt3d)
-                && let Some(k) = self.layout.workspaces.iter().position(|w| w.root.shows(EditorKind::View3d))
-            {
-                self.layout.active = k;
+            let w = self.layout.current();
+            let mut areas: Vec<(AreaId, EditorKind)> = Vec::new();
+            w.root.areas(&mut areas);
+            // (One area alone on screen hides the others.)
+            areas.retain(|a| w.maximized.is_none_or(|m| m == a.0));
+            areas.extend(w.floating.iter().map(|f| (f.id, f.editor)));
+            let of = |kind| areas.iter().find(|a| a.1 == kind).map(|a| a.0);
+            let view = match (of(EditorKind::View3d), of(EditorKind::Sculpt3d)) {
+                (Some(id), _) if self.slots3d.contains_key(&id) => Some(self.slot3d(id)),
+                (None, Some(_)) => Some(&mut self.sculpt3d),
+                (None, None) => {
+                    self.open_3d_beside_the_map();
+                    None
+                }
+                _ => None,
+            };
+            match view {
+                Some(view) => view.stand_at(ctx, eye.map(f64::from), ahead),
+                // (Just opened, it is ready the next frame.)
+                None => {
+                    self.tools.cave_dress.see = Some(true);
+                    ctx.request_repaint();
+                }
             }
-            let view = if shows(self, EditorKind::View3d) { &mut self.view3d } else { &mut self.sculpt3d };
-            view.stand_at(ctx, eye.map(f64::from), ahead);
         }
         if see == Some(false) {
-            (self.view3d.play, self.sculpt3d.play) = (false, false);
+            for v in [&mut self.view3d, &mut self.sculpt3d].into_iter().chain(&mut self.extra3d) {
+                v.play = false;
+            }
             ctx.request_repaint();
         }
-        self.tools.cave_dress.inside = self.view3d.walking() || self.sculpt3d.walking();
+        self.tools.cave_dress.inside = self.view3d.walking() || self.sculpt3d.walking() || self.extra3d.iter().any(View3d::walking);
+    }
+
+    /// A 3D View in the workspace shown, which shows none: that it has under
+    /// an area shown alone, else half of the map's area.
+    fn open_3d_beside_the_map(&mut self) {
+        let w = self.layout.current_mut();
+        w.maximized = None;
+        if w.root.shows(EditorKind::View3d) || w.root.shows(EditorKind::Sculpt3d) {
+            return;
+        }
+        let mut areas = Vec::new();
+        w.root.areas(&mut areas);
+        let Some(&(beside, _)) = areas.iter().find(|a| a.1 == EditorKind::Map).or(areas.first()) else { return };
+        let id = self.layout.split_at(beside, crate::layout::Dir::Row, false, 0.5);
+        self.layout.set_editor(id, EditorKind::View3d);
     }
 
     /// Paint cave layer `layer` (`None`: `def` as a new layer) with the

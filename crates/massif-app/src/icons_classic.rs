@@ -222,13 +222,12 @@ pub fn paint(painter: &Painter, rect: Rect, tool: Tool, color: Color32) {
             pen.ring(12.0, 15.0, 6.0);
             pen.line(&[(9.0, 18.0), (15.0, 12.0)]);
         }
-        // A sprout on the floor of a hollow, another from its roof.
+        // A hill with the mouth of a cave in it, stalactites in its roof.
         Tool::DressCave => {
-            pen.line(&[(2.0, 5.0), (9.0, 6.5), (15.0, 5.0), (22.0, 6.5)]);
-            pen.line(&[(2.0, 20.0), (22.0, 20.0)]);
-            pen.line(&[(15.0, 5.5), (15.0, 11.0)]);
-            pen.line(&[(9.0, 20.0), (9.0, 14.0)]);
-            pen.line(&[(6.0, 12.5), (9.0, 15.0), (12.0, 12.5)]);
+            pen.line(&[(2.0, 20.5), (6.0, 9.5), (11.0, 4.0), (17.0, 7.5), (22.0, 20.5), (2.0, 20.5)]);
+            pen.line(&[(7.5, 20.5), (7.5, 15.5), (9.0, 12.5), (12.0, 11.3), (15.0, 12.5), (16.5, 15.5), (16.5, 20.5)]);
+            pen.line(&[(10.5, 12.0), (10.5, 15.0)]);
+            pen.line(&[(13.5, 12.0), (13.5, 14.0)]);
         }
         // Layers stacked, one cut through.
         Tool::Layer => {

@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod hall;
 pub mod here;
 mod terraces;
 
@@ -390,6 +391,20 @@ impl Room {
         }
         for s in dim.structures.iter().filter(|s| s.dresses() && without != Some(s.id) && without != Some(u32::MAX)) {
             r.lay_in(s);
+        }
+        // The map's last columns are left as they are: the rock that would
+        // keep water in there, or hold a plant, would be past the edge, where
+        // nothing is written.
+        let on = |x: i32, z: i32| dim.ground().contains(TilePos::containing(x, z));
+        let corners = [(lo[0] - 1, lo[2] - 1), (hi[0], lo[2] - 1), (lo[0] - 1, hi[2]), (hi[0], hi[2])];
+        if !(a.x..=b.x).flat_map(|x| (a.z..=b.z).map(move |z| TilePos::new(x, z))).all(|t| dim.ground().contains(t)) || !corners.iter().all(|c| on(c.0, c.1)) {
+            for (x, z) in (lo[0]..hi[0]).flat_map(|x| (lo[2]..hi[2]).map(move |z| (x, z))).filter(|&(x, z)| !on(x, z) || SIDES.iter().any(|d| !on(x + d[0], z + d[2]))) {
+                for i in (lo[1]..hi[1]).filter_map(|y| r.at([x, y, z])).collect::<Vec<_>>() {
+                    if r.kind[i] == CAVE {
+                        r.kind[i] = OPEN;
+                    }
+                }
+            }
         }
         r
     }
@@ -1647,10 +1662,9 @@ pub fn faults(dim: &Dimension, s: &Structure) -> Vec<([i32; 3], String)> {
     type Runs = Vec<(i32, i32, &'static str)>;
     let mut land: HashMap<(i32, i32), Runs> = HashMap::new();
     let mut set: HashMap<P, u16> = HashMap::new();
+    // (Those past the map's edge are not written.)
     for sec in &s.sections {
-        for &(i, k) in &sec.blocks {
-            set.insert(sec.block(i), k);
-        }
+        set.extend(sec.blocks.iter().map(|&(i, k)| (sec.block(i), k)).filter(|(p, _)| dim.ground().contains(TilePos::containing(p[0], p[2]))));
     }
     for p in set.keys() {
         for d in SIDES.into_iter().chain([[0; 3]]) {

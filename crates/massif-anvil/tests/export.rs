@@ -4856,3 +4856,59 @@ fn a_cave_dressed_is_exported_as_it_is_and_leaves_nothing_behind() {
     }
     std::fs::remove_dir_all(&plain).unwrap();
 }
+
+/// A cave made by the Dress a cave tool, under a sea and among the game's
+/// caves: in the world exported its hall is air and no water stands beside
+/// air that did not before.
+#[test]
+fn a_hall_dug_lets_no_water_run_in_the_exported_world() {
+    use massif_core::rock::dress::hall::Hall;
+    use massif_core::rock::dress::here::{Spot, dress_here};
+    use massif_core::rock::dress::{Dressing, Look};
+    let sea = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Islands, seed: 5, sea_level: 75, ..GenParams::default() });
+    for (n, mut w) in [sea, caved_world()].into_iter().enumerate() {
+        let (x, z) = [(0, 0), (-20, 20)][n];
+        let hall = Hall::under(&w.dims[0], (x, z), [24.0, 12.0, 18.0], 12, |_, _| true, 4).expect("room for it");
+        let (lo, hi) = ([x - 40, hall.at[1] - 10, z - 40], [x + 40, 90, z + 40]);
+        // The water with air beside it or under it, and the air.
+        let read = |w: &mut World| {
+            let dir = temp_dir("cave-made");
+            export(&w.snapshot(), &dir, &ExportOptions::default(), &Progress::default()).unwrap();
+            let mut read = Reader::new(&dir);
+            let size = [0, 1, 2].map(|k| (hi[k] - lo[k]) as usize);
+            let mut kind = vec![0u8; size.iter().product()];
+            let at = |p: [i32; 3]| (0..3).all(|k| (lo[k]..hi[k]).contains(&p[k])).then(|| (((p[1] - lo[1]) as usize * size[2]) + (p[2] - lo[2]) as usize) * size[0] + (p[0] - lo[0]) as usize);
+            let all: Vec<[i32; 3]> = (lo[1]..hi[1]).flat_map(|y| (lo[2]..hi[2]).flat_map(move |z| (lo[0]..hi[0]).map(move |x| [x, y, z]))).collect();
+            for &p in &all {
+                let s = read.state(p[0], p[1], p[2]);
+                let name = s.split('|').next().unwrap();
+                kind[at(p).unwrap()] = if ["minecraft:air", "minecraft:cave_air"].contains(&name) { 1 } else if name == "minecraft:water" && (s == name || s.contains("level=0")) { 2 } else { 0 };
+            }
+            let runs: std::collections::BTreeSet<[i32; 3]> = all.iter().copied().filter(|&p| kind[at(p).unwrap()] == 2 && [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].iter().any(|d| at([p[0] + d[0], p[1] + d[1], p[2] + d[2]]).is_some_and(|i| kind[i] == 1))).collect();
+            std::fs::remove_dir_all(&dir).unwrap();
+            (runs, kind.iter().filter(|k| **k == 1).count(), kind.iter().filter(|k| **k == 2).count())
+        };
+        let before = read(&mut w);
+        let mut h = History::default();
+        h.begin("Make a cave", 0);
+        hall.dig(&mut h.edit(&mut w, 0));
+        h.commit();
+        let dug = read(&mut w);
+        eprintln!("map {n}: {hall:?}; water beside air {} then {}, air {} then {}, water {} then {}", before.0.len(), dug.0.len(), before.1, dug.1, before.2, dug.2);
+        assert!(n == 1 || before.2 > 3000, "a sea over it");
+        assert!(dug.1 > before.1 + 8000, "dug");
+        assert!(dug.0.is_subset(&before.0), "{:?}", dug.0.difference(&before.0).take(6).collect::<Vec<_>>());
+        for lake in [false, true] {
+            let how = Dressing { water: 0.6, lake, ..Dressing::new(4, Look::lush()) };
+            let mut s = dress_here(&w.dims[0], Spot { at: hall.heart(), reach: 64 }, |_, _| true, &how, None, &Default::default()).expect("dressed").structure;
+            s.id = w.dims[0].next_structure_id();
+            h.begin("Dress", 0);
+            h.edit(&mut w, 0).structures_mut().push(std::sync::Arc::new(s));
+            h.commit();
+            let dressed = read(&mut w);
+            eprintln!("  dressed, lake {lake}: water beside air {}, water {}", dressed.0.len(), dressed.2);
+            assert!(dressed.0.difference(&before.0).count() == 0, "{:?}", dressed.0.difference(&before.0).take(6).collect::<Vec<_>>());
+            h.undo(&mut w);
+        }
+    }
+}

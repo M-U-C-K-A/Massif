@@ -270,7 +270,7 @@ impl Tool {
             Tool::Caves => Icon::Shovel,
             Tool::CaveBiome => Icon::Leaf,
             Tool::Layer => Icon::SquareSplitVertical,
-            Tool::DressCave => Icon::Sprout,
+            Tool::DressCave => Icon::Pickaxe,
             Tool::Combined => Icon::Combine,
             Tool::Structure => Icon::Castle,
             Tool::Villages => Icon::House,
@@ -351,7 +351,7 @@ impl Tool {
             Tool::Caves => tr!("Paint where a cave layer carves its caves: chambers, tunnels, ravines and lakes of water and lava, as the game's. Right button: no caves there."),
             Tool::CaveBiome => tr!("Paint a biome at some heights only: between two heights, or above the ground, following it (a forest in the tree tops over a desert). Right button: rub it out."),
             Tool::Layer => tr!("Edit the map layer by layer: the map shows the blocks cut at a height (PageUp, PageDown), and the brush digs, fills with a block, pours water or lava, or paints a cave biome on that layer, or on the layers around it. Right button: fill back with the column's rock."),
-            Tool::DressCave => tr!("Click a cave, which the map shows through the ground, or in 3D Sculpt: it is dressed in the look chosen, with its plants and its water, shown before it is done. A click in a cave dressed changes it."),
+            Tool::DressCave => tr!("Click a cave, which the map shows through the ground, or in 3D Sculpt; where there is none, a click makes one. It is dressed in the look chosen, with its plants and its water, shown before it is done. A click in a cave dressed changes it."),
             Tool::Combined => tr!("Paint several layers at once: a terrain, a biome, a ground cover, trees, pockets, each over its share. Right button: rub out what it paints."),
             Tool::Structure => tr!("The game's structures, its villages among them, and your schematics: pick one and click on the map or in a 3D view to place it, in the blocks shown. R turns it. Right button: take it away."),
             Tool::Villages => tr!("Click on the map: a village of the pack chosen is built there. Then draw its roads and its area, and set how large, dense or rich it is; it is built again as you go."),
@@ -404,7 +404,7 @@ impl Tool {
     /// The tools whose settings take Brush Settings' room, which has nothing
     /// for them: what is built, placed, generated and picked.
     pub const fn folds_brush(self) -> bool {
-        matches!(self, Tool::Structure | Tool::Villages | Tool::Selection)
+        matches!(self, Tool::Structure | Tool::Villages | Tool::Selection | Tool::DressCave)
     }
 
     /// The tools that draw the selection.
@@ -3188,17 +3188,15 @@ pub fn begin_sculpt(doc: &mut Document, tools: &mut ToolState, inverse: bool, at
             return (Some(SculptStroke { what, salt, step: 0, label: String::new() }), note);
         }
         Use3d::Click => {
-            if tool == Tool::DressCave {
-                // (The cave there, not that at the height of the map's cut.)
-                tools.layer_y = at.center[1].floor() as i32;
-                tools.cave_dress.level = Some(tools.layer_y);
-            }
-            let note = click(doc, tools, x.floor() as i32, z.floor() as i32, inverse);
+            let note = if tool == Tool::DressCave { crate::cave_dress::click_3d(doc, tools, at.center, inverse) } else { click(doc, tools, x.floor() as i32, z.floor() as i32, inverse) };
             return (Some(SculptStroke { what: Stroke3d::Clicked, salt, step: 0, label: String::new() }), note);
         }
         Use3d::Brush => {
+            let ready = crate::caves::ready(doc, tools, inverse);
             let (stroke, note) = begin_stroke(doc, tools, (x, z), inverse, false);
             let Some(mut stroke) = stroke else { return (None, note) };
+            // (Caves are under the ground: from here nothing of them shows.)
+            let note = note.or(ready).or_else(|| (tool == Tool::Caves && !inverse).then(|| tr!("Caves painted under the ground here: X-ray, in this view's header, shows them.").to_owned()));
             continue_stroke(doc, tools, &mut stroke, (x, z), 1.0 / 60.0);
             return (Some(SculptStroke { what: Stroke3d::Map(Box::new(stroke)), salt, step: 0, label: String::new() }), note);
         }
