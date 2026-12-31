@@ -558,8 +558,9 @@ struct Columns {
     top: Vec<Option<f32>>,
     /// The land's terrain, painted or generated.
     land: Vec<TerrainId>,
-    /// The land's matter before the cave, by the top of each run, upwards.
-    matter: Vec<Vec<(i32, TerrainId)>>,
+    /// The land's matter before the cave, by the top of each run, upwards,
+    /// with how many blocks its terrain goes down from there before rock.
+    matter: Vec<Vec<(i32, TerrainId, u32)>>,
     wet: Vec<Vec<(i32, i32)>>,
 }
 
@@ -569,7 +570,8 @@ impl Columns {
         let (w, h) = (x.1 - x.0, z.1 - z.0);
         let (a, b) = (TilePos::containing(x.0, z.0), TilePos::containing(x.1 - 1, z.1 - 1));
         let tiles: Vec<TilePos> = (a.x..=b.x).flat_map(|tx| (a.z..=b.z).map(move |tz| TilePos::new(tx, tz))).collect();
-        type Tops = Vec<(Option<f32>, Vec<(i32, i32)>, Vec<(i32, TerrainId)>, TerrainId)>;
+        type Tops = Vec<(Option<f32>, Vec<(i32, i32)>, Vec<(i32, TerrainId, u32)>, TerrainId)>;
+        let (mat, steep) = (edit.materializer(), edit.cover_steep());
         let read: HashMap<TilePos, Tops> = tiles
             .par_iter()
             .filter_map(|&t| {
@@ -583,7 +585,7 @@ impl Columns {
                     }
                     stack.spans(c, &mut spans);
                     stack.fluids(c, &spans, &mut fluids);
-                    let matter = spans.iter().map(|s| (s.y1, s.terrain)).collect();
+                    let matter = spans.iter().map(|s| (s.y1, s.terrain, mat.recipe_depth(s.terrain, cx, cz).max(if steep { stack.steep_cover(c, s) } else { 0 }))).collect();
                     (stack.surface(c, &mut spans).map(|s| s.0), fluids.clone(), matter, TerrainId(stack.ground().terrain.get(c)))
                 });
                 Some((t, cells.collect()))
@@ -609,9 +611,10 @@ impl Columns {
         self.top.get(if inside { self.at(x, z) } else { return None })?.map(|t| t - at[1] as f32)
     }
 
-    /// The terrain of block `(x, y, z)` before the cave.
+    /// The terrain block `(x, y, z)` showed before the cave: that of its
+    /// run in the layers it has, rock under them.
     fn terrain(&self, x: i32, y: i32, z: i32) -> TerrainId {
-        self.matter[self.at(x, z)].iter().find(|m| y < m.0).map_or(TerrainId::ROCK, |m| m.1)
+        self.matter[self.at(x, z)].iter().find(|m| y < m.0).filter(|m| ((m.0 - 1 - y) as u32) < m.2).map_or(TerrainId::ROCK, |m| m.1)
     }
 
     fn at(&self, x: i32, z: i32) -> usize {
@@ -787,7 +790,8 @@ pub fn cut(edit: &mut Edit, cave: &CaveShape, at: [i32; 3]) -> Cut {
         }
     }
     // The matter round what the cave lined keeps its own terrain: the land's
-    // over a roof, plain rock under a floor.
+    // over a roof, as deep as its layers go (written further down, a floor
+    // dug there would be grass), plain rock under them and under a floor.
     let row = |c: &VoxelChunk, y: i32| -> [bool; 256] { std::array::from_fn(|i| c.solid(i as i32 & 15, y, i as i32 >> 4) && c.terrain(i as i32 & 15, y, i as i32 >> 4).is_some()) };
     let rows: HashMap<ChunkPos, ([bool; 256], [bool; 256])> = bored.par_iter().map(|(p, b)| (*p, (row(&b.chunk, 0), row(&b.chunk, 15)))).collect();
     bored.par_iter_mut().for_each(|(p, b)| {

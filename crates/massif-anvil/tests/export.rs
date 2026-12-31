@@ -5034,3 +5034,122 @@ fn an_entrance_dug_in_dry_land_is_dry_and_a_canal_fills() {
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&plain).unwrap();
 }
+
+/// Land rising to the west from 72, four blocks in ten, of the terrain
+/// `name` (or "Banded", beds of terracotta all the way down), and the same
+/// with the hall made under it.
+fn cave_in_a_hill(name: &str) -> (World, World, History, massif_core::rock::dress::hall::Hall) {
+    let mut w = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: Landform::Flat, sea_level: 62, ..GenParams::default() });
+    let bands = [("orange", 3), ("white", 1), ("red", 2), ("brown", 2)].map(|(c, thick)| (w.registry.intern_block(&format!("minecraft:{c}_terracotta"), [150, 90, 60]), thick));
+    let mut banded = w.registry.terrain(w.registry.terrain_by_name("Terracotta").unwrap()).clone();
+    banded.name = "Banded".into();
+    banded.strata = vec![massif_core::registry::Stratum { blocks: bands.to_vec(), depth: (u16::MAX, u16::MAX), mix: massif_core::registry::Mix::Beds }];
+    w.registry.terrains.push(banded);
+    let terrain = w.registry.terrain_by_name(name).expect("a terrain of the palette");
+    let ground = w.dims[0].ground_mut();
+    for pos in ground.positions().collect::<Vec<_>>() {
+        let (r, tile) = (pos.rect(), ground.tile_mut(pos).unwrap());
+        tile.terrain.fill(terrain.0);
+        for (x, z) in (r.z0..r.z1).flat_map(|z| (r.x0..r.x1).map(move |x| (x, z))) {
+            tile.top.set(local_index(x, z), 72.0 + (-x as f32).max(0.0) * 0.4);
+        }
+    }
+    let bare = w.clone();
+    let hall = massif_core::rock::dress::hall::Hall::under(&w.dims[0], (-100, 0), [24.0, 12.0, 18.0], 40, |_, _| true, 4).expect("room for it");
+    let mut h = History::default();
+    h.begin("Make a cave", 0);
+    hall.dig(&mut h.edit(&mut w, 0));
+    h.commit();
+    (bare, w, h, hall)
+}
+
+/// A way in dug down a hill to a cave made there, held down with Raise /
+/// Lower or by balls: its floor is rock all the way under its roof, where a
+/// band of it, tens of blocks deep, was grass over dirt; open to the sky, the
+/// ground keeps its grass.
+#[test]
+fn a_way_dug_into_a_cave_has_no_grass_under_its_roof() {
+    use massif_core::voxel::{SculptMode::Remove, raycast, surface_frame};
+    for held in [true, false] {
+        let (_, mut w, mut h, hall) = cave_in_a_hill("Grass");
+        let (from, heart) = ([10.0f64, 80.0, 0.5], hall.heart());
+        let to: [f64; 3] = std::array::from_fn(|i| heart[i] as f64 + 0.5 - from[i]);
+        let far = to.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let way = to.map(|v| v / far);
+        let brush = Brush { profile: Profile::Sine, ..hard(6.0) };
+        h.begin("Dig", 0);
+        for k in 0..(far / 0.4) as i32 {
+            let e = &mut h.edit(&mut w, 0);
+            if held {
+                // A little around the line, as a hand does.
+                let (s, c) = (k as f64 * 2.4).sin_cos();
+                let eye = [from[0], from[1] + 2.4 * s, from[2] + 2.4 * c];
+                let Some(hit) = raycast(e.dim(), eye, way, far) else { break };
+                let f = surface_frame(e.dim(), &hit, eye, way);
+                massif_core::dig::displace_at(e, &brush, f.center, f.normal, 2.4, Remove);
+            } else {
+                massif_core::dig::sculpt_at(e, &hard(6.0), std::array::from_fn(|i| (from[i] + way[i] * k as f64 * 0.4) as f32), None, 1.0, Remove);
+            }
+        }
+        h.commit();
+        let dir = temp_dir("ring");
+        export(&w.snapshot(), &dir, &ExportOptions::default(), &Progress::default()).unwrap();
+        let mut read = Reader::new(&dir);
+        let (mut covered, mut open, mut soil) = (0, 0, Vec::new());
+        for (x, z) in (-10..11).flat_map(|z| (-110..11).map(move |x| (x, z))) {
+            let stack = TileStack::new(&w.dims[0], TilePos::containing(x, z), false).unwrap();
+            let mut spans = Vec::new();
+            stack.spans(local_index(x, z), &mut spans);
+            for pair in spans.windows(2).filter(|p| p[0].y1 < p[1].y0) {
+                covered += 1;
+                let y = pair[0].y1 - 1;
+                let state = read.state(x, y, z);
+                if state.contains("grass") || state.contains("dirt") {
+                    soil.push(([x, y, z], state));
+                }
+            }
+            open += i32::from(read.state(x, spans.last().unwrap().y1 - 1, z).contains("grass_block"));
+        }
+        eprintln!("held {held}: {covered} floors under a roof, {} of grass or dirt; {open} columns of grass under the sky", soil.len());
+        assert!(covered > 1000 && open > 2000, "{covered}, {open}");
+        assert!(soil.is_empty(), "held {held}: {} of {covered}: {:?}", soil.len(), &soil[..soil.len().min(6)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Over a cave made in it, the land has the blocks it had, down to the rock
+/// lined round the cave (under a quarter of what is over it): grass over dirt
+/// and stone, and the coloured beds of a terrain that goes all the way down.
+#[test]
+fn the_land_over_a_cave_keeps_its_blocks() {
+    for name in ["Grass", "Banded"] {
+        let (mut bare, mut w, _, hall) = cave_in_a_hill(name);
+        let written = |w: &mut World, to: &str| {
+            let dir = temp_dir(to);
+            export(&w.snapshot(), &dir, &ExportOptions::default(), &Progress::default()).unwrap();
+            dir
+        };
+        let dirs = [written(&mut bare, "over-bare"), written(&mut w, "over-cave")];
+        let [mut was, mut now] = [Reader::new(&dirs[0]), Reader::new(&dirs[1])];
+        let (mut roofs, mut over, mut changed) = (0, 0, 0);
+        for (x, z) in (-30..31).flat_map(|k| (-40..41).map(move |i| (hall.at[0] + i, hall.at[2] + k))) {
+            let stack = TileStack::new(&w.dims[0], TilePos::containing(x, z), false).unwrap();
+            let mut spans = Vec::new();
+            stack.spans(local_index(x, z), &mut spans);
+            // The blocks over the highest air in the column.
+            let Some(k) = spans.windows(2).rposition(|p| p[0].y1 < p[1].y0) else { continue };
+            roofs += 1;
+            for y in spans[k + 1].y0..spans.last().unwrap().y1 {
+                over += 1;
+                changed += i32::from(was.state(x, y, z) != now.state(x, y, z));
+            }
+        }
+        eprintln!("{name}: {roofs} columns over the cave, {changed} blocks of the {over} over it changed");
+        assert!(roofs > 1000 && over > 50_000, "{roofs}, {over}");
+        let most = if name == "Grass" { 0 } else { over * 24 / 100 };
+        assert!(changed <= most, "{name}: {changed} of {over}");
+        for dir in dirs {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}

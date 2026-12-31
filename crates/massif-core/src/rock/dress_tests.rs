@@ -548,14 +548,16 @@ fn a_hall_is_dug_under_a_point_and_opens_no_water() {
                     let top = |s: &[crate::compose::Span]| s.last().map(|s| s.y1);
                     assert_eq!(top(&before), top(&after), "the land at {cx}, {cz}: {named}");
                     if before.len() == 1 && after.len() > 1 {
-                        let roof = after.last().unwrap();
-                        thinnest = thinnest.min(roof.y1 - roof.y0);
+                        // (All that is solid from the top down, of whatever terrains.)
+                        let bottom = after.windows(2).rev().find(|w| w[1].y0 > w[0].y1).map_or(after[0].y0, |w| w[1].y0);
+                        let roof = after.last().unwrap().y1 - bottom;
+                        thinnest = thinnest.min(roof);
                         let wide = (hall.half[0] * 1.1).max(hall.half[2] * 1.5) + hall.half[1] * 0.8;
                         // (What is dug, not the rock lined round it.)
                         if after.windows(2).any(|w| w[1].y0 > w[0].y1) {
                             widest = [widest[0].max((cx - x).abs() as f32 - wide), widest[1].max((cz - z).abs() as f32 - wide)];
                         }
-                        assert!(roof.y1 - roof.y0 >= 10, "a roof of {} at {cx}, {cz}: {named}", roof.y1 - roof.y0);
+                        assert!(roof >= 10, "a roof of {roof} at {cx}, {cz}: {named}");
                         seen += 1;
                         under_sea += usize::from(!wet.is_empty());
                     }

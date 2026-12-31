@@ -372,7 +372,7 @@ impl History {
         let seed = world.meta.seed as u64;
         let dim = &mut world.dims[step.dim];
         assert!(level < dim.levels.len(), "no such level");
-        Edit { dim, step, level, locks: &self.locks, sea, seed }
+        Edit { dim, step, level, locks: &self.locks, sea, seed, registry: &world.registry, cover_steep: world.meta.cover_steep }
     }
 
     /// Undo the open step, as far as it went, and drop it: after an error
@@ -1043,6 +1043,9 @@ pub struct Edit<'a> {
     sea: i16,
     /// The world's seed, which the blocks of its terrains' mixes go by.
     seed: u64,
+    registry: &'a Registry,
+    /// Cover steep terrain (see [`WorldMeta::cover_steep`]).
+    cover_steep: bool,
 }
 
 impl Edit<'_> {
@@ -1054,6 +1057,16 @@ impl Edit<'_> {
     /// The world's seed.
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// What gives the terrains of the map their blocks.
+    pub fn materializer(&self) -> crate::compose::Materializer<'_> {
+        crate::compose::Materializer::new(self.registry, self.seed as i64, self.dim.min_y)
+    }
+
+    /// Whether the map has Cover steep terrain on.
+    pub fn cover_steep(&self) -> bool {
+        self.cover_steep
     }
 
     pub fn dim(&self) -> &Dimension {
