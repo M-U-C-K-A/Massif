@@ -41,6 +41,7 @@ massif-app building_designer_on_a_village_house
 massif-app building_designer_turns_moves_and_builds_over_the_void
 massif-app objects_flowers_are_crossed_not_cubes
 massif-app cover_steep_terrain_textures_the_cliffs
+massif-app the_sides_of_grass_blocks_take_the_biomes_colour
 massif-assets installed_games_tell_their_data_version
 massif-assets real_jars_load
 massif-assets biome_colours_match_the_game

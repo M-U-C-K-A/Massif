@@ -256,6 +256,7 @@ fn the_smooth_tree_has_the_colours_of_its_blocks() {
         top: None,
         side: None,
         bottom: None,
+        overlay: None,
         top_tint: massif_assets::Tint::None,
         side_tint: massif_assets::Tint::None,
         full_cube: true,

@@ -218,6 +218,10 @@ thread_local! {
 /// `mat` says what it is made of, for the game's textures (see
 /// [`object_bases`], [`ROCK`]); 0: nothing known, its colour. `pad` is set
 /// on the graphics card to its chunk's slot, which says where the chunk is.
+///
+/// A side whose grass its biome tints is one block high and has [`GROWN`] in
+/// `dir`: `h` and the colour's alpha hold its [`Skin::grown`] (red and green,
+/// then blue).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
 pub struct Face {
@@ -246,6 +250,9 @@ pub struct Skin {
     pub soil_mat: u16,
     pub deep: [u8; 3],
     pub deep_mat: u16,
+    /// The top in its biome's colour, before what grows on it: what tints
+    /// the grass over a grass block's sides. `bare` for any other block.
+    pub grown: [u8; 3],
 }
 
 impl Skin {
@@ -259,6 +266,7 @@ impl Skin {
             soil_mat: 0,
             deep: soil,
             deep_mat: ROCK,
+            grown: top,
         }
     }
 }
@@ -1313,6 +1321,14 @@ impl Colors<'_> {
                 } else if let Some(t) = self.biome_tint(block, sample) {
                     top = std::array::from_fn(|c| (top[c] as f32 * t[c]).round().clamp(0.0, 255.0) as u8);
                 }
+                // The biome tints the sides of grass blocks alone (their
+                // names read only where it changed a colour).
+                let grass = || {
+                    let state = &self.reg.block(block).state;
+                    let (name, rest) = state.split_once('[').unwrap_or((state, ""));
+                    name.ends_with("grass_block") && (rest.is_empty() || !rest.contains("snowy=true"))
+                };
+                let grown = if top != bare && grass() { top } else { bare };
                 if let Some(def) = self.reg.cover(cover)
                     && !def.hidden
                     && !(depth > 0 && self.lava)
@@ -1342,6 +1358,7 @@ impl Colors<'_> {
                     soil_mat: under.0,
                     deep: deep.map_or(self.block(under), |d| self.block(d)),
                     deep_mat: deep.map_or(ROCK, |d| d.0),
+                    grown,
                 }
             }
             MapMode::Height => flat(height_color(y1 as f32, self.sea)),
@@ -1429,6 +1446,9 @@ pub fn sun() -> Vec3 {
 const CUBE_LIGHT: u8 = 190;
 /// Over the direction of such a cube's face: lit alike whichever way it looks.
 const UNSHADED: u8 = 128;
+/// In a side's `dir`, both of [`FINE`] and [`UNSHADED`], which no face has
+/// together: see [`Face`].
+pub const GROWN: u8 = FINE | UNSHADED;
 
 fn rgba(c: [u8; 3], a: u8) -> [u8; 4] {
     [c[0], c[1], c[2], a]
@@ -1504,8 +1524,9 @@ fn greedy<K: PartialEq + Copy>(n: usize, key: impl Fn(usize, usize) -> Option<K>
     }
 }
 
-/// A piece of wall: `[y0, y1)`, its colour and its material.
-type Piece = (i32, i32, [u8; 4], u16);
+/// A piece of wall: `[y0, y1)`, its colour, its material and what tints its
+/// grass (see [`Skin::grown`]).
+type Piece = (i32, i32, [u8; 4], u16, Option<[u8; 3]>);
 
 /// Merges wall pieces of one line of columns: a piece continues the run of
 /// the previous column when its band, colour and material are the same.
@@ -1730,6 +1751,8 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
     let mut depths = vec![0u8; n * n];
     let mut pairs: Vec<Skin> = Vec::new();
     let mut known: HashMap<Skin, u16> = HashMap::new();
+    // The last column's: most are as the one before.
+    let mut last: Option<(Skin, u16)> = None;
     for j in 0..n {
         for i in 0..n {
             let (x, z) = (cx + i as i32, cz + j as i32);
@@ -1747,10 +1770,14 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
                 depths[c] = (wet - top).clamp(0, 255) as u8;
             }
             let pair = tops[c][0];
-            column_colors[c] = *known.entry(pair).or_insert_with(|| {
-                pairs.push(pair);
-                (pairs.len() - 1) as u16
-            });
+            column_colors[c] = match last {
+                Some((skin, k)) if skin == pair => k,
+                _ => *known.entry(pair).or_insert_with(|| {
+                    pairs.push(pair);
+                    (pairs.len() - 1) as u16
+                }),
+            };
+            last = Some((pair, column_colors[c]));
         }
     }
 
@@ -1854,11 +1881,11 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
         for (k, s) in grid.spans(x, z).iter().enumerate() {
             uncovered(s.y0, s.y1, grid.spans(nx, nz), &mut gaps);
             if edge && s.color.is_none() {
-                pieces.extend(gaps.iter().map(|&(a, b)| (a, b, rgba(SIDE_GREY, 255), 0)));
+                pieces.extend(gaps.iter().map(|&(a, b)| (a, b, rgba(SIDE_GREY, 255), 0, None)));
                 continue;
             }
             if let Some(c) = s.color {
-                pieces.extend(gaps.iter().map(|&(a, b)| (a, b, rgba(c, 255), s.mat)));
+                pieces.extend(gaps.iter().map(|&(a, b)| (a, b, rgba(c, 255), s.mat, None)));
                 continue;
             }
             let skin = tops[j * n + i][k];
@@ -1870,18 +1897,18 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
             let top_floor = (s.y1 - 1).max(soil_floor);
             for &(a, b) in &gaps {
                 let soil = rgba(skin.soil, 255);
-                for (lo, hi, c, mat) in [
-                    (a, b.min(soil_floor), rgba(if skin.deep_mat == ROCK { colors.substrate(a) } else { skin.deep }, 255), skin.deep_mat),
-                    (a.max(soil_floor), b.min(top_floor), soil, skin.soil_mat),
-                    (a.max(top_floor), b, soil, skin.top_mat),
+                for (lo, hi, c, mat, grown) in [
+                    (a, b.min(soil_floor), rgba(if skin.deep_mat == ROCK { colors.substrate(a) } else { skin.deep }, 255), skin.deep_mat, None),
+                    (a.max(soil_floor), b.min(top_floor), soil, skin.soil_mat, None),
+                    (a.max(top_floor), b, soil, skin.top_mat, (skin.grown != skin.bare).then_some(skin.grown)),
                 ] {
                     if hi <= lo {
                         continue;
                     }
                     // Pieces alike one on the other make one.
                     match pieces.last_mut() {
-                        Some(last) if last.1 == lo && last.2 == c && last.3 == mat => last.1 = hi,
-                        _ => pieces.push((lo, hi, c, mat)),
+                        Some(last) if last.1 == lo && last.2 == c && last.3 == mat && last.4.is_none() && grown.is_none() => last.1 = hi,
+                        _ => pieces.push((lo, hi, c, mat, grown)),
                     }
                 }
             }
@@ -1894,9 +1921,12 @@ fn build_tile_part(dim: &Dimension, reg: &Registry, sea: f32, seed: i64, tile: T
             let plane = (line as i32 + (dx + dz).max(0)) as u8;
             let mut runs = WallRuns::new();
             let solid = &mut out.solid;
-            let mut emit = |start: usize, len: usize, (y0, y1, c, mat): Piece| {
+            let mut emit = |start: usize, len: usize, (y0, y1, c, mat, grown): Piece| {
                 let (x, z) = if along_z { (plane, start as u8) } else { (start as u8, plane) };
-                solid.push(face(x, z, dir, len as u8, clamp16(y0), clamp16(y1 - y0), c, mat));
+                solid.push(match grown {
+                    Some([r, g, b]) => face(x, z, dir | GROWN, len as u8, clamp16(y0), i16::from_le_bytes([r, g]), [c[0], c[1], c[2], b], mat),
+                    None => face(x, z, dir, len as u8, clamp16(y0), clamp16(y1 - y0), c, mat),
+                });
             };
             for t in 0..n {
                 runs.flush(Some(t), &mut emit);
@@ -2632,7 +2662,11 @@ struct VertexOut {
     @location(2) world: vec3<f32>,
     // Water: 1. A mod's leaves as a whole cube: -1 (see `UNSHADED`), lit
     // alike whichever way they look, by the light in their colour's alpha.
+    // A side whose grass its biome tints: -2 less the blue of that colour.
     @location(3) water: f32,
+    // The material, in the low 16 bits; over them the red and the green of
+    // that colour. It has no room of its own: one number more a corner slows
+    // a map of millions of faces.
     @location(4) @interpolate(flat) mat: u32,
     // A plant's face: where on its texture (repeated each block up).
     @location(5) uv: vec2<f32>,
@@ -2667,10 +2701,13 @@ fn vs_main(@builtin(vertex_index) vi: u32, f: FaceIn) -> VertexOut {
     var z = f32(f.xz_dir_len.y);
     var len = f32(f.xz_dir_len.w);
     var y = f32(f.y_h.x) + select(0.0, part, half && dir == 0u);
-    var h = f32(f.y_h.y) * select(1.0, part, half && dir >= 2u);
+    // A side with its grass's colour: one block high (see `Face`).
+    let marks = f.xz_dir_len.z & 192u;
+    let grown_side = marks == 192u;
+    var h = select(f32(f.y_h.y), 1.0, grown_side) * select(1.0, part, half && dir >= 2u);
     // A part of a block (stairs, a slab, a fence…): its rectangle and where
     // it lies in its block, in sixteenths (see `fine_face`).
-    if ((f.xz_dir_len.z & 64u) != 0u) {
+    if (marks == 64u) {
         let lw = f.xz_dir_len.w;
         let hw = u32(f.y_h.y);
         let a0 = f32(lw & 15u) / 16.0;
@@ -2783,10 +2820,29 @@ fn vs_main(@builtin(vertex_index) vi: u32, f: FaceIn) -> VertexOut {
     out.color = f.color;
     out.normal = n;
     out.world = world;
-    out.water = select(select(0.0, -1.0, (f.xz_dir_len.z & 128u) != 0u), 1.0, WATER);
+    out.water = select(select(0.0, -1.0, marks == 128u), 1.0, WATER);
     out.mat = f.mat.x;
     out.uv = vec2<f32>(u, (1.0 - v) * h);
+    if (grown_side) {
+        out.mat |= bitcast<u32>(f.y_h.y) << 16u;
+        out.water = -2.0 - f.color.a;
+        out.color.a = 1.0;
+    }
     return out;
+}
+
+/// The texture `tex` of a face turned `n`: a top tinted by what grows
+/// there, the grass over a side by its biome.
+fn mesh_texture(in: VertexOut, n: vec3<f32>, tex: vec4<f32>) -> vec3<f32> {
+    let mat = in.mat & 65535u;
+    if (n.y > 0.5) {
+        return tex.rgb * top_tint(mat, in.color.rgb) * ground_shade(mat, in.world);
+    }
+    if (in.water < -1.5) {
+        let grown = vec3<f32>(f32((in.mat >> 16u) & 255u) / 255.0, f32(in.mat >> 24u) / 255.0, -2.0 - in.water);
+        return side_tinted(tex, top_tint(mat, grown));
+    }
+    return tex.rgb;
 }
 
 /// A plant's face: its texture cut out where clear (without the game's
@@ -2824,7 +2880,8 @@ fn plant_fragment(in: VertexOut, d: f32) -> vec4<f32> {
 fn game_fragment(in: VertexOut, n: vec3<f32>, d: f32) -> vec4<f32> {
     let view = normalize(in.world - g.eye.xyz);
     let lod = tex_lod(d, abs(dot(n, view)));
-    let uv = turned_uv(in.mat, in.world, n);
+    let mat = in.mat & 65535u;
+    let uv = turned_uv(mat, in.world, n);
     if (in.water > 0.5) {
         let lava = in.color.r > in.color.b;
         let layer = u32(select(g.rock.z, g.rock.w, lava));
@@ -2841,15 +2898,12 @@ fn game_fragment(in: VertexOut, n: vec3<f32>, d: f32) -> vec4<f32> {
         c = mix(c, cl.rgb, cl.a);
         return vec4<f32>(c, max(tex.a, 0.55));
     }
-    let leaves = in.water < -0.5;
-    let layer = face_layer(in.mat, n, in.world.y);
+    let leaves = in.water < -0.5 && in.water > -1.5;
+    let layer = face_layer(mat, n, in.world.y);
     // Without the game's textures, its colour, block by block.
     var base = to_linear(in.color.rgb) * block_tint(in.world, n, d);
     if (layer != 0u) {
-        base = texel(layer, uv, lod).rgb;
-        if (n.y > 0.5) {
-            base *= top_tint(in.mat, in.color.rgb) * ground_shade(in.mat, in.world);
-        }
+        base = mesh_texture(in, n, texel(layer, uv, lod));
     }
     var c = game_light(base, select(n, vec3<f32>(0.0, 1.0, 0.0), leaves), select(1.0, pow(leaves_light(n, in.color.a), 1.0 / 2.2), leaves), d);
     c = game_marks(c, in.world, n, d);
@@ -2979,20 +3033,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         c = mix(c, to_linear(g.mist.rgb), max(f * f * g.mist.w, edge_haze()));
         return vec4<f32>(c, mix(in.color.a, 1.0, 0.55 * fres));
     }
-    let leaves = in.water < -0.5;
+    let leaves = in.water < -0.5 && in.water > -1.5;
     let lit_n = select(n, vec3<f32>(0.0, 1.0, 0.0), leaves);
     let light = select(1.0, leaves_light(n, in.color.a), leaves);
     if (TEXTURED) {
         // The views' own light on the game's textures (Settings ▸
         // Graphics): the block's texture, tinted on a top by what grows
         // there.
-        let layer = face_layer(in.mat, n, in.world.y);
+        let mat = in.mat & 65535u;
+        let layer = face_layer(mat, n, in.world.y);
         if (layer != 0u) {
             let view = normalize(in.world - g.eye.xyz);
-            var base = texel(layer, turned_uv(in.mat, in.world, n), tex_lod(d, abs(dot(n, view)))).rgb;
-            if (n.y > 0.5) {
-                base *= top_tint(in.mat, in.color.rgb) * ground_shade(in.mat, in.world);
-            }
+            let base = mesh_texture(in, n, texel(layer, turned_uv(mat, in.world, n), tex_lod(d, abs(dot(n, view)))));
             return vec4<f32>(shade_lit(base, lit_n, d, light), in.color.a);
         }
     }
@@ -3360,6 +3412,13 @@ fn cover_tint(pair: i32) -> vec3<f32> {
     return clamp(top / max(bare, vec3<f32>(0.004)), vec3<f32>(0.25), vec3<f32>(4.0));
 }
 
+/// How the biome tints the grass over the sides of pair `pair`'s top block.
+fn grown_tint(pair: i32) -> vec3<f32> {
+    let grown = to_linear(textureLoad(palette, vec2<i32>(pair, 3), 0).rgb);
+    let bare = to_linear(textureLoad(palette, vec2<i32>(pair, 2), 0).rgb);
+    return clamp(grown / max(bare, vec3<f32>(0.004)), vec3<f32>(0.25), vec3<f32>(4.0));
+}
+
 /// The colour (linear) of point `p` (`world`, from the frame's origin) of a
 /// face of the packed column `col` turned `n`, `t` blocks away: its block's
 /// texture (the top block's at the top, the soil's under it, then the
@@ -3382,11 +3441,11 @@ fn column_base(col: u32, p: vec3<f32>, world: vec3<f32>, n: vec3<f32>, t: f32, v
     if (layer == 0u) {
         return to_linear(surface_color(col, p.y, up)) * block_tint(world, n, t);
     }
-    var base = texel(layer, turned_uv(mat, world, n), tex_lod(t, abs(dot(n, view_d)))).rgb;
+    let tex = texel(layer, turned_uv(mat, world, n), tex_lod(t, abs(dot(n, view_d))));
     if (up) {
-        base *= cover_tint(pair) * ground_shade(mat, world);
+        return tex.rgb * cover_tint(pair) * ground_shade(mat, world);
     }
-    return base;
+    return side_tinted(tex, grown_tint(pair));
 }
 
 /// The top of the packed column `col` seen from afar (sRGB): with the
@@ -3428,7 +3487,7 @@ fn far_side(col: u32, y: f32, n: vec3<f32>) -> vec3<f32> {
     if (layer == 0u) {
         return flat;
     }
-    return pow(texel(layer, vec2<f32>(0.5), 4.0).rgb, vec3<f32>(1.0 / 2.2));
+    return pow(side_tinted(texel(layer, vec2<f32>(0.5), 4.0), grown_tint(pair)), vec3<f32>(1.0 / 2.2));
 }
 
 /// A traced column's face in the views' own light with the game's
@@ -4234,7 +4293,7 @@ impl Renderer3d {
             label: Some("massif 3d palette"),
             size: wgpu::Extent3d {
                 width: MAX_PAIRS as u32,
-                height: 3,
+                height: 4,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -5194,10 +5253,10 @@ impl Renderer3d {
         if n == 0 {
             return;
         }
-        let mut rows = vec![0u8; n * 4 * 3];
+        let mut rows = vec![0u8; n * 4 * 4];
         let mut mats = vec![0u16; n * 4];
         for (k, skin) in pairs.iter().take(n).enumerate() {
-            for (row, c) in [skin.top, skin.soil, skin.bare].iter().enumerate() {
+            for (row, c) in [skin.top, skin.soil, skin.bare, skin.grown].iter().enumerate() {
                 let i = (row * n + k) * 4;
                 rows[i..i + 3].copy_from_slice(c);
                 rows[i + 3] = 255;
@@ -5216,9 +5275,9 @@ impl Renderer3d {
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(n as u32 * 4),
-                rows_per_image: Some(3),
+                rows_per_image: Some(4),
             },
-            extent(3),
+            extent(4),
         );
         self.queue.write_texture(
             self.pair_mats.as_image_copy(),
@@ -11433,7 +11492,7 @@ mod tests {
             let texture = |k: usize| Texture { width: side as u32, height: side as u32, rgba: (0..side * side).flat_map(|p| [(p * 7 + k) as u8, (p / side * 5 + k * 3) as u8, (k * 11) as u8, 255]).collect() };
             let id = |k: usize| format!("looktest{side}:block{k}");
             let more = 8;
-            let mut blocks: Vec<Block> = (0..count + more).map(|k| Block { id: id(k), name: id(k), top: Some(format!("looktest/{k}")), side: None, bottom: None, top_tint: Tint::None, side_tint: Tint::None, full_cube: true, translucent: false, tall: false, color: [k as u8; 3], side_color: [k as u8; 3], category: Category::Stone, cross: false, properties: Vec::new() }).collect();
+            let mut blocks: Vec<Block> = (0..count + more).map(|k| Block { id: id(k), name: id(k), top: Some(format!("looktest/{k}")), side: None, bottom: None, overlay: None, top_tint: Tint::None, side_tint: Tint::None, full_cube: true, translucent: false, tall: false, color: [k as u8; 3], side_color: [k as u8; 3], category: Category::Stone, cross: false, properties: Vec::new() }).collect();
             blocks.sort_by(|a, b| a.id.cmp(&b.id));
             let mut textures: std::collections::HashMap<String, std::sync::Arc<Texture>> = (0..count + more).map(|k| (format!("looktest/{k}"), std::sync::Arc::new(texture(k)))).collect();
             textures.insert("block/stone".into(), std::sync::Arc::new(texture(0)));
@@ -12287,15 +12346,82 @@ mod gradient_shots {
         assert!(stone_on * 20 < stone_off, "the terrain's block down the cliffs with it: {stone_on} grey pixels left of {stone_off}");
     }
 
+    /// The grass over the sides of grass blocks takes the biome's colour, as
+    /// their tops do: in a biome of red grass, no pixel of the plains' green
+    /// is left on a plateau's cliff (traced) nor around an island over it
+    /// (meshed).
+    #[test]
+    fn the_sides_of_grass_blocks_take_the_biomes_colour() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipping");
+            return;
+        };
+        let Some(cat) = massif_assets::load_newest().and_then(Result::ok) else {
+            eprintln!("no game to take the textures from: skipping");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let mut w = World::new(massif_core::world::WorldMeta::default());
+        massif_assets::apply_colors(&mut w.registry, &cat);
+        w.registry.biomes.push(massif_core::registry::BiomeDef { id: "test:red".into(), name: "Red".into(), grass: Some([200, 40, 40]), ..Default::default() });
+        let red = (w.registry.biomes.len() - 1) as u16;
+        let grass = w.registry.terrain_by_name("Grass").unwrap();
+        for z in -1..1 {
+            for x in -1..1 {
+                let mut tile = massif_core::tile::Tile::ground(64.0, grass.0, massif_core::NO_FLUID);
+                tile.biome = massif_core::plane::Plane::Uniform(red);
+                w.dims[0].ground_mut().insert(TilePos::new(x, z), tile);
+            }
+        }
+        let disc = |radius: f32| Brush { shape: BrushShape::Circle, radius, profile: Profile::Constant, strength: 1.0, rotation: 0.0, mask: None, filter: None, repeat: 1.0 };
+        let mut h = History::default();
+        h.begin("island", 0);
+        let island = h.edit(&mut w, 0).structure().add_level("Island", massif_core::level::LevelKind::Solid);
+        ops::set_height(&mut h.edit(&mut w, 0), &disc(10.0), 0.0, 0.0, 67.0, Surface::Top);
+        ops::stamp_slab(&mut h.edit(&mut w, island), &disc(5.0), 0.0, 0.0, ops::Anchor::Absolute(73.0), 2.0);
+        ops::paint_terrain(&mut h.edit(&mut w, island), &disc(12.0), 0.0, 0.0, grass, 0);
+        h.commit();
+        let style = Style { mode: MapMode::TrueColour, water: true, lava: false, notes: None, caves: massif_core::compose::Caves::Openings, xray: false, objects: true, density: false };
+        let b = build_tile(&w.dims[0], &w.registry, 63.0, w.meta.seed, TilePos::new(0, 0), style);
+        assert!(b.faces.solid.iter().any(|f| f.dir & GROWN == GROWN), "the island's sides carry their grass's colour");
+        let camera = Camera { target: [0.5, 69.0, 0.5], yaw: 0.6, pitch: 0.25, distance: 34.0 };
+        // Without what the model lays over its sides, their texture's own green.
+        let mut plain = cat.clone();
+        plain.blocks.iter_mut().for_each(|b| b.overlay = None);
+        // In the player's view, then in the other views' own light.
+        for (name, look) in [("game", 1.0), ("textured", 0.0)] {
+            let img = look_with(&device, &queue, &w, &cat, MapMode::TrueColour, camera, [640, 400], &|g| g.look[1] = look);
+            if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from) {
+                img.save(dir.join(format!("3d-grass-sides-{name}.png"))).unwrap();
+            }
+            let count = |img: &image::RgbImage, of: &dyn Fn([i32; 3]) -> bool| img.pixels().filter(|p| of(p.0.map(i32::from))).count();
+            let is_green = |[r, g, b]: [i32; 3]| g > r + 8 && g > b + 8;
+            let (green, reds) = (count(&img, &is_green), count(&img, &|[r, g, b]| r > g + 40 && r > b + 40));
+            assert!(reds > 5_000, "{name}: red grass: {reds} pixels");
+            assert_eq!(green, 0, "{name}: pixels of the plains' green");
+            let before = look_with(&device, &queue, &w, &plain, MapMode::TrueColour, camera, [640, 400], &|g| g.look[1] = look);
+            assert!(count(&before, &is_green) > 200, "{name}: the test sees the green of the sides' own texture");
+        }
+        // Pictures in a biome of the game, without what is laid over and with.
+        if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR").map(std::path::PathBuf::from) {
+            w.registry.biomes[red as usize].grass = cat.biome("minecraft:badlands").map(|b| b.grass);
+            for (name, cat) in [("before", &plain), ("after", &cat)] {
+                look_with(&device, &queue, &w, cat, MapMode::TrueColour, camera, [1280, 720], &|_| {}).save(dir.join(format!("3d-grass-sides-badlands-{name}.png"))).unwrap();
+            }
+        }
+    }
+
     fn game_look(device: &wgpu::Device, queue: &wgpu::Queue, world: &World, cat: &massif_assets::Catalogue, camera: Camera, size: [u32; 2]) -> image::RgbImage {
-        look_with(device, queue, world, cat, camera, size, &|_| {})
+        look_with(device, queue, world, cat, MapMode::Terrain, camera, size, &|_| {})
     }
 
     /// [`game_look`] with the globals changed by `tweak` (the studio's
     /// sides, say).
-    fn look_with(device: &wgpu::Device, queue: &wgpu::Queue, world: &World, cat: &massif_assets::Catalogue, camera: Camera, size: [u32; 2], tweak: &dyn Fn(&mut Globals)) -> image::RgbImage {
+    #[allow(clippy::too_many_arguments)]
+    fn look_with(device: &wgpu::Device, queue: &wgpu::Queue, world: &World, cat: &massif_assets::Catalogue, mode: MapMode, camera: Camera, size: [u32; 2], tweak: &dyn Fn(&mut Globals)) -> image::RgbImage {
         let mut renderer = Renderer3d::new(device, queue);
-        let style = Style { mode: MapMode::Terrain, water: true, lava: false, notes: None, caves: massif_core::compose::Caves::Openings, xray: false, objects: true, density: false };
+        let style = Style { mode, water: true, lava: false, notes: None, caves: massif_core::compose::Caves::Openings, xray: false, objects: true, density: false };
         let dim = &world.dims[0];
         let shape = GridShape::of(dim, PAGE_BUDGET).unwrap();
         renderer.set_grid(shape.stride, shape.page0, shape.pages, &shape.present).unwrap();
@@ -12537,8 +12663,8 @@ mod gradient_shots {
                 g.horizon = [0.07, 0.075, 0.09, g.horizon[3]];
                 g.mist[3] = 0.0;
             };
-            look_with(&device, &queue, &world, &cat, camera, [1200, 700], &|_| {}).save(dir.join(format!("sides-game-{k}.png"))).unwrap();
-            look_with(&device, &queue, &world, &cat, camera, [1200, 700], &studio).save(dir.join(format!("sides-studio-{k}.png"))).unwrap();
+            look_with(&device, &queue, &world, &cat, MapMode::Terrain, camera, [1200, 700], &|_| {}).save(dir.join(format!("sides-game-{k}.png"))).unwrap();
+            look_with(&device, &queue, &world, &cat, MapMode::Terrain, camera, [1200, 700], &studio).save(dir.join(format!("sides-studio-{k}.png"))).unwrap();
         }
     }
 

@@ -364,16 +364,30 @@ pub(crate) fn time_builds(world: &massif_core::World, tiles: &[TilePos]) -> (f64
     (wall, cpu)
 }
 
-/// The tiles of a 2,048-block map of hills built (MASSIF_PERF): what
-/// structures' blocks cost a map without any.
+/// The tiles of a 2,048-block map of hills built (MASSIF_PERF), or 512
+/// spread over a real map (MASSIF_MOVE_WORLD, a .massif): what structures'
+/// blocks cost a map without any, the faces and the memory they take.
 #[test]
 fn building_a_large_maps_tiles() {
     if std::env::var_os("MASSIF_PERF").is_none() {
         return;
     }
-    let world = generate(&GenParams { tiles_x: 16, tiles_z: 16, landform: Landform::Hills, seed: 5, ..GenParams::default() });
-    let tiles: Vec<TilePos> = world.dims[0].ground().positions().collect();
+    let world = match std::env::var_os("MASSIF_MOVE_WORLD") {
+        Some(path) => massif_format::load(std::path::Path::new(&path)).unwrap(),
+        None => generate(&GenParams { tiles_x: 16, tiles_z: 16, landform: Landform::Hills, seed: 5, ..GenParams::default() }),
+    };
+    let mut tiles: Vec<TilePos> = world.dims[0].ground().positions().collect();
+    tiles.sort_by_key(|t| (t.z, t.x));
+    let tiles: Vec<TilePos> = tiles.iter().step_by(tiles.len().div_ceil(512)).copied().collect();
     let (wall, cpu) = time_builds(&world, &tiles);
+    let style = crate::view3d::Style { mode: crate::map_render::MapMode::TrueColour, water: true, lava: false, notes: None, caves: massif_core::compose::Caves::Openings, xray: false, objects: true, density: false };
+    let (mut faces, mut bytes) = (0, 0);
+    for &t in &tiles {
+        let b = crate::view3d::build_tile(&world.dims[0], &world.registry, world.meta.sea_level as f32, world.meta.seed, t, style);
+        faces += b.faces.solid.len();
+        bytes += b.faces.solid.len() * size_of::<crate::view3d::Face>() + b.pairs.len() * size_of::<crate::view3d::Skin>();
+    }
+    eprintln!("{faces} solid faces, {:.2} MB with the tiles' colours", bytes as f64 / 1e6);
     eprintln!("large map, {} tiles: best {wall:.2} ms a tile, {cpu:.2} ms of CPU a tile", tiles.len());
 }
 
@@ -396,7 +410,7 @@ fn structure_shapes_and_plants_are_meshed() {
     world.dims[0].structures.push(std::sync::Arc::new(house));
     let style = crate::view3d::Style { mode: crate::map_render::MapMode::TrueColour, water: true, lava: false, notes: None, caves: massif_core::compose::Caves::Openings, xray: false, objects: true, density: false };
     let b = crate::view3d::build_tile(&world.dims[0], &world.registry, world.meta.sea_level as f32, world.meta.seed, pos, style);
-    let parts = b.faces.solid.iter().filter(|f| f.dir & crate::view3d::FINE != 0).count();
+    let parts = b.faces.solid.iter().filter(|f| f.dir & crate::view3d::GROWN == crate::view3d::FINE).count();
     assert!(parts > 500, "{parts} faces of parts of blocks");
     assert!(b.faces.plants.len() > 3000, "{} plants", b.faces.plants.len());
     assert!(b.faces.plants.iter().all(|f| f.dir == crate::view3d::CROSS));

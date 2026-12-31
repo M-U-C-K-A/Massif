@@ -793,6 +793,7 @@ fn a_mod_of(ids: &[&str]) -> massif_assets::Catalogue {
         top: None,
         side: None,
         bottom: None,
+        overlay: None,
         top_tint: massif_assets::Tint::None,
         side_tint: massif_assets::Tint::None,
         full_cube: false,
