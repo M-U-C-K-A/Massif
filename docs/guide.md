@@ -4530,6 +4530,7 @@ All of it is in [Working on one map together](versioning.md) (beta).
 
 The dialog of Run Script… shows the script's parameters (from its descriptor), runs it with a progress bar and **Stop**, and shows what it prints. A script reads and writes only files in its own folder and those you give it, and has no network. Every run is one step to undo.
 
+- [Build a Lua controls panel](scripting.md#building-a-lua-controls-panel) with sliders, map picking, layer selection and preview colors.
 - [Scripting](scripting.md): the dialog, WorldPainter's scripts, and every function of the Lua API, with examples.
 - [MassifScript](massifscript.md): the language, the editor, Copy for AI, and [the reference of every node](massifscript-reference.md).
 - The **MCP server**, `massif-cli mcp`, lets an AI assistant (Claude Desktop, Claude Code, any MCP client) make worlds, build terrain graphs, look at the result and export it, on files: see [Massif for AI agents](ai-tools.md).

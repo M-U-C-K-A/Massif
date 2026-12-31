@@ -7,6 +7,7 @@ are**, and scripts written for **Massif's own API, in Lua**. A script applies
 hundreds of masks, does sums over heights and rivers, checks a map before it
 is exported, or makes a map from nothing — what one does by hand, repeated.
 
+- [Building a Lua controls panel](#building-a-lua-controls-panel)
 - [Running a script](#running-a-script)
 - [WorldPainter scripts](#worldpainter-scripts)
 - [Massif's own API, in Lua](#massifs-own-api-in-lua)
@@ -17,6 +18,163 @@ is exported, or makes a map from nothing — what one does by hand, repeated.
 
 Coming from WorldPainter? [Coming from WorldPainter scripts](coming-from-worldpainter-scripts.md)
 lists what is the same, what differs and what Massif does not do yet.
+
+## Building a Lua controls panel
+
+On the **World** side, click **Scripts** beside **Minimal**. Select
+**snow-caps.lua** to try a height input, or **plant-forest.lua** for a
+species picker, a coverage slider and a toggle. **Import…** copies a local
+Lua file into the library. **Marketplace** opens Workshop. The examples
+below work with local files.
+
+### Turn a number into a control
+
+1. Choose **New script** and replace the sample with
+   `print("Coverage", 0.75)`. For an existing script, click **Edit code**.
+2. Select just `0.75` and click **+ Variable**. Choose **Slider**, enter
+   `coverage` for Name and `Coverage` for Label. Set Min to 0, Max to 1
+   and Default to 0.75.
+3. Click **Insert variable**, then **Save & close**. Massif adds the
+   declaration at the top and replaces the selection with
+   `massif.params.coverage`. The same script written by hand looks like this:
+
+```lua
+-- script.name=Coverage check
+-- script.hideCmdLineParams=true
+-- script.param.coverage.type=float
+-- script.param.coverage.displayName=Coverage
+-- script.param.coverage.min=0
+-- script.param.coverage.max=1
+-- script.param.coverage.default=0.75
+
+print("Coverage", massif.params.coverage)
+```
+
+Drag **Coverage** to 0.5 and click **Preview**. Look for 0.5 in **Output**.
+This script only prints a value, so there is nothing to apply with **Run**.
+Changing the slider affects the next preview. Edit `.default` in the
+source to change the starting value.
+
+### Which comments show which controls?
+
+Put declarations before the first line of Lua code. Blank lines and other
+comments are fine. In `-- script.param.coverage.type=float`, `coverage`
+is the key Lua reads. The label can contain spaces. Fields appear in the
+order their keys first occur. Add `.description` for a tooltip.
+
+| Value of `.type` | Control | What Lua receives |
+| --- | --- | --- |
+| `float` | Draggable number, or slider with both bounds | Decimal number |
+| `integer` | Whole number, or slider with whole-number bounds | Integer |
+| `percentage` | 0–100 percent control | Integer from 0 to 100 |
+| `boolean` | Toggle | `true` or `false` |
+| `string` | Text box | String |
+| `layers` | Searchable **Choose layers…** list | Ordered table of layer references |
+| `species` | Tree species picker | Species key for `map:tree_layer` |
+| `file` | File chooser | File parameter for **File ▸ Run Script…**. Scripts previews disable file access. |
+
+For a slider, supply both `.min` and `.max` with the minimum below the
+maximum. Use `-- script.hideCmdLineParams=true` to hide **Arguments**.
+In the editor, type part of a name such as `massif.ma` and press **Tab**
+to accept the suggested completion.
+
+### Pick terrain and check the result
+
+Paste this complete example into a new script and save it. It writes
+annotations, replacing any existing annotation on matching columns.
+Try **Discard** first to leave the map untouched.
+
+```lua
+-- script.name=Terrain filters
+-- script.description=Mark high ground in blue and steep slopes in red using the annotations layer. Red takes priority where both match.
+-- script.hideCmdLineParams=true
+-- script.param.line.type=integer
+-- script.param.line.displayName=Snow line
+-- script.param.line.default=80
+-- script.param.line.pick=height>=
+-- script.param.angle.type=float
+-- script.param.angle.displayName=Steep slopes
+-- script.param.angle.min=0
+-- script.param.angle.max=90
+-- script.param.angle.default=40
+-- script.param.angle.pick=slope>
+
+local map, p = massif.map, massif.params
+for x,z,a,b in map:tiles() do
+    local heights = map:get("height", x,z,a,b)
+    local slopes = map:get("slope", x,z,a,b)
+    local marks = map:get("annotations", x,z,a,b)
+    preview_color = BLUE
+    for i = 1, #marks do
+        if heights[i] >= p.line and slopes[i] <= p.angle then marks[i] = 11 end
+    end
+    map:set("annotations", x,z,a,b,marks)
+    preview_color = RED
+    for i = 1, #marks do
+        if slopes[i] > p.angle then marks[i] = 14 end
+    end
+    map:set("annotations", x,z,a,b,marks)
+end
+print("Preview the overlay before applying the annotations.")
+```
+
+1. Click **Pick Snow line** under the map, then click a peak. Its Y value
+   fills the field. The swatch highlights elevations at or above that line.
+2. Click **Pick Steep slopes**. At the default 40°, the highlight shows
+   slopes strictly greater than 40°. Drag the slider to compare thresholds.
+3. Click **Preview**, then **Overlay**. Blue marks changed high ground and
+   red marks changed steep slopes. Compare **Now** and **After**. Click
+   a swatch to change a preview color without changing the annotations.
+4. **Run** applies the preview as one undo step. **Discard** drops the
+   preview. After applying, use **Undo** or **Redo** in the preview toolbar.
+
+The picker illustrates one condition at a time. Your Lua code must use the
+parameter in its own comparison. Choose **Map input** in **+ Variable** or
+write `.pick=height` for one block level, `.pick=relative_height>=` for a
+minimum above sea level, or `.pick=slope>` for steep ground. Comparisons
+include `<`, `<=`, `=`, `>=` and `>`. Use `.pick=off` to suppress an automatic
+picker. The overlay shows the final changes after all conditions run.
+
+Set the global `preview_color` before each write. Use separate writes for
+different colors and `preview_color = nil` to restore the default. A column
+that ends up unchanged stays clear. If several writes change one column,
+the last change determines its color.
+
+### Let the user choose layers and trees
+
+Save this example to see both pickers. Select a layer before previewing.
+
+```lua
+-- script.hideCmdLineParams=true
+-- script.param.targets.type=layers
+-- script.param.targets.displayName=Target layers
+-- script.param.tree.type=species
+-- script.param.tree.default=oak
+
+for _, layer in ipairs(massif.params.targets) do
+    print(layer.name, layer.kind, layer.id)
+end
+print("Species", massif.params.tree)
+```
+
+- **Choose layers…** lets the user search and tick several layers. Use
+  `-- script.param.targets.optional=true` to accept an empty list.
+  **+ New layer** edits the world immediately as a separate undo step.
+  Discarding a preview leaves that layer in place.
+- **Insert layers** in the editor writes fixed references at the cursor.
+  One selection inserts an expression such as
+  `massif.map:layer("Grass", "cover")`. Several insert a Lua table.
+- **Trees** opens the tree editor. Save a species there, then select it
+  in **Plant forest**. The script calls `map:tree_layer(p.tree)` and
+  writes the returned layer ID into the trees grid.
+
+### If a control is missing
+
+Save the source, then check the header above the first executable line.
+Use the same key on every declaration and in `massif.params`. An unknown
+type falls back to a text box. A missing or invalid bound leaves a numeric
+field without a slider. If a preview is waiting for approval, discard it
+before editing the inputs again.
 
 ## Running a script
 

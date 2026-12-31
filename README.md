@@ -80,7 +80,7 @@ or [Русский](site/src/manual/ru/guide.md).
 | Design terrain graphs | [Graph editor](docs/terrain-graphs.md) · [Node reference](docs/terrain-nodes.md) · [MassifScript](docs/massifscript.md) |
 | Use custom assets | [Mods and resource packs](docs/guide.md#mods-and-resource-packs) · [Custom objects](docs/guide.md#custom-objects) · [Workshop packages](docs/packages.md) |
 | Work with other builders | [Save points](docs/guide.md#save-points) · [Review and merge contributions](docs/versioning.md) |
-| Automate map edits | [Lua API](docs/scripting.md) · [WorldPainter JavaScript compatibility](docs/coming-from-worldpainter-scripts.md) · [CLI](docs/guide.md#command-line) |
+| Automate map edits | [Lua controls and previews](docs/scripting.md#building-a-lua-controls-panel) · [Lua API](docs/scripting.md) · [WorldPainter JavaScript compatibility](docs/coming-from-worldpainter-scripts.md) · [CLI](docs/guide.md#command-line) |
 
 ## Command line
 
