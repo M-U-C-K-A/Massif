@@ -2288,11 +2288,16 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
         // shade, its texture averaged (between thin blades, its pixels
         // would show as a pattern).
         let under = hit.axis == 1 && rd.y < 0.0 && (look.z & 1u) == 1u;
+        // The layer of its LabPBR maps: always the game-sized one.
+        var mapped = u32(uvl.z);
+        if (fine && P.history.y != 0u) {
+            mapped = materials[P.history.y + materials[P.history.y].x + mapped / 4u][mapped % 4u];
+        }
         // A whole block's face in a pack's larger texture: its fine layer.
         if (!fine && !under && hit.axis >= 0 && P.history.y != 0u) {
             let li = u32(uvl.z);
             let w = materials[P.history.y + li / 4u][li % 4u];
-            if (w != 0u) {
+            if (li != 0u && w != 0u) {
                 fine = true;
                 uvl.z = f32(spread_layer((w & 0xffffu) - 1u, w >> 16u, vec3<i32>(floor(p - n * 0.01)), n));
             }
@@ -2335,8 +2340,8 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
         var occlusion = 1.0;
         var emission = 0.0;
         var f0 = 0.04;
-        if (P.wet.w > 0.5 && !fine) {
-            let nm = textureSampleLevel(normal_maps, atlas_sampler, uvl.xy, i32(uvl.z), lod);
+        if (P.wet.w > 0.5) {
+            let nm = textureSampleLevel(normal_maps, atlas_sampler, uvl.xy, i32(mapped), lod);
             // Undo the UV transform in the normal's tangent plane.
             var xy = nm.rg * 2.0 - 1.0;
             if (hit.axis == 1) {
@@ -2355,7 +2360,7 @@ fn radiance(ro_in: vec3<f32>, rd_in: vec3<f32>, seed: ptr<function, u32>) -> vec
                 ns = bent;
             }
             occlusion = nm.b;
-            let sp = textureSampleLevel(specular_maps, atlas_sampler, uvl.xy, i32(uvl.z), lod);
+            let sp = textureSampleLevel(specular_maps, atlas_sampler, uvl.xy, i32(mapped), lod);
             if (sp.r + sp.g + sp.b + sp.a > 0.0) {
                 rough = 1.0 - sp.r;
                 if (sp.g > 229.5 / 255.0) {

@@ -330,10 +330,6 @@ impl Material {
 }
 
 impl Inner {
-    /// Whether layer `k` has a pack's LabPBR maps.
-    fn pbr_of(&self, k: u16) -> bool {
-        self.pbr && (self.normals[k as usize] != FLAT || self.speculars[k as usize] != [0; LAYER_BYTES])
-    }
 }
 
 struct Inner {
@@ -637,13 +633,18 @@ impl Materials {
     }
 
     /// The fine layer of each layer, one more (0: none), four to a group:
-    /// empty when no layer has one (the game's own textures).
+    /// empty when no layer has one (the game's own textures). Then the
+    /// game-sized layer of each fine one, where its LabPBR maps are; the first
+    /// number of all, of a layer that never has one, says at which group.
     pub fn fine_table(&self) -> Vec<[u32; 4]> {
         let inner = self.inner.lock().unwrap();
         if inner.fine_by_layer.iter().all(|&f| f == u16::MAX) {
             return Vec::new();
         }
-        inner.fine_by_layer.chunks(4).map(|c| std::array::from_fn(|k| c.get(k).map_or(0, |&f| if f == u16::MAX { 0 } else { (f as u32 + 1) | (inner.fine_spread[f as usize] << 16) }))).collect()
+        let mut table: Vec<[u32; 4]> = inner.fine_by_layer.chunks(4).map(|c| std::array::from_fn(|k| c.get(k).map_or(0, |&f| if f == u16::MAX { 0 } else { (f as u32 + 1) | (inner.fine_spread[f as usize] << 16) }))).collect();
+        table[0][0] = table.len() as u32;
+        table.extend(inner.fine_small.chunks(4).map(|c| std::array::from_fn(|k| c.get(k).map_or(0, |&s| s as u32))));
+        table
     }
 
     /// The LabPBR maps of every layer (normals, speculars), if a pack has
@@ -902,15 +903,14 @@ impl Materials {
     }
 
     /// The fine layer of a texture larger than the game's, read once; none
-    /// for one of the game's size, one with a pack's LabPBR maps (made for
-    /// the game's layers), or past the room there is.
+    /// for one of the game's size, or past the room there is. (A pack's LabPBR
+    /// maps stay with the game-sized layer.)
     fn fine_layer(&self, inner: &mut Inner, key: &str) -> Option<u16> {
         if let Some(&k) = inner.fine_of.get(key) {
             return (k != u16::MAX).then_some(k);
         }
-        let maps = self.library.as_ref().is_some_and(|l| l.has_texture(&map_of(key, "_n")) || l.has_texture(&map_of(key, "_s")));
         let k = match self.texture(key) {
-            Some(tex) if tex.width as usize > SIDE && !maps && inner.fine.len() < self.most_layers.min(MOST_FINE) => {
+            Some(tex) if tex.width as usize > SIDE && inner.fine.len() < self.most_layers.min(MOST_FINE) => {
                 let small = self.layer(inner, key);
                 // (The game-sized layer may have made it already.)
                 if let Some(&k) = inner.fine_of.get(key) {
@@ -984,9 +984,8 @@ impl Materials {
         };
         inner.layer_of.insert(key.to_owned(), k);
         // A pack's texture larger than the game's: its fine layer too, for
-        // whole blocks' faces (none with its own maps, made for the
-        // game's size).
-        if k != 0 && tex.is_some_and(|t| t.width as usize > SIDE) && !inner.pbr_of(k) {
+        // whole blocks' faces.
+        if k != 0 && tex.is_some_and(|t| t.width as usize > SIDE) {
             let fine = self.fine_layer(inner, key);
             inner.fine_by_layer[k as usize] = fine.unwrap_or(u16::MAX);
         }

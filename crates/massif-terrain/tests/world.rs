@@ -72,6 +72,39 @@ fn a_graph_builds_into_a_world() {
     assert!(terrains.contains(&rock) && terrains.iter().any(|t| *t != rock));
 }
 
+/// The Map Output's Biome is laid on the map as the graph gives it, with no
+/// temperature nor humidity.
+#[test]
+fn a_graphs_biomes_reach_the_map() {
+    let mut world = generate(&GenParams { tiles_x: 4, tiles_z: 4, landform: Landform::Flat, ..Default::default() });
+    let g = Graph::from_json(
+        r#"{ "terrain": { "size": 512 }, "nodes": {
+        "relief": { "type": "pattern.gradient", "params": { "ends": [[0, 0.5], [1, 0.5]], "height": 300, "base": 0 } },
+        "hot": { "type": "pattern.constant", "params": { "value": 0.85 } },
+        "dry": { "type": "pattern.constant", "params": { "value": 0.05 } },
+        "biomes": { "type": "climate.biomes", "inputs": { "temperature": "hot", "humidity": "dry", "height": "relief" } },
+        "out": { "type": "output.map", "inputs": { "height": "relief", "biome": "biomes" } } } }"#,
+    )
+    .unwrap();
+    let (c, diags) = compile_in(&g, space_of(&world, 0, &g), 512, Arc::new(MapEnv::new(&world, 0, 1, ".")));
+    assert!(diags.is_empty(), "{diags:#?}");
+    let (extent, out) = outputs(&Engine::new(Default::default()), &c, 0, &never).unwrap();
+    assert!(out.biomes.is_none() && out.lays_biomes());
+    let table = massif_core::graph::ClimateTable::new(&world.registry);
+    let tiles: Vec<_> = massif_core::BlockRect::new(-256, -256, 256, 256).tiles().collect();
+    let mut history = History::new(1);
+    history.begin("Terrain graph", 0);
+    massif_core::graph::apply_biomes(&mut history.edit(&mut world, 0), &extent, &out, &table, &tiles);
+    let mut read = vec![0.0f32; 512];
+    assert!(MapEnv::new(&world, 0, 2, ".").read_map(MapLayer::Biome, &c.space, 0, Rect::new(0, 256, 512, 1), &mut read));
+    let given = out.biome_ids.as_ref().unwrap();
+    assert_eq!(read[..], given.data[256 * 512..257 * 512], "each block the biome the graph gives it");
+    for id in ["warm_ocean", "desert", "badlands", "stony_peaks"] {
+        let b = world.registry.biome_by_id(&format!("minecraft:{id}")).unwrap();
+        assert!(read.contains(&(b.0 as f32)), "{id}");
+    }
+}
+
 /// The Map Output keeps a graph's proportions: laid over a map smaller
 /// than the terrain, its heights shrink about the sea level as its width
 /// does (a quarter on a map of 1,024 blocks for a terrain of 4,096), never

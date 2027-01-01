@@ -2075,8 +2075,18 @@ pub struct Outputs {
     pub shown: Option<Arc<ColorField>>,
     /// The climate the biome output got.
     pub biomes: Option<BiomeOut>,
+    /// The biome of each place, by its number in the registry: what the
+    /// Map Output's Biome got, over the climate's.
+    pub biome_ids: Option<Arc<Field>>,
     /// The noise paint outputs, in the graph's order.
     pub noise_paints: Vec<NoisePaintOut>,
+}
+
+impl Outputs {
+    /// Whether a build gives the map its biomes, from a climate or as they are.
+    pub fn lays_biomes(&self) -> bool {
+        self.biomes.is_some() || self.biome_ids.is_some()
+    }
 }
 
 /// What a noise paint output lays: its pattern ready to paint, its mask.
@@ -2971,7 +2981,8 @@ pub fn paint_surface(edit: &mut Edit, extent: &Extent, outputs: &Outputs, seed: 
 
 /// Write the biomes of a build's climate to the ground level `edit` works
 /// on, over `tiles`: each column's climate's biome, rivers' where the
-/// build's water runs above the sea. Nothing without a biome output.
+/// build's water runs above the sea, or the biomes the graph gives as they
+/// are. Nothing when it gives none.
 pub fn apply_biomes(edit: &mut Edit, extent: &Extent, outputs: &Outputs, table: &ClimateTable, tiles: &[TilePos]) {
     apply_biomes_blended(edit, extent, outputs, table, tiles, None);
 }
@@ -2979,7 +2990,9 @@ pub fn apply_biomes(edit: &mut Edit, extent: &Extent, outputs: &Outputs, table: 
 /// [`apply_biomes`] blended into the map as `blend` says: the build's
 /// biomes in patches as large as the weight, the map's elsewhere.
 pub fn apply_biomes_blended(edit: &mut Edit, extent: &Extent, outputs: &Outputs, table: &ClimateTable, tiles: &[TilePos], blend: Option<&crate::areas::Blend>) {
-    let Some(b) = &outputs.biomes else { return };
+    if !outputs.lays_biomes() {
+        return;
+    }
     let tiles: Vec<TilePos> = tiles.iter().copied().filter(|p| edit.level().contains(*p)).collect();
     let everywhere = BlockRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
     edit.par_tiles(tiles, everywhere, false, |pos, _, tile| {
@@ -3002,6 +3015,13 @@ pub fn apply_biomes_blended(edit: &mut Edit, extent: &Extent, outputs: &Outputs,
                     }
                     continue;
                 }
+                if let Some(ids) = &outputs.biome_ids {
+                    // The nearest sample; the block's own where there is one a block.
+                    let near = |g: f32| (g - 0.5).ceil().max(0.0) as usize;
+                    tile.biome.set(i, ids.at(near(u), near(v)) as u16);
+                    continue;
+                }
+                let Some(b) = &outputs.biomes else { continue };
                 let climate = b.at(u, v);
                 let river = outputs.water.as_ref().is_some_and(|w| {
                     let level = w.sample(u, v);

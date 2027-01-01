@@ -282,6 +282,8 @@ pub struct MapEnv {
     /// The levels the graph writes itself, which its Map nodes do not read.
     own: Vec<String>,
     terrains: HashMap<String, u16>,
+    /// The world's biomes, by the game's id.
+    biomes: HashMap<String, u16>,
     /// The terrains made of one block, by the block's id.
     blocks: HashMap<String, u16>,
     colors: Vec<[f32; 3]>,
@@ -436,6 +438,10 @@ impl MapEnv {
                 }
             }
         }
+        let mut biomes: HashMap<String, u16> = HashMap::new();
+        for (k, b) in registry.biomes.iter().enumerate() {
+            biomes.entry(b.id.clone()).or_insert(k as u16);
+        }
         let own = (1..=4).map(|k| LayerOut::level_name("", k)).collect();
         let mut painted = HashMap::new();
         for (k, c) in registry.covers.iter().enumerate().filter(|(_, c)| !c.removed) {
@@ -446,7 +452,7 @@ impl MapEnv {
         }
         let tops = registry.terrains.iter().enumerate().map(|(k, t)| (t.strata.first().filter(|s| !s.blocks.is_empty()).cloned(), t.submerged_top.map(|b| b.0), t.strata.first().and_then(|s| registry.wp_blobs(massif_core::TerrainId(k as u16), s)).cloned())).collect();
         let states = registry.blocks.iter().map(|b| b.state.clone()).collect();
-        Self { dim: None, revision: 0, own, terrains, blocks, colors, files: DiskEnv::new(folder), painted, area: None, species: registry.species.clone(), tops: Arc::new((tops, states)), seed: 0, ground_tops: Default::default(), nearest: OnceLock::new() }
+        Self { dim: None, revision: 0, own, terrains, blocks, colors, biomes, files: DiskEnv::new(folder), painted, area: None, species: registry.species.clone(), tops: Arc::new((tops, states)), seed: 0, ground_tops: Default::default(), nearest: OnceLock::new() }
     }
 
     /// The map as a graph area reads it: under the area, the ground it
@@ -626,6 +632,19 @@ impl Env for MapEnv {
 
     fn terrain_id(&self, name: &str) -> Option<u16> {
         self.terrains.get(&name.trim().to_ascii_lowercase()).copied()
+    }
+
+    fn biome_id(&self, name: &str) -> Option<u16> {
+        // Those a world does not list, as the one they are a kind of.
+        let kin = match name {
+            "minecraft:deep_cold_ocean" => "minecraft:cold_ocean",
+            "minecraft:deep_frozen_ocean" => "minecraft:frozen_ocean",
+            "minecraft:deep_lukewarm_ocean" => "minecraft:lukewarm_ocean",
+            "minecraft:old_growth_spruce_taiga" => "minecraft:old_growth_pine_taiga",
+            "minecraft:sparse_jungle" => "minecraft:jungle",
+            _ => name,
+        };
+        self.biomes.get(name).or_else(|| self.biomes.get(kin)).copied()
     }
 
     fn block_terrain(&self, block: &str) -> Option<u16> {
@@ -869,7 +888,7 @@ pub fn outputs_in_metered(engine: &Engine, c: &Compiled, lod: i8, window: Rect, 
     let extent = Extent { x0: c.space.x0 as f64 + (whole.x as f64 * step - step / 2.0) * s, z0: c.space.z0 as f64 + (whole.z as f64 * step - step / 2.0) * s, size: step * n as f64 * s, n };
     // Every output the Map Output has, planned together: what they share
     // upstream is made once.
-    let names: Vec<String> = ["height", "water", "terrain", "albedo", "temperature", "humidity"]
+    let names: Vec<String> = ["height", "water", "terrain", "albedo", "biome", "temperature", "humidity"]
         .into_iter()
         .map(str::to_owned)
         .chain((1..=4).flat_map(|k| [format!("level.{k}.top"), format!("level.{k}.bottom"), format!("level.{k}.color")]))
@@ -929,6 +948,7 @@ pub fn outputs_in_metered(engine: &Engine, c: &Compiled, lod: i8, window: Rect, 
             out.layers.push(LayerOut { slot: k, name: LayerOut::level_name("Terrain graph", k), top: Arc::new(field(top)), bottom: Arc::new(field(bottom)), colors: color });
         }
     }
+    out.biome_ids = grid("biome").map(|b| Arc::new(field(b)));
     if let (Some(h), Some(t), Some(m)) = (&out.heights, grid("temperature"), grid("humidity")) {
         let paint = c.map_output().and_then(|o| c.nodes.get(o.node)).is_some_and(|n| n.params.flag("paint_biomes"));
         // In the world, as the heights beside it.

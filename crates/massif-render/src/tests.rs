@@ -885,6 +885,63 @@ fn a_mod_of(ids: &[&str]) -> massif_assets::Catalogue {
     massif_assets::Catalogue { version: "1.21.1".into(), source: PathBuf::new(), blocks: ids.iter().map(block).collect(), textures: Default::default(), mods: Vec::new(), skipped: Vec::new(), definitions: Default::default(), registered: Default::default(), biomes: Vec::new(), colors: Default::default(), connected: Default::default(), stonecutting: Vec::new(), state_properties: Default::default(), turns: Default::default() }
 }
 
+/// A pack's texture larger than the game's keeps its pixels when the pack has
+/// LabPBR maps too, and the maps are still read: plates of stripes a 64th of a
+/// block wide, which 16 pixels would blend into one grey, and the same with a
+/// map that makes them glow, seen by night.
+#[test]
+fn a_fine_texture_with_maps_stays_fine() {
+    use crate::chunk::{Chunk, Section, VOLUME};
+    use crate::models::Library;
+    use crate::scene::Patch;
+    let Some((device, queue)) = device() else { return };
+    let shot = |maps: bool, hour: f32| {
+        let model = br##"{"textures":{"all":"mod:block/lines"},"elements":[{"from":[0,0,0],"to":[16,8,16],"faces":{"up":{"texture":"#all"},"down":{"texture":"#all"}}}]}"##;
+        let mut files = vec![
+            ("assets/mod/blockstates/plate.json", br#"{"variants":{"":{"model":"mod:block/plate"}}}"#.to_vec()),
+            ("assets/mod/models/block/plate.json", model.to_vec()),
+            ("assets/mod/textures/block/lines.png", png(64, 64, |x, _| if x % 2 == 0 { [240, 240, 240, 255] } else { [10, 10, 10, 255] })),
+        ];
+        if maps {
+            files.push(("assets/mod/textures/block/lines_n.png", png(64, 64, |_, _| [128, 128, 255, 255])));
+            files.push(("assets/mod/textures/block/lines_s.png", png(64, 64, |_, _| [20, 10, 0, 250])));
+        }
+        let library = Library::of_archives(vec![massif_assets::zip::Archive::from_bytes(stored_zip(&files)).unwrap()]);
+        let materials = Materials::with_library(Some(Arc::new(a_mod_of(&["mod:plate"]))), Some(library), device.limits().max_texture_array_layers as usize);
+        let m = materials.id("mod:plate", &[]);
+        assert_eq!((materials.pbr().is_some(), materials.fine_layers(0).0), (maps, 1));
+        let mut blocks = Box::new([crate::materials::AIR; VOLUME]);
+        blocks[..256].fill(m);
+        let mut patch = Patch::new(0, 0, 1, 1, 1);
+        patch.put(Chunk { x: 0, z: 0, sections: vec![Section::Mixed(blocks)] });
+        let built = patch.build(&materials.classes(), &materials.lights());
+        let mut r = Renderer::new(&device, &queue, Extent { x0: 0, z0: 0, width: 1, depth: 1, min_y: 0, sections: 1 });
+        r.sea_level = 0.0;
+        r.sync_materials(&materials);
+        assert!(r.put(built));
+        r.flush();
+        r.resize(256, 256);
+        let mut light = Light::default();
+        light.set_time(hour, 172.0, 45.0, 0.0);
+        // A third of a block across: 12 pixels a stripe.
+        let camera = Camera::orbit([8.5, 0.5, 8.5], 0.0, -1.5, 1.0, 19f32.to_radians());
+        while r.samples < 32 {
+            let cmd = r.render(&camera, &light, false).unwrap();
+            queue.submit([cmd]);
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let (_, _, rgba) = r.read_image().unwrap();
+        let row: Vec<f32> = (64..192).map(|x| rgba[(128 * 256 + x) * 4 + 1] as f32).collect();
+        let (lo, hi) = row.iter().fold((255.0f32, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+        (hi - lo, row.iter().sum::<f32>() / row.len() as f32)
+    };
+    let (plain, mapped) = (shot(false, 12.0), shot(true, 12.0));
+    let (dark, glows) = (shot(false, 0.0), shot(true, 0.0));
+    eprintln!("contrast and mean: plain {plain:?}, with maps {mapped:?}; by night {dark:?}, {glows:?}");
+    assert!(plain.0 > 60.0 && mapped.0 > 60.0, "the stripes show: {plain:?} {mapped:?}");
+    assert!(glows.1 > dark.1 + 20.0, "the map's glow is read: {dark:?} {glows:?}");
+}
+
 /// A block whose state has several models (a mod's leaves, turned every way)
 /// shows the one of its place in the map, as in the 3D View: here a field of
 /// plates, red or blue, each of the colour `look_of_place` says. The scene does not

@@ -326,7 +326,7 @@ fn build(mut args: Args) -> Res<()> {
         let write = massif_core::graph::GroundWrite { tiles: &tiles, create: true, map: None, sea, blank };
         let edit = &mut history.edit(&mut world, 0);
         massif_core::graph::apply(edit, &extent, &outputs, seed, &paint, &write);
-        if outputs.biomes.is_some() {
+        if outputs.lays_biomes() {
             massif_core::graph::apply_biomes(edit, &extent, &outputs, &climate, &tiles);
         }
         let started = Instant::now();

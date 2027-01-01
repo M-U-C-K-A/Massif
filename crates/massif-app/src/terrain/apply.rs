@@ -632,7 +632,7 @@ impl Applying {
                 let edit = &mut doc.history.edit(&mut doc.world, index);
                 massif_core::graph::paint_surface(edit, extent, outputs, seed, &paint, tiles);
             }
-            if outputs.biomes.is_some() {
+            if outputs.lays_biomes() {
                 let edit = &mut doc.history.edit(&mut doc.world, 0);
                 massif_core::graph::apply_biomes(edit, extent, outputs, &climate, tiles);
             }
@@ -643,7 +643,7 @@ impl Applying {
             if self.heights {
                 edit.clear_voxels(tiles);
             }
-            if outputs.biomes.is_some() {
+            if outputs.lays_biomes() {
                 massif_core::graph::apply_biomes(edit, extent, outputs, &climate, tiles);
             }
         }
@@ -690,7 +690,7 @@ impl Applying {
                 .collect();
             edit.remove_chunks(&whole);
         }
-        if outputs.biomes.is_some() {
+        if outputs.lays_biomes() {
             massif_core::graph::apply_biomes_blended(edit, extent, outputs, &climate, tiles, Some(blend));
         }
         let levels = self.levels.clone().unwrap_or_default();
