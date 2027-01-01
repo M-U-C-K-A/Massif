@@ -144,6 +144,19 @@ pub fn call(s: &mut Session, name: &str, args: &Value) -> R<Value> {
             let reg = &s.slot(w)?.world.registry;
             Ok(json!(reg.biomes.iter().enumerate().map(|(k, b)| json!({ "id": k, "key": b.id, "name": b.name })).collect::<Vec<_>>()))
         }
+        "treeLayer" => {
+            let w = world_of(args)?;
+            let key = text(args, "name")?;
+            let reg = s.growing(w)?;
+            let species = massif_core::species::find(&reg.species, key)
+                .ok_or_else(|| format!("Unknown tree species '{key}'. Save it in Grow trees on this map first."))?;
+            let before = reg.object_layers.len();
+            let id = massif_core::species::install(&species, reg);
+            if reg.object_layers.len() != before {
+                s.slot(w)?.changed = true;
+            }
+            Ok(json!({ "kind": "trees", "id": id, "name": species.name }))
+        }
         "layers" => {
             let w = world_of(args)?;
             let reg = &s.slot(w)?.world.registry;
@@ -171,11 +184,17 @@ pub fn call(s: &mut Session, name: &str, args: &Value) -> R<Value> {
             let w = world_of(args)?;
             let n = text(args, "name")?;
             let reg = &s.slot(w)?.world.registry;
-            let find = |names: Vec<(&str, bool)>| names.into_iter().position(|(m, removed)| !removed && m.eq_ignore_ascii_case(n)).map(|k| k + 1);
-            let r = find(reg.covers.iter().map(|c| (c.name.as_str(), c.removed)).collect())
-                .map(|k| json!({ "kind": "cover", "id": k }))
-                .or_else(|| find(reg.object_layers.iter().map(|c| (c.name.as_str(), c.removed)).collect()).map(|k| json!({ "kind": "trees", "id": k })))
-                .or_else(|| find(reg.pockets.iter().map(|c| (c.name.as_str(), c.removed)).collect()).map(|k| json!({ "kind": "pockets", "id": k })));
+            let kind = args.get("kind").and_then(Value::as_str);
+            macro_rules! lookup {
+                ($items:expr, $kind:literal) => {
+                    $items.iter().position(|l| !l.removed && l.name.eq_ignore_ascii_case(n) && kind.is_none_or(|k| k == $kind))
+                        .map(|k| json!({ "kind": $kind, "id": k + 1 }))
+                };
+            }
+            let r = lookup!(reg.covers, "cover")
+                .or_else(|| lookup!(reg.object_layers, "trees"))
+                .or_else(|| lookup!(reg.pockets, "pockets"))
+                .or_else(|| lookup!(reg.combined, "combined"));
             r.ok_or_else(|| format!("This map has no layer named \"{n}\""))
         }
         "select" => {

@@ -23,13 +23,14 @@ pub mod extension;
 pub mod image;
 mod js;
 mod lua;
+pub mod overlay;
 pub mod region;
 pub mod session;
 #[doc(hidden)]
 pub mod testing;
 pub mod worlds;
 
-pub use descriptor::{Descriptor, Param, ParamKind, Value as ParamValue};
+pub use descriptor::{Descriptor, LayerRef, Param, ParamKind, Value as ParamValue};
 pub use js::ScriptError;
 pub use session::{Line, Progress};
 
@@ -106,6 +107,7 @@ pub enum Ending {
 
 /// What a run gives back.
 pub struct Outcome {
+    pub overlay: overlay::Overlay,
     pub ending: Ending,
     /// The map given in [`Options::world`], as the script left it.
     pub world: Option<massif_core::World>,
@@ -117,6 +119,15 @@ pub struct Outcome {
 /// Run `script`. The map given is changed in place of a copy: a caller
 /// that wants to undo it keeps its own copy (cheap: tiles are shared).
 pub fn run(script: &Script, options: Options) -> Outcome {
+    run_inner(script, options, false)
+}
+
+/// Execute against the supplied snapshot without granting filesystem capabilities.
+pub fn preview(script: &Script, options: Options) -> Outcome {
+    run_inner(script, options, true)
+}
+
+fn run_inner(script: &Script, options: Options, preview: bool) -> Outcome {
     let started = Instant::now();
     let io = session::Io { out: options.out.clone(), progress: options.progress.clone(), cancel: options.cancel.clone() };
     let folder = access::resolve(&script.folder());
@@ -130,12 +141,20 @@ pub fn run(script: &Script, options: Options) -> Outcome {
             access.allow(p);
         }
     }
+    if preview {
+        access = access::Access::default();
+    }
     let mut session = session::Session::new(io, access);
     session.trees = options.trees.clone();
     let mut open = None;
     if let Some((world, dim)) = options.world {
         let kind = world.dims.get(dim).map_or(0, |d| d.kind as i32);
         let w = session.add_world(world, options.world_path.clone());
+        if preview && let Some(slot) = session.worlds[w].as_mut()
+            && let Some(d) = slot.world.dims.get(dim)
+        {
+            slot.tracker = Some(overlay::Tracker::new(dim, d.ground()));
+        }
         session.open = Some(w);
         open = Some((w, kind));
     }
@@ -158,9 +177,19 @@ pub fn run(script: &Script, options: Options) -> Outcome {
             Ending::Failed(ScriptError { line: e.rfind(" of line ").and_then(|k| e[k + 9..].trim_end_matches(')').parse().ok()), message: e, column: None, stack: String::new() })
         };
     }
+    let mut overlay = overlay::Overlay::default();
     let (world, changed) = match session.open.and_then(|w| session.worlds.get_mut(w)).and_then(Option::take) {
-        Some(slot) => (Some(slot.world), slot.changed),
+        Some(slot) => {
+            if slot.changed && matches!(ending, Ending::Done | Ending::Exit(0))
+                && let Some(tracker) = slot.tracker
+                && let Some(d) = slot.world.dims.get(tracker.dim)
+                && let Some((lo, hi)) = d.bounds()
+            {
+                overlay = tracker.finish(d.ground(), lo, hi);
+            }
+            (Some(slot.world), slot.changed)
+        }
         None => (None, false),
     };
-    Outcome { ending, world, changed, elapsed: started.elapsed() }
+    Outcome { ending, world, changed, overlay, elapsed: started.elapsed() }
 }

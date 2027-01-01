@@ -66,7 +66,7 @@ fn plane_mut<'a>(t: &'a mut Tile, what: &str) -> Option<&'a mut massif_core::pla
     })
 }
 
-const KINDS: &str = "height, water, terrain, biome, annotations, cover, trees, understory, pockets, sizes or selection";
+const KINDS: &str = "height, slope, water, terrain, biome, annotations, cover, trees, understory, pockets, sizes or selection";
 
 /// Read `what` over a region.
 #[allow(clippy::too_many_arguments)]
@@ -78,6 +78,20 @@ pub fn get(s: &mut Session, w: usize, dim: i32, what: &str, x0: i32, z0: i32, x1
     }
     let (slot, d) = s.column(w, dim)?;
     let width = (x1 - x0) as usize;
+    if what == "slope" {
+        let level = slot.world.dims[d].ground();
+        let mut out = vec![f32::NAN; n];
+        for pos in tiles_of(x0, z0, x1, z1) {
+            let Some(tile) = Surface::new(level, pos, true) else { continue };
+            let r = pos.rect();
+            for z in r.z0.max(z0)..r.z1.min(z1) {
+                for x in r.x0.max(x0)..r.x1.min(x1) {
+                    out[(z - z0) as usize * width + (x - x0) as usize] = tile.slope(x, z);
+                }
+            }
+        }
+        return Ok(Data::F32(out));
+    }
     if what == "selection" {
         let sel = slot.world.dims[d].selection.clone();
         let mut out = vec![0u16; n];
@@ -200,11 +214,18 @@ pub fn set(s: &mut Session, w: usize, dim: i32, what: &str, x0: i32, z0: i32, x1
     let level = slot.world.dims[d].ground_mut();
     for pos in tiles {
         let Some(t) = level.tile_mut(pos) else { continue };
+        let mut marks = slot.tracker.as_mut().filter(|p| p.dim == d).map(|p| (p.color, p.tile(pos)));
         let r = pos.rect();
         for z in r.z0.max(z0)..r.z1.min(z1) {
             for x in r.x0.max(x0)..r.x1.min(x1) {
                 let k = (z - z0) as usize * (x1 - x0) as usize + (x - x0) as usize;
                 let i = local_index(x, z);
+                let value = |t: &Tile| match what {
+                    "height" => t.top.get(i).to_bits(),
+                    "water" => t.fluid.get(i) as u32,
+                    _ => plane(t, what).expect("checked").get(i) as u32,
+                };
+                let before = marks.as_ref().map(|_| value(t));
                 if floats {
                     let v = as_f32(k);
                     if v.is_nan() {
@@ -223,9 +244,48 @@ pub fn set(s: &mut Session, w: usize, dim: i32, what: &str, x0: i32, z0: i32, x1
                         plane_mut(t, what).expect("checked").set(i, v);
                     }
                 }
+                if let Some((color, mask)) = &mut marks && before != Some(value(t)) {
+                    mask[i] = *color;
+                }
             }
         }
     }
     slot.changed = true;
     Ok(())
+}
+
+/// Shared by the map picker and Lua's read-only slope grid. Keep adjacent
+/// tiles decoded while sampling so gradients cross tile seams.
+pub struct Surface<'a> {
+    center: massif_core::level::TileRef<'a>,
+    edges: [Option<massif_core::level::TileRef<'a>>; 4],
+}
+
+impl<'a> Surface<'a> {
+    pub fn new(level: &'a massif_core::level::Level, pos: TilePos, slopes: bool) -> Option<Self> {
+        let center = level.view(pos)?;
+        let edges = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            .map(|(x, z)| if slopes { level.view(pos.offset(x, z)) } else { None });
+        Some(Self { center, edges })
+    }
+
+    pub fn height(&self, x: i32, z: i32) -> f32 {
+        self.center.top.get(local_index(x, z)) - 1.
+    }
+
+    pub fn slope(&self, x: i32, z: i32) -> f32 {
+        let neighbor = |dx, dz, edge: usize| {
+            let t = if TilePos::containing(x + dx, z + dz) == TilePos::containing(x, z) {
+                &self.center
+            } else if let Some(t) = &self.edges[edge] {
+                t
+            } else {
+                return self.height(x, z);
+            };
+            t.top.get(local_index(x + dx, z + dz)) - 1.
+        };
+        let dx = neighbor(1, 0, 1) - neighbor(-1, 0, 0);
+        let dz = neighbor(0, 1, 3) - neighbor(0, -1, 2);
+        (dx.hypot(dz) * 0.5).atan().to_degrees()
+    }
 }

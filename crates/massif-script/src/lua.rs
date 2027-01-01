@@ -25,6 +25,20 @@ fn with<T>(f: impl FnOnce(&mut Session) -> R<T>) -> mlua::Result<T> {
     out.map_err(mlua::Error::RuntimeError)
 }
 
+fn preview_color(lua: &Lua, w: usize) -> mlua::Result<()> {
+    let color = match lua.globals().get::<Value>("preview_color")? {
+        Value::Nil => 1,
+        Value::String(name) => crate::overlay::COLORS.iter()
+            .position(|(key, _)| name.as_bytes().eq_ignore_ascii_case(key.as_bytes()))
+            .map(|index| index as u8 + 2).ok_or_else(|| mlua::Error::RuntimeError("Unknown preview_color. Use BLUE, RED or another preview color.".into()))?,
+        _ => return Err(mlua::Error::RuntimeError("Use a named preview_color or nil".into())),
+    };
+    with(|s| {
+        if let Some(tracker) = &mut s.slot(w)?.tracker { tracker.color = color; }
+        Ok(())
+    })
+}
+
 fn call(name: &str, args: serde_json::Value) -> mlua::Result<serde_json::Value> {
     with(|s| crate::api::call(s, name, &args))
 }
@@ -260,7 +274,7 @@ impl UserData for Map {
             };
             Ok(Grid { kind, x0, z0, width: (x1 - x0) as usize, depth: (z1 - z0) as usize, data })
         });
-        methods.add_method("set", |_, m, args: MultiValue| {
+        methods.add_method("set", |lua, m, args: MultiValue| {
             let kind: String = match args.front() {
                 Some(Value::String(s)) => s.to_str()?.to_owned(),
                 _ => return Err(mlua::Error::RuntimeError("map:set(kind, x0, z0, x1, z1, values): the kind first".into())),
@@ -284,6 +298,7 @@ impl UserData for Map {
                 Some(Value::Number(f)) => Data::F32(vec![*f as f32; n]),
                 _ => return Err(mlua::Error::RuntimeError("map:set(kind, x0, z0, x1, z1, values): values are a grid, a table of numbers or one number".into())),
             };
+            preview_color(lua, m.w)?;
             with(|s| crate::region::set(s, m.w, m.dim, &kind, x0, z0, x1, z1, data))
         });
         methods.add_method("height", |_, m, (x, z): (i32, i32)| {
@@ -293,12 +308,18 @@ impl UserData for Map {
                 _ => None,
             })
         });
-        methods.add_method("set_height", |_, m, (x, z, h): (i32, i32, f64)| with(|s| crate::region::set(s, m.w, m.dim, "height", x, z, x + 1, z + 1, Data::F32(vec![h as f32]))));
+        methods.add_method("set_height", |lua, m, (x, z, h): (i32, i32, f64)| {
+            preview_color(lua, m.w)?;
+            with(|s| crate::region::set(s, m.w, m.dim, "height", x, z, x + 1, z + 1, Data::F32(vec![h as f32])))
+        });
         methods.add_method("terrain_id", |_, m, name: String| Ok(call("terrainId", serde_json::json!({ "world": m.w, "name": name }))?.as_i64()));
         methods.add_method("biome_id", |_, m, name: String| Ok(call("biomeId", serde_json::json!({ "world": m.w, "name": name }))?.as_i64()));
-        methods.add_method("layer", |lua, m, name: String| lua.to_value(&call("layerId", serde_json::json!({ "world": m.w, "name": name }))?));
+        methods.add_method("layer", |lua, m, (name, kind): (String, Option<String>)| {
+            lua.to_value(&call("layerId", serde_json::json!({ "world": m.w, "name": name, "kind": kind }))?)
+        });
         methods.add_method("terrains", |lua, m, ()| lua.to_value(&call("terrains", serde_json::json!({ "world": m.w }))?));
         methods.add_method("biomes", |lua, m, ()| lua.to_value(&call("biomes", serde_json::json!({ "world": m.w }))?));
+        methods.add_method("tree_layer", |lua, m, name: String| lua.to_value(&call("treeLayer", serde_json::json!({ "world": m.w, "name": name }))?));
         methods.add_method("layers", |lua, m, ()| lua.to_value(&call("layers", serde_json::json!({ "world": m.w }))?));
         // The map's own terrains, ground covers and object layers, made or
         // redefined by name.
@@ -372,6 +393,7 @@ fn text(args: MultiValue) -> String {
 /// The globals of a run: `massif`, `print`.
 fn install(lua: &Lua, bindings: &Bindings) -> mlua::Result<()> {
     let g = lua.globals();
+    for &(name, _) in crate::overlay::COLORS { g.set(name, name)?; }
     let massif = lua.create_table()?;
     massif.set("version", env!("CARGO_PKG_VERSION"))?;
     massif.set("args", bindings.args.clone())?;
@@ -379,6 +401,7 @@ fn install(lua: &Lua, bindings: &Bindings) -> mlua::Result<()> {
     for (name, v) in &bindings.params {
         use crate::descriptor::Value as P;
         match v {
+            P::Layers(items) => params.set(name.as_str(), lua.to_value(items)?)?,
             P::String(s) => params.set(name.as_str(), s.as_str())?,
             P::Integer(i) => params.set(name.as_str(), *i)?,
             P::Float(f) => params.set(name.as_str(), *f)?,

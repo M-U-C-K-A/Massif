@@ -842,6 +842,7 @@ pub struct MassifApp {
     active_map: Option<AreaId>,
     jobs: Vec<Job>,
     dialog: Option<Dialog>,
+    scripts: Option<Box<crate::run_script::ScriptsPage>>,
     /// The options of the WorldPainter import under way, used once it is
     /// read.
     wp_import: Option<WpImportOptions>,
@@ -1593,6 +1594,7 @@ impl MassifApp {
             place: None,
             jobs: Vec::new(),
             dialog: None,
+            scripts: None,
             wp_import: None,
             game_link: None,
             game_players: None,
@@ -6525,6 +6527,7 @@ impl MassifApp {
     /// and + to add one. Compact mode, which has no room for the hint about
     /// maximising and moving the areas, gives it in their tooltip.
     fn workspace_pills(&mut self, ui: &mut Ui, compact: bool) {
+        use crate::layout;
         let pal = Palette::of(ui);
         let (h, inset) = if compact { (22.0, 2) } else { (24.0, 3) };
         let shown = self.layout.side();
@@ -6539,7 +6542,37 @@ impl MassifApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    for i in 0..self.layout.workspaces.len() {
+                    // Scripts opens a floating tool, so it has no saved workspace index.
+                    let workspaces = &self.layout.workspaces;
+                    let scripts_at = workspaces.iter().position(|w| w.side() == layout::Side::World && w.name == layout::WORLDPAINTER)
+                        .or_else(|| workspaces.iter().position(|w| w.side() == layout::Side::World && w.name == "Minimal").map(|i| i + 1))
+                        .unwrap_or(workspaces.len());
+                    for i in 0..=workspaces.len() {
+                        if shown == layout::Side::World && i == scripts_at {
+                            let active = self.scripts.is_some();
+                            let button = egui::Button::new(RichText::new(tr!("Scripts")).color(if active { pal.text } else { pal.weak }))
+                                .fill(if active { pal.accent_soft } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(theme::PILL)
+                                .min_size(vec2(0.0, h));
+                            let r = ui.add(button);
+                            if !self.tools.tried_scripts {
+                                let at = r.rect.right_top() + vec2(-4.5, 4.5);
+                                ui.painter().circle(at, 3.0, pal.accent, Stroke::new(1.5, pal.panel));
+                            }
+                            if crate::cards::attach(r, || crate::cards::Card {
+                                title: tr!("Scripts").to_owned(),
+                                badge: Some(tr!("New")),
+                                body: tr!("Edit Lua scripts, preview changes on a copy of the map and apply them as one undo step."),
+                                shortcut: None, actions: vec![], tip: None, preview: None, worldpainter: None,
+                            }).clicked() {
+                                self.tools.tried_scripts = true;
+                                self.scripts.get_or_insert_with(|| Box::new(crate::run_script::ScriptsPage::new()));
+                            }
+                        }
+                        if i == self.layout.workspaces.len() {
+                            break;
+                        }
                         if self.layout.workspaces[i].side() != shown {
                             continue;
                         }
@@ -7104,7 +7137,7 @@ impl MassifApp {
         // The area's commands first, at the right end: whatever the header
         // holds, they stay in the card, clear of its corner.
         let mut rui = ui.new_child(UiBuilder::new().id_salt(("area commands", id)).max_rect(inner).layout(egui::Layout::right_to_left(Align::Center)));
-        header_style(&mut rui);
+        theme::header_style(&mut rui);
         'commands: {
             let ui = &mut rui;
             // As in the modernised WorldPainter: a menu of commands, and with
@@ -7194,7 +7227,7 @@ impl MassifApp {
         let mut hui = ui.new_child(UiBuilder::new().id_salt(("area header", id)).max_rect(left).layout(egui::Layout::left_to_right(Align::Center)));
         // What does not fit is cut at the commands, not run under them.
         hui.set_clip_rect(left.expand2(vec2(0.0, theme::HEADER_INSET)).intersect(ui.clip_rect()));
-        header_style(&mut hui);
+        theme::header_style(&mut hui);
         // What the area shows: every editor on one page, in columns.
         // The narrowest views go without its chevron, their title and the
         // space after it, for the name of their mode to be whole.
@@ -8813,7 +8846,7 @@ impl MassifApp {
                 use crate::run_script::Choice;
                 let mut choice = Choice::Keep;
                 let response = modal(ctx, "run script").show(ctx, |ui| {
-                    choice = form.ui(ui);
+                    choice = form.ui(ui, &mut self.doc, None, None);
                 });
                 // A running script is stopped from the dialog, not closed
                 // with it.
@@ -10299,6 +10332,21 @@ impl MassifApp {
         self.notices(&ctx);
 
         step("the dialogs");
+        if let Some(mut page) = self.scripts.take() {
+            let trees = crate::grow_trees::conquest_loaded(self.blocks.catalogue.as_deref()).then(|| crate::grow_trees::conquest_set().clone());
+            let enabled = self.dialog.is_none() && self.blocking_job().is_none() && !self.doc.history.is_recording();
+            if !page.show(&ctx, &mut self.doc, trees, enabled) {
+                if std::mem::take(&mut page.marketplace) {
+                    self.command(&ctx, Command::Workshop);
+                }
+                if let Some(layer) = page.layer_settings.take() { self.layers_ui.open = Some(layer); }
+                if std::mem::take(&mut page.grow_trees) {
+                    self.tools.grow_trees = true;
+                    ctx.request_repaint();
+                }
+                self.scripts = Some(page);
+            }
+        }
         self.dialogs(&ctx);
         self.tour_ui(&ctx);
         self.autosave_tick(&ctx);
@@ -10685,24 +10733,6 @@ fn glyph_in(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let galley = painter.layout_no_wrap(theme::glyph(icon).to_string(), FontId::proportional(rect.height()), color);
     // The icons sit in the middle of the line the font gives them.
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
-}
-
-/// A dialog: generous corners and margins, as the references draw them.
-/// The look of an area's header: frameless commands, shown under the
-/// pointer and when chosen, HEADER_CONTROL_H tall, rounded to follow the
-/// card's corner at HEADER_INSET, their text PAD from the card's edge.
-fn header_style(ui: &mut Ui) {
-    let radius = if theme::square(ui.ctx()) { theme::nested(0, theme::HEADER_INSET) } else { theme::HEADER_CONTROL_RADIUS };
-    ui.spacing_mut().item_spacing.x = 4.0;
-    ui.spacing_mut().interact_size.y = theme::HEADER_CONTROL_H;
-    ui.spacing_mut().button_padding = vec2(theme::PAD - theme::HEADER_INSET, 3.0);
-    let w = &mut ui.visuals_mut().widgets;
-    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-    w.inactive.bg_fill = Color32::TRANSPARENT;
-    for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open, &mut w.noninteractive] {
-        state.bg_stroke = Stroke::NONE;
-        state.corner_radius = egui::CornerRadius::same(radius);
-    }
 }
 
 /// The heights an imported WorldPainter world is to have, chosen by what
@@ -13947,6 +13977,300 @@ mod tests {
         form.save(&out).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), first, "the same picture each time");
         let _ = std::fs::remove_file(out);
+    }
+
+    #[test]
+    fn scripts_page_compact_columns() {
+        use egui_kittest::kittest::Queryable;
+        let dir = std::env::temp_dir().join(format!("massif-tabs-{}", std::process::id()));
+        let mut h = harness_sized(ThemeChoice::Dark, 1.0, 2);
+        h.set_size(vec2(660., 540.));
+        h.run_steps(3);
+        h.state_mut().scripts = Some(Box::new(crate::run_script::ScriptsPage::open(dir.clone())));
+        h.run_steps(5);
+        h.get_by_label("Marketplace");
+        h.get_by_label("map-report.lua").click();
+        h.run_steps(4);
+        let output = h.get_by_label("Output").rect();
+        let map = h.get_by_label("Now").rect();
+        assert!(output.right() < map.left() && (output.center().y - map.center().y).abs() < 5.);
+        h.get_by_label("What the script prints shows here.");
+        h.get_by_label("Overlay");
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-compact.png")).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scripts_page_workspace_button() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = harness(ThemeChoice::Dark);
+        h.run_steps(5);
+        let scripts = h.get_by_label("Scripts").rect();
+        assert!(h.get_by_label("Minimal").rect().right() < scripts.left());
+        assert!(scripts.right() < h.get_by_label("WorldPainter").rect().left());
+        assert!(!h.state().tools.tried_scripts);
+        h.get_by_label("Scripts").hover();
+        h.run_steps(30);
+        h.get_by_label("New");
+        if let Some(dir) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(dir).join("scripts-workspace.png")).unwrap();
+        }
+        let active = h.state().layout.active;
+        click_on(&mut h, scripts.center(), egui::PointerButton::Primary);
+        h.run_steps(4);
+        assert!(h.state().tools.tried_scripts && h.state().scripts.is_some());
+        assert_eq!(h.state().layout.active, active);
+    }
+
+    #[test]
+    fn scripts_page_layer_selection() {
+        use egui_kittest::kittest::Queryable;
+        let dir = std::env::temp_dir().join(format!("massif-layer-script-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("layers.lua"), "-- script.name=Layer report\n-- script.hideCmdLineParams=true\n-- script.param.targets.type=layers\nlocal layers = massif.params.targets\nassert(#layers == 2 and layers[1].name == 'Grass' and layers[2].kind == 'cover')\nprint('Read both layers')").unwrap();
+        let mut h = harness_sized(ThemeChoice::Dark, 1.0, 6);
+        h.run_steps(3);
+        h.state_mut().scripts = Some(Box::new(crate::run_script::ScriptsPage::open(dir.clone())));
+        h.run_steps(4);
+        let anchor = h.get_by_label("Choose layers…").rect();
+        h.get_by_label("Choose layers…").click();
+        h.run_steps(4);
+        let footer = h.get_by_label("+ New layer").rect();
+        assert!(footer.top() > anchor.bottom() + 150.);
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-choose.png")).unwrap();
+        }
+        h.event(egui::Event::Text("grass".into()));
+        h.run_steps(3);
+        h.get_all_by_label("Grass").last().unwrap().click();
+        h.run_steps(3);
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-layers.png")).unwrap();
+        }
+        h.get_by_label("+ New layer").click();
+        h.run_steps(4);
+        h.get_all_by_label("Cover").last().unwrap().click();
+        h.run_steps(4);
+        assert!(matches!(h.state().dialog, Some(Dialog::Layer(crate::layers::Kind::Cover, _))));
+        h.get_by_label("Done").click();
+        h.run_steps(4);
+        h.get_by_label("2 layers selected");
+        h.get_by_label("Preview").click();
+        for _ in 0..100 {
+            h.run_steps(1);
+            if h.query_by_label("Read both layers").is_some() { break; }
+        }
+        assert!(h.query_by_label("Read both layers").is_some());
+        // Let the status row settle before clicking the button below it.
+        h.run_steps(3);
+        h.get_by_label("Edit code").click();
+        h.run_steps(4);
+        h.get_by_label("Insert layers").click();
+        h.run_steps(4);
+        h.event(egui::Event::Text("grass".into()));
+        h.run_steps(3);
+        h.get_all_by_label("Grass").last().unwrap().click();
+        h.run_steps(3);
+        h.get_by_label("Insert").click();
+        h.run_steps(4);
+        h.get_by_label("Save & close").click();
+        h.run_steps(3);
+        h.get_by_label("Edit code");
+        assert!(std::fs::read_to_string(dir.join("layers.lua")).unwrap()
+            .contains(r#"massif.map:layer("Grass", "cover")"#));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scripts_page_plants_a_saved_species() {
+        use egui_kittest::kittest::Queryable;
+        let dir = std::env::temp_dir().join(format!("massif-tree-script-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut h = harness_sized(ThemeChoice::Dark, 1.0, 2);
+        h.run_steps(3);
+        let mut form = crate::grow_trees::GrowForm::new(false);
+        form.params.leaf_density = 0.6;
+        crate::grow_trees::save(&mut form, Some("Island oak".into()), &mut h.state_mut().doc);
+        let count = h.state().doc.world.registry.object_layers.len();
+        h.state_mut().scripts = Some(Box::new(crate::run_script::ScriptsPage::open(dir.clone())));
+        h.run_steps(4);
+        h.get_by_label("plant-forest.lua").click();
+        h.run_steps(4);
+        h.get_by_value("Oak").click();
+        h.run_steps(4);
+        h.get_by_label("Island oak").click();
+        h.run_steps(4);
+        h.get_by_label("Preview").click();
+        for _ in 0..300 {
+            h.run_steps(1);
+            if h.query_by_label("Discard").is_some() { break; }
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().doc.world.registry.object_layers.len(), count);
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-forest.png")).unwrap();
+        }
+        h.get_by_label("Run").click();
+        h.run_steps(3);
+        let world = &h.state().doc.world;
+        let layer = &world.registry.object_layers[count];
+        assert_eq!(layer.name, "Island oak");
+        assert!(!layer.objects.is_empty());
+        assert!(layer.objects.iter().all(|(i,_)| world.registry.objects[*i as usize].origin.as_ref().unwrap().species == form.species));
+        let ground = world.dims[0].ground();
+        assert!(ground.positions().any(|pos| {
+            let tile = ground.view(pos).unwrap();
+            (0..128*128).any(|i| tile.objects.get(i) as usize == count + 1)
+        }));
+        h.get_by_label("Undo").click();
+        h.run_steps(3);
+        assert_eq!(h.state().doc.world.registry.object_layers.len(), count);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scripts_page_terrain_picker() {
+        use egui_kittest::kittest::Queryable;
+        let dir = std::env::temp_dir().join(format!("massif-pick-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("angles.lua"), r#"-- script.name=Terrain filters
+-- script.hideCmdLineParams=true
+-- script.param.line.type=integer
+-- script.param.line.displayName=Snow line
+-- script.param.line.default=999
+-- script.param.line.pick=height>=
+-- script.param.angle.type=float
+-- script.param.angle.displayName=Steep slopes
+-- script.param.angle.default=40
+-- script.param.angle.pick=slope>
+local map = massif.map
+local x,z,a,b = map:bounds()
+local angles = map:get("slope",x,z,a,b)
+assert(angles[1] >= 0 and angles[1] <= 90)
+assert(massif.params.line ~= 999)
+print("Thresholds ready")"#).unwrap();
+        let mut h = harness_sized(ThemeChoice::Dark, 1.0, 4);
+        h.run_steps(3);
+        h.state_mut().scripts = Some(Box::new(crate::run_script::ScriptsPage::open(dir.clone())));
+        h.run_steps(5);
+        h.get_by_label("Pick Snow line").click();
+        h.run_steps(4);
+        let point = h.get_by_label("Now").rect().center() + vec2(140., 180.);
+        click_on(&mut h, point, egui::PointerButton::Primary);
+        assert!(h.query_by_label("Y >= 999.00").is_none());
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-height.png")).unwrap();
+        }
+        h.get_by_label("Pick Steep slopes").click();
+        h.run_steps(4);
+        h.get_by_label("Slope (°) > 40.00");
+        h.get_by_label("Preview").click();
+        for _ in 0..150 {
+            h.run_steps(1);
+            if h.query_by_label("Thresholds ready").is_some() { break; }
+        }
+        h.get_by_label("Thresholds ready");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scripts_page_preview_run_undo() {
+        use egui_kittest::kittest::Queryable;
+        let dir = std::env::temp_dir().join(format!("massif-local-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("level.lua");
+        std::fs::write(&path, "-- script.name=Level terrain\n-- script.description=Set the surface to a single height.\n-- script.hideCmdLineParams=true\n-- script.param.height.type=integer\n-- script.param.height.default=70\nlocal m = massif.map\nassert(not pcall(function() m:save('blocked.massif') end))\nlocal x,z,a,b = m:bounds()\nlocal middle = math.floor((x+a)/2)\npreview_color = BLUE\nm:set('height',x,z,middle,b,massif.params.height)\npreview_color = RED\nm:set('height',middle,z,a,b,massif.params.height)").unwrap();
+        let mut h = harness_sized(ThemeChoice::Dark, 1.0, 2);
+        h.run_steps(3);
+        h.state_mut().scripts = Some(Box::new(crate::run_script::ScriptsPage::open(dir.clone())));
+        h.run_steps(4);
+        assert!(h.query_by_role(egui::accesskit::Role::MultilineTextInput).is_none());
+        let edit = h.get_by_label("Edit code").rect();
+        let preview = h.get_by_label("Preview").rect();
+        let title = h.get_by_label("Level terrain").rect();
+        assert!((title.center().y - preview.center().y).abs() < 3. && title.right() < preview.left());
+        let option = h.get_by_label("height").rect();
+        assert!(preview.bottom() < option.top() && option.bottom() < edit.top() && edit.right() < preview.left());
+        h.get_by_label("Edit code").click();
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput).click();
+        h.run_steps(3);
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-editor.png")).unwrap();
+        }
+        let original = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+        h.get_by_label("Expand editor").click();
+        h.run_steps(4);
+        let expanded = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+        assert!(expanded.width() > original.width(), "{expanded:?} vs {original:?}");
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-expanded.png")).unwrap();
+        }
+        h.get_by_label("Show controls").click();
+        h.run_steps(4);
+        let count = h.state().doc.history.undo_count();
+        let rev = h.state().doc.revision;
+        h.get_by_label("Preview").click();
+        for _ in 0..200 {
+            h.run_steps(1);
+            if h.query_by_label("Discard").is_some() { break; }
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().doc.revision, rev);
+        assert_eq!(h.state().doc.history.undo_count(), count);
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-page.png")).unwrap();
+        }
+        h.get_by_label("Overlay").click();
+        h.run_steps(3);
+        h.get_by_label("BLUE");
+        h.get_by_label("RED");
+        if let Some(out) = std::env::var_os("MASSIF_SNAPSHOT_DIR") {
+            h.render().unwrap().save(PathBuf::from(out).join("scripts-overlay.png")).unwrap();
+        }
+        assert!(!dir.join("blocked.massif").exists());
+        h.get_by_label("Run").click();
+        h.run_steps(3);
+        assert_eq!(h.state().doc.history.undo_count(), count + 1);
+        h.get_by_label("Undo").click();
+        h.run_steps(3);
+        assert_eq!(h.state().doc.history.undo_count(), count);
+        h.get_by_label("Redo").click();
+        h.run_steps(3);
+        assert_eq!(h.state().doc.history.undo_count(), count + 1);
+        let before = h.get_by_label("Expand editor").rect().center();
+        let grip = before + vec2(120., 0.);
+        drag_on(&mut h, grip, grip + vec2(40., 0.));
+        assert!(h.get_by_label("Expand editor").rect().center().x > before.x + 20., "drag the compact header");
+        // Drive a detached viewport on a simulated display left of the main one.
+        h.ctx.set_embed_viewports(false);
+        let shown = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = shown.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let id = viewport.ids.this;
+            let size = vec2(1080., 720.);
+            seen.set(viewport.builder.title.as_deref() == Some("Scripts — Massif"));
+            let info = egui::ViewportInfo {
+                parent: Some(viewport.ids.parent),
+                inner_rect: Some(Rect::from_min_size(pos2(-1250., 80.), size)),
+                ..Default::default()
+            };
+            let input = egui::RawInput {
+                viewport_id: id,
+                viewports: std::iter::once((id, info)).collect(),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        });
+        h.run_steps(3);
+        h.get_by_label("Pop out").click();
+        h.run_steps(4);
+        assert!(shown.get());
+        h.ctx.set_embed_viewports(true);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// File ▸ Run Script…: a WorldPainter script asks for the parameters its

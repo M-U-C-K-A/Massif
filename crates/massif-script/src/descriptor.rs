@@ -16,6 +16,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamKind {
     String,
+    Species,
+    Layers,
     Integer,
     Percentage,
     Float,
@@ -26,6 +28,8 @@ pub enum ParamKind {
 impl ParamKind {
     fn parse(s: &str) -> Option<Self> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
+            "layers" => Self::Layers,
+            "species" => Self::Species,
             "string" => Self::String,
             "integer" => Self::Integer,
             "percentage" => Self::Percentage,
@@ -45,18 +49,42 @@ pub struct Param {
     pub display_name: Option<String>,
     pub default: Option<String>,
     pub optional: bool,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub pick: Option<String>,
 }
 
 impl Param {
+    /// Optional UI limits. Ignore incomplete or unusable ranges in imported files.
+    pub fn bounds(&self) -> Option<(f64, f64)> {
+        let (lo, hi) = (self.min?, self.max?);
+        if !matches!(self.kind, ParamKind::Float | ParamKind::Integer) || lo >= hi || !(hi - lo).is_finite() {
+            return None;
+        }
+        if self.kind == ParamKind::Integer && (lo.fract() != 0.0 || hi.fract() != 0.0) {
+            return None;
+        }
+        Some((lo, hi))
+    }
+
     pub fn label(&self) -> &str {
         self.display_name.as_deref().unwrap_or(&self.name)
     }
+}
+
+/// A selection from the open map. Each layer kind has its own numbering.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct LayerRef {
+    pub kind: &'static str,
+    pub id: u16,
+    pub name: String,
 }
 
 /// A parameter's value, as the dialog or the command line gives it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     String(String),
+    Layers(Vec<LayerRef>),
     Integer(i64),
     Float(f64),
     Boolean(bool),
@@ -94,7 +122,7 @@ impl Descriptor {
                     let k = match d.params.iter().position(|p| p.name == name) {
                         Some(k) => k,
                         None => {
-                            d.params.push(Param { name: name.to_owned(), kind: ParamKind::String, description: None, display_name: None, default: None, optional: false });
+                            d.params.push(Param { name: name.to_owned(), kind: ParamKind::String, description: None, display_name: None, default: None, optional: false, min: None, max: None, pick: None });
                             d.params.len() - 1
                         }
                     };
@@ -104,6 +132,9 @@ impl Descriptor {
                         "description" => p.description = Some(value),
                         "displayName" => p.display_name = Some(value),
                         "default" => p.default = Some(value),
+                        "pick" => p.pick = Some(value),
+                        "min" => p.min = value.parse().ok(),
+                        "max" => p.max = value.parse().ok(),
                         "optional" => p.optional = value.eq_ignore_ascii_case("true"),
                         _ => {}
                     }
@@ -125,7 +156,8 @@ impl Param {
     pub fn parse(&self, text: &str) -> Value {
         let t = text.trim();
         match self.kind {
-            ParamKind::String => Value::String(text.to_owned()),
+            ParamKind::Layers => Value::Layers(Vec::new()),
+            ParamKind::String | ParamKind::Species => Value::String(text.to_owned()),
             ParamKind::Integer | ParamKind::Percentage => Value::Integer(t.parse::<f64>().map(|v| v.round() as i64).unwrap_or(0)),
             ParamKind::Float => Value::Float(t.parse().unwrap_or(0.0)),
             ParamKind::Boolean => Value::Boolean(t.eq_ignore_ascii_case("true")),

@@ -152,6 +152,15 @@ pub fn list(ui: &mut Ui, current: &str, height: f32) -> Option<String> {
 /// makes after an `@` (a graph's `oak@grand`) stay with the species
 /// picked, until taken off.
 pub fn picker(ui: &mut Ui, id: impl egui::AsIdSalt, current: &str, width: f32, none: bool, grown_only: bool) -> Option<String> {
+    picker_ordered(ui, id, current, width, none, grown_only, false)
+}
+
+/// Scripts can refer to a species saved with Grow trees on the current map.
+pub fn script_picker(ui: &mut Ui, id: impl egui::AsIdSalt, current: &str) -> Option<String> {
+    picker_ordered(ui, id, current, 210., false, false, true)
+}
+
+fn picker_ordered(ui: &mut Ui, id: impl egui::AsIdSalt, current: &str, width: f32, none: bool, grown_only: bool, own_first: bool) -> Option<String> {
     let mut picked = None;
     let shown = label(ui.ctx(), current);
     crate::widgets::combo(Id::unique("species picker").with(id)).selected_text(shown).width(width).height(360.0).show_ui(ui, |ui| {
@@ -166,7 +175,13 @@ pub fn picker(ui: &mut Ui, id: impl egui::AsIdSalt, current: &str, width: f32, n
         let shown = massif_core::species::find(&own(ui.ctx()), current).map(|s| s.id);
         let shown = shown.as_deref().and_then(|id| id.split('@').next());
         let mut last = "";
-        for s in every(ui.ctx()).iter().filter(|s| !grown_only || s.is_grown()) {
+        let all = every(ui.ctx());
+        let mut choices: Vec<_> = all.iter().filter(|s| !grown_only || s.is_grown()).collect();
+        if own_first {
+            let saved = own(ui.ctx());
+            choices.sort_by_key(|s| !saved.iter().any(|entry| entry.id == s.id));
+        }
+        for s in choices {
             let f = family(ui.ctx(), s);
             if f != last {
                 ui.label(egui::RichText::new(crate::i18n::tr_name(f)).size(11.0).color(crate::theme::Palette::of(ui).weak));
