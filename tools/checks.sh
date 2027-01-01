@@ -39,9 +39,9 @@ all)
 lint) lint ;;
 build)
     # shellcheck disable=SC2086
-    cargo test --workspace $json > "$2.json"
+    cargo test --config tools/test-build.toml --workspace $json > "$2.json"
     python3 tools/tests.py pack "$2" < "$2.json"
-    cargo test --workspace -q --doc
+    cargo test --config tools/test-build.toml --workspace -q --doc
     ;;
 build-mac)
     set -- "$2" $(sed 's/#.*//' tools/mac-tests.txt | awk 'NF && !seen[$1]++ { print "-p", $1 }')

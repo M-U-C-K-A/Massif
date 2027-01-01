@@ -10,6 +10,22 @@ crates are listed in the [README](../README.md#project-layout).
 Massif needs a Rust toolchain. The exact version is pinned in
 `rust-toolchain.toml` and `rustup` installs it automatically.
 
+For short edit and rebuild cycles, run this from the workspace root:
+
+```bash
+cargo quick-build
+```
+
+Launch `target/debug/massif` (`target\debug\massif.exe` on Windows) directly
+when using the default target directory. Repeat the same command after edits.
+Cargo reuses the development dependencies and skips optimization for
+`massif-app` only. The first build still compiles missing dependencies.
+Switching back to `cargo run -p massif-app` selects the usual development
+settings and can rebuild the app.
+
+The quick executable can run more slowly. For performance testing or
+a fully optimized build, use:
+
 ```bash
 cargo run --release -p massif-app
 ```

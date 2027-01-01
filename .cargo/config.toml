@@ -6,3 +6,7 @@
 # the DLLs every shipped file imports (tools/windows-imports.ps1).
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Reuse dev dependencies and skip optimization only for the desktop app.
+[alias]
+quick-build = ["build", "-p", "massif-app", "--config", "profile.dev.package.massif-app.opt-level=0"]
