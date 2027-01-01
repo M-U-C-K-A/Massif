@@ -225,9 +225,10 @@ impl MapBuilder {
         (self.done.load(Ordering::Relaxed), self.total)
     }
 
-    /// Whether every tile is built and handed over.
+    /// Whether every tile is built and handed over: [`Self::take`] found the
+    /// end. Not when the thread ends, whose last tiles may still wait here.
     pub fn finished(&self) -> bool {
-        self.thread.is_none() || (self.done.load(Ordering::Relaxed) == self.total && self.thread.as_ref().is_some_and(JoinHandle::is_finished))
+        self.thread.is_none()
     }
 
     /// Why the builder stopped, if it failed.

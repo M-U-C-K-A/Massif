@@ -9,6 +9,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The Render takes the tiles built a few milliseconds a frame: when they are
+/// all built before it has taken them (a small map, built while the shaders
+/// were made), the builder is not finished until the last one is handed over.
+#[test]
+fn a_builder_is_finished_once_its_last_tile_is_taken() {
+    let world = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Flat, seed: 3, ..GenParams::default() });
+    let tiles = map_source::tiles_by_distance(&world, 0, 0.0, 0.0);
+    let mut builder = MapBuilder::start(world, 0, map_source::target_for(None), Arc::new(Materials::new(None, 64)), tiles);
+    let started = Instant::now();
+    while builder.progress() != (4, 4) {
+        assert!(started.elapsed() < Duration::from_secs(120), "four tiles are built");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The thread's own end, just after its last tile.
+    std::thread::sleep(Duration::from_millis(200));
+    let mut taken = 0;
+    while !builder.finished() {
+        assert!(started.elapsed() < Duration::from_secs(120), "the builder finishes");
+        taken += builder.take().is_some() as usize;
+    }
+    assert_eq!(taken, 4, "every tile built is taken before the builder is finished");
+}
+
 #[test]
 fn the_open_map_builds_into_chunks() {
     let world = generate(&GenParams { tiles_x: 2, tiles_z: 2, landform: Landform::Hills, seed: 3, ..GenParams::default() });
