@@ -2,7 +2,33 @@ Massif is a map editor for Minecraft Java worlds in the spirit of WorldPainter, 
 
 ## New in 1.6.4
 
-What changed since 1.6.3 is gathered here when it comes out.
+Rivers that go where you draw them, running water at its true height in Render, and a terrain graph whose rivers and biomes reach the map as you made them.
+
+**Rivers go where you draw them**
+
+The River tool now works as the Path tool does: click where the river starts and where it goes, pull it to bend it, turn the wheel on a point for the curve, Alt and the wheel, or the handles at its edges, for the width there, up to 256 blocks, and undo each change. Its water never climbs: it cuts through a hill in its way, falls where the land drops, runs into the lake or the sea at its end, and where it would have to cut too deep that part turns red and the bar says why, instead of the river going elsewhere. It springs thin among a few stones and widens; where it reaches no water it ends in a pond, a marsh or a thin tip, by its look, or **Run on to water** takes it to the nearest. It has beaches and reeds inside its bends and a steep bank outside them. Eight looks to pick from, with their bed, banks, plants and rocks: meadow, forest, mountain torrent, gravel bars, marsh, desert oasis, snow and a stone canal. The tool has three ways, side by side at the top of its settings: **Draw**, **Follow the land**, where the water finds its own way down as before, and **Brush**, for small brooks painted as a layer, which was the Streams tool. Following the land no longer holds up the interface while it searches. Rivers already on your maps are unchanged.
+
+**The Render shows the whole map the first time it opens.** On a small map, the Render could open with only the part nearest its middle, cut straight where the rest should have been, and stay so until the map was edited. The land is built in the background while the Render gets ready, and what was built before it was ready was lost. Every part of the map is now shown.
+
+**Running water and lava at their true height in Render**
+
+Render drew every block of water or lava full, whatever its level: a stream running over the ground looked like a flat shelf that ended in a wall one block high. Running water and lava now slope down from one level to the next, as in the game, with ripples of their own on the water. Falls keep their full height, and still water looks as it did.
+
+**Rivers of a terrain graph keep their water**
+
+Applied to a map, the rivers of a terrain graph's Rivers node could stand dry in places, a lake's outlet as a bare gravel sill and its falls with gaps, where the ground beside the water was a fraction of a block too low to hold it. The banks are now raised to hold the water in whole blocks: on the starting graphs, 12 to 24 % more of these rivers is in water. Apply a graph again to have it.
+
+**Water steps down smoothly in the 3D View**
+
+Where a river or a pond goes down a block, the 3D View drew the side of the step as a mirror of the sky: a row of white teeth across the water, brightest from low over it. The step now takes the colours of the water it belongs to, and falling water no longer shines white from above.
+
+**A terrain graph's biomes reach the map**
+
+What is connected to the **Biome** input of the Map Output is now laid on the map when the graph is applied. It was ignored: only Temperature and Humidity gave the map its biomes. The Biomes node also finds the map's own biomes now.
+
+**Sharp textures with any resource pack in Render**
+
+A pack that comes with relief and shine maps (LabPBR) had its textures brought down to 16 pixels in Render. They now keep up to 64 pixels, as those of the other packs do, with their relief, shine and glow.
 
 ## New in 1.6.3
 

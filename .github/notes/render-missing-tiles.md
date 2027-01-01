@@ -1,1 +1,0 @@
-**The Render shows the whole map the first time it opens.** On a small map, the Render could open with only the part nearest its middle, cut straight where the rest should have been, and stay so until the map was edited. The land is built in the background while the Render gets ready, and what was built before it was ready was lost. Every part of the map is now shown.
